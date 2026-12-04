@@ -1,0 +1,248 @@
+//! jarvis-gate: the only door into the Jarvis brain from the network.
+//!
+//! The PC app connects here over Tailscale. The gate checks the device token
+//! (and, when configured, the caller's Tailscale identity), validates every
+//! frame in both directions, rate-limits requests, enforces single-use
+//! approvals, and passes the conversation through to the relay plugin inside
+//! DeepSeek Harness, which listens on localhost only.
+
+mod auth;
+mod frames;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message as UpMessage;
+use tracing::{info, warn};
+
+use crate::auth::{match_device, parse_tokens, tailscale_whois, DeviceToken};
+use crate::frames::{check_client, check_server, ClientFrame, ServerFrame, MAX_FRAME_BYTES};
+
+struct Config {
+    listen: SocketAddr,
+    upstream: String,
+    upstream_token: String,
+    tokens: Vec<DeviceToken>,
+    tailscale_socket: Option<String>,
+    allowed_logins: Vec<String>,
+    says_per_minute: usize,
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+impl Config {
+    fn from_env() -> anyhow::Result<Self> {
+        let tokens = parse_tokens(&env("JARVIS_DEVICE_TOKENS").unwrap_or_default()).map_err(anyhow::Error::msg)?;
+        if tokens.is_empty() {
+            anyhow::bail!("JARVIS_DEVICE_TOKENS is empty: no PC could connect");
+        }
+        let upstream_token = env("JARVIS_UPSTREAM_TOKEN").ok_or_else(|| anyhow::anyhow!("JARVIS_UPSTREAM_TOKEN is required"))?;
+        Ok(Self {
+            listen: env("JARVIS_GATE_LISTEN").unwrap_or_else(|| "127.0.0.1:8790".into()).parse()?,
+            upstream: env("JARVIS_UPSTREAM_URL").unwrap_or_else(|| "ws://127.0.0.1:8791/v1".into()),
+            upstream_token,
+            tokens,
+            tailscale_socket: env("JARVIS_TAILSCALE_SOCKET"),
+            allowed_logins: env("JARVIS_ALLOWED_LOGINS")
+                .map(|s| s.split(',').map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+                .unwrap_or_default(),
+            says_per_minute: env("JARVIS_SAYS_PER_MINUTE").and_then(|s| s.parse().ok()).unwrap_or(30),
+        })
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+    let config = Arc::new(Config::from_env()?);
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/v1", get(connect))
+        .with_state(config.clone());
+    let listener = tokio::net::TcpListener::bind(config.listen).await?;
+    info!(
+        listen = %config.listen,
+        upstream = %config.upstream,
+        tailscale_check = config.tailscale_socket.is_some(),
+        "jarvis-gate ready"
+    );
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
+    Ok(())
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "ok": true, "gate": env!("CARGO_PKG_VERSION") }))
+}
+
+async fn connect(
+    State(config): State<Arc<Config>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let Some(device) = match_device(&config.tokens, authorization).map(str::to_string) else {
+        warn!(%peer, "refused: bad or missing device token");
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if let Some(socket) = &config.tailscale_socket {
+        let login = tailscale_whois(socket, peer.ip(), peer.port()).await.unwrap_or(None);
+        let allowed = match &login {
+            Some(l) => config.allowed_logins.is_empty() || config.allowed_logins.contains(l),
+            None => false,
+        };
+        if !allowed {
+            warn!(%peer, %device, login = ?login, "refused: not an allowed tailnet user");
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+    info!(%peer, %device, "device connected");
+    upgrade
+        .max_message_size(MAX_FRAME_BYTES)
+        .on_upgrade(move |socket| async move {
+            if let Err(error) = pipe(socket, config, &device).await {
+                warn!(%device, %error, "connection ended with an error");
+            }
+            info!(%device, "device disconnected");
+        })
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn refusal(message: &str) -> Message {
+    Message::Text(serde_json::json!({ "v": 1, "type": "error", "code": "REFUSED_BY_GATE", "message": message }).to_string().into())
+}
+
+/// The one approval card the brain is waiting on, if any. Answers must match
+/// it exactly, arrive before it expires, and are accepted once.
+#[derive(Default)]
+struct PendingApproval {
+    id: Option<String>,
+    expires_at_ms: u64,
+}
+
+async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Result<()> {
+    let mut request = config.upstream.as_str().into_client_request()?;
+    request.headers_mut().insert("authorization", format!("Bearer {}", config.upstream_token).parse()?);
+    let (mut pc_tx, mut pc_rx) = pc.split();
+    let upstream = match tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(request)).await {
+        Ok(Ok((stream, _))) => stream,
+        _ => {
+            let frame = serde_json::json!({ "v": 1, "type": "error", "code": "BRAIN_OFFLINE", "message": "The brain is not answering." });
+            let _ = pc_tx.send(Message::Text(frame.to_string().into())).await;
+            let _ = pc_tx.send(Message::Close(None)).await;
+            return Ok(());
+        }
+    };
+    let (mut up_tx, mut up_rx) = upstream.split();
+    let approval = Arc::new(tokio::sync::Mutex::new(PendingApproval::default()));
+    let (refuse_tx, mut refuse_rx) = tokio::sync::mpsc::channel::<Message>(16);
+
+    // PC -> brain
+    let approvals = approval.clone();
+    let says_per_minute = config.says_per_minute;
+    let device_name = device.to_string();
+    let to_brain = async move {
+        let mut recent_says: std::collections::VecDeque<Instant> = Default::default();
+        while let Some(message) = pc_rx.next().await {
+            let text = match message? {
+                Message::Text(text) => text,
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            let frame = match check_client(&text) {
+                Ok(frame) => frame,
+                Err(reason) => {
+                    warn!(device = %device_name, %reason, "dropped a frame from the PC");
+                    let _ = refuse_tx.send(refusal(&reason)).await;
+                    continue;
+                }
+            };
+            match &frame {
+                ClientFrame::Say => {
+                    let now = Instant::now();
+                    while recent_says.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {
+                        recent_says.pop_front();
+                    }
+                    if recent_says.len() >= says_per_minute {
+                        let _ = refuse_tx.send(refusal("too many requests; wait a moment")).await;
+                        continue;
+                    }
+                    recent_says.push_back(now);
+                }
+                ClientFrame::ApprovalAnswer { approval_id } => {
+                    let mut pending = approvals.lock().await;
+                    let valid = pending.id.as_deref() == Some(approval_id.as_str()) && now_ms() < pending.expires_at_ms;
+                    if !valid {
+                        let _ = refuse_tx.send(refusal("that approval is not pending or has expired")).await;
+                        continue;
+                    }
+                    pending.id = None; // single use
+                }
+                ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::Ping => {}
+            }
+            up_tx.send(UpMessage::Text(text.as_str().into())).await?;
+        }
+        let _ = up_tx.send(UpMessage::Close(None)).await;
+        anyhow::Ok(())
+    };
+
+    // brain -> PC (plus the gate's own refusals)
+    let to_pc = async move {
+        loop {
+            tokio::select! {
+                message = up_rx.next() => {
+                    let Some(message) = message else { break };
+                    let text = match message? {
+                        UpMessage::Text(text) => text,
+                        UpMessage::Close(_) => break,
+                        _ => continue,
+                    };
+                    match check_server(&text) {
+                        Ok(ServerFrame::ApprovalRequest { approval_id, expires_at_ms }) => {
+                            *approval.lock().await = PendingApproval { id: Some(approval_id), expires_at_ms };
+                        }
+                        Ok(ServerFrame::ApprovalClosed { approval_id }) => {
+                            let mut pending = approval.lock().await;
+                            if pending.id.as_deref() == Some(approval_id.as_str()) {
+                                pending.id = None;
+                            }
+                        }
+                        Ok(ServerFrame::Other) => {}
+                        Err(reason) => {
+                            warn!(%reason, "dropped a frame from the brain");
+                            continue;
+                        }
+                    }
+                    pc_tx.send(Message::Text(text.as_str().into())).await?;
+                }
+                Some(refusal) = refuse_rx.recv() => {
+                    pc_tx.send(refusal).await?;
+                }
+            }
+        }
+        let _ = pc_tx.send(Message::Close(None)).await;
+        anyhow::Ok(())
+    };
+
+    // Whichever side ends first ends the session.
+    tokio::select! {
+        result = to_brain => result,
+        result = to_pc => result,
+    }
+}
