@@ -18,7 +18,7 @@ FROM node:24.22.3-bookworm-slim
 ARG DSH_VERSION=0.2.2-rc.5
 RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates git \
     && rm -rf /var/lib/apt/lists/* \
-    && npm install -g --ignore-scripts @deepseek-ai/dsh@${DSH_VERSION} \
+    && npm install -g --ignore-scripts @deepseek-ai/dsh@${DSH_VERSION} pnpm@10.28.0 \
     && npm cache clean --force
 COPY --from=gate /src/target/release/jarvis-gate /usr/local/bin/jarvis-gate
 COPY --from=relay /out/jarvis-dsh-relay-*.tgz /opt/jarvis/jarvis-dsh-relay.tgz

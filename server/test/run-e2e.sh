@@ -10,7 +10,9 @@ trap cleanup EXIT
 
 (cd "$ROOT/server/relay" && npm ci --ignore-scripts && npm run typecheck && npm run build && npm pack --pack-destination "$WORK" >/dev/null)
 (cd "$ROOT/server/gate" && cargo build --release --locked)
-(cd "$WORK" && npm init -y >/dev/null && npm install --ignore-scripts "@deepseek-ai/dsh@$DSH_VERSION" >/dev/null)
+# dsh installs plugins with pnpm, which must be on PATH.
+(cd "$WORK" && npm init -y >/dev/null && npm install --ignore-scripts "@deepseek-ai/dsh@$DSH_VERSION" pnpm@10.28.0 >/dev/null)
+export PATH="$WORK/node_modules/.bin:$PATH"
 
 export DSH_HOME="$WORK/home" MOCK_LLM_KEY=x
 DSH="$WORK/node_modules/.bin/dsh"
