@@ -12,7 +12,7 @@ WORKDIR /src
 COPY relay/package.json relay/package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY relay/ ./
-RUN npm run typecheck && npm run build && npm pack --pack-destination /out
+RUN mkdir -p /out && npm run typecheck && npm run build && npm pack --pack-destination /out
 
 FROM node:24.22.3-bookworm-slim
 ARG DSH_VERSION=0.2.2-rc.5
