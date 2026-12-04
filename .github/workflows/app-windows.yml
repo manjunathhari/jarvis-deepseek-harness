@@ -1,0 +1,32 @@
+name: Windows app (Tauri installer)
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths: ["app/**", ".github/workflows/app-windows.yml"]
+  pull_request:
+    paths: ["app/**", ".github/workflows/app-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Build the installer
+        run: cargo tauri build
+        working-directory: app/src-tauri
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-windows-installer
+          path: app/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error

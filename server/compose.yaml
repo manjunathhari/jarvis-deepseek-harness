@@ -1,0 +1,44 @@
+# Jarvis brain on the Hostinger VPS: its own Docker project, reachable only over Tailscale.
+# No ports are published to the internet.
+name: jarvis-brain
+
+services:
+  tailscale:
+    image: tailscale/tailscale:v1.106.4
+    hostname: jarvis-brain
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?Tailscale auth key (tag:jarvis)}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /var/run/tailscale/tailscaled.sock
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "false"
+    volumes:
+      - ts-state:/var/lib/tailscale
+      - ts-socket:/var/run/tailscale
+      - ./tailscale-serve.json:/config/serve.json:ro
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add: [NET_ADMIN]
+    restart: unless-stopped
+
+  jarvis:
+    image: ghcr.io/manjunathhari/jarvis-brain:${JARVIS_TAG:-main}
+    network_mode: service:tailscale
+    depends_on: [tailscale]
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?Claude API key}
+      JARVIS_MODEL: ${JARVIS_MODEL:-claude-sonnet-5-5}
+      JARVIS_PC_TOKENS: ${JARVIS_PC_TOKENS:?name:token for each PC}
+      JARVIS_UPSTREAM_TOKEN: ${JARVIS_UPSTREAM_TOKEN:?random secret between gate and relay}
+      JARVIS_TAILSCALE_SOCKET: /var/run/tailscale/tailscaled.sock
+      JARVIS_ALLOWED_LOGINS: ${JARVIS_ALLOWED_LOGINS:?your Tailscale login, e.g. you@gmail.com}
+      JARVIS_ADMIN_HOST: ${JARVIS_ADMIN_HOST:-}
+    volumes:
+      - jarvis-data:/data
+      - ts-socket:/var/run/tailscale:ro
+    restart: unless-stopped
+
+volumes:
+  ts-state:
+  ts-socket:
+  jarvis-data:

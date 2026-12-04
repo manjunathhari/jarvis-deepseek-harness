@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Jarvis</title>
+  <link rel="stylesheet" href="orb.css">
+</head>
+<body>
+  <main class="wrap idle" id="wrap">
+    <div class="drag" data-tauri-drag-region title="Drag to move"></div>
+    <button class="orb" id="orb" aria-label="Jarvis"><canvas id="galaxy" width="300" height="300"></canvas></button>
+    <div class="status" id="status">Starting…</div>
+
+    <section class="reply" id="reply" aria-live="polite"></section>
+
+    <section class="card" id="approval" hidden>
+      <div class="card-title">Jarvis asks permission</div>
+      <div class="card-reason" id="approval-reason"></div>
+      <div class="card-buttons">
+        <button id="approve" class="yes">Approve</button>
+        <button id="reject" class="no">No</button>
+      </div>
+    </section>
+
+    <form class="box" id="box" autocomplete="off">
+      <input id="input" maxlength="8000" placeholder="Ask Jarvis…" aria-label="Message to Jarvis">
+      <button id="send" type="submit" aria-label="Send">➤</button>
+    </form>
+
+    <form class="setup" id="setup" hidden autocomplete="off">
+      <div class="card-title">Connect to your Jarvis server</div>
+      <input id="server-url" placeholder="ws://jarvis-server:8790/v1" aria-label="Server address">
+      <input id="device-token" type="password" placeholder="Device token" aria-label="Device token">
+      <div class="setup-error" id="setup-error"></div>
+      <button type="submit" class="yes">Connect</button>
+    </form>
+    <button class="gear" id="gear" title="Server settings" aria-label="Server settings">⚙</button>
+  </main>
+  <script src="galaxy.js"></script>
+  <script src="orb.js"></script>
+</body>
+</html>

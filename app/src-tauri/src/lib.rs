@@ -1,0 +1,342 @@
+//! Jarvis desktop app: the orb, the link to the brain, and the task windows.
+//!
+//! All network traffic and the device token live here in Rust. The orb page
+//! only calls a few commands (say, cancel, answer an approval, save settings)
+//! and listens for events. Task windows can only read their own content.
+
+mod settings;
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tokio::sync::{mpsc, Notify};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+
+use settings::Settings;
+
+const MAX_WINDOW_TEXT: usize = 20_000;
+
+#[derive(Clone, Serialize)]
+struct WindowContent {
+    title: String,
+    content: String,
+    kind: String,
+}
+
+struct Timing {
+    sent_at: u64,
+    first_word_at: Option<u64>,
+}
+
+#[derive(Default)]
+struct Shared {
+    settings: Mutex<Settings>,
+    settings_path: Mutex<PathBuf>,
+    log_path: Mutex<PathBuf>,
+    status: Mutex<String>,
+    outbox: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    windows: Mutex<HashMap<String, WindowContent>>,
+    closing: Mutex<HashSet<String>>,
+    timings: Mutex<HashMap<String, Timing>>,
+    settings_changed: Notify,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn shared(app: &AppHandle) -> State<'_, Shared> {
+    app.state::<Shared>()
+}
+
+fn set_status(app: &AppHandle, status: &str) {
+    *shared(app).status.lock().unwrap() = status.to_string();
+    let _ = app.emit_to("orb", "jarvis-status", status);
+}
+
+fn send_frame(app: &AppHandle, frame: Value) -> bool {
+    match shared(app).outbox.lock().unwrap().as_ref() {
+        Some(tx) => tx.send(frame.to_string()).is_ok(),
+        None => false,
+    }
+}
+
+fn log_line(app: &AppHandle, line: &str) {
+    let path = shared(app).log_path.lock().unwrap().clone();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{} {}", now_ms(), line);
+    }
+}
+
+// ── commands the orb may call ─────────────────────────────────────────────
+
+#[tauri::command]
+fn say(app: AppHandle, text: String) -> Result<String, String> {
+    let text = text.trim().to_string();
+    if text.is_empty() || text.chars().count() > 8_000 {
+        return Err("Say something between 1 and 8,000 characters.".into());
+    }
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let sent_at = now_ms();
+    let frame = json!({ "v": 1, "type": "say", "requestId": request_id, "text": text, "sentAt": sent_at });
+    if !send_frame(&app, frame) {
+        return Err("I can't reach the server right now.".into());
+    }
+    shared(&app).timings.lock().unwrap().insert(request_id.clone(), Timing { sent_at, first_word_at: None });
+    Ok(request_id)
+}
+
+#[tauri::command]
+fn cancel(app: AppHandle, request_id: String) {
+    send_frame(&app, json!({ "v": 1, "type": "cancel", "requestId": request_id }));
+}
+
+#[tauri::command]
+fn answer_approval(app: AppHandle, approval_id: String, approve: bool) {
+    let outcome = if approve { "allowed-once" } else { "rejected" };
+    send_frame(&app, json!({ "v": 1, "type": "approval.answer", "approvalId": approval_id, "outcome": outcome }));
+}
+
+#[tauri::command]
+fn link_status(app: AppHandle) -> String {
+    shared(&app).status.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, server_url: String, device_token: String) -> Result<(), String> {
+    let settings = settings::validate(&server_url, &device_token)?;
+    let path = shared(&app).settings_path.lock().unwrap().clone();
+    settings::save(&path, &settings).map_err(|e| format!("Could not save the settings: {e}"))?;
+    *shared(&app).settings.lock().unwrap() = settings;
+    shared(&app).settings_changed.notify_waiters();
+    Ok(())
+}
+
+// ── the one command a task window may call ───────────────────────────────
+
+#[tauri::command]
+fn window_content(window: tauri::WebviewWindow, app: AppHandle) -> Result<WindowContent, String> {
+    shared(&app).windows.lock().unwrap().get(window.label()).cloned().ok_or_else(|| "No content.".into())
+}
+
+// ── task windows ─────────────────────────────────────────────────────────
+
+fn valid_window_id(id: &str) -> bool {
+    id.starts_with("w-") && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn str_field(frame: &Value, key: &str, max: usize) -> Option<String> {
+    frame.get(key).and_then(Value::as_str).map(|s| s.chars().take(max).collect())
+}
+
+fn handle_window_frame(app: &AppHandle, frame: &Value) {
+    let kind = frame["type"].as_str().unwrap_or_default();
+    let Some(window_id) = frame.get("windowId").and_then(Value::as_str).filter(|id| valid_window_id(id)).map(str::to_string) else {
+        return;
+    };
+    let result: Result<(), String> = match kind {
+        "window.open" => {
+            let content = WindowContent {
+                title: str_field(frame, "title", 60).unwrap_or_else(|| "Jarvis".into()),
+                content: str_field(frame, "content", MAX_WINDOW_TEXT).unwrap_or_default(),
+                kind: str_field(frame, "kind", 32).unwrap_or_else(|| "note".into()),
+            };
+            if content.kind != "note" {
+                Err(format!("unknown window kind {}", content.kind))
+            } else {
+                let title = content.title.clone();
+                shared(app).windows.lock().unwrap().insert(window_id.clone(), content);
+                WebviewWindowBuilder::new(app, &window_id, WebviewUrl::App("note.html".into()))
+                    .title(format!("Jarvis · {title}"))
+                    .inner_size(560.0, 460.0)
+                    .min_inner_size(320.0, 200.0)
+                    .build()
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+        }
+        "window.update" => {
+            let state = shared(app);
+            let mut windows = state.windows.lock().unwrap();
+            match windows.get_mut(&window_id) {
+                Some(w) => {
+                    if let Some(title) = str_field(frame, "title", 60) {
+                        w.title = title.clone();
+                        if let Some(win) = app.get_webview_window(&window_id) {
+                            let _ = win.set_title(&format!("Jarvis · {title}"));
+                        }
+                    }
+                    if let Some(content) = str_field(frame, "content", MAX_WINDOW_TEXT) {
+                        w.content = content;
+                    }
+                    let _ = app.emit_to(window_id.as_str(), "content-updated", ());
+                    Ok(())
+                }
+                None => Err("no such window".into()),
+            }
+        }
+        "window.close" => {
+            shared(app).closing.lock().unwrap().insert(window_id.clone());
+            shared(app).windows.lock().unwrap().remove(&window_id);
+            if let Some(win) = app.get_webview_window(&window_id) {
+                let _ = win.destroy();
+            }
+            Ok(())
+        }
+        _ => return,
+    };
+    let ack = match result {
+        Ok(()) => json!({ "v": 1, "type": "window.ack", "windowId": window_id, "ok": true }),
+        Err(error) => json!({ "v": 1, "type": "window.ack", "windowId": window_id, "ok": false, "error": error }),
+    };
+    send_frame(app, ack);
+}
+
+// ── the link to the server ───────────────────────────────────────────────
+
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error"];
+
+fn handle_frame(app: &AppHandle, raw: &str) {
+    let Ok(frame) = serde_json::from_str::<Value>(raw) else { return };
+    let kind = frame["type"].as_str().unwrap_or_default().to_string();
+    match kind.as_str() {
+        "window.open" | "window.update" | "window.close" => {
+            // Build windows on the main thread.
+            let app2 = app.clone();
+            let _ = app.run_on_main_thread(move || handle_window_frame(&app2, &frame));
+            return;
+        }
+        "pong" => return,
+        "ready" => set_status(app, "online"),
+        "text" => {
+            if let Some(id) = frame["requestId"].as_str() {
+                if let Some(t) = shared(app).timings.lock().unwrap().get_mut(id) {
+                    t.first_word_at.get_or_insert(now_ms());
+                }
+            }
+        }
+        "turn.end" => {
+            if let Some(id) = frame["requestId"].as_str() {
+                if let Some(t) = shared(app).timings.lock().unwrap().remove(id) {
+                    let first = t.first_word_at.map(|f| (f - t.sent_at).to_string()).unwrap_or_else(|| "-".into());
+                    log_line(app, &format!(
+                        "turn {id} status={} first_word_ms={first} total_ms={} server_first_text_ms={} server_total_ms={}",
+                        frame["status"].as_str().unwrap_or("?"),
+                        now_ms() - t.sent_at,
+                        frame["timings"]["firstText"],
+                        frame["timings"]["total"],
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    if ORB_FRAMES.contains(&kind.as_str()) {
+        let _ = app.emit_to("orb", "jarvis-frame", frame);
+    }
+}
+
+async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()> {
+    let mut request = settings.server_url.as_str().into_client_request()?;
+    request.headers_mut().insert("authorization", format!("Bearer {}", settings.device_token).parse()?);
+    let (ws, _) = tokio::time::timeout(Duration::from_secs(6), tokio_tungstenite::connect_async(request)).await??;
+    let (mut tx, mut rx) = ws.split();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    *shared(app).outbox.lock().unwrap() = Some(out_tx);
+    let mut ping = tokio::time::interval(Duration::from_secs(15));
+    let state = shared(app);
+    let result = loop {
+        tokio::select! {
+            out = out_rx.recv() => match out {
+                Some(text) => if let Err(e) = tx.send(Message::Text(text.into())).await { break Err(e.into()) },
+                None => break Ok(()),
+            },
+            incoming = rx.next() => match incoming {
+                Some(Ok(Message::Text(text))) => handle_frame(app, &text),
+                Some(Ok(Message::Close(_))) | None => break Ok(()),
+                Some(Ok(_)) => {}
+                Some(Err(e)) => break Err(e.into()),
+            },
+            _ = ping.tick() => {
+                let frame = json!({ "v": 1, "type": "ping", "at": now_ms() }).to_string();
+                if let Err(e) = tx.send(Message::Text(frame.into())).await { break Err(e.into()) }
+            },
+            _ = state.settings_changed.notified() => break Ok(()),
+        }
+    };
+    *shared(app).outbox.lock().unwrap() = None;
+    result
+}
+
+async fn link_loop(app: AppHandle) {
+    let mut backoff = 1u64;
+    loop {
+        let settings = shared(&app).settings.lock().unwrap().clone();
+        if !settings.is_complete() {
+            set_status(&app, "needs-setup");
+            let state = shared(&app);
+            state.settings_changed.notified().await;
+            continue;
+        }
+        set_status(&app, "connecting");
+        let started = now_ms();
+        match run_session(&app, &settings).await {
+            Ok(()) => log_line(&app, "link closed"),
+            Err(error) => log_line(&app, &format!("link error: {error}")),
+        }
+        set_status(&app, "offline");
+        if now_ms() - started > 30_000 {
+            backoff = 1;
+        }
+        let state = shared(&app);
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}
+            _ = state.settings_changed.notified() => {}
+        }
+        backoff = (backoff * 2).min(15);
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(Shared::default())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let config_dir = app.path().app_config_dir()?;
+            let settings_path = config_dir.join("settings.json");
+            let state = shared(&handle);
+            *state.settings.lock().unwrap() = settings::load(&settings_path);
+            *state.settings_path.lock().unwrap() = settings_path;
+            *state.log_path.lock().unwrap() = app.path().app_log_dir()?.join("timings.log");
+            tauri::async_runtime::spawn(link_loop(handle));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event {
+                let label = window.label().to_string();
+                if label.starts_with("w-") {
+                    let app = window.app_handle();
+                    let by_server = shared(app).closing.lock().unwrap().remove(&label);
+                    shared(app).windows.lock().unwrap().remove(&label);
+                    if !by_server {
+                        send_frame(app, json!({ "v": 1, "type": "window.closed", "windowId": label }));
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![say, cancel, answer_approval, link_status, save_settings, window_content])
+        .run(tauri::generate_context!())
+        .expect("error while running Jarvis");
+}

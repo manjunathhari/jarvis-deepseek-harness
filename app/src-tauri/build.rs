@@ -1,0 +1,16 @@
+fn main() {
+    // Declare the app's own commands so each window gets only the ones its
+    // capability file lists: the orb can talk to the brain, task windows can
+    // only read their own content.
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&[
+            "say",
+            "cancel",
+            "answer_approval",
+            "link_status",
+            "save_settings",
+            "window_content",
+        ]),
+    ))
+    .expect("failed to run tauri build script");
+}
