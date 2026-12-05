@@ -35,7 +35,9 @@ pub fn save(path: &PathBuf, settings: &Settings) -> anyhow::Result<()> {
 /// Check what the user typed before it is stored.
 pub fn validate(server_url: &str, device_token: &str) -> Result<Settings, String> {
     let server_url = server_url.trim().to_string();
-    let device_token = device_token.trim().to_string();
+    let device_token = device_token.trim();
+    // Accept a pasted `name:token` entry from JARVIS_PC_TOKENS; tokens themselves hold no colon.
+    let device_token = device_token.rsplit_once(':').map_or(device_token, |(_, token)| token).trim().to_string();
     if !(server_url.starts_with("ws://") || server_url.starts_with("wss://")) {
         return Err("The server address must start with ws:// or wss://".into());
     }
