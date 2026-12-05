@@ -30,7 +30,15 @@ PC: Jarvis app ──WebSocket (Tailscale)──▶ jarvis-gate :8790 (Rust)
   not in `JARVIS_ALLOWED_LOGINS`.
 - The gate reaches the relay with its own secret (`JARVIS_UPSTREAM_TOKEN` on
   the gate, listed as `gate:<secret>` in the relay's `JARVIS_DEVICE_TOKENS`).
-- One PC at a time. A new connection from the same device replaces the old one.
+- Several devices at once (the PC and a phone), all in the one Dan conversation.
+  A new connection from the same device replaces that device's old one. The gate
+  tells the relay which device is behind each link (`x-jarvis-device` header).
+  Device names starting with `phone` (relay `JARVIS_PHONE_DEVICES`, comma list of
+  prefixes) are phones. Device names are 1 to 64 letters, digits, `.`, `-`, `_`.
+- A request's `turn.start`, `text`, `turn.end`, approval cards and the windows it
+  opens go only to the device that sent the `say`. `settings` goes to every device.
+  Desk commands (move, arrange, screens) never go to a phone: the tool is told the
+  user is on the phone. With no request running, window tools use the PC.
 - Both sides send `ping` every 15 s; the server drops a socket silent for 45 s.
 
 Every frame is one JSON object with `"v": 1` and a `"type"`.

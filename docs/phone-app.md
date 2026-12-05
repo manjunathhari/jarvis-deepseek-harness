@@ -1,0 +1,31 @@
+# Dan on an Android phone
+
+The phone app is the same Tauri core as the Windows orb (`app/`), built for Android. It has
+one full-screen page (`app/ui/phone.html`): the orb and voice line on top, the conversation
+under it, the message box at the bottom. Notes Dan opens show as full-screen sheets, and
+Settings (server, token, brain models, Dan's prompt) is a sheet too.
+
+- **Same brain, same conversation.** The phone and the PC can be connected at once, both in
+  the one Dan conversation (docs/relay-protocol.md). A request's reply, approval cards and
+  notes go to the device that asked. Desk commands (move, arrange, screens) never go to a phone.
+- **Same voice.** Hearing and Dan's voice (Kokoro) run on the server; the phone records the
+  microphone and plays the sound in its web view, exactly as the PC does (docs/voice-protocol.md).
+- **Not in the first version:** a wake word with the screen off, notifications, and opening
+  the admin screen from the phone.
+
+## Set it up
+
+1. **Server:** give the phone its own device token. Add `phone:<token>` (24+ characters,
+   e.g. `openssl rand -hex 24`) to `JARVIS_PC_TOKENS` on the gate and redeploy. The device name
+   must start with `phone` so the brain treats it as a phone.
+2. **Phone:** install the Tailscale app and sign in to the same tailnet as the server.
+3. **App:** open the latest `dan-android-*` pre-release on GitHub from the phone, download
+   `Dan-android.apk` and install it (allow installs from the browser when Android asks).
+4. **Connect:** in Settings enter `ws://jarvis-brain.<tailnet>.ts.net:8790/v1` and the phone's
+   token, then tap Connect. Allow the microphone the first time you tap the mic.
+
+## Build
+
+`.github/workflows/app-android.yml` builds a debug-signed APK for arm64 (the phone) and x86_64
+(an emulator smoke test that opens the app and saves a screenshot). A run started by hand, or a
+push whose commit message contains `[publish]`, posts the APK as a GitHub pre-release.

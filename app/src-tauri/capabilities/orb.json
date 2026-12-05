@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "orb",
   "description": "The orb: talks to the brain and shows replies, approval cards and the chat panel, changes its own size and place, and carries microphone audio and Dan's speech on the voice link.",
-  "windows": ["orb"],
+  "windows": [
+    "orb"
+  ],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
@@ -26,5 +28,10 @@
     "allow-voice-stop",
     "allow-voice-audio",
     "allow-voice-control"
+  ],
+  "platforms": [
+    "windows",
+    "macOS",
+    "linux"
   ]
 }

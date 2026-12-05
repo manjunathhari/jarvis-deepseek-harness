@@ -1,13 +1,21 @@
-//! Jarvis desktop app: the orb, the link to the brain, and the task windows.
+//! Jarvis app: the orb, the link to the brain, and the task windows.
 //!
 //! All network traffic and the device token live here in Rust. The orb page
 //! only calls a few commands (say, cancel, answer an approval, save settings)
 //! and listens for events. Task windows can only read their own content.
+//!
+//! The same core builds for Windows (the floating orb, `desktop`) and for an
+//! Android phone (`mobile`): one full-screen page, notes as full-screen sheets.
 
+#[cfg(desktop)]
 mod desk;
+#[cfg(desktop)]
 mod orb;
+#[cfg(mobile)]
+mod phone;
 mod settings;
 mod voice;
+#[cfg(desktop)]
 mod wm;
 
 use std::collections::{HashMap, HashSet};
@@ -19,7 +27,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(desktop)]
+use tauri::{WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
@@ -34,7 +44,7 @@ const WINDOW_KINDS: &[&str] = &["note", "web"];
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WindowContent {
+pub(crate) struct WindowContent {
     title: String,
     content: String,
     kind: String,
@@ -109,7 +119,7 @@ pub(crate) struct Shared {
     log_path: Mutex<PathBuf>,
     status: Mutex<String>,
     outbox: Mutex<Option<mpsc::UnboundedSender<String>>>,
-    windows: Mutex<HashMap<String, WindowContent>>,
+    pub(crate) windows: Mutex<HashMap<String, WindowContent>>,
     closing: Mutex<HashSet<String>>,
     timings: Mutex<HashMap<String, Timing>>,
     settings_changed: Notify,
@@ -130,7 +140,7 @@ fn set_status(app: &AppHandle, status: &str) {
     let _ = app.emit_to("orb", "jarvis-status", status);
 }
 
-fn send_frame(app: &AppHandle, frame: Value) -> bool {
+pub(crate) fn send_frame(app: &AppHandle, frame: Value) -> bool {
     match shared(app).outbox.lock().unwrap().as_ref() {
         Some(tx) => tx.send(frame.to_string()).is_ok(),
         None => false,
@@ -201,6 +211,7 @@ fn is_admin_url(url: &str) -> bool {
 
 /// Open the server's admin screen in the default browser, signed in with the
 /// login link the server sent (it changes on every server restart).
+#[cfg(desktop)]
 #[tauri::command]
 fn open_admin(app: AppHandle) -> Result<(), String> {
     let url = shared(&app).admin_url.lock().unwrap().clone()
@@ -211,6 +222,7 @@ fn open_admin(app: AppHandle) -> Result<(), String> {
 /// Open a web window's own page address in the default browser, when the user
 /// clicks it. The address comes from what the app stored for that window (an
 /// http(s) link the gate and the app both checked), never from the page itself.
+#[cfg(desktop)]
 #[tauri::command]
 fn open_window_url(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
     let url = shared(&app).windows.lock().unwrap().get(window.label()).and_then(|w| w.url.clone())
@@ -221,6 +233,7 @@ fn open_window_url(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), S
     open_in_browser(&url)
 }
 
+#[cfg(desktop)]
 /// An http(s) link with only URL-safe characters, so it goes to the browser as one argument.
 fn is_page_url(url: &str) -> bool {
     url.len() <= MAX_WINDOW_URL
@@ -228,6 +241,7 @@ fn is_page_url(url: &str) -> bool {
         && url.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b))
 }
 
+#[cfg(desktop)]
 fn open_in_browser(url: &str) -> Result<(), String> {
     // explorer.exe opens Documents instead of a link with a query string, so hand the
     // link to Windows' URL handler, which starts the default browser (no shell involved).
@@ -238,6 +252,13 @@ fn open_in_browser(url: &str) -> Result<(), String> {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let result = std::process::Command::new("xdg-open").arg(url).spawn();
     result.map(|_| ()).map_err(|e| format!("I couldn't open the browser: {e}"))
+}
+
+/// On the phone the admin screen is a desktop page: open it from the PC.
+#[cfg(mobile)]
+#[tauri::command]
+fn open_admin() -> Result<(), String> {
+    Err("Open the admin screen from your PC.".into())
 }
 
 #[tauri::command]
@@ -268,6 +289,7 @@ fn save_settings(app: AppHandle, server_url: String, device_token: String) -> Re
 
 // ── the one command a task window may call ───────────────────────────────
 
+#[cfg(desktop)]
 #[tauri::command]
 fn window_content(window: tauri::WebviewWindow, app: AppHandle) -> Result<WindowContent, String> {
     shared(&app).windows.lock().unwrap().get(window.label()).cloned().ok_or_else(|| "No content.".into())
@@ -301,24 +323,16 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
             content.style.merge(frame);
             if !WINDOW_KINDS.contains(&content.kind.as_str()) {
                 Err(format!("unknown window kind {}", content.kind))
-            } else if app.get_webview_window(&window_id).is_some() {
+            } else if shared(app).windows.lock().unwrap().contains_key(&window_id) {
                 Err("a window with that id is already open".into())
             } else {
-                let title = content.title.clone();
-                shared(app).windows.lock().unwrap().insert(window_id.clone(), content);
-                // Built hidden, then placed (remembered spot for this title, or
-                // near the center) and shown, so it never flashes elsewhere.
-                WebviewWindowBuilder::new(app, &window_id, WebviewUrl::App("note.html".into()))
-                    .title(format!("Jarvis · {title}"))
-                    .inner_size(desk::DEFAULT_SIZE.0, desk::DEFAULT_SIZE.1)
-                    .min_inner_size(desk::MIN_W, desk::MIN_H)
-                    .visible(false)
-                    .build()
-                    .map(|win| {
-                        wm::adopt(app, &win, &title);
-                        orb::windows_changed(app, Some(win.label()));
-                    })
-                    .map_err(|e| e.to_string())
+                // The content is in place before the window asks for it.
+                shared(app).windows.lock().unwrap().insert(window_id.clone(), content.clone());
+                let opened = open_window(app, &window_id, content);
+                if opened.is_err() {
+                    shared(app).windows.lock().unwrap().remove(&window_id);
+                }
+                opened
             }
         }
         "window.update" => {
@@ -326,13 +340,9 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
             let mut windows = state.windows.lock().unwrap();
             match windows.get_mut(&window_id) {
                 Some(w) => {
-                    if let Some(title) = str_field(frame, "title", 60) {
+                    let title = str_field(frame, "title", 60);
+                    if let Some(title) = &title {
                         w.title = title.clone();
-                        wm::retitle(app, &window_id, &title);
-                        orb::windows_changed(app, None);
-                        if let Some(win) = app.get_webview_window(&window_id) {
-                            let _ = win.set_title(&format!("Jarvis · {title}"));
-                        }
                     }
                     w.style.merge(frame);
                     if let Some(content) = str_field(frame, "content", MAX_WINDOW_TEXT) {
@@ -344,7 +354,9 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                     if let Some(image) = image_field(frame) {
                         w.image = Some(image);
                     }
-                    let _ = app.emit_to(window_id.as_str(), "content-updated", ());
+                    let updated = w.clone();
+                    drop(windows);
+                    window_updated(app, &window_id, title.as_deref(), updated);
                     Ok(())
                 }
                 None => Err("no such window".into()),
@@ -353,9 +365,7 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
         "window.close" => {
             shared(app).closing.lock().unwrap().insert(window_id.clone());
             shared(app).windows.lock().unwrap().remove(&window_id);
-            if let Some(win) = app.get_webview_window(&window_id) {
-                let _ = win.destroy();
-            }
+            close_window(app, &window_id);
             Ok(())
         }
         _ => return,
@@ -365,6 +375,60 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
         Err(error) => json!({ "v": 1, "type": "window.ack", "windowId": window_id, "ok": false, "error": error }),
     };
     send_frame(app, ack);
+}
+
+#[cfg(mobile)]
+fn open_window(app: &AppHandle, window_id: &str, content: WindowContent) -> Result<(), String> {
+    phone::open_note(app, window_id, content);
+    Ok(())
+}
+
+#[cfg(mobile)]
+fn window_updated(app: &AppHandle, window_id: &str, _title: Option<&str>, content: WindowContent) {
+    phone::update_note(app, window_id, content);
+}
+
+#[cfg(mobile)]
+fn close_window(app: &AppHandle, window_id: &str) {
+    shared(app).closing.lock().unwrap().remove(window_id);
+    phone::close_note(app, window_id);
+}
+
+#[cfg(desktop)]
+fn open_window(app: &AppHandle, window_id: &str, content: WindowContent) -> Result<(), String> {
+    let title = content.title.clone();
+    // Built hidden, then placed (remembered spot for this title, or
+    // near the center) and shown, so it never flashes elsewhere.
+    WebviewWindowBuilder::new(app, window_id, WebviewUrl::App("note.html".into()))
+        .title(format!("Jarvis · {title}"))
+        .inner_size(desk::DEFAULT_SIZE.0, desk::DEFAULT_SIZE.1)
+        .min_inner_size(desk::MIN_W, desk::MIN_H)
+        .visible(false)
+        .build()
+        .map(|win| {
+            wm::adopt(app, &win, &title);
+            orb::windows_changed(app, Some(win.label()));
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(desktop)]
+fn window_updated(app: &AppHandle, window_id: &str, title: Option<&str>, _content: WindowContent) {
+    if let Some(title) = title {
+        wm::retitle(app, window_id, title);
+        orb::windows_changed(app, None);
+        if let Some(win) = app.get_webview_window(window_id) {
+            let _ = win.set_title(&format!("Jarvis · {title}"));
+        }
+    }
+    let _ = app.emit_to(window_id, "content-updated", ());
+}
+
+#[cfg(desktop)]
+fn close_window(app: &AppHandle, window_id: &str) {
+    if let Some(win) = app.get_webview_window(window_id) {
+        let _ = win.destroy();
+    }
 }
 
 const DESK_OPS: &[&str] = &["move", "resize", "snap", "state", "focus", "arrange", "list", "screens"];
@@ -380,13 +444,24 @@ async fn handle_desk_command(app: &AppHandle, frame: &Value) {
     } else if let Some(id) = args.get("windowId").and_then(Value::as_str).filter(|id| *id != "focused" && !valid_window_id(id)) {
         Err(format!("no Jarvis window {}", id.chars().take(64).collect::<String>()))
     } else {
-        wm::command(app, op, &args).await
+        desk_command(app, op, &args).await
     };
     let reply = match result {
         Ok(data) => json!({ "v": 1, "type": "desk.result", "requestId": request_id, "ok": true, "data": data }),
         Err(error) => json!({ "v": 1, "type": "desk.result", "requestId": request_id, "ok": false, "error": error.chars().take(500).collect::<String>() }),
     };
     send_frame(app, reply);
+}
+
+#[cfg(desktop)]
+async fn desk_command(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
+    wm::command(app, op, args).await
+}
+
+/// The phone has no desk: notes are full screen. (The brain does not send these to a phone.)
+#[cfg(mobile)]
+async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Value, String> {
+    Err("windows on the phone are full screen and cannot be moved or arranged".into())
 }
 
 // ── the link to the server ───────────────────────────────────────────────
@@ -517,8 +592,59 @@ async fn link_loop(app: AppHandle) {
     }
 }
 
+/// What both builds do at start: read the settings, then keep the link to the brain up.
+fn start_core(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let config_dir = app.path().app_config_dir()?;
+    let settings_path = config_dir.join("settings.json");
+    let state = shared(&handle);
+    *state.settings.lock().unwrap() = settings::load(&settings_path);
+    *state.settings_path.lock().unwrap() = settings_path;
+    *state.log_path.lock().unwrap() = app.path().app_log_dir()?.join("timings.log");
+    Ok(config_dir)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(desktop)]
+    run_desktop();
+    #[cfg(mobile)]
+    run_phone();
+}
+
+/// The phone: one full-screen page (phone.html) with the orb, the chat, approval cards and
+/// notes as full-screen sheets. Same link, same voice, its own device token.
+#[cfg(mobile)]
+fn run_phone() {
+    tauri::Builder::default()
+        .manage(Shared::default())
+        .manage(voice::Voice::default())
+        .setup(|app| {
+            start_core(app)?;
+            tauri::async_runtime::spawn(link_loop(app.handle().clone()));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            say,
+            cancel,
+            answer_approval,
+            link_status,
+            save_settings,
+            brain_settings,
+            open_admin,
+            phone::note_closed,
+            phone::phone_notes,
+            voice::voice_start,
+            voice::voice_stop,
+            voice::voice_audio,
+            voice::voice_control
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Dan");
+}
+
+#[cfg(desktop)]
+fn run_desktop() {
     use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
     tauri::Builder::default()
         // Only one Jarvis per PC: the server lets one connection per device in, so two copies
@@ -540,12 +666,7 @@ pub fn run() {
         .on_menu_event(orb::on_menu)
         .setup(|app| {
             let handle = app.handle().clone();
-            let config_dir = app.path().app_config_dir()?;
-            let settings_path = config_dir.join("settings.json");
-            let state = shared(&handle);
-            *state.settings.lock().unwrap() = settings::load(&settings_path);
-            *state.settings_path.lock().unwrap() = settings_path;
-            *state.log_path.lock().unwrap() = app.path().app_log_dir()?.join("timings.log");
+            let config_dir = start_core(app)?;
             wm::load_places(&handle, config_dir.join("window-places.json"));
             orb::load(&handle, config_dir.join("orb.json"));
             orb::restore(&handle);

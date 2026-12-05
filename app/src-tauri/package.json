@@ -1,0 +1,11 @@
+{
+  "name": "jarvis-app-cli",
+  "private": true,
+  "description": "Only the Tauri command line, for the Android build (its Gradle step calls npm run tauri).",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

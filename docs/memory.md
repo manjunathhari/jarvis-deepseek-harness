@@ -19,18 +19,13 @@ Status: **built and tested, not deployed.** Memory is off until
 `JARVIS_MEMORY_TOKEN` is set in the project's environment; with no token the
 container idles and stores nothing.
 
-## Open question for Manj before it goes live
+## Where the memories live (decided)
 
 On 22 Nov the rule was "no real memories on the shared server until Jarvis has
-its own server". The Hostinger VPS is still shared (ascent, pubmedgemini,
-web-assistant, ollama, Postgres and the old Jarvis stack all run there). This
-PR keeps the palace on that VPS, in its own volume, on its own Docker network,
-behind a token, but the box and its operators are shared. Options:
-
-1. **Go live on the shared VPS** (lift the rule for Dan's memory only). Fastest.
-2. **Run it on the VPS with test data only** (keep the rule): turn on, try it,
-   wipe the `memory-data` volume before real use.
-3. **Wait for Jarvis's own server**, then deploy this unchanged there.
+its own server". On 5 Dec 2026 Manj chose to **go live on the shared Hostinger
+VPS**: the rule is lifted for Dan's memory only. The palace stays in its own
+volume, on its own Docker network, behind a token. When Jarvis gets its own
+server, this moves there unchanged (copy the `memory-data` volume).
 
 ## What Dan can do
 
