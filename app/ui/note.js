@@ -18,6 +18,7 @@ async function load() {
     const image = isWeb && typeof w.image === 'string' && /^data:image\/(jpeg|png);base64,/.test(w.image) ? w.image : '';
     if (image) shot.src = image; else shot.removeAttribute('src');
     shot.hidden = !image;
+    showShotNote(isWeb && !image ? 'No screenshot came with this page.' : '');
     // The address already says it all for a web window; any other text shows below the picture.
     content.textContent = isWeb && w.content === w.url ? '' : w.content;
     const style = w.style ?? {};
@@ -28,5 +29,23 @@ async function load() {
     document.getElementById('content').textContent = 'This window has no content.';
   }
 }
+function showShotNote(text) {
+  const note = document.getElementById('shot-note');
+  note.textContent = text;
+  note.hidden = text === '';
+}
+
+// A picture that will not decode says so instead of leaving a blank window.
+document.getElementById('shot').addEventListener('error', () => {
+  document.getElementById('shot').hidden = true;
+  showShotNote('The screenshot could not be shown.');
+});
+
+// Clicking the address opens that page in the default browser. The app opens the
+// address it stored for this window, never one this page passes in.
+document.getElementById('url').addEventListener('click', () => {
+  invoke('open_window_url').catch((e) => showShotNote(String(e)));
+});
+
 listen('content-updated', load);
 load();
