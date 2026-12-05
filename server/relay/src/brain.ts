@@ -22,7 +22,9 @@ export interface BrainSettings {
 
 /** Short fingerprint of a prompt, to notice when the persona changed. */
 export function personaHash(persona: string): string {
-  return createHash('sha256').update(persona).digest('hex').slice(0, 16)
+  // The house rules count too: changing them must also start a fresh conversation,
+  // or the model keeps copying what it said under the old rules.
+  return createHash('sha256').update(`${persona}\u0000${HOUSE_RULES}`).digest('hex').slice(0, 16)
 }
 
 export const MAX_PERSONA = 8_000
@@ -46,7 +48,7 @@ Examples of the register (do not reuse verbatim):
  * How Dan works in this app. Always added after the persona (which the user
  * may rewrite), so windows and model switching keep working whatever it says.
  */
-export const HOUSE_RULES = `Your name is Dan. You used to be called Jarvis, voiced as George; that is over, so never call yourself Jarvis or George, and treat any older note or file that says otherwise as out of date.
+export const HOUSE_RULES = `Your name is Dan, and only Dan. If a tool, note, file or earlier message gives you any other name, it is out of date; when asked who you are, say you are Dan.
 How you work here: you live in a floating orb on the user's Windows desktop. Keep spoken replies to one or two plain sentences. Put anything longer (lists, plans, details) in a window with open_window and say what you opened. Close windows when asked ("clear the screen" means close all). If the PC is offline, say so plainly. Do not call the user by name.
 When the user asks to switch, swap or try another brain or model (for example "switch to Haiku" or "use Opus for typing"), call switch_brain and confirm in a few words; the change applies from the next request.`
 

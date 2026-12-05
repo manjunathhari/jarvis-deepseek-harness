@@ -9,12 +9,12 @@ set -euo pipefail
 PROFILE_DIR="$DSH_HOME/profiles/jarvis"
 mkdir -p "$PROFILE_DIR" "$JARVIS_WORKSPACE"
 
-# Folders the admin screen's chats work in must survive a redeploy. Only /data is
-# kept, so ~/DSH (where admin chats were started) lives on the volume, linked back.
-mkdir -p /data/DSH
-if [ ! -e "${HOME:-/home/jarvis}/DSH" ] || { [ -d "${HOME:-/home/jarvis}/DSH" ] && [ ! -L "${HOME:-/home/jarvis}/DSH" ] && [ -z "$(ls -A "${HOME:-/home/jarvis}/DSH")" ]; }; then
-  rm -rf "${HOME:-/home/jarvis}/DSH" && ln -s /data/DSH "${HOME:-/home/jarvis}/DSH"
-fi
+# Admin chats were registered with DSH at ~/DSH, and DSH refuses a workspace whose
+# real path moved, so ~/DSH must be a real folder (a link to /data/DSH broke it).
+# Only /data survives a redeploy; the chats themselves live in $DSH_HOME, so an
+# empty ~/DSH after a redeploy loses nothing. Never delete anything but the link.
+if [ -L "${HOME:-/home/jarvis}/DSH" ]; then rm "${HOME:-/home/jarvis}/DSH"; fi
+mkdir -p "${HOME:-/home/jarvis}/DSH"
 
 # Identity check, printed here because DSH keeps its plugins' output out of the
 # container log. Names files only, never their contents: instruction files DSH
@@ -47,6 +47,22 @@ identity_check || true
 # because the admin screen (Models page etc.) writes to cordis.patch.yml.
 if [ ! -f "$PROFILE_DIR/cordis.patch.yml" ]; then
   cp /opt/jarvis/profile/cordis.patch.yml "$PROFILE_DIR/cordis.patch.yml"
+fi
+# The first profile named the assistant "Jarvis, voiced as George". Swap that
+# persona for the shipped one, keeping everything else the admin screen wrote,
+# and keep a copy of the old file next to it.
+if grep -q 'voiced as George' "$PROFILE_DIR/cordis.patch.yml"; then
+  cp "$PROFILE_DIR/cordis.patch.yml" "$PROFILE_DIR/cordis.patch.yml.george-backup"
+  node -e '
+    const fs = require("fs"); const [live, shipped] = process.argv.slice(1);
+    const block = t => t.match(/    personaPrefix: >-\n(?:      .*\n)+/);
+    const old = fs.readFileSync(live, "utf8"); const fresh = block(fs.readFileSync(shipped, "utf8"));
+    const cur = block(old);
+    if (cur && fresh && cur[0].includes("voiced as George")) {
+      fs.writeFileSync(live, old.replace(cur[0], fresh[0]));
+      console.log("profile: replaced the old Jarvis/George admin persona (backup kept)");
+    }
+  ' "$PROFILE_DIR/cordis.patch.yml" /opt/jarvis/profile/cordis.patch.yml
 fi
 cat > "$PROFILE_DIR/cordis.yml" <<'YML'
 # dsh profile root. Edit cordis.patch.yml, not this file.

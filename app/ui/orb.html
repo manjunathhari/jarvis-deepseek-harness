@@ -72,6 +72,9 @@
               <button type="button" class="no" id="persona-reset">Use default</button>
             </div>
             <div class="setup-note" id="brain-note">Connect to change these.</div>
+            <div class="card-buttons">
+              <button type="button" class="no" id="open-admin" title="Opens the server's admin screen in your browser, already signed in">Open admin screen</button>
+            </div>
           </fieldset>
           <div class="card-title sub">Connect to your Jarvis server</div>
           <input id="server-url" placeholder="ws://jarvis-brain:8790/v1" aria-label="Server address">
@@ -86,7 +89,7 @@
         <div class="tasks" id="tasks" aria-label="Windows Jarvis opened"></div>
 
         <form class="box" id="box" autocomplete="off">
-          <input id="input" maxlength="8000" placeholder="Ask Jarvis…" aria-label="Message to Jarvis">
+          <input id="input" maxlength="8000" placeholder="Ask Dan…" aria-label="Message to Dan">
           <button type="submit" class="send" aria-label="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13"></path><path d="M12 5l7 7-7 7"></path></svg></button>
         </form>
       </section>
@@ -112,7 +115,7 @@
         <ol class="log" id="log" aria-live="polite"></ol>
         <button class="jump" id="jump" hidden>Jump to latest ↓</button>
         <form class="chat-box" id="chat-box" autocomplete="off">
-          <textarea id="chat-input" rows="1" maxlength="8000" placeholder="Type to Jarvis…" title="Enter sends, Shift+Enter adds a new line" aria-label="Message to Jarvis"></textarea>
+          <textarea id="chat-input" rows="1" maxlength="8000" placeholder="Type to Dan…" title="Enter sends, Shift+Enter adds a new line" aria-label="Message to Dan"></textarea>
           <button type="submit" aria-label="Send">➤</button>
         </form>
       </aside>

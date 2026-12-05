@@ -44,7 +44,7 @@ function styleOf(args: { fontSize?: number; monospace?: boolean; wrap?: boolean 
 
 const windowIdParam = {
   type: 'string',
-  description: 'Id from open_window or list_windows. Omit, or pass "focused", for the Jarvis window in front.',
+  description: 'Id from open_window or list_windows. Omit, or pass "focused", for your window in front.',
 } as const
 
 const monitorParam = {
@@ -180,7 +180,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
 
   ctx.tools.register(defineTool({
     name: 'list_windows',
-    description: 'List Jarvis\'s windows on the PC: id, title, position and size, state, monitor, and which has focus. '
+    description: 'List your windows on the PC: id, title, position and size, state, monitor, and which has focus. '
       + 'Reflects windows the user moved by hand.',
     parameters: {},
     output: {
@@ -243,7 +243,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
 
   ctx.tools.register(defineTool({
     name: 'move_window',
-    description: 'Move a Jarvis window to x/y (logical px from the top-left of the monitor\'s work area, above the taskbar) '
+    description: 'Move one of your windows to x/y (logical px from the top-left of the monitor\'s work area, above the taskbar) '
       + 'or to a named position. Corners and center keep the size; halves fill that half.',
     parameters: {
       windowId: windowIdParam,
@@ -267,7 +267,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
 
   ctx.tools.register(defineTool({
     name: 'resize_window',
-    description: 'Resize a Jarvis window to width x height (logical px) or a preset: small 400x300, medium 640x480, large 960x720, '
+    description: 'Resize one of your windows to width x height (logical px) or a preset: small 400x300, medium 640x480, large 960x720, '
       + 'or "bigger"/"smaller" to step from its current size. Keeps the top-left corner and stays on screen.',
     parameters: {
       windowId: windowIdParam,
@@ -287,7 +287,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
 
   ctx.tools.register(defineTool({
     name: 'set_window_state',
-    description: 'Minimize, maximize or restore a Jarvis window ("normal" and "restored" both bring it back to its normal size).',
+    description: 'Minimize, maximize or restore one of your windows ("normal" and "restored" both bring it back to its normal size).',
     parameters: {
       windowId: windowIdParam,
       state: { type: 'string', required: true, enum: ['normal', 'minimized', 'maximized', 'restored'] },
@@ -303,7 +303,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
 
   ctx.tools.register(defineTool({
     name: 'focus_window',
-    description: 'Bring a Jarvis window to the front and give it focus. Optionally pin it always on top (or unpin it).',
+    description: 'Bring one of your windows to the front and give it focus. Optionally pin it always on top (or unpin it).',
     parameters: {
       windowId: windowIdParam,
       alwaysOnTop: { type: 'boolean', description: 'true pins the window above others, false unpins it.' },
@@ -319,7 +319,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
 
   ctx.tools.register(defineTool({
     name: 'snap_window',
-    description: 'Snap a Jarvis window like Windows does: left or right half, a quarter (top-left, top-right, bottom-left, bottom-right), or maximize.',
+    description: 'Snap one of your windows like Windows does: left or right half, a quarter (top-left, top-right, bottom-left, bottom-right), or maximize.',
     parameters: {
       windowId: windowIdParam,
       to: { type: 'string', required: true, enum: ['left', 'right', 'top-left', 'top-right', 'bottom-left', 'bottom-right', 'maximize'] },
@@ -336,7 +336,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
 
   ctx.tools.register(defineTool({
     name: 'arrange_windows',
-    description: 'Arrange every open Jarvis window. tile-vertical = side by side in columns (use for "tile my windows"), '
+    description: 'Arrange every window you have open. tile-vertical = side by side in columns (use for "tile my windows"), '
       + 'tile-horizontal = stacked in rows, grid, or cascade.',
     parameters: {
       layout: { type: 'string', required: true, enum: ['cascade', 'tile-horizontal', 'tile-vertical', 'grid'] },

@@ -20,6 +20,8 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-system-prompt'
+import type {} from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-web-app'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
@@ -162,11 +164,21 @@ export function apply(ctx: Context): void {
     fallback.model,
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
+  // The admin screen's login link changes on every restart; hand it to the orb
+  // (already behind the gate's device token and Tailscale check) so nobody copies it from logs.
+  let adminUrl: (() => string | undefined) = () => undefined
+  ctx.inject(['connection', 'webApp'], (webCtx) => {
+    adminUrl = () => {
+      try { return webCtx.connection.authenticatedUrl(webCtx.webApp.getAdvertisedUrl()) } catch { return undefined }
+    }
+  })
   const sendBrain = () => {
     const b = brain.get()
+    const url = adminUrl()
     send({
       v: 1, type: 'settings', voiceModel: b.voiceModel, textModel: b.textModel,
       persona: b.persona, personaIsDefault: brain.personaIsDefault(), models: brain.choices,
+      ...(url ? { adminUrl: url } : {}),
     })
   }
 
@@ -282,7 +294,7 @@ export function apply(ctx: Context): void {
       req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
       send({
         v: 1, type: 'approval.request', approvalId, toolName: req.toolName,
-        reason: req.reason ?? `Jarvis wants to run ${req.toolName}.`,
+        reason: req.reason ?? `Dan wants to run ${req.toolName}.`,
         expiresAt: Date.now() + settings.approvalTimeoutMs,
       })
     })

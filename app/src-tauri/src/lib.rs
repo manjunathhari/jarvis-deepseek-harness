@@ -84,6 +84,8 @@ pub(crate) struct Shared {
     closing: Mutex<HashSet<String>>,
     timings: Mutex<HashMap<String, Timing>>,
     settings_changed: Notify,
+    /// The admin screen's current login link, as the server last sent it.
+    admin_url: Mutex<Option<String>>,
 }
 
 fn now_ms() -> u64 {
@@ -159,6 +161,28 @@ fn brain_settings(app: AppHandle, voice_model: Option<String>, text_model: Optio
         return Err("I can't reach the server right now.".into());
     }
     Ok(())
+}
+
+/// An https link with only URL-safe characters, so it can go to the browser as one argument.
+fn is_admin_url(url: &str) -> bool {
+    url.len() <= 512
+        && url.starts_with("https://")
+        && url.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b))
+}
+
+/// Open the server's admin screen in the default browser, signed in with the
+/// login link the server sent (it changes on every server restart).
+#[tauri::command]
+fn open_admin(app: AppHandle) -> Result<(), String> {
+    let url = shared(&app).admin_url.lock().unwrap().clone()
+        .ok_or_else(|| "Connect to the server first.".to_string())?;
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("explorer.exe").arg(&url).spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(&url).spawn();
+    result.map(|_| ()).map_err(|e| format!("I couldn't open the browser: {e}"))
 }
 
 #[tauri::command]
@@ -324,6 +348,11 @@ fn handle_frame(app: &AppHandle, raw: &str) {
         }
         "pong" => return,
         "ready" => set_status(app, "online"),
+        "settings" => {
+            // Keep the admin link here, never in the page: the orb only asks to open it.
+            let url = frame["adminUrl"].as_str().filter(|u| is_admin_url(u)).map(str::to_string);
+            *shared(app).admin_url.lock().unwrap() = url;
+        }
         "text" => {
             if let Some(id) = frame["requestId"].as_str() {
                 if let Some(t) = shared(app).timings.lock().unwrap().get_mut(id) {
@@ -513,6 +542,7 @@ pub fn run() {
             link_status,
             save_settings,
             brain_settings,
+            open_admin,
             window_content,
             orb::orb_state,
             orb::orb_ready,
