@@ -21,6 +21,8 @@ fn main() {
             "orb_save_prefs",
             "orb_close",
             "orb_focus_window",
+            "files_settings",
+            "files_set",
             "voice_start",
             "voice_stop",
             "voice_audio",

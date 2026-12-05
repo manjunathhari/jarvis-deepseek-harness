@@ -114,6 +114,9 @@ button { font: inherit; }
 .card-title { font-size: 12px; font-weight: 600; color: #f59e0b; margin-bottom: 4px; }
 .card-title.sub { margin-top: 6px; color: var(--jarvis); }
 .card-reason { font-size: 13px; margin-bottom: 8px; line-height: 1.4; }
+.card-action { margin-bottom: 8px; padding: 6px 8px; border-radius: 8px; background: rgba(255,255,255,0.06); }
+.card-action-title { font-size: 12px; font-weight: 600; word-break: break-all; }
+.card-action-detail { margin: 4px 0 0; max-height: 96px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
 .card-buttons { display: flex; gap: 8px; }
 button.yes, button.no { flex: 1; border: 0; border-radius: 9px; padding: 7px; font-size: 13px; cursor: pointer; }
 button.yes { background: var(--jarvis); color: var(--on-jarvis); }

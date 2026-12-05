@@ -17,6 +17,8 @@
 //                            (refs are read from the last page the tools returned)
 //   memory lines          -> "remember that X" calls remember, "recall X" calls recall,
 //                            "forget memory <id>" calls forget (long-term memory, MemPalace)
+//   Dan's folder lines    -> "list my dan folder" calls fs_list, "save a shopping note" calls fs_write,
+//                            "bin the shopping note" calls fs_delete (they run on the PC)
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -136,6 +138,12 @@ createServer((req, res) => {
         streamToolCall(res, 'browse_click', { ref: refFor(messages, /button "Buy now" \[ref=(\w+)\]/), element: 'the button' })
       } else if (lower.includes('show me the page')) {
         streamToolCall(res, 'browse_show', {})
+      } else if (lower.includes('list my dan folder')) {
+        streamToolCall(res, 'fs_list', {})
+      } else if (lower.includes('save a shopping note')) {
+        streamToolCall(res, 'fs_write', { path: 'notes/shopping.md', content: 'Milk\nEggs\n' })
+      } else if (lower.includes('bin the shopping note')) {
+        streamToolCall(res, 'fs_delete', { path: 'notes/shopping.md' })
       } else if (lower.includes('open a test window')) {
         streamToolCall(res, 'open_window', { kind: 'note', title: 'Test window', content: 'Hello from the brain on the server.\nThis window was opened by a tool call.' })
       } else if (lower.includes('close it') || lower.includes('clear')) {

@@ -226,6 +226,11 @@ listen('jarvis-frame', ({ payload: f }) => {
     case 'approval.request':
       pendingApproval = f.approvalId;
       $('approval-reason').textContent = f.reason;
+      // A file change: what the PC itself read from the action it will carry out.
+      $('approval-action').hidden = !f.card;
+      $('approval-action-title').textContent = f.card?.title ?? '';
+      $('approval-action-detail').textContent = f.card?.detail ?? '';
+      $('approval-action-detail').hidden = !f.card?.detail;
       $('approval').hidden = false;
       // The card needs room: grow from the orb-only view.
       if (mode === 'mini') goMode('normal');
@@ -371,6 +376,24 @@ $('persona-reset').addEventListener('click', () => {
   personaDirty = false;
   changeBrain({ persona: '' }, 'Back to the default prompt.');
 });
+
+// ── Dan's folder (kept on this PC) ───────────────────────────────────────
+function showFiles(s) {
+  $('files-root').value = s.root;
+  $('files-root').placeholder = s.default;
+  $('files-paused').checked = s.paused;
+  $('files-note').textContent = s.error ? `Not available: ${s.error}` : s.paused ? 'Paused: Dan cannot see or change any files.' : '';
+  $('files-note').style.color = s.error ? '#f87171' : '';
+}
+async function setFiles(change) {
+  try { showFiles(await invoke('files_set', change)); }
+  catch (error) { $('files-note').textContent = String(error); $('files-note').style.color = '#f87171'; }
+}
+$('files-save').addEventListener('click', () => setFiles({ root: $('files-root').value }));
+$('files-default').addEventListener('click', () => setFiles({ root: '' }));
+$('files-paused').addEventListener('change', () => setFiles({ paused: $('files-paused').checked }));
+listen('files-changed', ({ payload }) => showFiles(payload));
+invoke('files_settings').then(showFiles).catch(() => { $('files').hidden = true; });
 
 $('open-admin').addEventListener('click', async () => {
   try { await invoke('open_admin'); note('Opening the admin screen in your browser…'); }

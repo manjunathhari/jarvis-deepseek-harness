@@ -24,6 +24,8 @@
     "allow-orb-save-prefs",
     "allow-orb-close",
     "allow-orb-focus-window",
+    "allow-files-settings",
+    "allow-files-set",
     "allow-voice-start",
     "allow-voice-stop",
     "allow-voice-audio",

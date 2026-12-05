@@ -10,6 +10,8 @@
 #[cfg(desktop)]
 mod desk;
 #[cfg(desktop)]
+mod files;
+#[cfg(desktop)]
 mod orb;
 #[cfg(mobile)]
 mod phone;
@@ -269,6 +271,9 @@ fn cancel(app: AppHandle, request_id: String) {
 #[tauri::command]
 fn answer_approval(app: AppHandle, approval_id: String, approve: bool) {
     let outcome = if approve { "allowed-once" } else { "rejected" };
+    // A yes on a file action is what lets the PC carry it out (dan-files checks it).
+    #[cfg(desktop)]
+    files::on_approval_answer(&app, &approval_id, approve);
     send_frame(&app, json!({ "v": 1, "type": "approval.answer", "approvalId": approval_id, "outcome": outcome }));
 }
 
@@ -469,7 +474,8 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
-    let Ok(frame) = serde_json::from_str::<Value>(raw) else { return };
+    #[allow(unused_mut)] // only the desktop build edits approval cards
+    let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
     let kind = frame["type"].as_str().unwrap_or_default().to_string();
     match kind.as_str() {
         "window.open" | "window.update" | "window.close" => {
@@ -483,6 +489,20 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             let app2 = app.clone();
             tauri::async_runtime::spawn(async move { handle_desk_command(&app2, &frame).await });
             return;
+        }
+        "fs.command" => {
+            // Dan's folder: checked and run on this PC (see files.rs and the dan-files crate).
+            #[cfg(desktop)]
+            files::on_command(app, frame);
+            #[cfg(mobile)]
+            if let Some(id) = frame["requestId"].as_str() {
+                send_frame(app, json!({ "v": 1, "type": "fs.result", "requestId": id, "ok": false, "error": "Dan's folder lives on the PC, not the phone" }));
+            }
+            return;
+        }
+        "approval.request" => {
+            #[cfg(desktop)]
+            files::on_approval_request(app, &mut frame);
         }
         "pong" => return,
         "ready" => set_status(app, "online"),
@@ -663,12 +683,14 @@ fn run_desktop() {
         .manage(wm::Desk::default())
         .manage(orb::Orb::default())
         .manage(voice::Voice::default())
+        .manage(files::FilesState::default())
         .on_menu_event(orb::on_menu)
         .setup(|app| {
             let handle = app.handle().clone();
             let config_dir = start_core(app)?;
             wm::load_places(&handle, config_dir.join("window-places.json"));
             orb::load(&handle, config_dir.join("orb.json"));
+            files::load(&handle, config_dir.join("files.json"));
             orb::restore(&handle);
             if let Err(e) = orb::setup_tray(&handle) {
                 log_line(&handle, &format!("tray icon failed: {e}"));
@@ -737,6 +759,8 @@ fn run_desktop() {
             orb::orb_save_prefs,
             orb::orb_close,
             orb::orb_focus_window,
+            files::files_settings,
+            files::files_set,
             voice::voice_start,
             voice::voice_stop,
             voice::voice_audio,

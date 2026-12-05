@@ -45,6 +45,10 @@
         <section class="card" id="approval" hidden>
           <div class="card-title">Jarvis asks permission</div>
           <div class="card-reason" id="approval-reason"></div>
+          <div class="card-action" id="approval-action" hidden>
+            <div class="card-action-title" id="approval-action-title"></div>
+            <pre class="card-action-detail" id="approval-action-detail"></pre>
+          </div>
           <div class="card-buttons">
             <button id="approve" class="yes">Approve</button>
             <button id="reject" class="no">No</button>
@@ -75,6 +79,18 @@
             <div class="card-buttons">
               <button type="button" class="no" id="open-admin" title="Opens the server's admin screen in your browser, already signed in">Open admin screen</button>
             </div>
+          </fieldset>
+          <fieldset class="brain" id="files">
+            <div class="card-title sub">Dan's folder</div>
+            <label class="field">Dan can read this folder; every change waits for your yes here
+              <input id="files-root" maxlength="1024" spellcheck="false" aria-label="Dan's folder">
+            </label>
+            <div class="card-buttons">
+              <button type="button" class="yes" id="files-save">Use this folder</button>
+              <button type="button" class="no" id="files-default">Default</button>
+            </div>
+            <label class="check"><input type="checkbox" id="files-paused"> Pause Dan's file access</label>
+            <div class="setup-note" id="files-note"></div>
           </fieldset>
           <div class="card-title sub">Connect to your Jarvis server</div>
           <input id="server-url" placeholder="ws://jarvis-brain:8790/v1" aria-label="Server address">
