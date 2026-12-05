@@ -78,6 +78,13 @@ button { font: inherit; }
 .status { margin-top: 10px; font-size: 11px; letter-spacing: .04em; color: var(--muted); min-height: 14px; }
 .mode-normal .status, .mode-mini .status { color: rgba(204,251,241,.9); text-shadow: 0 0 6px #000; }
 .offline .status { color: #fca5a5 !important; }
+/* voice: what Jarvis is hearing, and the mic buttons */
+.heard { max-width: 90%; min-height: 14px; margin-top: 2px; font-size: 11px; font-style: italic; color: rgba(204,251,241,.85); text-shadow: 0 0 6px #000; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.heard:empty { visibility: hidden; }
+.heard.error { color: #fca5a5; font-style: normal; }
+.mic { opacity: .65; filter: grayscale(1); }
+.mic:hover { opacity: 1; }
+.mic.on { opacity: 1; filter: none; text-shadow: 0 0 8px rgba(var(--jarvis-rgb), .9); }
 
 /* ── cards ───────────────────────────────────────────────────────────── */
 .reply, .card, .box, .setup {

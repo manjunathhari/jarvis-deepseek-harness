@@ -1,0 +1,437 @@
+// The voice layer: Jarvis listens and George answers out loud.
+//
+// The microphone and the speaker both live in this page, so the web view's echo
+// cancellation hears George and keeps his voice out of the microphone. Hearing
+// (streaming speech recognition) and George's voice (Kokoro) run on the server;
+// Rust carries the audio over the voice link (`voice_*` commands). This file
+// drives the orb only through window.jarvisOrb (see orb.js).
+//
+// The rules for cutting a reply into pieces, the short first piece and the
+// filler come from web-assistant's widget.js, which is why that orb feels fast.
+(() => {
+  const { invoke, Channel } = window.__TAURI__.core;
+  const orb = window.jarvisOrb;
+  const $ = (id) => document.getElementById(id);
+
+  // ── tuning ───────────────────────────────────────────────────────────────
+  const FILLER_AT_MS = 1200;      // after the user stops talking, if George has not started
+  // From the user's last word to the heard text arriving: the server's 600 ms pause
+  // (JARVIS_END_OF_TURN_MS) plus the speech detector's lag, measured at about 750 ms.
+  const HEARD_AFTER_MS = 750;
+  const DUCK = 0.3;               // George's volume while someone talks over him
+  // Piece sizes grow: a short first piece so George starts at once, then each one a little
+  // longer, so the next piece is made while this one plays (web-assistant widget.js).
+  const PIECE_WORDS = [8, 10, 14, 18, 24, 32];
+  const FIRST_PIECE_MAX = 12;     // a first sentence longer than this is cut at a comma
+  const FILLERS = ['Right.', 'One moment.', 'Let me see.', 'Certainly.', 'Just a moment, sir.'];
+  const STOP_WORDS = /^(stop|wait|cancel|hold on|pause|quiet|enough|shut up)$/;
+  // Said while George talks, these mean "go on", not a new request (dsh-voice-mode's
+  // backchannelYield idea): George dips, then carries on.
+  const BACKCHANNEL = /^(yes|yeah|yep|ok|okay|right|sure|mm ?hmm|uh ?huh|i see|got it|alright|all right)$/;
+
+  // ── state ────────────────────────────────────────────────────────────────
+  let enabled = localStorage.getItem('jarvis.voice') === 'on';
+  let linked = false;           // the voice link is open
+  let linking = false;
+  let retryMs = 2000, retryTimer = null;
+  let micCtx = null, micStream = null, micNode = null;
+  let outCtx = null, outGain = null;
+  let ready = null;             // the server's ready frame
+  let turn = null;              // { requestId, text, sentChars, pieces, ended, fence }
+  let pieceSeq = 0;
+  const pending = new Map();    // piece id -> { chunks: [] } while it arrives
+  const fillerBufs = [];        // decoded filler AudioBuffers
+  let fillerTimer = null, fillerLast = -1;
+  let awaitingReply = false;    // the user asked by voice and George has not spoken yet
+  let playing = new Set();      // AudioBufferSourceNodes scheduled
+  let playEnd = 0;              // outCtx time the last scheduled piece ends
+  let spokenRecently = [];      // words George said lately (own-voice guard)
+  let heardEl = null;
+  let aecOn = true;             // the web view's echo cancellation is working on the mic
+
+  // ── small helpers ────────────────────────────────────────────────────────
+  const words = (t) => t.split(/\s+/).filter(Boolean);
+  const norm = (t) => t.toLowerCase().replace(/[^a-z0-9' ]/g, ' ').split(/\s+/).filter(Boolean);
+  function showHeard(text, cls = '') {
+    if (!heardEl) return;
+    heardEl.textContent = text;
+    heardEl.className = 'heard' + (cls ? ' ' + cls : '');
+  }
+  function control(frame) { if (linked) invoke('voice_control', { frame }).catch(() => {}); }
+  function setButtons() {
+    for (const b of document.querySelectorAll('.mic')) {
+      b.classList.toggle('on', enabled);
+      b.setAttribute('aria-pressed', String(enabled));
+      b.title = enabled ? 'Voice on: Jarvis is listening (Ctrl+Shift+Space turns it off)' : 'Talk to Jarvis (Ctrl+Shift+Space)';
+    }
+  }
+  function isSpeaking() { return playing.size > 0; }
+  function refreshState() {
+    if (!enabled) return orb.setVoiceState(null);
+    if (isSpeaking()) return orb.setVoiceState('speaking');
+    if (turn && !turn.ended) return orb.setVoiceState(null);   // thinking: the orb shows it
+    orb.setVoiceState(linked ? 'listening' : null);
+  }
+
+  // ── the link ─────────────────────────────────────────────────────────────
+  async function connect() {
+    if (!enabled || linked || linking) return;
+    linking = true;
+    const channel = new Channel();
+    channel.onmessage = onMessage;
+    try {
+      await invoke('voice_start', { onEvent: channel });
+      linked = true;
+      retryMs = 2000;
+      showHeard('');
+      control({ type: 'listen', on: true });
+    } catch (error) {
+      showHeard(String(error), 'error');
+      scheduleRetry();
+    } finally {
+      linking = false;
+      refreshState();
+    }
+  }
+  function scheduleRetry() {
+    if (!enabled || retryTimer) return;
+    retryTimer = setTimeout(() => { retryTimer = null; connect(); }, retryMs);
+    retryMs = Math.min(retryMs * 2, 15000);
+  }
+
+  function onMessage(message) {
+    if (message instanceof ArrayBuffer) return onAudio(message);
+    const f = typeof message === 'string' ? JSON.parse(message) : message;
+    switch (f.type) {
+      case 'ready':
+        ready = f;
+        if (!f.hearing) showHeard('I can speak, but my hearing is off on the server.', 'error');
+        prepareFillers();
+        break;
+      case 'speech.start':
+        if (isSpeaking()) duck(true);
+        showHeard('…');
+        break;
+      case 'heard.partial':
+        showHeard(f.text);
+        if (isSpeaking() && STOP_WORDS.test(norm(f.text).join(' '))) { hush(); orb.stop(); showHeard('Stopped.'); }
+        break;
+      case 'heard.none':
+        duck(false);
+        showHeard('');
+        break;
+      case 'heard.final':
+        onHeard(f.text);
+        break;
+      case 'audio.start':
+        pending.set(f.id, { chunks: [], rate: f.rate });
+        currentPiece = f.id;
+        break;
+      case 'audio.end': {
+        const p = pending.get(f.id);
+        pending.delete(f.id);
+        if (currentPiece === f.id) currentPiece = null;
+        if (p) onPiece(f.id, p);
+        break;
+      }
+      case 'audio.none':
+        pending.delete(f.id);
+        break;
+      case 'error':
+        if (f.code === 'VOICE_OFFLINE') showHeard('My voice is offline on the server. Retrying…', 'error');
+        else console.warn('voice:', f.code, f.message);
+        break;
+      case 'closed':
+        linked = false;
+        ready = null;
+        pending.clear();
+        refreshState();
+        if (enabled) { showHeard('Voice link lost. Reconnecting…', 'error'); scheduleRetry(); }
+        break;
+    }
+  }
+  let currentPiece = null;
+  function onAudio(buffer) {
+    const p = currentPiece && pending.get(currentPiece);
+    if (p) p.chunks.push(buffer);
+  }
+
+  // ── hearing ──────────────────────────────────────────────────────────────
+  function isOwnVoice(text) {
+    const heard = norm(text);
+    if (heard.length < 2 || !spokenRecently.length) return false;
+    const said = new Set(spokenRecently);
+    return heard.filter((w) => said.has(w)).length / heard.length >= 0.8;
+  }
+
+  function onHeard(text) {
+    duck(false);
+    const cleaned = norm(text).join(' ');
+    if (STOP_WORDS.test(cleaned)) {
+      hush(); orb.stop(); showHeard('Stopped.');
+      return;
+    }
+    if (isSpeaking() && isOwnVoice(text)) { showHeard(''); return; }   // George heard himself
+    if (isSpeaking() && BACKCHANNEL.test(cleaned)) { showHeard(''); return; }
+    if (isSpeaking() && !aecOn) { showHeard(''); return; }   // no echo cancellation: only stop words and Esc interrupt
+    hush();                     // talked over: drop what George was saying
+    showHeard('');
+    const heardAt = performance.now();
+    awaitingReply = true;
+    orb.say(text, { via: 'voice' });
+    // George's first word is due 2 s after the user stopped; a filler covers the wait.
+    clearTimeout(fillerTimer);
+    fillerTimer = setTimeout(playFiller, Math.max(0, FILLER_AT_MS - HEARD_AFTER_MS - (performance.now() - heardAt)));
+  }
+
+  // ── microphone ───────────────────────────────────────────────────────────
+  async function startMic() {
+    if (micStream) return true;
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+    } catch (error) {
+      showHeard(error.name === 'NotAllowedError' ? 'Microphone access was refused. Allow it to talk to Jarvis.' : 'No microphone found.', 'error');
+      return false;
+    }
+    // Without echo cancellation George would hear himself through the speakers and
+    // interrupt himself; then only "stop", Esc or a click interrupts him (dsh-voice-mode does
+    // the same check).
+    aecOn = micStream.getAudioTracks()[0]?.getSettings().echoCancellation === true;
+    if (!aecOn) console.warn('voice: echo cancellation is off; talk-over limited to stop words');
+    micCtx = new AudioContext({ sampleRate: 16000 });
+    await micCtx.audioWorklet.addModule('mic-worklet.js');
+    micNode = new AudioWorkletNode(micCtx, 'mic-capture');
+    micNode.port.onmessage = ({ data }) => {
+      if (linked) invoke('voice_audio', new Uint8Array(data)).catch(() => {});
+    };
+    micCtx.createMediaStreamSource(micStream).connect(micNode);
+    return true;
+  }
+  function stopMic() {
+    if (micStream) micStream.getTracks().forEach((t) => t.stop());
+    if (micCtx) micCtx.close().catch(() => {});
+    micStream = micCtx = micNode = null;
+  }
+
+  // ── speaking ─────────────────────────────────────────────────────────────
+  function out() {
+    if (!outCtx) {
+      outCtx = new AudioContext();
+      outGain = outCtx.createGain();
+      outGain.connect(outCtx.destination);
+      // A suspended context would leave the last pieces silent: wake it whenever it stops
+      // while George still has something to say.
+      outCtx.addEventListener('statechange', () => { if (outCtx.state === 'suspended' && playing.size) outCtx.resume(); });
+    }
+    if (outCtx.state !== 'running') outCtx.resume();
+    return outCtx;
+  }
+  function toBuffer(chunks, rate) {
+    const total = chunks.reduce((n, c) => n + c.byteLength, 0) >> 1;
+    const ctx = out();
+    const buf = ctx.createBuffer(1, Math.max(1, total), rate);
+    const data = buf.getChannelData(0);
+    let at = 0;
+    for (const c of chunks) {
+      const s = new Int16Array(c, 0, c.byteLength >> 1);
+      for (let i = 0; i < s.length; i++) data[at++] = s[i] / 32768;
+    }
+    return buf;
+  }
+  function schedule(buf, { filler = false } = {}) {
+    const ctx = out();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(outGain);
+    const at = Math.max(ctx.currentTime + 0.02, playEnd);
+    playEnd = at + buf.duration;
+    src.filler = filler;
+    playing.add(src);
+    src.onended = () => { playing.delete(src); refreshState(); };
+    src.start(at);
+    refreshState();
+  }
+  function onPiece(id, p) {
+    const buf = toBuffer(p.chunks, p.rate || 24000);
+    const filler = /^filler-(\d+)$/.exec(id);
+    if (filler) { fillerBufs[Number(filler[1])] = buf; return; }
+    if (!turn || !id.startsWith(turn.prefix)) return;   // an old turn's piece
+    clearTimeout(fillerTimer);
+    awaitingReply = false;
+    schedule(buf);
+  }
+  function prepareFillers() {
+    FILLERS.forEach((text, k) => { if (!fillerBufs[k]) control({ type: 'speak', id: `filler-${k}`, text }); });
+  }
+  function playFiller() {
+    if (!enabled || isSpeaking() || !awaitingReply) return;
+    const ready = fillerBufs.map((b, k) => (b && k !== fillerLast ? k : -1)).filter((k) => k >= 0);
+    if (!ready.length) return;
+    fillerLast = ready[Math.floor(Math.random() * ready.length)];
+    schedule(fillerBufs[fillerLast], { filler: true });
+  }
+  function duck(on) {
+    if (!outGain) return;
+    const t = outCtx.currentTime;
+    outGain.gain.cancelScheduledValues(t);
+    outGain.gain.setTargetAtTime(on ? DUCK : 1, t, on ? 0.03 : 0.08);
+  }
+  // Stop George now and drop anything still being made.
+  function hush() {
+    clearTimeout(fillerTimer);
+    awaitingReply = false;
+    control({ type: 'hush' });
+    for (const src of playing) { try { src.onended = null; src.stop(); } catch (e) { /* already ended */ } }
+    playing.clear();
+    playEnd = 0;
+    pending.clear();
+    currentPiece = null;
+    if (turn) turn.prefix = `x${Math.random()}`;   // late pieces of this turn are ignored
+    duck(false);
+    refreshState();
+  }
+
+  // ── cutting a streamed reply into pieces ─────────────────────────────────
+  const CLAUSE_END = /[,;:—–]["'”’)\]]*$/;
+  const SENTENCE = /[^.!?\n]+(?:[.!?]+["'”’)\]]*(?=\s)|\n+)/g;
+
+  // Text that is ready to speak: code blocks dropped, and nothing after an unclosed ``` fence.
+  function speakableSoFar(text) {
+    const parts = text.split('```');
+    const closed = parts.length % 2 === 1 ? parts : parts.slice(0, -1);
+    return closed.filter((_, i) => i % 2 === 0).join(' ');
+  }
+  function cutAt(w, max) {
+    let i;
+    for (i = Math.min(max, w.length - 3) - 1; i >= 2; i--) if (CLAUSE_END.test(w[i])) return i + 1;
+    for (i = max; i < Math.min(max + 6, w.length - 3); i++) if (CLAUSE_END.test(w[i])) return i + 1;
+    return Math.min(max, w.length);
+  }
+  // Whole sentences (and lines) not yet spoken; with `final`, the tail too.
+  function takeSentences(final) {
+    const text = speakableSoFar(turn.text);
+    const fresh = text.slice(turn.sentChars);
+    const out = [];
+    let used = 0, m;
+    SENTENCE.lastIndex = 0;
+    while ((m = SENTENCE.exec(fresh)) !== null) { out.push(m[0]); used = SENTENCE.lastIndex; }
+    if (final && used < fresh.length) { out.push(fresh.slice(used)); used = fresh.length; }
+    turn.sentChars += used;
+    return out.map((s) => s.trim()).filter((s) => /[\p{L}\p{N}]/u.test(s));
+  }
+  function sendPiece(text) {
+    const id = `${turn.prefix}${pieceSeq++}`;
+    turn.pieces++;
+    spokenRecently = spokenRecently.concat(norm(text)).slice(-80);
+    control({ type: 'speak', id, text });
+  }
+  function flushPieces(final) {
+    for (const sentence of takeSentences(final)) {
+      let w = words(sentence);
+      if (turn.pieces === 0 && !turn.carry.length && w.length > FIRST_PIECE_MAX) {
+        const n = cutAt(w, PIECE_WORDS[0]);
+        sendPiece(w.slice(0, n).join(' '));
+        w = w.slice(n);
+      }
+      turn.carry = turn.carry.concat(w);
+      const budget = PIECE_WORDS[Math.min(turn.pieces, PIECE_WORDS.length - 1)];
+      while (turn.carry.length > budget + 4) {
+        const n = cutAt(turn.carry, budget);
+        sendPiece(turn.carry.slice(0, n).join(' '));
+        turn.carry = turn.carry.slice(n);
+      }
+      // The first piece goes as soon as its sentence is complete; later ones once they fill up.
+      if (turn.pieces === 0 || turn.carry.length >= budget) { sendPiece(turn.carry.join(' ')); turn.carry = []; }
+    }
+    if (final && turn.carry.length) { sendPiece(turn.carry.join(' ')); turn.carry = []; }
+    if (!final && turn.pieces === 0) firstPieceEarly();
+  }
+  // A long first sentence still being written: start on its first clause (or its first
+  // words) instead of waiting for the full stop.
+  function firstPieceEarly() {
+    const fresh = speakableSoFar(turn.text).slice(turn.sentChars);
+    const ws = [...fresh.matchAll(/\S+/g)];
+    if (ws.length < FIRST_PIECE_MAX) return;
+    let cut = -1;
+    for (let i = FIRST_PIECE_MAX - 1; i >= 2; i--) if (CLAUSE_END.test(ws[i][0])) { cut = i; break; }
+    if (cut < 0 && ws.length < FIRST_PIECE_MAX + 4) return;
+    if (cut < 0) cut = PIECE_WORDS[1] - 1;
+    const end = ws[cut].index + ws[cut][0].length;
+    sendPiece(fresh.slice(0, end).trim());
+    turn.sentChars += end;
+  }
+
+  orb.onFrame((f) => {
+    if (!enabled) return;
+    if (f.type === 'turn.start') {
+      // A new reply: stop the last one, but let a filler finish (the answer queues behind it).
+      if ([...playing].some((src) => !src.filler)) hush();
+      turn = { requestId: f.requestId, text: '', sentChars: 0, pieces: 0, carry: [], ended: false, prefix: `t${pieceSeq++}-` };
+      refreshState();
+    } else if (f.type === 'text' && turn && f.requestId === turn.requestId) {
+      turn.text += f.delta;
+      flushPieces(false);
+    } else if ((f.type === 'turn.end' || (f.type === 'error' && f.requestId)) && turn && f.requestId === turn.requestId) {
+      if (f.type === 'turn.end' && f.status === 'completed') flushPieces(true);
+      turn.ended = true;
+      if (!turn.pieces) { clearTimeout(fillerTimer); awaitingReply = false; }
+      refreshState();
+    }
+  });
+
+  // ── on and off ───────────────────────────────────────────────────────────
+  async function setEnabled(on) {
+    enabled = on;
+    localStorage.setItem('jarvis.voice', on ? 'on' : 'off');
+    setButtons();
+    if (on) {
+      out();   // inside the click, so the page may play sound
+      if (!(await startMic())) { enabled = false; setButtons(); refreshState(); return; }
+      connect();
+    } else {
+      hush();
+      clearTimeout(retryTimer); retryTimer = null;
+      control({ type: 'listen', on: false });
+      invoke('voice_stop').catch(() => {});
+      linked = false;
+      stopMic();
+      showHeard('');
+    }
+    refreshState();
+  }
+
+  function addMicButton(form, input) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mic';
+    b.setAttribute('aria-label', 'Talk to Jarvis');
+    b.textContent = '🎙';
+    b.addEventListener('click', () => setEnabled(!enabled));
+    form.insertBefore(b, input.nextSibling);
+  }
+
+  // Esc while George is talking silences him (before orb.js shrinks the window); clicking
+  // the orb does the same.
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && isSpeaking()) {
+      hush();
+      event.stopImmediatePropagation();
+    } else if (event.ctrlKey && event.shiftKey && event.code === 'Space') {
+      event.preventDefault();
+      setEnabled(!enabled);
+    }
+  }, true);
+  $('orb').addEventListener('click', () => { if (isSpeaking()) hush(); }, true);
+
+  heardEl = $('heard');
+  addMicButton($('box'), $('input'));
+  addMicButton($('chat-box'), $('chat-input'));
+  setButtons();
+  // Voice was on last time: listen again once the link to the brain is up.
+  window.__TAURI__.event.listen('jarvis-status', ({ payload }) => {
+    if (payload === 'online' && enabled && !linked) setEnabled(true);
+  });
+  invoke('link_status').then((s) => { if (s === 'online' && enabled) setEnabled(true); });
+})();

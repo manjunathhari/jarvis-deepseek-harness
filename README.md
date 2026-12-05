@@ -26,11 +26,12 @@ PC (Windows)                               Server (Hostinger VPS, Docker)
 | Gate facing the tailnet | Rust | `server/gate/` |
 | Relay and window tools inside DSH | TypeScript (DSH only loads JS/TS plugins) | `server/relay/` |
 | Server profile, Docker image, compose | YAML, shell | `server/` |
-| Voice (later slice) | Python | – |
+| Voice: George (Kokoro) and streaming hearing (sherpa-onnx) | Python | `server/voice/` |
 
 Design: [architecture proposal](docs/architecture-proposal.md),
 [design review](docs/design-review.md),
-[relay protocol](docs/relay-protocol.md).
+[relay protocol](docs/relay-protocol.md),
+[voice](docs/voice-protocol.md).
 
 ## Status: spike
 
@@ -43,6 +44,7 @@ The spike proves the go/no-go points of the design:
 - [x] Approvals: the brain asks, the orb shows a card, and only "Approve" lets the action run
 - [x] Refusals: wrong token, unknown frames and stray approval answers are stopped at the gate
 - [x] Offline state on the orb, with automatic reconnect
+- [x] Voice: talk to the orb and George answers out loud (filler at 1.2 s, talk-over, stop words)
 - [x] The orb moves and remembers where it was left; orb only, normal and maximized views with a dockable chat panel ([docs/orb-ui.md](docs/orb-ui.md))
 - [x] Timings logged on both ends (`timings.log` in the app's log folder)
 - [ ] Run against the real server with Claude and Tailscale (needs the deploy below)

@@ -18,6 +18,10 @@ fn main() {
             "orb_save_prefs",
             "orb_close",
             "orb_focus_window",
+            "voice_start",
+            "voice_stop",
+            "voice_audio",
+            "voice_control",
         ]),
     ))
     .expect("failed to run tauri build script");

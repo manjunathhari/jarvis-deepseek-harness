@@ -47,6 +47,22 @@ services:
       - ts-socket:/var/run/tailscale:ro
     restart: unless-stopped
 
+  # George's voice and Jarvis's hearing. Localhost only: the gate (in `jarvis`) is the door.
+  voice:
+    image: ghcr.io/manjunathhari/jarvis-voice:${JARVIS_TAG:-main}
+    network_mode: service:tailscale
+    depends_on: [tailscale]
+    environment:
+      JARVIS_UPSTREAM_TOKEN: ${JARVIS_UPSTREAM_TOKEN}
+      JARVIS_VOICE_NAME: ${JARVIS_VOICE_NAME:-bm_george}
+      JARVIS_VOICE_SPEED: ${JARVIS_VOICE_SPEED:-1.0}
+      JARVIS_END_OF_TURN_MS: ${JARVIS_END_OF_TURN_MS:-600}
+    # Kokoro and the recognizer use up to two of the server's four CPUs, so a long answer
+    # never starves the brain or the other sites on the VPS.
+    cpus: 2
+    mem_limit: 2g
+    restart: unless-stopped
+
 volumes:
   ts-state:
   ts-socket:
