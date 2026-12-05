@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Dan</title>
+  <link rel="stylesheet" href="orb.css">
+  <link rel="stylesheet" href="phone.css">
+</head>
+<body>
+  <!-- The phone: one page. Orb and voice line on top, the conversation under it, the
+       message box at the bottom. Notes and Settings open as full-screen sheets. -->
+  <main class="app phone offline" id="app">
+    <header class="topbar">
+      <div class="brand"><span class="dot"></span>Dan</div>
+      <div class="link-state" id="link-state"></div>
+      <button class="icon notes-btn" id="notes-btn" hidden aria-label="Notes Dan opened">▣ <span id="notes-count">0</span></button>
+      <button class="icon gear-top" id="gear" title="Settings" aria-label="Settings">⚙</button>
+    </header>
+
+    <section class="hero" id="hero">
+      <button class="orb" id="orb" aria-label="Dan. Tap to stop him talking"><canvas id="nebula"></canvas></button>
+      <div class="voiceline" id="voiceline">
+        <canvas id="wave"></canvas>
+        <button type="button" class="mic" id="mic" aria-label="Talk to Dan" aria-pressed="false"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg></button>
+      </div>
+      <div class="status" id="status">Starting…</div>
+      <div class="heard" id="heard" aria-live="polite"></div>
+    </section>
+
+    <ol class="log" id="log" aria-live="polite"></ol>
+    <button class="jump" id="jump" hidden>Latest ↓</button>
+
+    <section class="card approval" id="approval" hidden>
+      <div class="card-title">Dan asks permission</div>
+      <div class="card-reason" id="approval-reason"></div>
+      <div class="card-buttons">
+        <button id="approve" class="yes">Approve</button>
+        <button id="reject" class="no">No</button>
+      </div>
+    </section>
+
+    <form class="chat-box" id="chat-box" autocomplete="off">
+      <textarea id="chat-input" rows="1" maxlength="8000" placeholder="Ask Dan…" aria-label="Message to Dan" enterkeyhint="send"></textarea>
+      <button type="submit" class="send" aria-label="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13"></path><path d="M12 5l7 7-7 7"></path></svg></button>
+    </form>
+
+    <!-- Notes Dan opens: full screen, one at a time, with tabs when there are several. -->
+    <section class="sheet" id="note-sheet" hidden role="dialog" aria-labelledby="note-title">
+      <header class="sheet-head">
+        <div class="sheet-title" id="note-title"></div>
+        <button class="card-x" id="note-hide" title="Back to Dan" aria-label="Back to Dan">⌄</button>
+        <button class="card-x" id="note-close" title="Close this note" aria-label="Close this note">✕</button>
+      </header>
+      <nav class="note-tabs" id="note-tabs"></nav>
+      <div class="note-scroll">
+        <div class="note-url" id="note-url" hidden></div>
+        <img class="note-shot" id="note-shot" alt="What Dan sees on the page" hidden>
+        <pre class="note-body" id="note-body"></pre>
+      </div>
+    </section>
+
+    <form class="sheet setup" id="setup" hidden autocomplete="off">
+      <header class="sheet-head">
+        <div class="sheet-title">Settings</div>
+        <button type="button" class="card-x" id="setup-x" title="Close" aria-label="Close settings">✕</button>
+      </header>
+      <div class="sheet-body">
+        <div class="card-title sub">Connect to Dan</div>
+        <label class="field">Server address
+          <input id="server-url" placeholder="ws://jarvis-brain.your-tailnet.ts.net:8790/v1" aria-label="Server address" autocapitalize="off" spellcheck="false">
+        </label>
+        <label class="field">Phone's device token
+          <input id="device-token" type="password" placeholder="Device token" aria-label="Device token" autocapitalize="off" spellcheck="false">
+        </label>
+        <div class="setup-note">The phone needs the Tailscale app, signed in to the same account as the server.</div>
+        <div class="setup-error" id="setup-error"></div>
+        <div class="card-buttons">
+          <button type="submit" class="yes">Connect</button>
+        </div>
+
+        <label class="field">Your name on the chat
+          <input id="user-name" maxlength="32" aria-label="Your name">
+        </label>
+
+        <fieldset class="brain" id="brain" disabled>
+          <div class="card-title sub">Brain</div>
+          <label class="field">Spoken requests
+            <select id="model-voice" aria-label="Model for spoken requests"></select>
+          </label>
+          <label class="field">Typed requests
+            <select id="model-text" aria-label="Model for typed requests"></select>
+          </label>
+          <div class="card-title sub">Dan's prompt</div>
+          <textarea id="persona" rows="6" maxlength="8000" spellcheck="true" aria-label="Dan's prompt"></textarea>
+          <div class="card-buttons">
+            <button type="button" class="yes" id="persona-save">Save prompt</button>
+            <button type="button" class="no" id="persona-reset">Use default</button>
+          </div>
+          <div class="setup-note" id="brain-note">Connect to change these.</div>
+        </fieldset>
+      </div>
+    </form>
+  </main>
+  <script src="nebula.js"></script>
+  <script src="phone.js"></script>
+  <script src="voice.js"></script>
+</body>
+</html>
