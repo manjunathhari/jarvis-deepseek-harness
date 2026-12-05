@@ -45,6 +45,7 @@ interface Settings {
   dshHome: string
   brainFile: string
   approvalTimeoutMs: number
+  phonePrefixes: string[]
   tailscaleSocket: string | undefined
   allowedLogins: string[]
 }
@@ -60,13 +61,23 @@ function readSettings(): Settings {
     dshHome,
     brainFile: process.env.JARVIS_BRAIN_FILE ?? join(dshHome, 'jarvis-brain.json'),
     approvalTimeoutMs: Number(process.env.JARVIS_APPROVAL_TIMEOUT_MS ?? 60_000),
+    phonePrefixes: (process.env.JARVIS_PHONE_DEVICES ?? 'phone').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
     tailscaleSocket: process.env.JARVIS_TAILSCALE_SOCKET || undefined,
     allowedLogins: (process.env.JARVIS_ALLOWED_LOGINS ?? '').split(',').map(s => s.trim()).filter(Boolean),
   }
 }
 
+/** One connected device (through the gate): the PC's orb, or a phone. */
+interface Client {
+  ws: WebSocket
+  device: string
+  phone: boolean
+}
+
 interface ActiveTurn {
   requestId: string
+  /** The device that asked: the reply, approvals and windows go to it. */
+  client: Client
   received: number
   firstText: number | null
   endReason: string | undefined
@@ -99,25 +110,40 @@ export function apply(ctx: Context): void {
   mkdirSync(settings.workspace, { recursive: true })
 
   let handle: AgentHandle | undefined
-  let pc: WebSocket | undefined
+  // Several devices at once (the PC and a phone), all in the one Dan conversation.
+  const clients = new Map<WebSocket, Client>()
   let turn: ActiveTurn | undefined
   let approval: PendingApproval | undefined
   let dshVersion = 'unknown'
   let model = 'unknown'
 
-  const send = (frame: ServerFrame): boolean => {
-    if (pc === undefined || pc.readyState !== pc.OPEN) return false
-    pc.send(JSON.stringify(frame))
+  const isOpen = (c: Client | undefined): c is Client => c !== undefined && clients.has(c.ws) && c.ws.readyState === c.ws.OPEN
+  const sendTo = (client: Client | undefined, frame: ServerFrame): boolean => {
+    if (!isOpen(client)) return false
+    client.ws.send(JSON.stringify(frame))
     return true
+  }
+  const broadcast = (frame: ServerFrame): void => {
+    for (const client of clients.values()) sendTo(client, frame)
+  }
+  /**
+   * Where windows and desk commands go: the device whose request is running (so a note asked
+   * for on the phone opens on the phone), otherwise the PC, otherwise any connected device.
+   */
+  const deskTarget = (): Client | undefined => {
+    const asker = turn?.client
+    if (isOpen(asker)) return asker
+    const open = [...clients.values()].filter(c => isOpen(c))
+    return open.find(c => !c.phone) ?? open[0]
   }
 
   // ── window bridge used by the window tools ──────────────────────────────
   const windowAcks = new Map<string, (result: { ok: boolean; error?: string }) => void>()
-  const openWindows = new Map<string, { kind: string; title: string }>()
+  const openWindows = new Map<string, { kind: string; title: string; owner?: WebSocket }>()
   const deskWaiters = new Map<string, (answer: DeskAnswer) => void>()
   const bridge: WindowBridge = {
-    connected: () => pc !== undefined && pc.readyState === pc.OPEN,
-    openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, ...w })),
+    connected: () => deskTarget() !== undefined,
+    openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, kind: w.kind, title: w.title })),
     async command(frame, timeoutMs = 5_000) {
       const windowId = frame.windowId
       const ack = new Promise<{ ok: boolean; error?: string }>((resolve) => {
@@ -126,12 +152,15 @@ export function apply(ctx: Context): void {
           if (windowAcks.delete(windowId)) resolve({ ok: false, error: 'the PC did not answer in time' })
         }, timeoutMs).unref()
       })
-      if (!send(frame)) {
+      // A window lives on the device that opened it; later commands for it go there too.
+      const owner = openWindows.get(windowId)?.owner
+      const target = owner !== undefined ? clients.get(owner) : deskTarget()
+      if (!sendTo(target, frame)) {
         windowAcks.delete(windowId)
-        return { ok: false, error: 'the PC is offline' }
+        return { ok: false, error: 'no device is connected' }
       }
       const result = await ack
-      if (result.ok && frame.type === 'window.open') openWindows.set(windowId, { kind: frame.kind, title: frame.title })
+      if (result.ok && frame.type === 'window.open') openWindows.set(windowId, { kind: frame.kind, title: frame.title, owner: target?.ws })
       if (result.ok && frame.type === 'window.update' && frame.title !== undefined) {
         const w = openWindows.get(windowId)
         if (w) w.title = frame.title
@@ -147,7 +176,12 @@ export function apply(ctx: Context): void {
           if (deskWaiters.delete(requestId)) resolve({ ok: false, error: 'the PC did not answer in time' })
         }, timeoutMs).unref()
       })
-      if (!send({ v: 1, type: 'desk.command', requestId, op, args })) {
+      const target = deskTarget()
+      if (target?.phone) {
+        deskWaiters.delete(requestId)
+        return { ok: false, error: 'the user is on the phone, where windows are full screen and cannot be moved or arranged' }
+      }
+      if (!sendTo(target, { v: 1, type: 'desk.command', requestId, op, args })) {
         deskWaiters.delete(requestId)
         return { ok: false, error: 'the PC is offline' }
       }
@@ -209,14 +243,16 @@ export function apply(ctx: Context): void {
       }
     })()
   })
-  const sendBrain = () => {
+  const sendBrain = (to?: Client) => {
     const b = brain.get()
     const url = adminUrl()
-    send({
+    const frame: ServerFrame = {
       v: 1, type: 'settings', voiceModel: b.voiceModel, textModel: b.textModel,
       persona: b.persona, personaIsDefault: brain.personaIsDefault(), models: brain.choices,
       ...(url ? { adminUrl: url } : {}),
-    })
+    }
+    if (to === undefined) broadcast(frame)
+    else sendTo(to, frame)
   }
 
   ctx.tools.register(defineTool({
@@ -309,7 +345,7 @@ export function apply(ctx: Context): void {
     if (!ownsAgent(agent) || turn === undefined) return
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
     turn.firstText ??= Date.now()
-    send({ v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
+    sendTo(turn.client, { v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
   }, { global: true })
 
   ctx.on('session/event', (session: { id: unknown }, event: SessionEvent) => {
@@ -321,10 +357,11 @@ export function apply(ctx: Context): void {
     }
   })
 
-  // Approvals for the Jarvis session go to the orb while a PC is connected.
-  // Anything else (web UI sessions, or no PC) falls through to the next answerer.
+  // Approvals for the Jarvis session go to the device that asked (orb or phone) while it is connected.
+  // Anything else (web UI sessions, or no device) falls through to the next answerer.
   ctx.on('approval/request', async (req, next) => {
-    if (!ownsAgent(req.agent) || !bridge.connected()) return next()
+    const asker = turn?.client
+    if (!ownsAgent(req.agent) || !isOpen(asker)) return next()
     if (approval !== undefined) return 'rejected' // one card at a time
     const approvalId = randomUUID()
     const outcome = await new Promise<'allowed-once' | 'rejected' | 'cancelled'>((resolve) => {
@@ -332,20 +369,20 @@ export function apply(ctx: Context): void {
       const timer = setTimeout(() => resolve('cancelled'), settings.approvalTimeoutMs)
       timer.unref()
       req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
-      send({
+      sendTo(asker, {
         v: 1, type: 'approval.request', approvalId, toolName: req.toolName,
         reason: req.reason ?? `Dan wants to run ${req.toolName}.`,
         expiresAt: Date.now() + settings.approvalTimeoutMs,
       })
     })
     approval = undefined
-    send({ v: 1, type: 'approval.closed', approvalId, outcome })
+    sendTo(asker, { v: 1, type: 'approval.closed', approvalId, outcome })
     return outcome
     // Ahead of the web UI's answerer, which would otherwise hold the question
     // for a browser tab; non-Jarvis requests still reach it through next().
   }, { prepend: true })
 
-  async function runTurn(requestId: string, text: string, via: Via): Promise<void> {
+  async function runTurn(client: Client, requestId: string, text: string, via: Via): Promise<void> {
     rotateIfNeeded()
     if (rotating !== undefined) await rotating
     if (handle === undefined) handle = await openSession()
@@ -355,9 +392,9 @@ export function apply(ctx: Context): void {
     const chosen = brain.modelFor(via)
     agent.model.select({ provider: fallback.provider, model: chosen })
     model = `${fallback.provider}/${chosen}`
-    turn = { requestId, received: Date.now(), firstText: null, endReason: undefined, endError: undefined }
+    turn = { requestId, client, received: Date.now(), firstText: null, endReason: undefined, endError: undefined }
     const active = turn
-    send({ v: 1, type: 'turn.start', requestId })
+    sendTo(client, { v: 1, type: 'turn.start', requestId })
     try {
       agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
       await agent.whenIdle()
@@ -368,7 +405,7 @@ export function apply(ctx: Context): void {
     }
     const status = statusOf(active.endReason)
     const now = Date.now()
-    send({
+    sendTo(client, {
       v: 1, type: 'turn.end', requestId, status,
       ...(status === 'failed'
         ? { error: active.endError ?? { code: 'TURN_FAILED', message: `turn ended: ${active.endReason ?? 'unknown'}` } }
@@ -379,7 +416,7 @@ export function apply(ctx: Context): void {
         total: now - active.received,
       },
     })
-    ctx.logger.info(`jarvis-relay: turn ${requestId} ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms`)
+    ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}) ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms`)
     if (turn === active) turn = undefined
     rotateIfNeeded()
   }
@@ -389,7 +426,8 @@ export function apply(ctx: Context): void {
   const server: Server = createServer((req, res) => {
     if (req.url === '/health') {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ ok: true, relay: RELAY_VERSION, pcConnected: bridge.connected() }))
+      const devices = [...clients.values()].filter(c => isOpen(c)).map(c => c.device)
+      res.end(JSON.stringify({ ok: true, relay: RELAY_VERSION, pcConnected: devices.length > 0, devices }))
       return
     }
     res.writeHead(404).end()
@@ -406,8 +444,13 @@ export function apply(ctx: Context): void {
         return undefined
       }
     }
+    // The gate is the only caller in production and says which device is behind it.
+    const behind = req.headers['x-jarvis-device']
+    if (typeof behind === 'string' && /^[\w.-]{1,64}$/.test(behind)) return behind
     return device
   }
+
+  const isPhone = (device: string) => settings.phonePrefixes.some(p => device.toLowerCase().startsWith(p))
 
   server.on('upgrade', (req, socket, head) => {
     if (req.url !== '/v1') {
@@ -424,9 +467,17 @@ export function apply(ctx: Context): void {
   })
 
   function onConnection(ws: WebSocket, device: string): void {
-    if (pc !== undefined) pc.close(4000, 'replaced by a newer connection')
-    pc = ws
-    ctx.logger.info(`jarvis-relay: ${device} connected`)
+    // A device that reconnects replaces its own older link; other devices stay connected.
+    for (const other of clients.values()) {
+      if (other.device === device) {
+        clients.delete(other.ws)
+        other.ws.close(4000, 'replaced by a newer connection')
+      }
+    }
+    const client: Client = { ws, device, phone: isPhone(device) }
+    clients.set(ws, client)
+    const send = (frame: ServerFrame) => sendTo(client, frame)
+    ctx.logger.info(`jarvis-relay: ${device} connected${client.phone ? ' (phone)' : ''}`)
     let lastSeen = Date.now()
     const heartbeat = setInterval(() => {
       if (Date.now() - lastSeen > 45_000) ws.terminate()
@@ -436,14 +487,14 @@ export function apply(ctx: Context): void {
     void (async () => {
       if (handle === undefined) handle = await openSession()
       send({ v: 1, type: 'ready', relayVersion: RELAY_VERSION, dshVersion, sessionId: sessionName, model })
-      sendBrain()
+      sendBrain(client)
     })().catch((error) => {
       send({ v: 1, type: 'error', code: 'SESSION_UNAVAILABLE', message: errorText(error) })
     })
 
     ws.on('message', (data) => {
       lastSeen = Date.now()
-      if (ws !== pc) return
+      if (!clients.has(ws)) return
       let frame
       try {
         frame = parseClientFrame(data.toString())
@@ -461,7 +512,7 @@ export function apply(ctx: Context): void {
             return
           }
           const requestId = frame.requestId
-          void runTurn(requestId, frame.text, frame.via ?? 'text').catch((error) => {
+          void runTurn(client, requestId, frame.text, frame.via ?? 'text').catch((error) => {
             send({ v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
           })
           return
@@ -480,7 +531,7 @@ export function apply(ctx: Context): void {
           if (turn?.requestId === frame.requestId) handle?.agent.cancel({ kind: 'user' })
           return
         case 'approval.answer':
-          if (approval?.approvalId === frame.approvalId) approval.resolve(frame.outcome)
+          if (approval?.approvalId === frame.approvalId && turn?.client === client) approval.resolve(frame.outcome)
           return
         case 'window.ack': {
           const resolve = windowAcks.get(frame.windowId)
@@ -506,10 +557,11 @@ export function apply(ctx: Context): void {
 
     ws.on('close', () => {
       clearInterval(heartbeat)
-      if (pc === ws) {
-        pc = undefined
-        // A dropped link withdraws any open approval card rather than leaving the brain waiting.
-        approval?.resolve('cancelled')
+      if (clients.get(ws) === client) {
+        clients.delete(ws)
+        // A dropped link withdraws its open approval card rather than leaving the brain waiting.
+        if (turn?.client === client) approval?.resolve('cancelled')
+        for (const [windowId, w] of openWindows) if (w.owner === ws) openWindows.delete(windowId)
         ctx.logger.info(`jarvis-relay: ${device} disconnected`)
       }
     })

@@ -22,10 +22,14 @@ pub fn parse_tokens(spec: &str) -> Result<Vec<DeviceToken>, String> {
         .filter(|s| !s.is_empty())
         .map(|entry| {
             let (name, token) = entry.split_once(':').ok_or("JARVIS_DEVICE_TOKENS entries must look like name:token")?;
+            let name = name.trim();
+            if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.') {
+                return Err(format!("device name {name:?} must be 1 to 64 letters, digits, '.', '-' or '_'"));
+            }
             if token.trim().len() < 24 {
                 return Err(format!("device token for {name} is too short (24+ characters)"));
             }
-            Ok(DeviceToken { name: name.trim().to_string(), digest: digest(token.trim()) })
+            Ok(DeviceToken { name: name.to_string(), digest: digest(token.trim()) })
         })
         .collect()
 }
@@ -83,5 +87,9 @@ mod tests {
     fn refuses_short_tokens() {
         assert!(parse_tokens("pc:short").is_err());
         assert!(parse_tokens("no-colon-here-but-very-long-indeed").is_err());
+        // The name travels to the relay in a header, so it must be plain.
+        assert!(parse_tokens("my phone:abcdefghijklmnopqrstuvwxyz").is_err());
+        assert!(parse_tokens(":abcdefghijklmnopqrstuvwxyz").is_err());
+        assert!(parse_tokens("phone-pixel_8.a:abcdefghijklmnopqrstuvwxyz").is_ok());
     }
 }

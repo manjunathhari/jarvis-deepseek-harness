@@ -26,7 +26,7 @@ cp "$ROOT/server/profile/cordis.patch.yml" "$DSH_HOME/profiles/jarvis/"
 node "$ROOT/server/test/mock-llm.mjs" &
 JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" JARVIS_MODEL_CHOICES="mock-george,mock-fast" \
   "$DSH" --profile jarvis --patch "$ROOT/server/test/mock-llm.patch.yml" --no-open --port 3080 > "$WORK/dsh.log" 2>&1 &
-JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \
+JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij,phone-test:phone-token-0123456789abcdefgh" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \
   "$ROOT/server/gate/target/release/jarvis-gate" > "$WORK/gate.log" 2>&1 &
 
 for _ in $(seq 1 60); do
@@ -37,7 +37,7 @@ curl -sf http://127.0.0.1:8791/health >/dev/null || { cat "$WORK/dsh.log"; exit 
 
 # The fake PC uses `ws` from the relay's dependencies.
 ln -sfn ../relay/node_modules "$ROOT/server/test/node_modules"
-EXPECT_GATE=1 JARVIS_TOKEN=test-token-0123456789abcdefghij node "$ROOT/server/test/fake-pc.mjs"
+EXPECT_GATE=1 JARVIS_TOKEN=test-token-0123456789abcdefghij JARVIS_PHONE_TOKEN=phone-token-0123456789abcdefgh node "$ROOT/server/test/fake-pc.mjs"
 
 # The orb's conversations are filed under their own "Dan" workspace in the admin screen.
 if grep -q "orb sessions file under workspace 'Dan'" "$WORK/dsh.log" && node -e '

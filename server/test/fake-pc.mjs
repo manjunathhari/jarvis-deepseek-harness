@@ -342,6 +342,63 @@ if (process.env.EXPECT_GATE === '1') {
   })
 }
 
+if (process.env.JARVIS_PHONE_TOKEN) {
+  // A phone joins while the PC stays connected: both share the one Dan conversation, and
+  // each request's reply, windows and approvals go only to the device that asked.
+  let pcClosed = false
+  ws.once('close', () => { pcClosed = true })
+  const phone = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+
+  await check('a phone connects without knocking the PC off', async () => {
+    const f = await phone.next(x => x.type === 'ready')
+    await phone.next(x => x.type === 'settings')
+    await new Promise(r => setTimeout(r, 500))
+    assert.equal(pcClosed, false)
+    return `session ${f.sessionId}`
+  })
+
+  await check('the phone gets its own reply; the PC hears nothing of it', async () => {
+    c.drain()
+    const t = await turn(phone, 'Good evening')
+    assert.equal(t.status, 'completed')
+    assert.match(t.reply, /Hello, sir/)
+    await new Promise(r => setTimeout(r, 300))
+    const leaked = await c.next(x => x.type === 'text' || x.type === 'turn.start', 500).catch(() => undefined)
+    assert.equal(leaked, undefined, 'the PC must not get the phone\'s reply')
+  })
+
+  await check('a window asked for on the phone opens on the phone', async () => {
+    const before = c.windows.size
+    const t = await turn(phone, 'Please open a test window')
+    assert.equal(t.status, 'completed')
+    assert.equal(phone.windows.size, 1)
+    assert.equal(c.windows.size, before)
+  })
+
+  await check('arranging windows from the phone never reaches the PC', async () => {
+    const desk = c.deskLog.length
+    const t = await turn(phone, 'Tile my windows')
+    assert.equal(t.status, 'completed')
+    assert.equal(c.deskLog.length, desk)
+    assert.equal(phone.deskLog.length, 0)
+  })
+
+  await check('the approval card goes to the phone that asked', async () => {
+    phone.setApprovalAnswer('allowed-once')
+    c.drain()
+    const t = await turn(phone, 'test approval please')
+    assert.match(t.reply, /Approved/)
+    const leaked = await c.next(x => x.type === 'approval.request', 300).catch(() => undefined)
+    assert.equal(leaked, undefined)
+  })
+
+  await check('the PC still talks to Dan with the phone connected', async () => {
+    const t = await turn(c, 'Are you still there')
+    assert.equal(t.status, 'completed')
+    assert.equal(pcClosed, false)
+  })
+}
+
 ws.close()
 const failed = results.filter(r => !r.ok).length
 console.log(`\n${results.length - failed}/${results.length} checks passed`)

@@ -175,6 +175,8 @@ struct PendingApproval {
 async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Result<()> {
     let mut request = config.upstream.as_str().into_client_request()?;
     request.headers_mut().insert("authorization", format!("Bearer {}", config.upstream_token).parse()?);
+    // The relay serves several devices at once (the PC and a phone); tell it which one this is.
+    request.headers_mut().insert("x-jarvis-device", device.parse()?);
     let (mut pc_tx, mut pc_rx) = pc.split();
     let upstream = match tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(request)).await {
         Ok(Ok((stream, _))) => stream,
