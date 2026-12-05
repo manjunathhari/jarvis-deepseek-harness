@@ -12,7 +12,13 @@ WORKDIR /src
 COPY relay/package.json relay/package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY relay/ ./
-RUN mkdir -p /out && npm run typecheck && npm run build && npm pack --pack-destination /out
+# Stamp the version with a hash of the relay's contents: DSH installs plugins with
+# pnpm, which keeps an already-installed name@version as it is, so a relay rebuilt
+# under the same version number never reached the server.
+RUN mkdir -p /out && npm run typecheck && npm run build \
+    && v="0.1.0-c$(find src cordis.patch.yml package.json -type f -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12)" \
+    && npm version --no-git-tag-version --allow-same-version "$v" >/dev/null \
+    && npm pack --pack-destination /out
 
 FROM node:24.22.3-bookworm-slim
 ARG DSH_VERSION=0.2.2-rc.5

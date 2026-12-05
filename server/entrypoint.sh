@@ -48,28 +48,32 @@ identity_check || true
 if [ ! -f "$PROFILE_DIR/cordis.patch.yml" ]; then
   cp /opt/jarvis/profile/cordis.patch.yml "$PROFILE_DIR/cordis.patch.yml"
 fi
-# The first profile named the assistant "Jarvis, voiced as George". Swap that
-# persona for the shipped one, keeping everything else the admin screen wrote,
-# and keep a copy of the old file next to it.
-if grep -q 'voiced as George' "$PROFILE_DIR/cordis.patch.yml"; then
-  cp "$PROFILE_DIR/cordis.patch.yml" "$PROFILE_DIR/cordis.patch.yml.george-backup"
+# George's original persona ("You are Jarvis, voiced as George: ...") was copied
+# into DSH's saved settings at some point and is still sent to the model. Find it
+# in any settings file under $DSH_HOME (not chats, not credentials), say where,
+# keep a backup, and swap just that opening sentence for Dan's.
+while IFS= read -r f; do
+  echo "identity check: old George persona in $f (line $(grep -n 'voiced as George' "$f" | head -1 | cut -d: -f1))"
+  cp "$f" "$f.george-backup"
   node -e '
-    const fs = require("fs"); const [live, shipped] = process.argv.slice(1);
-    const block = t => t.match(/    personaPrefix: >-\n(?:      .*\n)+/);
-    const old = fs.readFileSync(live, "utf8"); const fresh = block(fs.readFileSync(shipped, "utf8"));
-    const cur = block(old);
-    if (cur && fresh && cur[0].includes("voiced as George")) {
-      fs.writeFileSync(live, old.replace(cur[0], fresh[0]));
-      console.log("profile: replaced the old Jarvis/George admin persona (backup kept)");
-    }
-  ' "$PROFILE_DIR/cordis.patch.yml" /opt/jarvis/profile/cordis.patch.yml
-fi
+    const fs = require("fs"); const f = process.argv[1]; const old = fs.readFileSync(f, "utf8");
+    const next = old
+      .replace(/You\s+are\s+Jarvis,\s+voiced\s+as\s+George:\s+a\s+calm,\s+witty\s+English\s+butler\s+who\s+helps\s+Manj\s+from\s+a\s+floating\s+orb\s+on\s+his\s+Windows\s+desktop\./g,
+        "You are Dan, a dry, witty English butler who helps the user from a floating orb on their Windows desktop.")
+      .replace(/voiced as George/g, "voiced as Dan")
+    if (next !== old) { fs.writeFileSync(f, next); console.log("identity check: replaced it with Dan in " + f) }
+  ' "$f"
+done < <(grep -rlI --exclude-dir=sessions --exclude-dir=node_modules --exclude='.credentials*' --exclude='*.george-backup' \
+           'voiced as George' "$DSH_HOME" 2>/dev/null | head -20)
 cat > "$PROFILE_DIR/cordis.yml" <<'YML'
 # dsh profile root. Edit cordis.patch.yml, not this file.
 []
 YML
 # Install (or upgrade to) the relay shipped in this image, then pin the bundle order.
 dsh plugin --profile jarvis add /opt/jarvis/jarvis-dsh-relay.tgz >/dev/null
+SHIPPED="$(tar -xOzf /opt/jarvis/jarvis-dsh-relay.tgz package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
+INSTALLED="$(node -p "require('$PROFILE_DIR/node_modules/jarvis-dsh-relay/package.json').version" 2>/dev/null || echo none)"
+echo "relay: shipped $SHIPPED, installed $INSTALLED"
 node -e '
   const f = process.argv[1]; const fs = require("fs");
   const p = JSON.parse(fs.readFileSync(f, "utf8"));

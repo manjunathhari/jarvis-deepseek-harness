@@ -320,6 +320,14 @@ await check('Settings: the prompt changes live and resets to Dan', async () => {
   assert.match(after.reply, /You are Dan/)
 })
 
+await check('Dan\'s context never names Jarvis or George (typed and voice)', async () => {
+  for (const via of ['text', 'voice']) {
+    const t = await turn(c, 'who are you', { via })
+    assert.equal(t.status, 'completed', JSON.stringify(t.error))
+    assert.equal(t.reply.trim(), 'I am Dan.', `${via}: ${t.reply}`)
+  }
+})
+
 if (process.env.EXPECT_GATE === '1') {
   await check('gate refuses unknown frames', async () => {
     c.drain()
