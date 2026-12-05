@@ -288,6 +288,25 @@ if (process.env.EXPECT_BROWSER === '1') {
     assert.match(t.reply, /Not opened: private and local network addresses are off limits/)
   })
 
+  await check('lookout: search goes through the search API, without duplicates', async () => {
+    const t = await turn(c, 'lookout search for otters')
+    assert.equal(t.status, 'completed')
+    assert.match(t.reply, /2 results for "otters" from searxng/)
+  })
+
+  await check('lookout: the admin screen and other local addresses are refused', async () => {
+    const t = await turn(c, 'lookout read the admin screen')
+    assert.match(t.reply, /Refused: private and local network addresses are off limits/)
+  })
+
+  await check('lookout: capture cuts a page into screens Dan can see', async () => {
+    const t = await turn(c, 'capture the test site')
+    assert.equal(t.status, 'completed')
+    assert.match(t.reply, /Captured http:\/\/site\.test\/ at zoom 0\.5: (screen|image) 1/)
+    assert.doesNotMatch(t.reply, /could not be (attached|stored)/)
+    return t.reply.slice(0, 120)
+  })
+
   await check('browser: show me the page opens a web window with a screenshot', async () => {
     const t = await turn(c, 'show me the page')
     assert.match(t.reply, /On your screen now/)

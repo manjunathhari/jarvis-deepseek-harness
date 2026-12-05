@@ -7,6 +7,16 @@ const page = (title, body) => `<!doctype html><html><head><title>${title}</title
 
 createServer((req, res) => {
   const url = new URL(req.url, 'http://site.test')
+  if (url.pathname === '/searx/search') {
+    // A pretend SearXNG for Lookout (LOOKOUT_SEARXNG_URL=http://127.0.0.1:8932/searx).
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ results: url.searchParams.get('format') !== 'json' ? [] : [
+      { title: 'Otter facts', url: 'http://site.test/', content: 'Otters have the densest fur of any animal.' },
+      { title: 'Otter facts (again)', url: 'http://site.test/?utm_source=dup', content: 'duplicate' },
+      { title: 'Page two', url: 'http://site.test/two', content: 'Sea otters hold hands while sleeping.' },
+    ] }))
+    return
+  }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
   if (url.pathname === '/search') {
     const q = url.searchParams.get('q') ?? ''

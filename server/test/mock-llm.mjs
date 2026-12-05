@@ -15,6 +15,8 @@
 //   browser lines         -> "search the web for X", "open the test site", "open the admin screen in the browser",
 //                            "click the next page link", "click buy now", "show me the page" call the browse tools
 //                            (refs are read from the last page the tools returned)
+//   lookout lines         -> "lookout search for X", "lookout read the admin screen", "capture the test site"
+//                            call the Lookout tools
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -118,6 +120,12 @@ createServer((req, res) => {
         streamToolCall(res, desk[1], desk[2])
       } else if (lower.includes('search the web for')) {
         streamToolCall(res, 'web_search', { query: said.slice(lower.indexOf('search the web for') + 19).trim() })
+      } else if (lower.includes('lookout search for')) {
+        streamToolCall(res, 'lookout_search', { query: said.slice(lower.indexOf('lookout search for') + 19).trim(), count: 5 })
+      } else if (lower.includes('lookout read the admin screen')) {
+        streamToolCall(res, 'lookout_read', { url: 'http://127.0.0.1:3080/' })
+      } else if (lower.includes('capture the test site')) {
+        streamToolCall(res, 'lookout_capture', { url: 'http://site.test/', mode: 'tiles', zoom: 0.5 })
       } else if (lower.includes('open the test site')) {
         streamToolCall(res, 'browse_open', { url: 'http://site.test/' })
       } else if (lower.includes('open the admin screen in the browser')) {

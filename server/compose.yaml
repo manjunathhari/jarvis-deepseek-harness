@@ -8,6 +8,21 @@ configs:
     # Publishes the DSH admin screen on https://jarvis-brain.<tailnet>.ts.net/ (tailnet only).
     content: |
       {"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3080"}}}}}
+  searxng-settings:
+    # Lookout's search backend. JSON answers on, the public-instance limiter off
+    # (only the brain asks), no image proxy. The secret comes from SEARXNG_SECRET.
+    content: |
+      use_default_settings: true
+      general:
+        instance_name: "Dan's lookout"
+      server:
+        limiter: false
+        public_instance: false
+        image_proxy: false
+        method: GET
+      search:
+        safe_search: 1
+        formats: [html, json]
 
 services:
   tailscale:
@@ -46,6 +61,14 @@ services:
       JARVIS_ADMIN_HOST: ${JARVIS_ADMIN_HOST:-}
       # Dan's web browser (the `browser` service below). Empty turns the browser tools off.
       JARVIS_BROWSER_URL: ${JARVIS_BROWSER_URL-http://browser:8931/mcp}
+      # Lookout (search, read, weather, news, capture). All optional: with no keys it
+      # searches through the `search` service below. Keys stay on the server.
+      LOOKOUT_SEARXNG_URL: ${LOOKOUT_SEARXNG_URL-http://search:8080}
+      LOOKOUT_BRAVE_KEY: ${LOOKOUT_BRAVE_KEY:-}
+      LOOKOUT_TAVILY_KEY: ${LOOKOUT_TAVILY_KEY:-}
+      LOOKOUT_NEWS_FEEDS: ${LOOKOUT_NEWS_FEEDS:-}
+      LOOKOUT_DEFAULT_PLACE: ${LOOKOUT_DEFAULT_PLACE:-}
+      LOOKOUT_UNITS: ${LOOKOUT_UNITS:-metric}
     volumes:
       - jarvis-data:/data
       - ts-socket:/var/run/tailscale:ro
@@ -88,6 +111,23 @@ services:
     environment:
       # Closes Chromium after 5 idle minutes; the next request starts it again.
       BROWSER_IDLE_MS: ${JARVIS_BROWSER_IDLE_MS:-300000}
+    restart: unless-stopped
+
+  # Lookout's search engine: a self-hosted SearXNG that asks several search engines
+  # and answers in JSON, so Dan never meets a "prove you're human" page. Reached only
+  # by the brain on the compose network; nothing is published.
+  search:
+    image: searxng/searxng:2026.12.4-e734a72f5
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me-to-a-random-secret}
+      SEARXNG_BASE_URL: http://search:8080/
+    configs:
+      - source: searxng-settings
+        target: /etc/searxng/settings.yml
+    cpus: 0.5
+    cpu_shares: 256
+    mem_limit: 512m
+    pids_limit: 256
     restart: unless-stopped
 
 volumes:

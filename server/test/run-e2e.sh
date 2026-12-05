@@ -28,6 +28,7 @@ if [ "${BROWSER_E2E:-1}" = 1 ]; then
     --block-service-workers --no-webmcp --codegen none --output-dir "$WORK/browser/out" \
     ${BROWSER_EXECUTABLE:+--executable-path "$BROWSER_EXECUTABLE"} > "$WORK/browser.log" 2>&1 &
   export JARVIS_BROWSER_URL=http://127.0.0.1:8931/mcp JARVIS_SEARCH_URL='http://site.test/search?q=%s' EXPECT_BROWSER=1
+  export LOOKOUT_SEARXNG_URL=http://127.0.0.1:8932/searx
 fi
 
 export DSH_HOME="$WORK/home" MOCK_LLM_KEY=x
@@ -65,4 +66,11 @@ if grep -q "orb sessions file under workspace 'Dan'" "$WORK/dsh.log" && node -e 
 else
   echo "FAIL orb conversations are filed under the Dan workspace"
   cat "$DSH_HOME/storages/workspace.json" 2>/dev/null; grep -i workspace "$WORK/dsh.log" | tail -5; exit 1
+fi
+
+# Lookout is the bundle's second row; it says it is ready (naming backends, never keys).
+if grep -q "jarvis-lookout: ready (search: searxng" "$WORK/dsh.log"; then
+  echo "PASS lookout row loaded from the relay bundle"
+else
+  echo "FAIL lookout row loaded from the relay bundle"; grep -i lookout "$WORK/dsh.log" | tail -5; exit 1
 fi

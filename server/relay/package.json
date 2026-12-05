@@ -1,17 +1,22 @@
 {
   "name": "jarvis-dsh-relay",
   "version": "0.1.0",
-  "description": "Jarvis relay and window tools for DeepSeek Harness: links the Jarvis desktop app to the brain over WebSocket",
+  "description": "Jarvis relay, window tools and Lookout (search, read, weather, news, capture) for DeepSeek Harness",
   "license": "MIT",
   "private": true,
   "type": "module",
   "main": "dist/index.js",
   "exports": {
     ".": "./dist/index.js",
+    "./lookout": "./dist/lookout.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "files": ["dist/*.js", "cordis.patch.yml", "README.md"],
+  "files": [
+    "dist/*.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -32,9 +37,11 @@
   },
   "devDependencies": {
     "@deepseek-ai/dsh": "0.2.2-rc.5",
+    "@mozilla/readability": "0.6.0",
     "@types/node": "24.12.2",
     "@types/ws": "8.18.1",
     "esbuild": "0.25.12",
+    "linkedom": "0.18.12",
     "typescript": "5.9.3",
     "ws": "8.18.3"
   },

@@ -16,3 +16,9 @@
 - insert:
     - id: jarvis-relay
       name: 'jarvis-dsh-relay'
+
+    # Lookout: search APIs, article reading, weather, news, page capture.
+    # Turn it off on its own with `- id: lookout` / `disabled: true` in the
+    # profile's cordis.patch.yml. Settings come from LOOKOUT_* variables.
+    - id: lookout
+      name: 'jarvis-dsh-relay/lookout'
