@@ -8,6 +8,9 @@
 //                            "tile my windows", "make it bigger", "snap it left", "minimize it",
 //                            "pin it on top", "list my windows", "what screens", "move window w-nope"
 //                            call the matching tool; the reply repeats the tool's one-line result
+//   "which brain"         -> names the model the request went to (brain settings)
+//   "say your motto"      -> repeats the MOTTO: line of the system prompt (persona setting)
+//   "switch to fast"      -> calls switch_brain for spoken requests
 //   anything else         -> "Hello, sir. You said: ..."
 import { createServer } from 'node:http'
 
@@ -18,8 +21,11 @@ function lastUserText(messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
     if (m.role !== 'user') continue
-    if (typeof m.content === 'string') return m.content
-    if (Array.isArray(m.content)) return m.content.filter(p => p.type === 'text').map(p => p.text).join(' ')
+    const text = typeof m.content === 'string' ? m.content
+      : Array.isArray(m.content) ? m.content.filter(p => p.type === 'text').map(p => p.text).join(' ') : ''
+    // DSH adds a notice as its own user message when the brain model changes.
+    if (text.startsWith('[model changed:')) continue
+    return text
   }
   return ''
 }
@@ -56,6 +62,7 @@ createServer((req, res) => {
       return
     }
     const request = JSON.parse(body)
+    if (process.env.MOCK_LOG) console.log('MOCKREQ', request.model, JSON.stringify(request.messages?.at(-1)).slice(0, 300))
     const messages = request.messages ?? []
     const last = messages[messages.length - 1]
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
@@ -68,6 +75,7 @@ createServer((req, res) => {
       else if (/Not approved/.test(text)) await streamText(res, 'Very good, sir. I left it alone.')
       else if (/Opened window/.test(text)) await streamText(res, 'I have opened a window for you, sir.')
       else if (/Closed/.test(text)) await streamText(res, 'Screen cleared, sir.')
+      else if (/^Switched to/.test(text)) await streamText(res, `Very good. ${text}`)
       else await streamText(res, `Hmm. ${text}`)
     } else {
       const said = lastUserText(messages)
@@ -92,6 +100,15 @@ createServer((req, res) => {
         streamToolCall(res, 'close_window', { windowId: 'all' })
       } else if (lower.includes('test approval')) {
         streamToolCall(res, 'protected_test_action', { what: 'pretend to tidy the desktop' })
+      } else if (lower.includes('which brain')) {
+        await streamText(res, `This is ${request.model}.`)
+      } else if (lower.includes('say your motto')) {
+        const system = messages.filter(m => m.role === 'system' || m.role === 'developer')
+          .map(m => typeof m.content === 'string' ? m.content : (m.content ?? []).map(p => p.text ?? '').join(' ')).join('\n')
+        const motto = /MOTTO: ([^\n]*)/.exec(system)?.[1]
+        await streamText(res, motto ? `My motto: ${motto}` : `No motto. Prompt starts: ${system.slice(0, 160)}`)
+      } else if (lower.includes('switch to fast')) {
+        streamToolCall(res, 'switch_brain', { model: 'mock-fast', for: 'voice' })
       } else if (lower.includes('talk slowly')) {
         await streamText(res, 'Certainly sir. '.concat('This is a long and leisurely answer that goes on for quite some time. '.repeat(10)), 150)
       } else {

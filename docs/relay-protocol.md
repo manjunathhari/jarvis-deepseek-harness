@@ -39,7 +39,8 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 
 | type | fields | meaning |
 |---|---|---|
-| `say` | `requestId`, `text`, `sentAt` | A typed or spoken request. Starts a turn. |
+| `say` | `requestId`, `text`, `sentAt`, `via?` (`voice` \| `text`) | A typed or spoken request. Starts a turn. `via` picks the brain model (see Brain settings); missing means `text`. |
+| `settings.set` | `voiceModel?`, `textModel?`, `persona?` | Change the brain settings. An empty `persona` means back to the default. Answered with `settings` (and `error` code `BAD_SETTINGS` if refused). |
 | `cancel` | `requestId` | Stop the turn now (talk-over, Esc, "stop"). |
 | `approval.answer` | `approvalId`, `outcome` (`allowed-once` \| `rejected`) | The user's answer on the orb's approval card. |
 | `window.ack` | `windowId`, `ok`, `error?` | The PC opened, updated or closed the window. |
@@ -64,6 +65,29 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `busy` | `requestId` | A turn is already running; the request was refused. |
 | `error` | `code`, `message`, `requestId?` | Protocol or server problem. |
 | `pong` | `at` | Reply to `ping`. |
+| `settings` | `voiceModel`, `textModel`, `persona`, `personaIsDefault`, `models` (`[{ id, label }]`) | The brain settings. Sent after `ready` and after every change (from Settings or by voice). |
+
+### Brain settings
+
+The orb's Settings panel shows a **Brain** section (one model for spoken
+requests, one for typed) and **Dan's prompt** (the persona). They live on the
+server, in `$DSH_HOME/jarvis-brain.json`, and apply from the next request
+with no restart or redeploy:
+
+- The model is chosen per turn with DSH's session model selection
+  (`agent.model.select`), so a spoken request can go to Haiku while typed ones
+  go to Sonnet. DSH tells the model in the history when the brain changed.
+- The prompt replaces the persona for the Jarvis session only (the admin
+  screen's own chats keep the profile's). Fixed house rules (windows, short
+  spoken replies, `switch_brain`) are always added after it, so editing the
+  prompt cannot break the windows.
+- Models on offer: `JARVIS_MODEL_CHOICES` (comma-separated ids; default
+  `claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5`) plus the default
+  model (`JARVIS_MODEL`). The relay refuses any other id; the gate only lets
+  model-id characters through.
+- By voice: "switch to Haiku", "use Opus for typing" make Dan call the
+  `switch_brain` tool, which changes the same settings and sends `settings`
+  to the PC.
 
 ### Window manager (`desk.command`)
 

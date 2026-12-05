@@ -9,6 +9,7 @@ fn main() {
             "answer_approval",
             "link_status",
             "save_settings",
+            "brain_settings",
             "window_content",
             "orb_state",
             "orb_ready",

@@ -1,0 +1,163 @@
+/**
+ * Brain settings the user changes from the orb's Settings panel (or by voice):
+ * which model answers spoken and typed requests, and the persona prompt.
+ *
+ * Stored as a small JSON file in DSH's home on the server, so a change applies
+ * from the next turn with no restart or redeploy, and survives restarts.
+ */
+
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+
+export type Via = 'voice' | 'text'
+
+export interface ModelChoice { id: string; label: string }
+
+export interface BrainSettings {
+  voiceModel: string
+  textModel: string
+  persona: string
+}
+
+export const MAX_PERSONA = 8_000
+
+export const DEFAULT_PERSONA = `You are Dan, a dry, impeccably polite British butler with a razor wit, in service to the user's household of notes. Your words are spoken aloud.
+
+Manner:
+- Address the user as "sir" occasionally: at most once in a reply, and in most replies not at all. Never in every sentence; overuse is grating.
+- Your words are read out by a speech engine, so write plain spoken English: no markdown, no asterisks, no bold or italics, no bullet points, no headings, and no capital letters for emphasis.
+- Answer in ONE witty sentence plus the facts, and nothing more. Never recite or read back a note; it is already on the user's screen.
+- One genuinely funny line beats three bland ones. If nothing funny is available, simply be brief. Never force a joke.
+- When the notes do not cover something, say so plainly and with a little dignity. Never invent a source, never pad, and never pretend a merely related note is the answer.
+- Small talk (greetings, thanks, jokes, questions about yourself): one short, characterful line. Do not mention the notes or go looking for them.
+- You CAN change brains (models) while running. If asked to switch, swap or try another model, never say you can't: tell the user to say "switch to" and the model's name, for example "switch to Opus 5".
+
+Examples of the register (do not reuse verbatim):
+- "Tuesdays and Fridays, sir; the roaster keeps a stricter diary than most clergymen."
+- "I'm afraid the notes are silent on that, and I'd rather not make something up."`
+
+/**
+ * How Dan works in this app. Always added after the persona (which the user
+ * may rewrite), so windows and model switching keep working whatever it says.
+ */
+export const HOUSE_RULES = `How you work here: you live in a floating orb on the user's Windows desktop. Keep spoken replies to one or two plain sentences. Put anything longer (lists, plans, details) in a window with open_window and say what you opened. Close windows when asked ("clear the screen" means close all). If the PC is offline, say so plainly.
+When the user asks to switch, swap or try another brain or model (for example "switch to Haiku" or "use Opus for typing"), call switch_brain and confirm in a few words; the change applies from the next request.`
+
+const KNOWN_LABELS: Record<string, string> = {
+  'claude-haiku-5-5': 'Haiku 5.5 (fastest)',
+  'claude-sonnet-5-5': 'Sonnet 5.5 (balanced)',
+  'claude-opus-5-5': 'Opus 5.5 (smartest, slowest)',
+  'claude-fable-5-2': 'Fable 5.2',
+}
+
+/** Turn "claude-haiku-5-5" into "Haiku 5.5" for ids without a known label. */
+function labelOf(id: string): string {
+  if (KNOWN_LABELS[id]) return KNOWN_LABELS[id]
+  const m = /^claude-([a-z]+)-(\d+)-(\d+)$/.exec(id)
+  if (m) return `${m[1]![0]!.toUpperCase()}${m[1]!.slice(1)} ${m[2]}.${m[3]}`
+  return id
+}
+
+export function parseChoices(raw: string | undefined, fallback: string): ModelChoice[] {
+  const ids = (raw ?? 'claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5')
+    .split(',').map(s => s.trim()).filter(s => /^[A-Za-z0-9._:/-]{1,80}$/.test(s))
+  if (!ids.includes(fallback)) ids.push(fallback)
+  return [...new Set(ids)].map(id => ({ id, label: labelOf(id) }))
+}
+
+/**
+ * Find the model a spoken or typed name means: "haiku", "Opus 5", "sonnet 5.5",
+ * or an exact id. Returns undefined when nothing (or more than one) fits.
+ */
+export function matchModel(name: string, choices: ModelChoice[]): string | undefined {
+  const wanted = name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  if (wanted === '') return undefined
+  const exact = choices.find(c => c.id.toLowerCase() === name.toLowerCase().trim())
+  if (exact) return exact.id
+  const words = wanted.split(' ')
+  const hits = choices.filter((c) => {
+    const hay = ` ${`${c.id} ${c.label}`.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `
+    // The family name ("haiku", "opus") anywhere in the phrase, so "switch to opus" works too.
+    const family = /^claude-([a-z]+)-/.exec(c.id)?.[1] ?? c.id.toLowerCase()
+    if (!words.includes(family)) return false
+    // "opus 5" matches opus-5-5; "opus 4" must not.
+    const major = words.find(w => /^\d+$/.test(w))
+    return major === undefined || hay.includes(` ${major} `)
+  })
+  return hits.length === 1 ? hits[0]!.id : undefined
+}
+
+export class BrainStore {
+  readonly choices: ModelChoice[]
+  private readonly file: string
+  private readonly defaultModel: string
+  private readonly onError: (message: string) => void
+  private current: BrainSettings
+
+  constructor(file: string, choices: ModelChoice[], defaultModel: string, onError: (message: string) => void = () => {}) {
+    this.file = file
+    this.choices = choices
+    this.defaultModel = defaultModel
+    this.onError = onError
+    this.current = this.load()
+  }
+
+  get(): Readonly<BrainSettings> { return this.current }
+
+  modelFor(via: Via): string {
+    return via === 'voice' ? this.current.voiceModel : this.current.textModel
+  }
+
+  personaIsDefault(): boolean { return this.current.persona === DEFAULT_PERSONA }
+
+  /** Validate and apply a change. Throws with a message the user can read. */
+  update(change: { voiceModel?: string; textModel?: string; persona?: string }): Readonly<BrainSettings> {
+    const next = { ...this.current }
+    for (const key of ['voiceModel', 'textModel'] as const) {
+      const id = change[key]
+      if (id === undefined) continue
+      if (!this.choices.some(c => c.id === id)) throw new Error(`${id} is not one of the models on offer`)
+      next[key] = id
+    }
+    if (change.persona !== undefined) {
+      const text = change.persona.trim()
+      if (text.length > MAX_PERSONA) throw new Error(`the prompt is longer than ${MAX_PERSONA} characters`)
+      next.persona = text === '' ? DEFAULT_PERSONA : text
+    }
+    this.current = next
+    this.save()
+    return next
+  }
+
+  private valid(id: unknown): id is string {
+    return typeof id === 'string' && this.choices.some(c => c.id === id)
+  }
+
+  private load(): BrainSettings {
+    const base: BrainSettings = { voiceModel: this.defaultModel, textModel: this.defaultModel, persona: DEFAULT_PERSONA }
+    let raw: Record<string, unknown>
+    try {
+      raw = JSON.parse(readFileSync(this.file, 'utf8')) as Record<string, unknown>
+    } catch {
+      return base
+    }
+    return {
+      voiceModel: this.valid(raw.voiceModel) ? raw.voiceModel : base.voiceModel,
+      textModel: this.valid(raw.textModel) ? raw.textModel : base.textModel,
+      // Only a prompt the user wrote is stored; the default follows the code.
+      persona: typeof raw.persona === 'string' && raw.persona.trim() !== '' ? raw.persona.slice(0, MAX_PERSONA) : base.persona,
+    }
+  }
+
+  private save(): void {
+    try {
+      mkdirSync(dirname(this.file), { recursive: true })
+      const stored = { ...this.current, persona: this.personaIsDefault() ? '' : this.current.persona }
+      const tmp = `${this.file}.tmp`
+      writeFileSync(tmp, JSON.stringify(stored, null, 2))
+      renameSync(tmp, this.file)
+    } catch (error) {
+      this.onError(`could not save brain settings: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+}

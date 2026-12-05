@@ -24,7 +24,7 @@ node -e '
 cp "$ROOT/server/profile/cordis.patch.yml" "$DSH_HOME/profiles/jarvis/"
 
 node "$ROOT/server/test/mock-llm.mjs" &
-JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" \
+JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" JARVIS_MODEL_CHOICES="mock-george,mock-fast" \
   "$DSH" --profile jarvis --patch "$ROOT/server/test/mock-llm.patch.yml" --no-open --port 3080 > "$WORK/dsh.log" 2>&1 &
 JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \
   "$ROOT/server/gate/target/release/jarvis-gate" > "$WORK/gate.log" 2>&1 &

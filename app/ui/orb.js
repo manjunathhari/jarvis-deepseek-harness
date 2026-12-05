@@ -49,6 +49,8 @@ function showStatus(status) {
   if (status === 'needs-setup' || status === 'refused') { openSettings(); settingsForLink = true; }
   else if (status === 'online' && settingsForLink) { $('setup').hidden = true; settingsForLink = false; }
   $('box').hidden = status === 'needs-setup';
+  // Brain settings live on the server, so they can only change while connected.
+  if (status !== 'online' && typeof note === 'function') { $('brain').disabled = true; note('Connect to change these.'); }
   refreshActivity();
 }
 
@@ -134,7 +136,7 @@ async function send(text, { via = 'text' } = {}) {
   reply.textContent = '';
   addMessage('me', text.trim());
   try {
-    currentRequest = await invoke('say', { text });
+    currentRequest = await invoke('say', { text, via });
     textStreaming = false;
     addMessage('jarvis', '', { requestId: currentRequest, pending: true });
     refreshActivity();
@@ -193,6 +195,9 @@ listen('jarvis-status', (event) => showStatus(event.payload));
 listen('jarvis-frame', ({ payload: f }) => {
   const m = f.requestId ? byRequest.get(f.requestId) : null;
   switch (f.type) {
+    case 'settings':
+      showBrain(f);
+      break;
     case 'turn.start':
       if (f.requestId === currentRequest) refreshActivity();
       break;
@@ -237,6 +242,7 @@ listen('jarvis-frame', ({ payload: f }) => {
       reply.textContent = 'Still working on the last request. Press Esc to stop it.';
       break;
     case 'error':
+      if (f.code === 'BAD_SETTINGS') { note(`Not saved: ${f.message}`, true); break; }
       reply.textContent = f.message;
       if (m) { finishMessage(m, f.message, true); byRequest.delete(f.requestId); }
       else addMessage('jarvis', f.message).el.classList.add('error');
@@ -317,6 +323,53 @@ $('user-name').addEventListener('change', () => {
   refreshNames();
 });
 $('on-top').addEventListener('change', () => invoke('orb_set_on_top', { on: $('on-top').checked }));
+
+// ── brain settings (kept on the server; apply from the next request) ──────
+let brain = null;          // the last 'settings' frame from the server
+let personaDirty = false;  // the user is editing the prompt: don't overwrite it
+function note(text, error = false) {
+  $('brain-note').textContent = text;
+  $('brain-note').style.color = error ? '#f87171' : '';
+}
+function fillModels(select, models, value) {
+  select.replaceChildren(...models.map((m) => {
+    const o = document.createElement('option');
+    o.value = m.id; o.textContent = m.label; o.selected = m.id === value;
+    return o;
+  }));
+}
+function showBrain(f) {
+  brain = f;
+  $('brain').disabled = false;
+  fillModels($('model-voice'), f.models, f.voiceModel);
+  fillModels($('model-text'), f.models, f.textModel);
+  if (!personaDirty) $('persona').value = f.persona;
+  $('persona-reset').disabled = f.personaIsDefault;
+}
+async function changeBrain(change, done) {
+  note('Saving…');
+  try {
+    await invoke('brain_settings', change);
+    note(done);
+  } catch (error) {
+    note(String(error), true);
+  }
+}
+for (const [id, key, who] of [['model-voice', 'voiceModel', 'spoken'], ['model-text', 'textModel', 'typed']]) {
+  $(id).addEventListener('change', () => {
+    const label = $(id).selectedOptions[0]?.textContent ?? $(id).value;
+    changeBrain({ [key]: $(id).value }, `${label.replace(/ \(.*\)$/, '')} answers ${who} requests from now on.`);
+  });
+}
+$('persona').addEventListener('input', () => { personaDirty = true; });
+$('persona-save').addEventListener('click', () => {
+  personaDirty = false;
+  changeBrain({ persona: $('persona').value }, 'Saved. Dan uses it from the next request.');
+});
+$('persona-reset').addEventListener('click', () => {
+  personaDirty = false;
+  changeBrain({ persona: '' }, 'Back to the default prompt.');
+});
 
 // Every [data-action] button: window buttons, chat buttons, settings.
 const ACTIONS = {

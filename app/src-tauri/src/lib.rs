@@ -119,19 +119,46 @@ pub(crate) fn log_line(app: &AppHandle, line: &str) {
 // ── commands the orb may call ─────────────────────────────────────────────
 
 #[tauri::command]
-fn say(app: AppHandle, text: String) -> Result<String, String> {
+fn say(app: AppHandle, text: String, via: Option<String>) -> Result<String, String> {
     let text = text.trim().to_string();
     if text.is_empty() || text.chars().count() > 8_000 {
         return Err("Say something between 1 and 8,000 characters.".into());
     }
     let request_id = uuid::Uuid::new_v4().to_string();
     let sent_at = now_ms();
-    let frame = json!({ "v": 1, "type": "say", "requestId": request_id, "text": text, "sentAt": sent_at });
+    // "voice" or "text": the brain answers each with the model picked for it in Settings.
+    let via = if via.as_deref() == Some("voice") { "voice" } else { "text" };
+    let frame = json!({ "v": 1, "type": "say", "requestId": request_id, "text": text, "sentAt": sent_at, "via": via });
     if !send_frame(&app, frame) {
         return Err("I can't reach the server right now.".into());
     }
     shared(&app).timings.lock().unwrap().insert(request_id.clone(), Timing { sent_at, first_word_at: None });
     Ok(request_id)
+}
+
+/// Change the brain settings on the server: the model for spoken and for typed
+/// requests, and the persona prompt (empty = back to the default).
+#[tauri::command]
+fn brain_settings(app: AppHandle, voice_model: Option<String>, text_model: Option<String>, persona: Option<String>) -> Result<(), String> {
+    let mut frame = json!({ "v": 1, "type": "settings.set" });
+    for (key, value) in [("voiceModel", voice_model), ("textModel", text_model)] {
+        if let Some(id) = value {
+            if id.is_empty() || id.len() > 80 {
+                return Err("That is not a model name.".into());
+            }
+            frame[key] = json!(id);
+        }
+    }
+    if let Some(p) = persona {
+        if p.chars().count() > 8_000 {
+            return Err("The prompt can be at most 8,000 characters.".into());
+        }
+        frame["persona"] = json!(p);
+    }
+    if !send_frame(&app, frame) {
+        return Err("I can't reach the server right now.".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -277,7 +304,7 @@ async fn handle_desk_command(app: &AppHandle, frame: &Value) {
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -485,6 +512,7 @@ pub fn run() {
             answer_approval,
             link_status,
             save_settings,
+            brain_settings,
             window_content,
             orb::orb_state,
             orb::orb_ready,

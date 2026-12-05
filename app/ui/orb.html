@@ -57,6 +57,22 @@
             <input id="user-name" maxlength="32" aria-label="Your name">
           </label>
           <label class="check"><input type="checkbox" id="on-top"> Always on top</label>
+          <fieldset class="brain" id="brain" disabled>
+            <div class="card-title sub">Brain</div>
+            <label class="field">Spoken requests
+              <select id="model-voice" aria-label="Model for spoken requests"></select>
+            </label>
+            <label class="field">Typed requests
+              <select id="model-text" aria-label="Model for typed requests"></select>
+            </label>
+            <div class="card-title sub">Dan's prompt</div>
+            <textarea id="persona" rows="5" maxlength="8000" spellcheck="true" aria-label="Dan's prompt"></textarea>
+            <div class="card-buttons">
+              <button type="button" class="yes" id="persona-save">Save prompt</button>
+              <button type="button" class="no" id="persona-reset">Use default</button>
+            </div>
+            <div class="setup-note" id="brain-note">Connect to change these.</div>
+          </fieldset>
           <div class="card-title sub">Connect to your Jarvis server</div>
           <input id="server-url" placeholder="ws://jarvis-brain:8790/v1" aria-label="Server address">
           <input id="device-token" type="password" placeholder="Device token" aria-label="Device token">

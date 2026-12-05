@@ -11,6 +11,9 @@
           - id: mock-george
             name: Mock George
             contextWindow: 128000
+          - id: mock-fast
+            name: Mock Fast
+            contextWindow: 128000
 
 - id: agent-default-model
   config:
