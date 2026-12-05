@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "orb",
+  "description": "The orb: talks to the brain and shows replies and approval cards.",
+  "windows": ["orb"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-say",
+    "allow-cancel",
+    "allow-answer-approval",
+    "allow-link-status",
+    "allow-save-settings"
+  ]
+}

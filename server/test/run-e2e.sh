@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# End-to-end spike check: mock model -> DSH (pinned) + relay plugin -> Rust gate -> fake PC.
+# Needs Node 24.22.3+, Rust, and network access to npm. Used locally and in CI.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+WORK="$(mktemp -d)"
+DSH_VERSION="${DSH_VERSION:-0.2.2-rc.5}"
+cleanup() { kill $(jobs -p) 2>/dev/null || true; rm -rf "$WORK"; }
+trap cleanup EXIT
+
+(cd "$ROOT/server/relay" && npm ci --ignore-scripts && npm run typecheck && npm run build && npm pack --pack-destination "$WORK" >/dev/null)
+(cd "$ROOT/server/gate" && cargo build --release --locked)
+# dsh installs plugins with pnpm, which must be on PATH.
+(cd "$WORK" && npm init -y >/dev/null && npm install --ignore-scripts "@deepseek-ai/dsh@$DSH_VERSION" pnpm@10.28.0 >/dev/null)
+export PATH="$WORK/node_modules/.bin:$PATH"
+
+export DSH_HOME="$WORK/home" MOCK_LLM_KEY=x
+DSH="$WORK/node_modules/.bin/dsh"
+"$DSH" plugin --profile jarvis add "$WORK"/jarvis-dsh-relay-*.tgz >/dev/null
+node -e '
+  const f = process.argv[1]; const fs = require("fs"); const p = JSON.parse(fs.readFileSync(f, "utf8"));
+  p.dsh.profile.bundles = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay"];
+  fs.writeFileSync(f, JSON.stringify(p, null, 2));' "$DSH_HOME/profiles/jarvis/package.json"
+cp "$ROOT/server/profile/cordis.patch.yml" "$DSH_HOME/profiles/jarvis/"
+
+node "$ROOT/server/test/mock-llm.mjs" &
+JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" \
+  "$DSH" --profile jarvis --patch "$ROOT/server/test/mock-llm.patch.yml" --no-open --port 3080 > "$WORK/dsh.log" 2>&1 &
+JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \
+  "$ROOT/server/gate/target/release/jarvis-gate" > "$WORK/gate.log" 2>&1 &
+
+for _ in $(seq 1 60); do
+  curl -sf http://127.0.0.1:8791/health >/dev/null && break
+  sleep 2
+done
+curl -sf http://127.0.0.1:8791/health >/dev/null || { cat "$WORK/dsh.log"; exit 1; }
+
+# The fake PC uses `ws` from the relay's dependencies.
+ln -sfn ../relay/node_modules "$ROOT/server/test/node_modules"
+EXPECT_GATE=1 JARVIS_TOKEN=test-token-0123456789abcdefghij node "$ROOT/server/test/fake-pc.mjs"

@@ -1,0 +1,76 @@
+# Jarvis on DeepSeek Harness
+
+Jarvis is a floating orb on the Windows desktop. Its brain runs on the server,
+on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH),
+and every piece of work opens in its own window on the PC.
+
+```
+PC (Windows)                               Server (Hostinger VPS, Docker)
+┌──────────────────────────┐   Tailscale   ┌──────────────────────────────────────────┐
+│ Jarvis app (Tauri, Rust) │──WebSocket───▶│ jarvis-gate (Rust)   :8790 tailnet only  │
+│  orb + message box       │               │   token + Tailscale identity, checks     │
+│  task windows (sandboxed)│               │   every frame, single-use approvals      │
+└──────────────────────────┘               │            │ localhost                   │
+                                           │            ▼                             │
+                                           │ DSH host process (pinned 0.2.2-rc.5)     │
+                                           │   jarvis-dsh-relay plugin :8791          │
+                                           │   window tools, George persona           │
+                                           │   DSH web UI :3080 = admin screen        │
+                                           │     (published on the tailnet only)      │
+                                           └──────────────────────────────────────────┘
+```
+
+| Part | Language | Folder |
+|---|---|---|
+| Desktop app: orb, link, window manager | Rust (Tauri 2); orb page in HTML/JS | `app/` |
+| Gate facing the tailnet | Rust | `server/gate/` |
+| Relay and window tools inside DSH | TypeScript (DSH only loads JS/TS plugins) | `server/relay/` |
+| Server profile, Docker image, compose | YAML, shell | `server/` |
+| Voice (later slice) | Python | – |
+
+Design: [architecture proposal](docs/architecture-proposal.md),
+[design review](docs/design-review.md),
+[relay protocol](docs/relay-protocol.md).
+
+## Status: spike
+
+The spike proves the go/no-go points of the design:
+
+- [x] Send a typed request from the orb and stream the reply back word by word
+- [x] Cancel a reply mid-sentence (Esc or a tap on the orb)
+- [x] The brain opens, updates and closes a real window on the PC
+- [x] Approvals: the brain asks, the orb shows a card, and only "Approve" lets the action run
+- [x] Refusals: wrong token, unknown frames and stray approval answers are stopped at the gate
+- [x] Offline state on the orb, with automatic reconnect
+- [x] Timings logged on both ends (`timings.log` in the app's log folder)
+- [ ] Run against the real server with Claude and Tailscale (needs the deploy below)
+
+## Run the tests
+
+```sh
+server/test/run-e2e.sh          # mock model -> DSH + relay -> gate -> fake PC (11 checks)
+(cd server/gate && cargo test)  # gate unit tests
+```
+
+## Deploy the brain
+
+1. In Tailscale: enable MagicDNS and HTTPS certificates, create an auth key for the server.
+2. On the VPS, create the Docker project from `server/compose.yaml` with these variables:
+
+| Variable | What |
+|---|---|
+| `TS_AUTHKEY` | Tailscale auth key for the server |
+| `ANTHROPIC_API_KEY` | Claude API key (stays on the server) |
+| `JARVIS_PC_TOKENS` | `mypc:<random 32+ characters>`; the same token goes into the app |
+| `JARVIS_UPSTREAM_TOKEN` | another random secret (gate to relay) |
+| `JARVIS_ALLOWED_LOGINS` | your Tailscale login |
+| `JARVIS_ADMIN_HOST` | `jarvis-brain.<your-tailnet>.ts.net` for the admin screen |
+
+3. The admin screen is at `https://jarvis-brain.<your-tailnet>.ts.net/`. Its sign-in
+   link with the token is printed in the container log at each start.
+
+## Install the app
+
+Download the installer from the **Windows app** workflow run (artifact
+`jarvis-windows-installer`), run it, then enter `ws://jarvis-brain:8790/v1` and
+your device token on the orb.

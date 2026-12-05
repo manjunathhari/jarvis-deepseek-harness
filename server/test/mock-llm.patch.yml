@@ -1,0 +1,18 @@
+# Test overlay: point Jarvis at the local mock model in server/test/mock-llm.mjs.
+- id: llm-pi-ai
+  config:
+    providers:
+      mock:
+        displayName: Mock George
+        api: openai-completions
+        baseURL: http://127.0.0.1:9911/v1
+        apiKeyEnv: MOCK_LLM_KEY
+        models:
+          - id: mock-george
+            name: Mock George
+            contextWindow: 128000
+
+- id: agent-default-model
+  config:
+    provider: mock
+    model: mock-george

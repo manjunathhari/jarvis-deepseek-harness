@@ -1,0 +1,87 @@
+/** Jarvis relay wire protocol v1. See docs/relay-protocol.md. */
+
+export const PROTOCOL_VERSION = 1 as const
+
+export type ApprovalAnswer = 'allowed-once' | 'rejected'
+
+export type ClientFrame =
+  | { v: 1; type: 'say'; requestId: string; text: string; sentAt?: number }
+  | { v: 1; type: 'cancel'; requestId: string }
+  | { v: 1; type: 'approval.answer'; approvalId: string; outcome: ApprovalAnswer }
+  | { v: 1; type: 'window.ack'; windowId: string; ok: boolean; error?: string }
+  | { v: 1; type: 'window.closed'; windowId: string }
+  | { v: 1; type: 'ping'; at?: number }
+
+export type TurnStatus = 'completed' | 'cancelled' | 'failed'
+
+export type WindowKind = 'note'
+
+export type ServerFrame =
+  | { v: 1; type: 'ready'; relayVersion: string; dshVersion: string; sessionId: string; model: string }
+  | { v: 1; type: 'turn.start'; requestId: string }
+  | { v: 1; type: 'text'; requestId: string; delta: string }
+  | {
+    v: 1; type: 'turn.end'; requestId: string; status: TurnStatus
+    error?: { code: string; message: string }
+    timings: { received: number; firstText: number | null; total: number }
+  }
+  | { v: 1; type: 'approval.request'; approvalId: string; toolName: string; reason: string; expiresAt: number }
+  | { v: 1; type: 'approval.closed'; approvalId: string; outcome: string }
+  | { v: 1; type: 'window.open'; windowId: string; kind: WindowKind; title: string; content: string }
+  | { v: 1; type: 'window.update'; windowId: string; title?: string; content?: string }
+  | { v: 1; type: 'window.close'; windowId: string }
+  | { v: 1; type: 'busy'; requestId: string }
+  | { v: 1; type: 'error'; code: string; message: string; requestId?: string }
+  | { v: 1; type: 'pong'; at: number }
+
+const MAX_TEXT = 8_000
+const MAX_ID = 128
+
+function str(value: unknown, max = MAX_ID): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= max
+}
+
+/**
+ * Validate one client frame. Anything malformed throws, so the caller can
+ * answer with a protocol error instead of acting on it.
+ */
+export function parseClientFrame(raw: string): ClientFrame {
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    throw new Error('frame is not JSON')
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('frame is not an object')
+  const f = value as Record<string, unknown>
+  if (f.v !== 1) throw new Error('unsupported protocol version')
+  switch (f.type) {
+    case 'say':
+      if (!str(f.requestId) || !str(f.text, MAX_TEXT) || f.text.trim() === '') throw new Error('invalid say')
+      return {
+        v: 1, type: 'say', requestId: f.requestId, text: f.text,
+        ...(typeof f.sentAt === 'number' ? { sentAt: f.sentAt } : {}),
+      }
+    case 'cancel':
+      if (!str(f.requestId)) throw new Error('invalid cancel')
+      return { v: 1, type: 'cancel', requestId: f.requestId }
+    case 'approval.answer':
+      if (!str(f.approvalId) || (f.outcome !== 'allowed-once' && f.outcome !== 'rejected')) {
+        throw new Error('invalid approval.answer')
+      }
+      return { v: 1, type: 'approval.answer', approvalId: f.approvalId, outcome: f.outcome }
+    case 'window.ack':
+      if (!str(f.windowId) || typeof f.ok !== 'boolean') throw new Error('invalid window.ack')
+      return {
+        v: 1, type: 'window.ack', windowId: f.windowId, ok: f.ok,
+        ...(typeof f.error === 'string' ? { error: f.error.slice(0, 500) } : {}),
+      }
+    case 'window.closed':
+      if (!str(f.windowId)) throw new Error('invalid window.closed')
+      return { v: 1, type: 'window.closed', windowId: f.windowId }
+    case 'ping':
+      return { v: 1, type: 'ping', ...(typeof f.at === 'number' ? { at: f.at } : {}) }
+    default:
+      throw new Error('unknown frame type')
+  }
+}

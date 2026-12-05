@@ -1,0 +1,352 @@
+/**
+ * jarvis-relay: the link between the Jarvis app on the PC and the brain.
+ *
+ * Runs inside the DeepSeek Harness host process (beside the DSH web UI), owns
+ * one long-lived Jarvis session, and serves the WebSocket protocol in
+ * docs/relay-protocol.md: send, streamed reply, cancel, approvals on the orb,
+ * and window tools that open real windows on the PC.
+ */
+
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/cordis-plugin-loader'
+import { installModelSelection, type AgentHandle } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-agent-default-model'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-user-approval'
+import { WebSocketServer, type WebSocket } from 'ws'
+import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
+import { parseClientFrame, type ServerFrame, type TurnStatus } from './protocol.js'
+import { registerWindowTools, type WindowBridge } from './tools.js'
+
+export const name = 'jarvis-relay'
+export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval']
+
+export const RELAY_VERSION = '0.1.0'
+
+interface Settings {
+  host: string
+  port: number
+  sessionId: string
+  workspace: string
+  approvalTimeoutMs: number
+  tailscaleSocket: string | undefined
+  allowedLogins: string[]
+}
+
+function readSettings(): Settings {
+  const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  return {
+    host: process.env.JARVIS_RELAY_HOST ?? '127.0.0.1',
+    port: Number(process.env.JARVIS_RELAY_PORT ?? 8791),
+    sessionId: process.env.JARVIS_SESSION_ID ?? 'jarvis-main',
+    workspace: process.env.JARVIS_WORKSPACE ?? join(dshHome, 'jarvis-workspace'),
+    approvalTimeoutMs: Number(process.env.JARVIS_APPROVAL_TIMEOUT_MS ?? 60_000),
+    tailscaleSocket: process.env.JARVIS_TAILSCALE_SOCKET || undefined,
+    allowedLogins: (process.env.JARVIS_ALLOWED_LOGINS ?? '').split(',').map(s => s.trim()).filter(Boolean),
+  }
+}
+
+interface ActiveTurn {
+  requestId: string
+  received: number
+  firstText: number | null
+  endReason: string | undefined
+  endError: { code: string; message: string } | undefined
+}
+
+interface PendingApproval {
+  approvalId: string
+  resolve: (outcome: 'allowed-once' | 'rejected' | 'cancelled') => void
+}
+
+function statusOf(reason: string | undefined): TurnStatus {
+  if (reason === 'completed' || reason === 'max-tokens') return 'completed'
+  if (reason === 'aborted') return 'cancelled'
+  return 'failed'
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'object' && error !== null && 'message' in error) return String((error as { message: unknown }).message)
+  return String(error)
+}
+
+export function apply(ctx: Context): void {
+  const settings = readSettings()
+  const tokens = parseDeviceTokens(process.env.JARVIS_DEVICE_TOKENS)
+  if (tokens.length === 0) {
+    ctx.logger.warn('jarvis-relay: JARVIS_DEVICE_TOKENS is empty, so no PC can connect')
+  }
+  mkdirSync(settings.workspace, { recursive: true })
+
+  let handle: AgentHandle | undefined
+  let pc: WebSocket | undefined
+  let turn: ActiveTurn | undefined
+  let approval: PendingApproval | undefined
+  let dshVersion = 'unknown'
+  let model = 'unknown'
+
+  const send = (frame: ServerFrame): boolean => {
+    if (pc === undefined || pc.readyState !== pc.OPEN) return false
+    pc.send(JSON.stringify(frame))
+    return true
+  }
+
+  // ── window bridge used by the window tools ──────────────────────────────
+  const windowAcks = new Map<string, (result: { ok: boolean; error?: string }) => void>()
+  const openWindows = new Map<string, { kind: string; title: string }>()
+  const bridge: WindowBridge = {
+    connected: () => pc !== undefined && pc.readyState === pc.OPEN,
+    openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, ...w })),
+    async command(frame, timeoutMs = 5_000) {
+      const windowId = frame.windowId
+      const ack = new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        windowAcks.set(windowId, resolve)
+        setTimeout(() => {
+          if (windowAcks.delete(windowId)) resolve({ ok: false, error: 'the PC did not answer in time' })
+        }, timeoutMs).unref()
+      })
+      if (!send(frame)) {
+        windowAcks.delete(windowId)
+        return { ok: false, error: 'the PC is offline' }
+      }
+      const result = await ack
+      if (result.ok && frame.type === 'window.open') openWindows.set(windowId, { kind: frame.kind, title: frame.title })
+      if (result.ok && frame.type === 'window.update' && frame.title !== undefined) {
+        const w = openWindows.get(windowId)
+        if (w) w.title = frame.title
+      }
+      if (frame.type === 'window.close') openWindows.delete(windowId)
+      return result
+    },
+  }
+  registerWindowTools(ctx, bridge)
+
+  // ── the Jarvis session ──────────────────────────────────────────────────
+  const sessionId = SessionId(settings.sessionId)
+  const ownsAgent = (agent: unknown) => handle !== undefined && agent === handle.agent
+
+  async function openSession(): Promise<AgentHandle> {
+    const selection = ctx.agentDefaultModel.currentSelection()
+    model = `${selection.provider}/${selection.model}`
+    const setup = (agentCtx: Context) => { installModelSelection(agentCtx) }
+    try {
+      return await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: selection, setup })
+    } catch (error) {
+      ctx.logger.info(`jarvis-relay: starting a new session (${errorText(error)})`)
+      return await ctx.agents.create({
+        sessionId,
+        meta: { cwd: settings.workspace },
+        agentOptions: selection,
+        setup,
+      })
+    }
+  }
+
+  ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+    if (!ownsAgent(agent) || turn === undefined) return
+    if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
+    turn.firstText ??= Date.now()
+    send({ v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
+  }, { global: true })
+
+  ctx.on('session/event', (session: { id: unknown }, event: SessionEvent) => {
+    if (turn === undefined || String(session.id) !== settings.sessionId || event.type !== 'turn/end') return
+    const reason = (event as SessionEvent<'turn/end'>).data.reason
+    turn.endReason = reason?.kind
+    if (reason?.kind === 'error') {
+      turn.endError = { code: 'TURN_FAILED', message: errorText((reason as { error?: unknown }).error) }
+    }
+  })
+
+  // Approvals for the Jarvis session go to the orb while a PC is connected.
+  // Anything else (web UI sessions, or no PC) falls through to the next answerer.
+  ctx.on('approval/request', async (req, next) => {
+    if (!ownsAgent(req.agent) || !bridge.connected()) return next()
+    if (approval !== undefined) return 'rejected' // one card at a time
+    const approvalId = randomUUID()
+    const outcome = await new Promise<'allowed-once' | 'rejected' | 'cancelled'>((resolve) => {
+      approval = { approvalId, resolve }
+      const timer = setTimeout(() => resolve('cancelled'), settings.approvalTimeoutMs)
+      timer.unref()
+      req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
+      send({
+        v: 1, type: 'approval.request', approvalId, toolName: req.toolName,
+        reason: req.reason ?? `Jarvis wants to run ${req.toolName}.`,
+        expiresAt: Date.now() + settings.approvalTimeoutMs,
+      })
+    })
+    approval = undefined
+    send({ v: 1, type: 'approval.closed', approvalId, outcome })
+    return outcome
+    // Ahead of the web UI's answerer, which would otherwise hold the question
+    // for a browser tab; non-Jarvis requests still reach it through next().
+  }, { prepend: true })
+
+  async function runTurn(requestId: string, text: string): Promise<void> {
+    if (handle === undefined) handle = await openSession()
+    const agent = handle.agent
+    await agent.whenIdle()
+    turn = { requestId, received: Date.now(), firstText: null, endReason: undefined, endError: undefined }
+    const active = turn
+    send({ v: 1, type: 'turn.start', requestId })
+    try {
+      agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+      await ctx.sessions.flush(agent.session)
+    } catch (error) {
+      active.endReason ??= 'error'
+      active.endError ??= { code: 'TURN_FAILED', message: errorText(error) }
+    }
+    const status = statusOf(active.endReason)
+    const now = Date.now()
+    send({
+      v: 1, type: 'turn.end', requestId, status,
+      ...(status === 'failed'
+        ? { error: active.endError ?? { code: 'TURN_FAILED', message: `turn ended: ${active.endReason ?? 'unknown'}` } }
+        : {}),
+      timings: {
+        received: active.received,
+        firstText: active.firstText === null ? null : active.firstText - active.received,
+        total: now - active.received,
+      },
+    })
+    ctx.logger.info(`jarvis-relay: turn ${requestId} ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms`)
+    if (turn === active) turn = undefined
+  }
+
+  // ── the WebSocket server ────────────────────────────────────────────────
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
+  const server: Server = createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, relay: RELAY_VERSION, pcConnected: bridge.connected() }))
+      return
+    }
+    res.writeHead(404).end()
+  })
+
+  async function authorize(req: IncomingMessage): Promise<string | undefined> {
+    const device = matchDevice(tokens, req.headers.authorization)
+    if (device === undefined) return undefined
+    if (settings.tailscaleSocket !== undefined) {
+      const address = req.socket.remoteAddress ?? ''
+      const login = await tailscaleWhois(settings.tailscaleSocket, address, req.socket.remotePort ?? 0).catch(() => undefined)
+      if (login === undefined || (settings.allowedLogins.length > 0 && !settings.allowedLogins.includes(login))) {
+        ctx.logger.warn(`jarvis-relay: refused ${device} from ${address} (tailnet login: ${login ?? 'none'})`)
+        return undefined
+      }
+    }
+    return device
+  }
+
+  server.on('upgrade', (req, socket, head) => {
+    if (req.url !== '/v1') {
+      socket.end('HTTP/1.1 404 Not Found\r\n\r\n')
+      return
+    }
+    void authorize(req).then((device) => {
+      if (device === undefined) {
+        socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
+        return
+      }
+      wss.handleUpgrade(req, socket, head, ws => onConnection(ws, device))
+    })
+  })
+
+  function onConnection(ws: WebSocket, device: string): void {
+    if (pc !== undefined) pc.close(4000, 'replaced by a newer connection')
+    pc = ws
+    ctx.logger.info(`jarvis-relay: ${device} connected`)
+    let lastSeen = Date.now()
+    const heartbeat = setInterval(() => {
+      if (Date.now() - lastSeen > 45_000) ws.terminate()
+    }, 15_000)
+    heartbeat.unref()
+
+    void (async () => {
+      if (handle === undefined) handle = await openSession()
+      send({ v: 1, type: 'ready', relayVersion: RELAY_VERSION, dshVersion, sessionId: settings.sessionId, model })
+    })().catch((error) => {
+      send({ v: 1, type: 'error', code: 'SESSION_UNAVAILABLE', message: errorText(error) })
+    })
+
+    ws.on('message', (data) => {
+      lastSeen = Date.now()
+      if (ws !== pc) return
+      let frame
+      try {
+        frame = parseClientFrame(data.toString())
+      } catch (error) {
+        send({ v: 1, type: 'error', code: 'BAD_FRAME', message: errorText(error) })
+        return
+      }
+      switch (frame.type) {
+        case 'ping':
+          send({ v: 1, type: 'pong', at: Date.now() })
+          return
+        case 'say': {
+          if (turn !== undefined) {
+            send({ v: 1, type: 'busy', requestId: frame.requestId })
+            return
+          }
+          const requestId = frame.requestId
+          void runTurn(requestId, frame.text).catch((error) => {
+            send({ v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
+          })
+          return
+        }
+        case 'cancel':
+          if (turn?.requestId === frame.requestId) handle?.agent.cancel({ kind: 'user' })
+          return
+        case 'approval.answer':
+          if (approval?.approvalId === frame.approvalId) approval.resolve(frame.outcome)
+          return
+        case 'window.ack': {
+          const resolve = windowAcks.get(frame.windowId)
+          windowAcks.delete(frame.windowId)
+          resolve?.({ ok: frame.ok, ...(frame.error === undefined ? {} : { error: frame.error }) })
+          return
+        }
+        case 'window.closed':
+          openWindows.delete(frame.windowId)
+          return
+      }
+    })
+
+    ws.on('close', () => {
+      clearInterval(heartbeat)
+      if (pc === ws) {
+        pc = undefined
+        // A dropped link withdraws any open approval card rather than leaving the brain waiting.
+        approval?.resolve('cancelled')
+        ctx.logger.info(`jarvis-relay: ${device} disconnected`)
+      }
+    })
+  }
+
+  void (ctx.get('loader') as { await?: () => Promise<unknown> } | undefined)?.await?.().then(async () => {
+    try {
+      dshVersion = (await import('@deepseek-ai/dsh/package.json', { with: { type: 'json' } })).default.version
+    } catch { /* the version is informational only */ }
+    handle = await openSession()
+    server.listen(settings.port, settings.host, () => {
+      ctx.logger.info(`jarvis-relay: listening on ws://${settings.host}:${settings.port}/v1 (session ${settings.sessionId}, ${model})`)
+    })
+  }).catch((error: unknown) => {
+    ctx.logger.error(`jarvis-relay: failed to start: ${errorText(error)}`)
+  })
+
+  ctx.effect(() => () => {
+    for (const client of wss.clients) client.close(1001, 'relay unloading')
+    server.close()
+    void handle?.dispose().catch(() => undefined)
+    handle = undefined
+  })
+}

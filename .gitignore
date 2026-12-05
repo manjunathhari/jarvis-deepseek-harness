@@ -1,0 +1,9 @@
+node_modules
+dist/
+*.tgz
+.env
+out/
+release/
+app/src-tauri/target/
+app/src-tauri/gen/
+server/gate/target/

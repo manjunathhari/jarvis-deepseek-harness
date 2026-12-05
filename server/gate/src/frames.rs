@@ -1,0 +1,171 @@
+//! Strict checks on every frame that crosses the gate (protocol v1, see
+//! docs/relay-protocol.md). Anything not listed here is dropped.
+
+use serde_json::{Map, Value};
+
+pub const MAX_FRAME_BYTES: usize = 64 * 1024;
+const MAX_ID: usize = 128;
+const MAX_TEXT: usize = 8_000;
+
+/// A client frame that passed validation, with the facts the gate acts on.
+#[derive(Debug, PartialEq)]
+pub enum ClientFrame {
+    Say,
+    Cancel,
+    ApprovalAnswer { approval_id: String },
+    WindowAck,
+    WindowClosed,
+    Ping,
+}
+
+fn id(obj: &Map<String, Value>, key: &str) -> Result<String, String> {
+    match obj.get(key) {
+        Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_ID => Ok(s.clone()),
+        _ => Err(format!("{key} must be a non-empty string of at most {MAX_ID} characters")),
+    }
+}
+
+fn only_keys(obj: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!("unexpected field {key}"));
+        }
+    }
+    Ok(())
+}
+
+/// Validate one frame from the PC. Returns an error message for the PC on refusal.
+pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
+    if raw.len() > MAX_FRAME_BYTES {
+        return Err("frame too large".into());
+    }
+    let value: Value = serde_json::from_str(raw).map_err(|_| "frame is not JSON".to_string())?;
+    let obj = value.as_object().ok_or("frame is not an object")?;
+    if obj.get("v") != Some(&Value::from(1)) {
+        return Err("unsupported protocol version".into());
+    }
+    let kind = obj.get("type").and_then(Value::as_str).ok_or("missing type")?;
+    match kind {
+        "say" => {
+            only_keys(obj, &["v", "type", "requestId", "text", "sentAt"])?;
+            id(obj, "requestId")?;
+            match obj.get("text") {
+                Some(Value::String(t)) if !t.trim().is_empty() && t.chars().count() <= MAX_TEXT => {}
+                _ => return Err(format!("text must be 1 to {MAX_TEXT} characters")),
+            }
+            if let Some(sent) = obj.get("sentAt") {
+                if !sent.is_number() {
+                    return Err("sentAt must be a number".into());
+                }
+            }
+            Ok(ClientFrame::Say)
+        }
+        "cancel" => {
+            only_keys(obj, &["v", "type", "requestId"])?;
+            id(obj, "requestId")?;
+            Ok(ClientFrame::Cancel)
+        }
+        "approval.answer" => {
+            only_keys(obj, &["v", "type", "approvalId", "outcome"])?;
+            let approval_id = id(obj, "approvalId")?;
+            match obj.get("outcome").and_then(Value::as_str) {
+                Some("allowed-once") | Some("rejected") => Ok(ClientFrame::ApprovalAnswer { approval_id }),
+                _ => Err("outcome must be allowed-once or rejected".into()),
+            }
+        }
+        "window.ack" => {
+            only_keys(obj, &["v", "type", "windowId", "ok", "error"])?;
+            id(obj, "windowId")?;
+            if !obj.get("ok").is_some_and(Value::is_boolean) {
+                return Err("ok must be true or false".into());
+            }
+            if let Some(e) = obj.get("error") {
+                if !e.as_str().is_some_and(|s| s.len() <= 500) {
+                    return Err("error must be a short string".into());
+                }
+            }
+            Ok(ClientFrame::WindowAck)
+        }
+        "window.closed" => {
+            only_keys(obj, &["v", "type", "windowId"])?;
+            id(obj, "windowId")?;
+            Ok(ClientFrame::WindowClosed)
+        }
+        "ping" => {
+            only_keys(obj, &["v", "type", "at"])?;
+            Ok(ClientFrame::Ping)
+        }
+        _ => Err("unknown frame type".into()),
+    }
+}
+
+/// What the gate needs to know about a frame coming down from the brain.
+#[derive(Debug, PartialEq)]
+pub enum ServerFrame {
+    ApprovalRequest { approval_id: String, expires_at_ms: u64 },
+    ApprovalClosed { approval_id: String },
+    Other,
+}
+
+const SERVER_TYPES: &[&str] = &[
+    "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
+    "window.open", "window.update", "window.close", "busy", "error", "pong",
+];
+
+/// Check a frame from the brain before it goes to the PC. Unknown types are dropped.
+pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
+    let value: Value = serde_json::from_str(raw).map_err(|_| "upstream frame is not JSON".to_string())?;
+    let obj = value.as_object().ok_or("upstream frame is not an object")?;
+    let kind = obj.get("type").and_then(Value::as_str).ok_or("upstream frame has no type")?;
+    if !SERVER_TYPES.contains(&kind) {
+        return Err(format!("upstream frame type {kind} is not allowed"));
+    }
+    match kind {
+        "approval.request" => Ok(ServerFrame::ApprovalRequest {
+            approval_id: id(obj, "approvalId")?,
+            expires_at_ms: obj.get("expiresAt").and_then(Value::as_u64).ok_or("approval.request needs expiresAt")?,
+        }),
+        "approval.closed" => Ok(ServerFrame::ApprovalClosed { approval_id: id(obj, "approvalId")? }),
+        _ => Ok(ServerFrame::Other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_a_valid_say() {
+        let f = check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hello","sentAt":1}"#);
+        assert_eq!(f, Ok(ClientFrame::Say));
+    }
+
+    #[test]
+    fn refuses_extra_fields_and_bad_types() {
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","admin":true}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"","text":"hi"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r","text":"   "}"#).is_err());
+        assert!(check_client(r#"{"v":2,"type":"ping"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"shell","cmd":"rm -rf /"}"#).is_err());
+        assert!(check_client("not json").is_err());
+        assert!(check_client(r#"{"v":1,"type":"approval.answer","approvalId":"a","outcome":"allowed-always"}"#).is_err());
+    }
+
+    #[test]
+    fn reads_approval_ids() {
+        assert_eq!(
+            check_client(r#"{"v":1,"type":"approval.answer","approvalId":"a1","outcome":"rejected"}"#),
+            Ok(ClientFrame::ApprovalAnswer { approval_id: "a1".into() })
+        );
+        assert_eq!(
+            check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5}"#),
+            Ok(ServerFrame::ApprovalRequest { approval_id: "a1".into(), expires_at_ms: 5 })
+        );
+    }
+
+    #[test]
+    fn drops_unknown_server_frames() {
+        assert!(check_server(r#"{"v":1,"type":"exec","cmd":"x"}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"text","requestId":"r","delta":"hi"}"#), Ok(ServerFrame::Other));
+    }
+}

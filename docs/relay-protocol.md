@@ -1,0 +1,90 @@
+# Jarvis relay protocol (v1)
+
+The Jarvis app on the PC talks to the brain on the server over **one WebSocket**.
+The PC connects to **jarvis-gate** (Rust), the only thing on the server that
+listens on the tailnet. The gate checks who is calling, validates every frame
+in both directions, rate-limits requests and enforces single-use approvals,
+then passes frames unchanged to the `jarvis-relay` plugin inside the DeepSeek
+Harness (DSH) host process on localhost. The plugin can stream text, cancel a
+turn and answer approvals directly (DSH's own `sdk` profile can do none of
+these over stdio).
+
+```
+PC: Jarvis app ──WebSocket (Tailscale)──▶ jarvis-gate :8790 (Rust)
+                                              │ localhost only
+                                              ▼
+                                         DSH host process
+                                           ├─ jarvis-relay plugin :8791 (this protocol)
+                                           ├─ window tools
+                                           └─ DSH web UI :3080 (admin screen, via tailscale serve)
+```
+
+## Connection
+
+- URL: `ws://<server tailscale name>:8790/v1` (Tailscale encrypts the link).
+- Header: `Authorization: Bearer <device token>`. The gate's
+  `JARVIS_DEVICE_TOKENS` lists them (`name:token,name2:token2`, 24+ characters
+  each). A wrong token is refused with HTTP 401 before the socket opens.
+- Second check: when `JARVIS_TAILSCALE_SOCKET` is set, the gate asks the local
+  Tailscale daemon who owns the calling address (`whois`) and refuses anyone
+  not in `JARVIS_ALLOWED_LOGINS`.
+- The gate reaches the relay with its own secret (`JARVIS_UPSTREAM_TOKEN` on
+  the gate, listed as `gate:<secret>` in the relay's `JARVIS_DEVICE_TOKENS`).
+- One PC at a time. A new connection from the same device replaces the old one.
+- Both sides send `ping` every 15 s; the server drops a socket silent for 45 s.
+
+Every frame is one JSON object with `"v": 1` and a `"type"`.
+
+## PC → server
+
+| type | fields | meaning |
+|---|---|---|
+| `say` | `requestId`, `text`, `sentAt` | A typed or spoken request. Starts a turn. |
+| `cancel` | `requestId` | Stop the turn now (talk-over, Esc, "stop"). |
+| `approval.answer` | `approvalId`, `outcome` (`allowed-once` \| `rejected`) | The user's answer on the orb's approval card. |
+| `window.ack` | `windowId`, `ok`, `error?` | The PC opened, updated or closed the window. |
+| `window.closed` | `windowId` | The user closed a window by hand. |
+| `ping` | `at` | Keep-alive. |
+
+## Server → PC
+
+| type | fields | meaning |
+|---|---|---|
+| `ready` | `relayVersion`, `dshVersion`, `sessionId`, `model` | Sent once after connect. |
+| `turn.start` | `requestId` | The brain accepted the request. |
+| `text` | `requestId`, `delta` | Streamed words of the reply, in order. |
+| `turn.end` | `requestId`, `status` (`completed` \| `cancelled` \| `failed`), `error?`, `timings` | The turn is over. |
+| `approval.request` | `approvalId`, `toolName`, `reason`, `expiresAt` | Show the approval card. Only one at a time. |
+| `approval.closed` | `approvalId`, `outcome` | The question was answered, expired or withdrawn. |
+| `window.open` | `windowId`, `kind`, `title`, `content` | Open a task window. |
+| `window.update` | `windowId`, `title?`, `content?` | Change an open window. |
+| `window.close` | `windowId` | Close a window. |
+| `busy` | `requestId` | A turn is already running; the request was refused. |
+| `error` | `code`, `message`, `requestId?` | Protocol or server problem. |
+| `pong` | `at` | Reply to `ping`. |
+
+### Timings
+
+`turn.end.timings` carries server-side milliseconds so the speed budget can be
+checked from the first spike on:
+
+- `received`: server clock when `say` arrived
+- `firstText`: ms from `received` to the first `text` frame
+- `total`: ms from `received` to `turn.end`
+
+The app adds its own `sentAt` → first word on screen and writes both to its log.
+
+## Rules the code enforces (not the model)
+
+- **Every frame** is checked by the gate: known types only, no extra fields,
+  size limits (64 KB frame, 8,000-character request), at most
+  `JARVIS_SAYS_PER_MINUTE` requests a minute (default 30). Frames from the brain
+  are checked against the list of server types too.
+- **Approvals** are answered only from the orb, and only for the exact pending
+  `approvalId`; the gate refuses any other answer before it reaches the brain. An answer is single-use; an unanswered question expires after
+  `JARVIS_APPROVAL_TIMEOUT_MS` (default 60 s) and counts as `cancelled`.
+  No PC connected means the relay passes the question on to the DSH web UI.
+- **Windows**: a window tool fails with "the PC is offline" when no PC is
+  connected, so the brain can say so instead of pretending.
+- **Window content** is plain data. The app renders it in a sandboxed window
+  with no Node access and no network.

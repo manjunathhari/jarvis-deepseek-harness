@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-say"
+description = "Enables the say command without any pre-configured scope."
+commands.allow = ["say"]
+
+[[permission]]
+identifier = "deny-say"
+description = "Denies the say command without any pre-configured scope."
+commands.deny = ["say"]

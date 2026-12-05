@@ -1,0 +1,15 @@
+# Jarvis server profile: the user layer applied after dsh-base, dsh-web-app and
+# jarvis-dsh-relay. Secrets never live here; they come from environment variables.
+
+# Claude through DSH's multi-provider adapter. The key is read per request from
+# ANTHROPIC_API_KEY. Change the model in the admin screen (Models page) or here.
+- id: llm-pi-ai
+  config:
+    providers:
+      anthropic:
+        apiKeyEnv: ANTHROPIC_API_KEY
+
+- id: agent-default-model
+  config:
+    provider: anthropic
+    model: !!js "process.env.JARVIS_MODEL ?? 'claude-sonnet-5-5'"

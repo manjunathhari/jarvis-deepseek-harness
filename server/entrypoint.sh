@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Start the Jarvis brain: DSH (web admin screen + relay plugin, localhost only)
+# and jarvis-gate (the only port on the tailnet). If either stops, the container stops.
+set -euo pipefail
+
+: "${JARVIS_PC_TOKENS:?set JARVIS_PC_TOKENS (name:token, 24+ characters)}"
+: "${JARVIS_UPSTREAM_TOKEN:?set JARVIS_UPSTREAM_TOKEN (random, 24+ characters)}"
+
+PROFILE_DIR="$DSH_HOME/profiles/jarvis"
+mkdir -p "$PROFILE_DIR" "$JARVIS_WORKSPACE"
+
+# First start: create the profile. Later starts keep the user's own layer,
+# because the admin screen (Models page etc.) writes to cordis.patch.yml.
+if [ ! -f "$PROFILE_DIR/cordis.patch.yml" ]; then
+  cp /opt/jarvis/profile/cordis.patch.yml "$PROFILE_DIR/cordis.patch.yml"
+fi
+cat > "$PROFILE_DIR/cordis.yml" <<'YML'
+# dsh profile root. Edit cordis.patch.yml, not this file.
+[]
+YML
+# Install (or upgrade to) the relay shipped in this image, then pin the bundle order.
+dsh plugin --profile jarvis add /opt/jarvis/jarvis-dsh-relay.tgz >/dev/null
+node -e '
+  const f = process.argv[1]; const fs = require("fs");
+  const p = JSON.parse(fs.readFileSync(f, "utf8"));
+  p.dsh = { ...(p.dsh ?? {}), profile: { ...(p.dsh?.profile ?? {}),
+    bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay"] } };
+  fs.writeFileSync(f, JSON.stringify(p, null, 2));
+' "$PROFILE_DIR/package.json"
+
+# The relay inside DSH accepts only the gate.
+export JARVIS_RELAY_HOST=127.0.0.1 JARVIS_RELAY_PORT=8791
+WEB_ARGS=(--no-open --host 127.0.0.1 --port 3080)
+if [ -n "${JARVIS_ADMIN_HOST:-}" ]; then
+  # Published on the tailnet by `tailscale serve` as https://$JARVIS_ADMIN_HOST/
+  WEB_ARGS+=(--public-url "https://${JARVIS_ADMIN_HOST}/" --trusted-host "${JARVIS_ADMIN_HOST}")
+fi
+JARVIS_DEVICE_TOKENS="gate:${JARVIS_UPSTREAM_TOKEN}" dsh --profile jarvis "${WEB_ARGS[@]}" &
+DSH_PID=$!
+
+JARVIS_DEVICE_TOKENS="$JARVIS_PC_TOKENS" \
+JARVIS_GATE_LISTEN="${JARVIS_GATE_LISTEN:-0.0.0.0:8790}" \
+JARVIS_UPSTREAM_URL="ws://127.0.0.1:8791/v1" \
+  jarvis-gate &
+GATE_PID=$!
+
+trap 'kill -TERM $DSH_PID $GATE_PID 2>/dev/null' TERM INT
+wait -n $DSH_PID $GATE_PID
+kill -TERM $DSH_PID $GATE_PID 2>/dev/null || true
+wait || true

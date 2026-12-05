@@ -1,0 +1,85 @@
+// A tiny OpenAI-compatible streaming model for testing the Jarvis loop without
+// a real API key. It plays George by script:
+//   "open a test window"  -> calls open_window, then says it's done
+//   "close it" / "clear"  -> calls close_window("all")
+//   "test approval"       -> calls protected_test_action, then reports the outcome
+//   "talk slowly"         -> streams a long reply one word every 150 ms (for cancel tests)
+//   anything else         -> "Hello, sir. You said: ..."
+import { createServer } from 'node:http'
+
+const port = Number(process.env.MOCK_LLM_PORT ?? 9911)
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+function lastUserText(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role !== 'user') continue
+    if (typeof m.content === 'string') return m.content
+    if (Array.isArray(m.content)) return m.content.filter(p => p.type === 'text').map(p => p.text).join(' ')
+  }
+  return ''
+}
+
+function chunk(res, delta, finish = null) {
+  res.write(`data: ${JSON.stringify({
+    id: 'mock', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'mock-george',
+    choices: [{ index: 0, delta, finish_reason: finish }],
+  })}\n\n`)
+}
+
+async function streamText(res, text, delayMs = 20) {
+  chunk(res, { role: 'assistant', content: '' })
+  for (const word of text.split(/(?<= )/)) {
+    if (res.destroyed) return
+    chunk(res, { content: word })
+    await sleep(delayMs)
+  }
+  chunk(res, {}, 'stop')
+}
+
+function streamToolCall(res, name, args) {
+  chunk(res, { role: 'assistant', content: null, tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: { name, arguments: '' } }] })
+  chunk(res, { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] })
+  chunk(res, {}, 'tool_calls')
+}
+
+createServer((req, res) => {
+  let body = ''
+  req.on('data', c => { body += c })
+  req.on('end', async () => {
+    if (!req.url.endsWith('/chat/completions')) {
+      res.writeHead(404).end()
+      return
+    }
+    const request = JSON.parse(body)
+    const messages = request.messages ?? []
+    const last = messages[messages.length - 1]
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+    await sleep(150) // pretend network + model latency
+
+    if (last?.role === 'tool') {
+      const text = String(last.content ?? '')
+      if (/Approved/.test(text)) await streamText(res, 'Approved and done, sir.')
+      else if (/Not approved/.test(text)) await streamText(res, 'Very good, sir. I left it alone.')
+      else if (/Opened window/.test(text)) await streamText(res, 'I have opened a window for you, sir.')
+      else if (/Closed/.test(text)) await streamText(res, 'Screen cleared, sir.')
+      else await streamText(res, `Hmm. ${text}`)
+    } else {
+      const said = lastUserText(messages)
+      const lower = said.toLowerCase()
+      if (lower.includes('open a test window')) {
+        streamToolCall(res, 'open_window', { kind: 'note', title: 'Test window', content: 'Hello from the brain on the server.\nThis window was opened by a tool call.' })
+      } else if (lower.includes('close it') || lower.includes('clear')) {
+        streamToolCall(res, 'close_window', { windowId: 'all' })
+      } else if (lower.includes('test approval')) {
+        streamToolCall(res, 'protected_test_action', { what: 'pretend to tidy the desktop' })
+      } else if (lower.includes('talk slowly')) {
+        await streamText(res, 'Certainly sir. '.concat('This is a long and leisurely answer that goes on for quite some time. '.repeat(10)), 150)
+      } else {
+        await streamText(res, `Hello, sir. You said: ${said}`)
+      }
+    }
+    res.write('data: [DONE]\n\n')
+    res.end()
+  })
+}).listen(port, '127.0.0.1', () => console.log(`mock-llm on http://127.0.0.1:${port}/v1`))
