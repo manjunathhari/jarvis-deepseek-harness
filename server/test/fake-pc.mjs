@@ -152,6 +152,7 @@ const c = makeClient(ws)
 
 await check('ready frame', async () => {
   const f = await c.next(x => x.type === 'ready')
+  assert.equal(f.sessionId, 'jarvis-main-1', 'Dan starts his own conversation')
   return `session ${f.sessionId}, model ${f.model}, DSH ${f.dshVersion}`
 })
 
@@ -307,7 +308,10 @@ await check('Settings: the prompt changes live and resets to Dan', async () => {
   const f = await c.next(x => x.type === 'settings', 5_000)
   assert.equal(f.personaIsDefault, false)
   const t = await turn(c, 'say your motto')
+  assert.equal(t.status, 'completed', JSON.stringify(t.error))
   assert.match(t.reply, /My motto: tea before tasks/)
+  const fresh = await turn(c, 'what did I say first')
+  assert.match(fresh.reply, /You first said: say your motto/, 'a new prompt starts a new conversation')
   c.send({ type: 'settings.set', persona: '' })
   const back = await c.next(x => x.type === 'settings' && x.personaIsDefault, 5_000)
   assert.match(back.persona, /^You are Dan,/)

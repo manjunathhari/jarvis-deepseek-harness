@@ -55,3 +55,16 @@ test('a stored model that is no longer offered falls back to the default', () =>
   const narrower = parseChoices('claude-haiku-5-5', 'claude-sonnet-5-5')
   assert.equal(new BrainStore(file, narrower, 'claude-sonnet-5-5').modelFor('text'), 'claude-sonnet-5-5')
 })
+
+test('a new persona starts a new conversation; model changes do not', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'brain-')), 'b.json')
+  const a = new BrainStore(file, choices, 'claude-sonnet-5-5')
+  assert.equal(a.sessionGeneration(), 1, 'first start with this prompt: a fresh conversation, not George\'s')
+  a.update({ voiceModel: 'claude-haiku-5-5' })
+  assert.equal(a.sessionGeneration(), 1)
+  a.update({ persona: 'You are Dan, briefer.' })
+  assert.equal(a.sessionGeneration(), 2)
+  a.update({ persona: 'You are Dan, briefer.' })
+  assert.equal(a.sessionGeneration(), 2, 'saving the same prompt again keeps the conversation')
+  assert.equal(new BrainStore(file, choices, 'claude-sonnet-5-5').sessionGeneration(), 2, 'a restart keeps it too')
+})
