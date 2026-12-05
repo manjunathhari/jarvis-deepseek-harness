@@ -21,11 +21,18 @@ RUN mkdir -p /out && npm run typecheck && npm run build \
     && npm pack --pack-destination /out
 
 FROM node:24.22.3-bookworm-slim
+# The DSH patch below: DSH sets its admin cookie SameSite=Strict, so opening the
+# admin link from another site (chat, the orb) arrives without the cookie and shows
+# "authentication required". Lax still blocks cross-site POSTs. Fails if not found.
 ARG DSH_VERSION=0.2.2-rc.5
 RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates git \
     && rm -rf /var/lib/apt/lists/* \
     && npm install -g --ignore-scripts @deepseek-ai/dsh@${DSH_VERSION} pnpm@10.28.0 \
-    && npm cache clean --force
+    && npm cache clean --force \
+    && files="$(grep -rl --include=index.js 'HttpOnly; SameSite=Strict' /usr/local/lib/node_modules/@deepseek-ai/dsh)" \
+    && test -n "$files" \
+    && sed -i 's/HttpOnly; SameSite=Strict/HttpOnly; SameSite=Lax/' $files \
+    && ! grep -rq --include=index.js 'HttpOnly; SameSite=Strict' /usr/local/lib/node_modules/@deepseek-ai/dsh
 COPY --from=gate /src/target/release/jarvis-gate /usr/local/bin/jarvis-gate
 COPY --from=relay /out/jarvis-dsh-relay-*.tgz /opt/jarvis/jarvis-dsh-relay.tgz
 COPY profile/ /opt/jarvis/profile/
