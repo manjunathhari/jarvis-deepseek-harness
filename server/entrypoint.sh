@@ -35,6 +35,10 @@ if [ -n "${JARVIS_ADMIN_HOST:-}" ]; then
   # Published on the tailnet by `tailscale serve` as https://$JARVIS_ADMIN_HOST/
   WEB_ARGS+=(--public-url "https://${JARVIS_ADMIN_HOST}/" --trusted-host "${JARVIS_ADMIN_HOST}")
 fi
+# The relay only hears the gate on loopback, so it must not ask Tailscale who the
+# caller is: a whois for 127.0.0.1 finds no one and the relay would refuse the gate.
+# The gate already did the Tailscale check for the PC.
+JARVIS_TAILSCALE_SOCKET= JARVIS_ALLOWED_LOGINS= \
 JARVIS_DEVICE_TOKENS="gate:${JARVIS_UPSTREAM_TOKEN}" dsh --profile jarvis "${WEB_ARGS[@]}" &
 DSH_PID=$!
 
