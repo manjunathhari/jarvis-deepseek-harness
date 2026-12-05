@@ -9,6 +9,13 @@ set -euo pipefail
 PROFILE_DIR="$DSH_HOME/profiles/jarvis"
 mkdir -p "$PROFILE_DIR" "$JARVIS_WORKSPACE"
 
+# Folders the admin screen's chats work in must survive a redeploy. Only /data is
+# kept, so ~/DSH (where admin chats were started) lives on the volume, linked back.
+mkdir -p /data/DSH
+if [ ! -e "${HOME:-/home/jarvis}/DSH" ] || { [ -d "${HOME:-/home/jarvis}/DSH" ] && [ ! -L "${HOME:-/home/jarvis}/DSH" ] && [ -z "$(ls -A "${HOME:-/home/jarvis}/DSH")" ]; }; then
+  rm -rf "${HOME:-/home/jarvis}/DSH" && ln -s /data/DSH "${HOME:-/home/jarvis}/DSH"
+fi
+
 # First start: create the profile. Later starts keep the user's own layer,
 # because the admin screen (Models page etc.) writes to cordis.patch.yml.
 if [ ! -f "$PROFILE_DIR/cordis.patch.yml" ]; then
