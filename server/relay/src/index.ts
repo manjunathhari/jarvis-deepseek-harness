@@ -205,7 +205,22 @@ export function apply(ctx: Context): void {
   }))
 
   // ── the Jarvis session ──────────────────────────────────────────────────
-  const sessionId = SessionId(settings.sessionId)
+  // Each persona gets its own conversation: jarvis-main-1, then -2, -3... (jarvis-main was George's).
+  const currentSessionName = () => {
+    const gen = brain.sessionGeneration()
+    return gen === 0 ? settings.sessionId : `${settings.sessionId}-${gen}`
+  }
+  let sessionName = currentSessionName()
+  let rotating: Promise<void> | undefined
+  /** After a persona change, drop the old conversation once no turn is running. */
+  function rotateIfNeeded(): void {
+    if (currentSessionName() === sessionName || turn !== undefined || rotating !== undefined) return
+    const old = handle
+    handle = undefined
+    sessionName = currentSessionName()
+    ctx.logger.info(`jarvis-relay: persona changed, starting a fresh conversation (${sessionName})`)
+    rotating = (old?.dispose() ?? Promise.resolve()).catch(() => undefined).finally(() => { rotating = undefined })
+  }
   const ownsAgent = (agent: unknown) => handle !== undefined && agent === handle.agent
 
   async function openSession(): Promise<AgentHandle> {
@@ -223,11 +238,11 @@ export function apply(ctx: Context): void {
       })
     }
     try {
-      return await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: selection, setup })
+      return await ctx.agents.resume({ resumeSessionId: SessionId(sessionName), agentOptions: selection, setup })
     } catch (error) {
       ctx.logger.info(`jarvis-relay: starting a new session (${errorText(error)})`)
       return await ctx.agents.create({
-        sessionId,
+        sessionId: SessionId(sessionName),
         meta: { cwd: settings.workspace },
         agentOptions: selection,
         setup,
@@ -243,7 +258,7 @@ export function apply(ctx: Context): void {
   }, { global: true })
 
   ctx.on('session/event', (session: { id: unknown }, event: SessionEvent) => {
-    if (turn === undefined || String(session.id) !== settings.sessionId || event.type !== 'turn/end') return
+    if (turn === undefined || String(session.id) !== sessionName || event.type !== 'turn/end') return
     const reason = (event as SessionEvent<'turn/end'>).data.reason
     turn.endReason = reason?.kind
     if (reason?.kind === 'error') {
@@ -276,6 +291,8 @@ export function apply(ctx: Context): void {
   }, { prepend: true })
 
   async function runTurn(requestId: string, text: string, via: Via): Promise<void> {
+    rotateIfNeeded()
+    if (rotating !== undefined) await rotating
     if (handle === undefined) handle = await openSession()
     const agent = handle.agent
     await agent.whenIdle()
@@ -309,6 +326,7 @@ export function apply(ctx: Context): void {
     })
     ctx.logger.info(`jarvis-relay: turn ${requestId} ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms`)
     if (turn === active) turn = undefined
+    rotateIfNeeded()
   }
 
   // ── the WebSocket server ────────────────────────────────────────────────
@@ -362,7 +380,7 @@ export function apply(ctx: Context): void {
 
     void (async () => {
       if (handle === undefined) handle = await openSession()
-      send({ v: 1, type: 'ready', relayVersion: RELAY_VERSION, dshVersion, sessionId: settings.sessionId, model })
+      send({ v: 1, type: 'ready', relayVersion: RELAY_VERSION, dshVersion, sessionId: sessionName, model })
       sendBrain()
     })().catch((error) => {
       send({ v: 1, type: 'error', code: 'SESSION_UNAVAILABLE', message: errorText(error) })
@@ -396,6 +414,7 @@ export function apply(ctx: Context): void {
         case 'settings.set':
           try {
             brain.update(frame)
+            rotateIfNeeded()
             ctx.logger.info(`jarvis-relay: settings changed (${Object.keys(frame).filter(k => k !== 'v' && k !== 'type').join(', ')})`)
           } catch (error) {
             send({ v: 1, type: 'error', code: 'BAD_SETTINGS', message: errorText(error) })
@@ -447,7 +466,7 @@ export function apply(ctx: Context): void {
     } catch { /* the version is informational only */ }
     handle = await openSession()
     server.listen(settings.port, settings.host, () => {
-      ctx.logger.info(`jarvis-relay: listening on ws://${settings.host}:${settings.port}/v1 (session ${settings.sessionId}, ${model})`)
+      ctx.logger.info(`jarvis-relay: listening on ws://${settings.host}:${settings.port}/v1 (session ${sessionName}, ${model})`)
     })
   }).catch((error: unknown) => {
     ctx.logger.error(`jarvis-relay: failed to start: ${errorText(error)}`)

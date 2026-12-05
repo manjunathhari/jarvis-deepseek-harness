@@ -6,6 +6,7 @@
  * from the next turn with no restart or redeploy, and survives restarts.
  */
 
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -17,6 +18,11 @@ export interface BrainSettings {
   voiceModel: string
   textModel: string
   persona: string
+}
+
+/** Short fingerprint of a prompt, to notice when the persona changed. */
+export function personaHash(persona: string): string {
+  return createHash('sha256').update(persona).digest('hex').slice(0, 16)
 }
 
 export const MAX_PERSONA = 8_000
@@ -40,7 +46,7 @@ Examples of the register (do not reuse verbatim):
  * How Dan works in this app. Always added after the persona (which the user
  * may rewrite), so windows and model switching keep working whatever it says.
  */
-export const HOUSE_RULES = `How you work here: you live in a floating orb on the user's Windows desktop. Keep spoken replies to one or two plain sentences. Put anything longer (lists, plans, details) in a window with open_window and say what you opened. Close windows when asked ("clear the screen" means close all). If the PC is offline, say so plainly.
+export const HOUSE_RULES = `How you work here: you live in a floating orb on the user's Windows desktop. Keep spoken replies to one or two plain sentences. Put anything longer (lists, plans, details) in a window with open_window and say what you opened. Close windows when asked ("clear the screen" means close all). If the PC is offline, say so plainly. Do not call the user by name.
 When the user asks to switch, swap or try another brain or model (for example "switch to Haiku" or "use Opus for typing"), call switch_brain and confirm in a few words; the change applies from the next request.`
 
 const KNOWN_LABELS: Record<string, string> = {
@@ -93,6 +99,13 @@ export class BrainStore {
   private readonly defaultModel: string
   private readonly onError: (message: string) => void
   private current: BrainSettings
+  /**
+   * Bumped whenever the persona changes, so the conversation starts afresh:
+   * an old history in another character's voice (George calling the user by
+   * name) would otherwise outweigh the new prompt.
+   */
+  private generation = 0
+  private hashOfPersona = ''
 
   constructor(file: string, choices: ModelChoice[], defaultModel: string, onError: (message: string) => void = () => {}) {
     this.file = file
@@ -100,7 +113,15 @@ export class BrainStore {
     this.defaultModel = defaultModel
     this.onError = onError
     this.current = this.load()
+    if (this.hashOfPersona !== personaHash(this.current.persona)) {
+      this.generation += 1
+      this.hashOfPersona = personaHash(this.current.persona)
+      this.save()
+    }
   }
+
+  /** Which conversation the persona belongs to (0 = the original one). */
+  sessionGeneration(): number { return this.generation }
 
   get(): Readonly<BrainSettings> { return this.current }
 
@@ -125,6 +146,10 @@ export class BrainStore {
       next.persona = text === '' ? DEFAULT_PERSONA : text
     }
     this.current = next
+    if (personaHash(next.persona) !== this.hashOfPersona) {
+      this.generation += 1
+      this.hashOfPersona = personaHash(next.persona)
+    }
     this.save()
     return next
   }
@@ -141,6 +166,10 @@ export class BrainStore {
     } catch {
       return base
     }
+    if (typeof raw.sessionGeneration === 'number' && Number.isInteger(raw.sessionGeneration) && raw.sessionGeneration >= 0) {
+      this.generation = raw.sessionGeneration
+    }
+    if (typeof raw.personaHash === 'string') this.hashOfPersona = raw.personaHash
     return {
       voiceModel: this.valid(raw.voiceModel) ? raw.voiceModel : base.voiceModel,
       textModel: this.valid(raw.textModel) ? raw.textModel : base.textModel,
@@ -152,7 +181,10 @@ export class BrainStore {
   private save(): void {
     try {
       mkdirSync(dirname(this.file), { recursive: true })
-      const stored = { ...this.current, persona: this.personaIsDefault() ? '' : this.current.persona }
+      const stored = {
+        ...this.current, persona: this.personaIsDefault() ? '' : this.current.persona,
+        personaHash: this.hashOfPersona, sessionGeneration: this.generation,
+      }
       const tmp = `${this.file}.tmp`
       writeFileSync(tmp, JSON.stringify(stored, null, 2))
       renameSync(tmp, this.file)

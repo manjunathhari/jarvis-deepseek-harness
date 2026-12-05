@@ -11,6 +11,7 @@
 //   "which brain"         -> names the model the request went to (brain settings)
 //   "say your motto"      -> repeats the MOTTO: line of the system prompt (persona setting)
 //   "switch to fast"      -> calls switch_brain for spoken requests
+//   "what did I say first" -> repeats the first user message in the history (fresh conversation check)
 //   anything else         -> "Hello, sir. You said: ..."
 import { createServer } from 'node:http'
 
@@ -25,6 +26,8 @@ function lastUserText(messages) {
       : Array.isArray(m.content) ? m.content.filter(p => p.type === 'text').map(p => p.text).join(' ') : ''
     // DSH adds a notice as its own user message when the brain model changes.
     if (text.startsWith('[model changed:')) continue
+    // ...and a session-context reminder after the first message of a new conversation.
+    if (text.startsWith('<system-reminder>')) continue
     return text
   }
   return ''
@@ -100,6 +103,9 @@ createServer((req, res) => {
         streamToolCall(res, 'close_window', { windowId: 'all' })
       } else if (lower.includes('test approval')) {
         streamToolCall(res, 'protected_test_action', { what: 'pretend to tidy the desktop' })
+      } else if (lower.includes('what did i say first')) {
+        const first = messages.find(m => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith('<system-reminder>'))
+        await streamText(res, `You first said: ${first?.content ?? 'nothing'}`)
       } else if (lower.includes('which brain')) {
         await streamText(res, `This is ${request.model}.`)
       } else if (lower.includes('say your motto')) {
