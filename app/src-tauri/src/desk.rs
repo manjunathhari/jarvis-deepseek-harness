@@ -301,6 +301,79 @@ pub fn tween(from: Rect, to: Rect, t: f64) -> Rect {
     Rect::new(lerp(from.x, to.x), lerp(from.y, to.y), lerp(from.w, to.w), lerp(from.h, to.h))
 }
 
+// ── the orb window ───────────────────────────────────────────────────────
+//
+// The orb window is not a task window: it has its own sizes per state and no
+// minimum size, and what we remember is where the *orb itself* is (its
+// centre), so it stays put when the window grows into the normal view or
+// shrinks back to just the circle.
+
+/// One layout of the orb window, in logical pixels: the window size and where
+/// the centre of the orb sits inside it. Keep these in step with `orb.css`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrbLayout {
+    pub size: (f64, f64),
+    pub orb_center: (f64, f64),
+}
+
+/// Orb only: the glowing circle (84 px) plus room for its glow.
+pub const ORB_MINI: OrbLayout = OrbLayout { size: (120.0, 120.0), orb_center: (60.0, 60.0) };
+/// Orb with its status line, reply, approval card and message box.
+pub const ORB_NORMAL: OrbLayout = OrbLayout { size: (300.0, 440.0), orb_center: (150.0, 105.0) };
+/// How close (logical px) to a screen edge the orb window snaps flush to it.
+pub const ORB_SNAP: f64 = 20.0;
+
+/// Keep a window's size (shrinking only if it is bigger than the work area)
+/// and slide it fully inside the work area.
+pub fn fit(r: Rect, s: &Screen) -> Rect {
+    let w = r.w.min(s.work.w).max(1);
+    let h = r.h.min(s.work.h).max(1);
+    Rect::new(r.x.clamp(s.work.x, s.work.right() - w), r.y.clamp(s.work.y, s.work.bottom() - h), w, h)
+}
+
+/// Pull a window flush against any work-area edge it is within `dist`
+/// physical pixels of (outside the edge counts too).
+pub fn snap_edges(r: Rect, s: &Screen, dist: i32) -> Rect {
+    let wa = s.work;
+    let mut out = r;
+    if (r.x - wa.x).abs() <= dist {
+        out.x = wa.x;
+    } else if (wa.right() - r.right()).abs() <= dist {
+        out.x = wa.right() - r.w;
+    }
+    if (r.y - wa.y).abs() <= dist {
+        out.y = wa.y;
+    } else if (wa.bottom() - r.bottom()).abs() <= dist {
+        out.y = wa.bottom() - r.h;
+    }
+    out
+}
+
+/// The screen a point is on (or nearest to).
+pub fn screen_at(p: (i32, i32), screens: &[Screen]) -> usize {
+    screen_of(Rect::new(p.0, p.1, 1, 1), screens)
+}
+
+/// The window rect (physical) that puts the orb's centre at `center`
+/// (physical) for `layout` on `s`, kept fully on screen.
+pub fn orb_window(center: (i32, i32), layout: &OrbLayout, s: &Screen) -> Rect {
+    let (w, h) = (s.px(layout.size.0), s.px(layout.size.1));
+    let (ox, oy) = (s.px(layout.orb_center.0), s.px(layout.orb_center.1));
+    fit(Rect::new(center.0 - ox, center.1 - oy, w, h), s)
+}
+
+/// Where the orb's centre is for a window rect in `layout` on `s`.
+pub fn orb_center(r: Rect, layout: &OrbLayout, s: &Screen) -> (i32, i32) {
+    (r.x + s.px(layout.orb_center.0), r.y + s.px(layout.orb_center.1))
+}
+
+/// After a drag: give the window its proper size for this monitor's
+/// scaling, snap it to nearby edges and keep it fully on screen.
+pub fn settle_orb(r: Rect, layout: &OrbLayout, s: &Screen) -> Rect {
+    let sized = Rect::new(r.x, r.y, s.px(layout.size.0), s.px(layout.size.1));
+    fit(snap_edges(sized, s, s.px(ORB_SNAP)), s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,5 +514,61 @@ mod tests {
         let b = Rect::new(100, 50, 200, 300);
         assert_eq!(tween(a, b, 0.0), a);
         assert_eq!(tween(a, b, 1.0), b);
+    }
+
+    #[test]
+    fn orb_window_is_never_off_screen() {
+        let s = screen100();
+        // Orb centre dragged past the top-right corner: the window slides back in.
+        let r = orb_window((1990, -40), &ORB_NORMAL, &s);
+        assert_eq!(r, Rect::new(1920 - 300, 0, 300, 440));
+        // Below the taskbar: back above it.
+        let r = orb_window((500, 1075), &ORB_MINI, &s);
+        assert_eq!(r.bottom(), 1032);
+    }
+
+    #[test]
+    fn orb_stays_put_between_mini_and_normal() {
+        let s = screen150();
+        let center = (3000, 600);
+        let normal = orb_window(center, &ORB_NORMAL, &s);
+        assert_eq!(orb_center(normal, &ORB_NORMAL, &s), center);
+        let mini = orb_window(orb_center(normal, &ORB_NORMAL, &s), &ORB_MINI, &s);
+        assert_eq!(orb_center(mini, &ORB_MINI, &s), center);
+        // Sizes follow the monitor's scaling: 120 logical = 180 physical at 150%.
+        assert_eq!((mini.w, mini.h), (180, 180));
+        assert_eq!((normal.w, normal.h), (450, 660));
+    }
+
+    #[test]
+    fn top_right_corner_round_trips_through_logical_coordinates() {
+        // What a restart does: remember the centre in logical px from the
+        // work area, then turn it back into physical on the same monitor.
+        for s in [screen100(), screen150()] {
+            let r = settle_orb(Rect::new(s.work.right() - 290, s.work.y + 6, 1, 1), &ORB_NORMAL, &s);
+            assert_eq!((r.right(), r.y), (s.work.right(), s.work.y), "snapped flush to the corner");
+            let c = orb_center(r, &ORB_NORMAL, &s);
+            let logical = (s.dip(c.0 - s.work.x), s.dip(c.1 - s.work.y));
+            let back = (s.work.x + s.px(logical.0 as f64), s.work.y + s.px(logical.1 as f64));
+            assert_eq!(orb_window(back, &ORB_NORMAL, &s), r);
+        }
+    }
+
+    #[test]
+    fn snaps_only_near_edges() {
+        let s = screen100();
+        let near = snap_edges(Rect::new(15, 400, 120, 120), &s, 20);
+        assert_eq!(near.x, 0);
+        let far = snap_edges(Rect::new(60, 400, 120, 120), &s, 20);
+        assert_eq!(far, Rect::new(60, 400, 120, 120));
+        let bottom = snap_edges(Rect::new(600, 1032 - 120 - 12, 120, 120), &s, 20);
+        assert_eq!(bottom.y, 1032 - 120);
+    }
+
+    #[test]
+    fn a_point_between_monitors_finds_one() {
+        let screens = [screen100(), screen150()];
+        assert_eq!(screen_at((2500, 300), &screens), 1);
+        assert_eq!(screen_at((-50, 300), &screens), 0);
     }
 }

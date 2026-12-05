@@ -10,6 +10,14 @@ fn main() {
             "link_status",
             "save_settings",
             "window_content",
+            "orb_state",
+            "orb_ready",
+            "orb_set_mode",
+            "orb_set_on_top",
+            "orb_menu",
+            "orb_save_prefs",
+            "orb_close",
+            "orb_focus_window",
         ]),
     ))
     .expect("failed to run tauri build script");

@@ -321,6 +321,15 @@ pub fn on_geometry(app: &AppHandle, win: &WebviewWindow) {
     }
 }
 
+/// Jarvis's open task windows, oldest first: (window id, title).
+pub fn windows(app: &AppHandle) -> Vec<(String, String)> {
+    let state = desk(app);
+    let meta = state.meta.lock().unwrap();
+    let mut list: Vec<(u64, String, String)> = meta.iter().map(|(k, m)| (m.seq, k.clone(), m.title.clone())).collect();
+    list.sort();
+    list.into_iter().map(|(_, id, title)| (id, title)).collect()
+}
+
 fn ids_in_order(app: &AppHandle) -> Vec<String> {
     let state = desk(app);
     let mut ids: Vec<(u64, String)> = state.meta.lock().unwrap().iter().map(|(k, m)| (m.seq, k.clone())).collect();

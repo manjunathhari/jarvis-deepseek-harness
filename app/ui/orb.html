@@ -6,35 +6,114 @@
   <link rel="stylesheet" href="orb.css">
 </head>
 <body>
-  <main class="wrap idle" id="wrap">
-    <div class="drag" data-tauri-drag-region title="Drag to move"></div>
-    <button class="orb" id="orb" aria-label="Jarvis"><canvas id="galaxy" width="300" height="300"></canvas></button>
-    <div class="status" id="status">Starting…</div>
-
-    <section class="reply" id="reply" aria-live="polite"></section>
-
-    <section class="card" id="approval" hidden>
-      <div class="card-title">Jarvis asks permission</div>
-      <div class="card-reason" id="approval-reason"></div>
-      <div class="card-buttons">
-        <button id="approve" class="yes">Approve</button>
-        <button id="reject" class="no">No</button>
+  <main class="app mode-normal idle" id="app">
+    <!-- Maximized view: title bar across the top. -->
+    <header class="topbar">
+      <div class="brand"><span class="dot"></span>Jarvis</div>
+      <div class="link-state" id="link-state"></div>
+      <button class="icon gear-top" data-action="settings" title="Settings" aria-label="Settings">⚙</button>
+      <div class="winctl" role="group" aria-label="Jarvis window">
+        <button data-action="minimize" title="Orb only (Esc)" aria-label="Minimize to orb">&#x2581;</button>
+        <button data-action="maximize" title="Restore (Ctrl+Shift+M)" aria-label="Restore">&#x2750;</button>
+        <button data-action="close" class="x" title="Close" aria-label="Close">&#x2715;</button>
       </div>
-    </section>
+    </header>
 
-    <form class="box" id="box" autocomplete="off">
-      <input id="input" maxlength="8000" placeholder="Ask Jarvis…" aria-label="Message to Jarvis">
-      <button id="send" type="submit" aria-label="Send">➤</button>
-    </form>
+    <div class="body" id="body">
+      <section class="stage" id="stage">
+        <div class="drag" data-tauri-drag-region title="Drag to move"></div>
+        <!-- Normal view: control bar that shows on hover. -->
+        <div class="winctl hoverctl" role="group" aria-label="Jarvis window">
+          <button data-action="minimize" title="Orb only (Esc)" aria-label="Minimize to orb">&#x2581;</button>
+          <button data-action="maximize" title="Maximize (Ctrl+Shift+M)" aria-label="Maximize">&#x2610;</button>
+          <button data-action="close" class="x" title="Close" aria-label="Close">&#x2715;</button>
+        </div>
+        <button class="icon gear" data-action="settings" title="Settings" aria-label="Settings">⚙</button>
 
-    <form class="setup" id="setup" hidden autocomplete="off">
-      <div class="card-title">Connect to your Jarvis server</div>
-      <input id="server-url" placeholder="ws://jarvis-brain:8790/v1" aria-label="Server address">
-      <input id="device-token" type="password" placeholder="Device token" aria-label="Device token">
-      <div class="setup-error" id="setup-error"></div>
-      <button type="submit" class="yes">Connect</button>
-    </form>
-    <button class="gear" id="gear" title="Server settings" aria-label="Server settings">⚙</button>
+        <button class="orb" id="orb" aria-label="Jarvis. Drag to move, double-click to maximize, right-click for the menu"><canvas id="galaxy" width="300" height="300"></canvas></button>
+        <div class="status" id="status">Starting…</div>
+
+        <section class="reply" id="reply" aria-live="polite"></section>
+
+        <section class="card" id="approval" hidden>
+          <div class="card-title">Jarvis asks permission</div>
+          <div class="card-reason" id="approval-reason"></div>
+          <div class="card-buttons">
+            <button id="approve" class="yes">Approve</button>
+            <button id="reject" class="no">No</button>
+          </div>
+        </section>
+
+        <form class="setup" id="setup" hidden autocomplete="off">
+          <div class="card-title">Settings</div>
+          <label class="field">Your name on the chat
+            <input id="user-name" maxlength="32" aria-label="Your name">
+          </label>
+          <label class="check"><input type="checkbox" id="on-top"> Always on top</label>
+          <div class="card-title sub">Connect to your Jarvis server</div>
+          <input id="server-url" placeholder="ws://jarvis-brain:8790/v1" aria-label="Server address">
+          <input id="device-token" type="password" placeholder="Device token" aria-label="Device token">
+          <div class="setup-error" id="setup-error"></div>
+          <div class="card-buttons">
+            <button type="submit" class="yes">Connect</button>
+            <button type="button" class="no" id="setup-close">Close</button>
+          </div>
+        </form>
+
+        <div class="tasks" id="tasks" aria-label="Windows Jarvis opened"></div>
+
+        <form class="box" id="box" autocomplete="off">
+          <input id="input" maxlength="8000" placeholder="Ask Jarvis…" aria-label="Message to Jarvis">
+          <button type="submit" aria-label="Send">➤</button>
+        </form>
+      </section>
+
+      <!-- Maximized view: the chat panel. -->
+      <aside class="chat" id="chat" data-dock="right" data-state="open" aria-label="Conversation">
+        <div class="splitter" id="splitter" title="Drag to resize"></div>
+        <button class="chat-tab" id="chat-tab" data-action="chat-open" title="Open the chat">Chat</button>
+        <header class="chat-head" id="chat-head" title="Drag to an edge to dock">
+          <span class="chat-title">Chat</span>
+          <div class="chat-tools">
+            <button id="dock-btn" title="Dock side" aria-label="Dock side" aria-haspopup="menu">&#x21C4;</button>
+            <button data-action="chat-collapse" title="Collapse" aria-label="Collapse chat">&#x2581;</button>
+            <button data-action="chat-expand" id="chat-expand" title="Fill the view" aria-label="Expand chat">&#x2610;</button>
+            <button data-action="chat-hide" class="x" title="Hide chat" aria-label="Hide chat">&#x2715;</button>
+          </div>
+          <div class="dockmenu" id="dockmenu" role="menu" hidden>
+            <button role="menuitemradio" data-dock="left">Dock left</button>
+            <button role="menuitemradio" data-dock="right">Dock right</button>
+            <button role="menuitemradio" data-dock="bottom">Dock bottom</button>
+          </div>
+        </header>
+        <ol class="log" id="log" aria-live="polite"></ol>
+        <button class="jump" id="jump" hidden>Jump to latest ↓</button>
+        <form class="chat-box" id="chat-box" autocomplete="off">
+          <textarea id="chat-input" rows="1" maxlength="8000" placeholder="Type to Jarvis…" title="Enter sends, Shift+Enter adds a new line" aria-label="Message to Jarvis"></textarea>
+          <button type="submit" aria-label="Send">➤</button>
+        </form>
+      </aside>
+    </div>
+
+    <button class="chat-fab" id="chat-fab" data-action="chat-open" title="Show the chat" aria-label="Show the chat" hidden>💬</button>
+    <div class="dropzones" id="dropzones" hidden>
+      <div class="zone" data-zone="left">Left</div>
+      <div class="zone" data-zone="right">Right</div>
+      <div class="zone" data-zone="bottom">Bottom</div>
+    </div>
+
+    <div class="scrim" id="confirm" hidden>
+      <section class="card confirm" role="dialog" aria-labelledby="confirm-title">
+        <div class="card-title" id="confirm-title">Close Jarvis?</div>
+        <div class="card-reason">Hide keeps Jarvis running in the tray (Win+Shift+J brings it back). Quit stops it.</div>
+        <label class="check"><input type="checkbox" id="confirm-remember"> Don't ask again</label>
+        <div class="card-buttons">
+          <button class="yes" id="confirm-tray">Hide to tray</button>
+          <button class="no" id="confirm-quit">Quit</button>
+          <button class="no" id="confirm-cancel">Cancel</button>
+        </div>
+      </section>
+    </div>
   </main>
   <script src="galaxy.js"></script>
   <script src="orb.js"></script>

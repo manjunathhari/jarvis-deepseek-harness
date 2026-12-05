@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-orb-ready"
+description = "Enables the orb_ready command without any pre-configured scope."
+commands.allow = ["orb_ready"]
+
+[[permission]]
+identifier = "deny-orb-ready"
+description = "Denies the orb_ready command without any pre-configured scope."
+commands.deny = ["orb_ready"]
