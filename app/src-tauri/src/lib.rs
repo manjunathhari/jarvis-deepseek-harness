@@ -291,11 +291,23 @@ async fn link_loop(app: AppHandle) {
         }
         set_status(&app, "connecting");
         let started = now_ms();
+        let mut status = "offline";
         match run_session(&app, &settings).await {
             Ok(()) => log_line(&app, "link closed"),
-            Err(error) => log_line(&app, &format!("link error: {error}")),
+            Err(error) => {
+                log_line(&app, &format!("link error: {error}"));
+                // The gate answers a wrong token with 401/403 before the upgrade.
+                if let Some(tokio_tungstenite::tungstenite::Error::Http(response)) =
+                    error.downcast_ref::<tokio_tungstenite::tungstenite::Error>()
+                {
+                    let code = response.status().as_u16();
+                    if code == 401 || code == 403 {
+                        status = "refused";
+                    }
+                }
+            }
         }
-        set_status(&app, "offline");
+        set_status(&app, status);
         if now_ms() - started > 30_000 {
             backoff = 1;
         }

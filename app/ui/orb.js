@@ -13,6 +13,7 @@ const STATUS_TEXT = {
   connecting: 'Connecting…',
   online: 'Online',
   offline: 'Server unreachable, retrying…',
+  refused: 'Device token refused. Click ⚙ to fix it',
 };
 
 function setMode(mode) {
@@ -23,9 +24,9 @@ function setMode(mode) {
 
 function showStatus(status) {
   statusEl.textContent = STATUS_TEXT[status] ?? status;
-  $('setup').hidden = status !== 'needs-setup';
+  $('setup').hidden = status !== 'needs-setup' && status !== 'refused';
   $('box').hidden = status === 'needs-setup';
-  if (status === 'offline' || status === 'connecting') setMode('offline');
+  if (status === 'offline' || status === 'connecting' || status === 'refused') setMode('offline');
   else if (!currentRequest) setMode('idle');
 }
 
