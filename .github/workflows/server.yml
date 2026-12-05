@@ -93,6 +93,46 @@ jobs:
           LOOKOUT_BRAVE_KEY: ${{ secrets.LOOKOUT_BRAVE_KEY }}
           LOOKOUT_TAVILY_KEY: ${{ secrets.LOOKOUT_TAVILY_KEY }}
 
+  # The pinned MemPalace image as compose runs it: starts, answers with the token only,
+  # idles when no token is set, and cannot be reached from the browser's network.
+  memory-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - name: Memory service from compose.yaml
+        env:
+          JARVIS_MEMORY_TOKEN: memory-ci-0123456789abcdef
+          JARVIS_PC_TOKENS: x
+          JARVIS_UPSTREAM_TOKEN: x
+          JARVIS_ALLOWED_LOGINS: x
+        run: |
+          docker compose -p memtest -f server/compose.yaml up -d --wait --wait-timeout 300 memory
+          docker compose -p memtest -f server/compose.yaml logs memory | tail -20
+          (cd server/relay && npm ci --ignore-scripts)
+          # The relay's MCP client against the real container, from the memory network.
+          docker run --rm --network memtest_memory -v "$PWD/server/relay:/relay" -w /relay \
+            -e MEMPALACE_TEST_URL=http://memory:8765/mcp -e MEMPALACE_TEST_TOKEN="$JARVIS_MEMORY_TOKEN" \
+            node:24.22.3-slim node --test test/memory-policy.test.mjs
+          # From the browser's network (default) the memory service does not even resolve.
+          if docker run --rm --network memtest_default node:24.22.3-slim \
+               node -e "fetch('http://memory:8765/healthz').then(()=>process.exit(0),()=>process.exit(1))"; then
+            echo "memory is reachable from the default network"; exit 1
+          fi
+          docker compose -p memtest -f server/compose.yaml down -v
+      - name: No token means the memory service idles and stores nothing
+        env:
+          JARVIS_PC_TOKENS: x
+          JARVIS_UPSTREAM_TOKEN: x
+          JARVIS_ALLOWED_LOGINS: x
+        run: |
+          docker compose -p memoff -f server/compose.yaml up -d memory
+          sleep 5
+          docker compose -p memoff -f server/compose.yaml logs memory | grep -q "memory: off (JARVIS_MEMORY_TOKEN is not set)"
+          docker compose -p memoff -f server/compose.yaml down -v
+
   image:
     needs: [test, voice-test]
     if: github.event_name != 'pull_request'

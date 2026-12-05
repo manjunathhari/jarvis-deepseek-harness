@@ -17,6 +17,8 @@
 //                            (refs are read from the last page the tools returned)
 //   lookout lines         -> "lookout search for X", "lookout read the admin screen", "capture the test site"
 //                            call the Lookout tools
+//   memory lines          -> "remember that X" calls remember, "recall X" calls recall,
+//                            "forget memory <id>" calls forget (long-term memory, MemPalace)
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -118,6 +120,12 @@ createServer((req, res) => {
       ].find(([phrase]) => lower.includes(phrase))
       if (desk !== undefined) {
         streamToolCall(res, desk[1], desk[2])
+      } else if (lower.startsWith('remember that ')) {
+        streamToolCall(res, 'remember', { fact: said.slice('remember that '.length).trim(), topic: 'facts' })
+      } else if (lower.startsWith('recall ')) {
+        streamToolCall(res, 'recall', { query: said.slice('recall '.length).trim() })
+      } else if (lower.startsWith('forget memory ')) {
+        streamToolCall(res, 'forget', { id: said.slice('forget memory '.length).trim() })
       } else if (lower.includes('search the web for')) {
         streamToolCall(res, 'web_search', { query: said.slice(lower.indexOf('search the web for') + 19).trim() })
       } else if (lower.includes('lookout search for')) {

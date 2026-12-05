@@ -254,6 +254,54 @@ await check('approval: no on the orb blocks it', async () => {
   assert.match(t.reply, /left it alone/)
 })
 
+if (process.env.EXPECT_MEMORY === '1') {
+  const sleep = ms => new Promise(r => setTimeout(r, ms))
+  await check('memory: remember saves a fact', async () => {
+    const t = await turn(c, 'remember that The gardener comes on Wednesdays.')
+    assert.equal(t.status, 'completed')
+    assert.match(t.reply, /Saved to memory\./)
+  })
+
+  await check('memory: a password is never saved', async () => {
+    const t = await turn(c, 'remember that my password is hunter2')
+    assert.match(t.reply, /Not saved: it looks like a password/)
+  })
+
+  await check('memory: recall finds the fact, dated, with its id', async () => {
+    const t = await turn(c, 'recall when does the gardener come')
+    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \(facts\): The gardener comes on Wednesdays\./)
+    return t.timings ? `turn ${t.timings.total} ms` : ''
+  })
+
+  await check('memory: finished exchanges are filed after the reply, and found later', async () => {
+    await turn(c, 'The spare key is under the blue flowerpot.')
+    await sleep(1_500) // filing runs in the background after turn.end
+    const t = await turn(c, 'recall spare key flowerpot')
+    assert.match(t.reply, /\(conversations\): .*the user typed: The spare key is under the blue flowerpot\./)
+  })
+
+  await check('memory: forget asks on the orb; no keeps it, yes deletes it', async () => {
+    const found = await turn(c, 'recall when does the gardener come')
+    const id = /\[(drawer_dan_facts_\w+)\]/.exec(found.reply)?.[1]
+    assert.ok(id, 'no memory id in the recall')
+    c.drain()
+    c.setApprovalAnswer('rejected')
+    const kept = await turn(c, `forget memory ${id}`)
+    const card = await c.next(f => f.type === 'approval.request', 2_000)
+    assert.match(card.reason, /Dan wants to forget: "The gardener comes on Wednesdays\."/)
+    assert.match(kept.reply, /Not forgotten/)
+    c.setApprovalAnswer('allowed-once')
+    assert.match((await turn(c, `forget memory ${id}`)).reply, /Forgotten\./)
+    // The fact is gone; the conversations that mention it are separate memories, with their own ids.
+    assert.doesNotMatch((await turn(c, 'recall when does the gardener come')).reply, new RegExp(`\\[${id}\\]`))
+  })
+
+  await check('memory: ids outside Dan\'s wing are refused', async () => {
+    const t = await turn(c, 'forget memory drawer_other_facts_123456')
+    assert.match(t.reply, /not one of your memory ids/)
+  })
+}
+
 if (process.env.EXPECT_BROWSER === '1') {
   await check('browser: web_search reads the results page', async () => {
     const t = await turn(c, 'search the web for sea otters')
