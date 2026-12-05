@@ -4,6 +4,10 @@
 //   "close it" / "clear"  -> calls close_window("all")
 //   "test approval"       -> calls protected_test_action, then reports the outcome
 //   "talk slowly"         -> streams a long reply one word every 150 ms (for cancel tests)
+//   window manager lines  -> "open another window", "move the window to the top-right corner",
+//                            "tile my windows", "make it bigger", "snap it left", "minimize it",
+//                            "pin it on top", "list my windows", "what screens", "move window w-nope"
+//                            call the matching tool; the reply repeats the tool's one-line result
 //   anything else         -> "Hello, sir. You said: ..."
 import { createServer } from 'node:http'
 
@@ -59,7 +63,8 @@ createServer((req, res) => {
 
     if (last?.role === 'tool') {
       const text = String(last.content ?? '')
-      if (/Approved/.test(text)) await streamText(res, 'Approved and done, sir.')
+      if (/^(Moved|Resized|Snapped|Arranged|Brought|Could not|w-|Monitor|No windows)/.test(text) || /is now/.test(text)) await streamText(res, `Done. ${text}`)
+      else if (/Approved/.test(text)) await streamText(res, 'Approved and done, sir.')
       else if (/Not approved/.test(text)) await streamText(res, 'Very good, sir. I left it alone.')
       else if (/Opened window/.test(text)) await streamText(res, 'I have opened a window for you, sir.')
       else if (/Closed/.test(text)) await streamText(res, 'Screen cleared, sir.')
@@ -67,7 +72,21 @@ createServer((req, res) => {
     } else {
       const said = lastUserText(messages)
       const lower = said.toLowerCase()
-      if (lower.includes('open a test window')) {
+      const desk = [
+        ['open another window', 'open_window', { kind: 'note', title: 'Second window', content: 'Another note.', monospace: true, fontSize: 13 }],
+        ['move the window to the top-right corner', 'move_window', { position: 'top-right' }],
+        ['tile my windows', 'arrange_windows', { layout: 'tile-vertical' }],
+        ['make it bigger', 'resize_window', { preset: 'bigger' }],
+        ['snap it left', 'snap_window', { to: 'left' }],
+        ['minimize it', 'set_window_state', { state: 'minimized' }],
+        ['pin it on top', 'focus_window', { alwaysOnTop: true }],
+        ['list my windows', 'list_windows', {}],
+        ['what screens', 'get_screens', {}],
+        ['move window w-nope', 'move_window', { windowId: 'w-nope', x: 10, y: 10 }],
+      ].find(([phrase]) => lower.includes(phrase))
+      if (desk !== undefined) {
+        streamToolCall(res, desk[1], desk[2])
+      } else if (lower.includes('open a test window')) {
         streamToolCall(res, 'open_window', { kind: 'note', title: 'Test window', content: 'Hello from the brain on the server.\nThis window was opened by a tool call.' })
       } else if (lower.includes('close it') || lower.includes('clear')) {
         streamToolCall(res, 'close_window', { windowId: 'all' })

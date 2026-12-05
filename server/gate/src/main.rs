@@ -194,7 +194,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                     }
                     pending.id = None; // single use
                 }
-                ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::Ping => {}
+                ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::Ping => {}
             }
             up_tx.send(UpMessage::Text(text.as_str().into())).await?;
         }

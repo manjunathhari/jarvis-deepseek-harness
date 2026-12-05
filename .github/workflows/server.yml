@@ -24,6 +24,9 @@ jobs:
       - name: Gate unit tests
         run: cargo test --locked
         working-directory: server/gate
+      - name: Relay unit tests
+        run: npm ci --ignore-scripts && npm test
+        working-directory: server/relay
       - name: End-to-end (mock model, DSH, relay, gate, fake PC)
         run: server/test/run-e2e.sh
 

@@ -44,6 +44,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `approval.answer` | `approvalId`, `outcome` (`allowed-once` \| `rejected`) | The user's answer on the orb's approval card. |
 | `window.ack` | `windowId`, `ok`, `error?` | The PC opened, updated or closed the window. |
 | `window.closed` | `windowId` | The user closed a window by hand. |
+| `desk.result` | `requestId`, `ok`, `error?`, `data?` | Answer to a `desk.command`. `data` is an object (see below). |
 | `ping` | `at` | Keep-alive. |
 
 ## Server → PC
@@ -56,12 +57,35 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `turn.end` | `requestId`, `status` (`completed` \| `cancelled` \| `failed`), `error?`, `timings` | The turn is over. |
 | `approval.request` | `approvalId`, `toolName`, `reason`, `expiresAt` | Show the approval card. Only one at a time. |
 | `approval.closed` | `approvalId`, `outcome` | The question was answered, expired or withdrawn. |
-| `window.open` | `windowId`, `kind`, `title`, `content` | Open a task window. |
-| `window.update` | `windowId`, `title?`, `content?` | Change an open window. |
+| `window.open` | `windowId`, `kind`, `title`, `content`, `style?` | Open a task window. `style` = `{ fontSize?, monospace?, wrap? }`. |
+| `window.update` | `windowId`, `title?`, `content?`, `style?` | Change an open window. |
+| `desk.command` | `requestId`, `op`, `args` | Window manager: act on Jarvis's own windows (see below). |
 | `window.close` | `windowId` | Close a window. |
 | `busy` | `requestId` | A turn is already running; the request was refused. |
 | `error` | `code`, `message`, `requestId?` | Protocol or server problem. |
 | `pong` | `at` | Reply to `ping`. |
+
+### Window manager (`desk.command`)
+
+`op` is one of `move`, `resize`, `snap`, `state`, `focus`, `arrange`, `list`,
+`screens`; the gate drops any other. `args` mirror the brain's tools
+(`move_window`, `resize_window`, `snap_window`, `set_window_state`,
+`focus_window`, `arrange_windows`, `list_windows`, `get_screens`). A missing
+`windowId`, or `"focused"`, means the Jarvis window in front.
+
+- Coordinates are **logical pixels relative to the top-left of the monitor's
+  work area** (the screen minus the taskbar), so 100%, 125% and 150% scaling
+  give the same numbers. The app converts with each monitor's own scale.
+- Rectangles are what you see: on Windows the app removes the invisible resize
+  borders, so `top-right` is flush with the corner.
+- The app never touches a window it did not create, and clamps every result
+  into a monitor's work area (minimum 240x160).
+- `data` carries `window` (one window), `windows` (list, arrange), or
+  `screens`, plus `screenCount`. A window is `{ windowId, title, x, y, width,
+  height, state, monitor, focused, alwaysOnTop }`; a screen is `{ index, name,
+  primary, width, height, scalePercent, workArea }`.
+- Unknown id: `ok: false`, `error: "no Jarvis window w-…"`. No PC: the relay
+  answers "the PC is offline" itself.
 
 ### Timings
 

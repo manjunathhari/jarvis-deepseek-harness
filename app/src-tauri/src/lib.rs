@@ -4,7 +4,9 @@
 //! only calls a few commands (say, cancel, answer an approval, save settings)
 //! and listens for events. Task windows can only read their own content.
 
+mod desk;
 mod settings;
+mod wm;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -25,10 +27,43 @@ use settings::Settings;
 const MAX_WINDOW_TEXT: usize = 20_000;
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct WindowContent {
     title: String,
     content: String,
     kind: String,
+    style: NoteStyle,
+}
+
+/// Text styling for a note window.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteStyle {
+    font_size: u32,
+    monospace: bool,
+    wrap: bool,
+}
+
+impl Default for NoteStyle {
+    fn default() -> Self {
+        NoteStyle { font_size: 15, monospace: false, wrap: true }
+    }
+}
+
+impl NoteStyle {
+    /// Apply the optional `style` object of a window frame.
+    fn merge(&mut self, frame: &Value) {
+        let Some(style) = frame.get("style") else { return };
+        if let Some(size) = style.get("fontSize").and_then(Value::as_u64) {
+            self.font_size = size.clamp(10, 40) as u32;
+        }
+        if let Some(mono) = style.get("monospace").and_then(Value::as_bool) {
+            self.monospace = mono;
+        }
+        if let Some(wrap) = style.get("wrap").and_then(Value::as_bool) {
+            self.wrap = wrap;
+        }
+    }
 }
 
 struct Timing {
@@ -147,22 +182,29 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
     };
     let result: Result<(), String> = match kind {
         "window.open" => {
-            let content = WindowContent {
+            let mut content = WindowContent {
                 title: str_field(frame, "title", 60).unwrap_or_else(|| "Jarvis".into()),
                 content: str_field(frame, "content", MAX_WINDOW_TEXT).unwrap_or_default(),
                 kind: str_field(frame, "kind", 32).unwrap_or_else(|| "note".into()),
+                style: NoteStyle::default(),
             };
+            content.style.merge(frame);
             if content.kind != "note" {
                 Err(format!("unknown window kind {}", content.kind))
+            } else if app.get_webview_window(&window_id).is_some() {
+                Err("a window with that id is already open".into())
             } else {
                 let title = content.title.clone();
                 shared(app).windows.lock().unwrap().insert(window_id.clone(), content);
+                // Built hidden, then placed (remembered spot for this title, or
+                // near the center) and shown, so it never flashes elsewhere.
                 WebviewWindowBuilder::new(app, &window_id, WebviewUrl::App("note.html".into()))
                     .title(format!("Jarvis · {title}"))
-                    .inner_size(560.0, 460.0)
-                    .min_inner_size(320.0, 200.0)
+                    .inner_size(desk::DEFAULT_SIZE.0, desk::DEFAULT_SIZE.1)
+                    .min_inner_size(desk::MIN_W, desk::MIN_H)
+                    .visible(false)
                     .build()
-                    .map(|_| ())
+                    .map(|win| wm::adopt(app, &win, &title))
                     .map_err(|e| e.to_string())
             }
         }
@@ -173,10 +215,12 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                 Some(w) => {
                     if let Some(title) = str_field(frame, "title", 60) {
                         w.title = title.clone();
+                        wm::retitle(app, &window_id, &title);
                         if let Some(win) = app.get_webview_window(&window_id) {
                             let _ = win.set_title(&format!("Jarvis · {title}"));
                         }
                     }
+                    w.style.merge(frame);
                     if let Some(content) = str_field(frame, "content", MAX_WINDOW_TEXT) {
                         w.content = content;
                     }
@@ -203,6 +247,28 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
     send_frame(app, ack);
 }
 
+const DESK_OPS: &[&str] = &["move", "resize", "snap", "state", "focus", "arrange", "list", "screens"];
+
+async fn handle_desk_command(app: &AppHandle, frame: &Value) {
+    let Some(request_id) = frame.get("requestId").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 128) else {
+        return;
+    };
+    let op = frame["op"].as_str().unwrap_or_default();
+    let args = frame.get("args").cloned().unwrap_or_else(|| json!({}));
+    let result = if !DESK_OPS.contains(&op) {
+        Err(format!("unknown window command {op}"))
+    } else if let Some(id) = args.get("windowId").and_then(Value::as_str).filter(|id| *id != "focused" && !valid_window_id(id)) {
+        Err(format!("no Jarvis window {}", id.chars().take(64).collect::<String>()))
+    } else {
+        wm::command(app, op, &args).await
+    };
+    let reply = match result {
+        Ok(data) => json!({ "v": 1, "type": "desk.result", "requestId": request_id, "ok": true, "data": data }),
+        Err(error) => json!({ "v": 1, "type": "desk.result", "requestId": request_id, "ok": false, "error": error.chars().take(500).collect::<String>() }),
+    };
+    send_frame(app, reply);
+}
+
 // ── the link to the server ───────────────────────────────────────────────
 
 const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error"];
@@ -215,6 +281,12 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             // Build windows on the main thread.
             let app2 = app.clone();
             let _ = app.run_on_main_thread(move || handle_window_frame(&app2, &frame));
+            return;
+        }
+        "desk.command" => {
+            // Move, resize, arrange, list...: may animate, so run off the main thread.
+            let app2 = app.clone();
+            tauri::async_runtime::spawn(async move { handle_desk_command(&app2, &frame).await });
             return;
         }
         "pong" => return,
@@ -324,6 +396,7 @@ async fn link_loop(app: AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .manage(Shared::default())
+        .manage(wm::Desk::default())
         .setup(|app| {
             let handle = app.handle().clone();
             let config_dir = app.path().app_config_dir()?;
@@ -332,20 +405,34 @@ pub fn run() {
             *state.settings.lock().unwrap() = settings::load(&settings_path);
             *state.settings_path.lock().unwrap() = settings_path;
             *state.log_path.lock().unwrap() = app.path().app_log_dir()?.join("timings.log");
+            wm::load_places(&handle, config_dir.join("window-places.json"));
             tauri::async_runtime::spawn(link_loop(handle));
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::Destroyed = event {
-                let label = window.label().to_string();
-                if label.starts_with("w-") {
-                    let app = window.app_handle();
+            let label = window.label().to_string();
+            if !label.starts_with("w-") {
+                return;
+            }
+            let app = window.app_handle();
+            match event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    // Dragged or resized by hand (or by us): list_windows reads it
+                    // live, and the spot is remembered for this title.
+                    if let Some(win) = app.get_webview_window(&label) {
+                        wm::on_geometry(app, &win);
+                    }
+                }
+                WindowEvent::Focused(true) => wm::on_focus(app, &label),
+                WindowEvent::Destroyed => {
                     let by_server = shared(app).closing.lock().unwrap().remove(&label);
                     shared(app).windows.lock().unwrap().remove(&label);
+                    wm::forget(app, &label);
                     if !by_server {
                         send_frame(app, json!({ "v": 1, "type": "window.closed", "windowId": label }));
                     }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![say, cancel, answer_approval, link_status, save_settings, window_content])

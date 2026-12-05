@@ -7,7 +7,12 @@ async function load() {
   try {
     const w = await invoke('window_content');
     document.getElementById('title').textContent = w.title;
-    document.getElementById('content').textContent = w.content;
+    const content = document.getElementById('content');
+    content.textContent = w.content;
+    const style = w.style ?? {};
+    content.style.fontSize = `${style.fontSize ?? 15}px`;
+    content.classList.toggle('mono', style.monospace === true);
+    content.classList.toggle('nowrap', style.wrap === false);
   } catch {
     document.getElementById('content').textContent = 'This window has no content.';
   }
