@@ -40,7 +40,7 @@ class HearingSettings:
 class Models:
     """The recognizer and the VAD model path, loaded once and shared by every connection."""
 
-    def __init__(self, asr_dir: str, vad_model: str, threads: int = 2):
+    def __init__(self, asr_dir: str, vad_model: str, threads: int = 1):
         folder = Path(asr_dir)
         files = {n: folder / f"{n}.onnx" for n in ("encoder", "decoder", "joiner")}
         files["tokens"] = folder / "tokens.txt"
@@ -61,6 +61,15 @@ class Models:
             decoding_method="greedy_search",
         )
         self.vad_model = vad_model
+
+    def warm_up(self) -> None:
+        """Run the recognizer once so the first real turn is not the slow one (the first
+        flush on the VPS took 6.6 s instead of 40 ms)."""
+        stream = self.recognizer.create_stream()
+        stream.accept_waveform(RATE, np.zeros(2 * RATE, dtype=np.float32))
+        stream.input_finished()
+        while self.recognizer.is_ready(stream):
+            self.recognizer.decode_stream(stream)
 
     def vad(self, s: HearingSettings) -> Any:
         cfg = self.sherpa.VadModelConfig()

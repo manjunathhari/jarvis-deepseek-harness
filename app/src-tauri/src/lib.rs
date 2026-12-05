@@ -402,6 +402,9 @@ async fn link_loop(app: AppHandle) {
 pub fn run() {
     use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
     tauri::Builder::default()
+        // Only one Jarvis per PC: the server lets one connection per device in, so two copies
+        // knock each other off every few seconds. Starting it again shows the running orb.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| orb::show(app)))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {

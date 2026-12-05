@@ -5,6 +5,7 @@
 //! the network or the device token: it hands audio and a few control frames to these commands,
 //! and gets the voice service's frames back on a channel. Protocol: docs/voice-protocol.md.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -24,6 +25,9 @@ const CONTROL_TYPES: &[&str] = &["listen", "speak", "hush"];
 pub struct Voice {
     outbox: Mutex<Option<mpsc::UnboundedSender<Message>>>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
+    /// Bumped by every start and stop, so a start that finishes connecting after a newer
+    /// start (or a stop) closes its own link instead of leaving two open.
+    generation: AtomicU64,
 }
 
 /// `ws://host:8790/v1` becomes `ws://host:8790/v1/voice`.
@@ -57,6 +61,7 @@ fn end(app: &AppHandle) {
 #[tauri::command]
 pub async fn voice_start(app: AppHandle, on_event: Channel<InvokeResponseBody>) -> Result<(), String> {
     end(&app);
+    let generation = app.state::<Voice>().generation.fetch_add(1, Ordering::SeqCst) + 1;
     let settings = crate::shared(&app).settings.lock().unwrap().clone();
     if !settings.is_complete() {
         return Err("Set up the server first.".into());
@@ -73,6 +78,10 @@ pub async fn voice_start(app: AppHandle, on_event: Channel<InvokeResponseBody>) 
         Err(_) => return Err("My voice on the server is not answering.".into()),
     };
     let (mut tx, mut rx) = ws.split();
+    if app.state::<Voice>().generation.load(Ordering::SeqCst) != generation {
+        let _ = tx.send(Message::Close(None)).await;
+        return Err("superseded".into());
+    }
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     {
@@ -106,6 +115,7 @@ pub async fn voice_start(app: AppHandle, on_event: Channel<InvokeResponseBody>) 
 
 #[tauri::command]
 pub fn voice_stop(app: AppHandle) {
+    app.state::<Voice>().generation.fetch_add(1, Ordering::SeqCst);
     end(&app);
 }
 
