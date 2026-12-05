@@ -35,7 +35,8 @@
   let linking = false;
   let retryMs = 2000, retryTimer = null;
   let micCtx = null, micStream = null, micNode = null;
-  let outCtx = null, outGain = null;
+  let outCtx = null, outGain = null, outMeter = null, meterBuf = null;
+  let micLevel = 0;             // loudness of the last mic frame, 0..1 (drives the voice line)
   let ready = null;             // the server's ready frame
   let turn = null;              // { requestId, text, sentChars, pieces, ended, fence }
   let pieceSeq = 0;
@@ -59,7 +60,7 @@
   }
   function control(frame) { if (linked) invoke('voice_control', { frame }).catch(() => {}); }
   function setButtons() {
-    for (const b of document.querySelectorAll('.mic')) {
+    for (const b of document.querySelectorAll('.mic, .chat-mic')) {
       b.classList.toggle('on', enabled);
       b.setAttribute('aria-pressed', String(enabled));
       b.title = enabled ? 'Voice on: Jarvis is listening (Ctrl+Shift+Space turns it off)' : 'Talk to Jarvis (Ctrl+Shift+Space)';
@@ -204,6 +205,7 @@
     await micCtx.audioWorklet.addModule('mic-worklet.js');
     micNode = new AudioWorkletNode(micCtx, 'mic-capture');
     micNode.port.onmessage = ({ data }) => {
+      micLevel = rms16(data);
       if (linked) invoke('voice_audio', new Uint8Array(data)).catch(() => {});
     };
     micCtx.createMediaStreamSource(micStream).connect(micNode);
@@ -215,12 +217,34 @@
     micStream = micCtx = micNode = null;
   }
 
+  // ── sound level for the voice line ───────────────────────────────────────
+  function rms16(buffer) {
+    const a = new Int16Array(buffer);
+    let sum = 0;
+    for (let i = 0; i < a.length; i++) sum += a[i] * a[i];
+    return Math.min(1, Math.sqrt(sum / a.length) / 32768 * 6);
+  }
+  function levelNow() {
+    if (isSpeaking() && outMeter) {
+      outMeter.getFloatTimeDomainData(meterBuf);
+      let sum = 0;
+      for (let i = 0; i < meterBuf.length; i++) sum += meterBuf[i] * meterBuf[i];
+      return Math.min(1, Math.sqrt(sum / meterBuf.length) * 5);
+    }
+    return micStream ? micLevel : null;
+  }
+
   // ── speaking ─────────────────────────────────────────────────────────────
   function out() {
     if (!outCtx) {
       outCtx = new AudioContext();
       outGain = outCtx.createGain();
       outGain.connect(outCtx.destination);
+      // A meter on George's voice for the voice line under the orb.
+      outMeter = outCtx.createAnalyser();
+      outMeter.fftSize = 512;
+      meterBuf = new Float32Array(outMeter.fftSize);
+      outGain.connect(outMeter);
       // A suspended context would leave the last pieces silent: wake it whenever it stops
       // while George still has something to say.
       outCtx.addEventListener('statechange', () => { if (outCtx.state === 'suspended' && playing.size) outCtx.resume(); });
@@ -410,12 +434,17 @@
     refreshState();
   }
 
-  function addMicButton(form, input) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'mic';
-    b.setAttribute('aria-label', 'Talk to Jarvis');
-    b.textContent = '🎙';
+  // The mic button lives in the middle of the voice line under the orb (orb.html).
+  function wireMicButton(b) {
+    b.addEventListener('click', (event) => { event.stopPropagation(); setEnabled(!enabled); });
+    b.addEventListener('pointerdown', (event) => event.stopPropagation());   // not an orb drag
+    b.addEventListener('dblclick', (event) => event.stopPropagation());
+  }
+  // The chat panel keeps its own small mic, for when the chat fills the view.
+  function addChatMic(form, input) {
+    const b = $('mic').cloneNode(true);
+    b.removeAttribute('id');
+    b.className = 'chat-mic';
     b.addEventListener('click', () => setEnabled(!enabled));
     form.insertBefore(b, input.nextSibling);
   }
@@ -434,8 +463,9 @@
   $('orb').addEventListener('click', () => { if (isSpeaking()) hush(); }, true);
 
   heardEl = $('heard');
-  addMicButton($('box'), $('input'));
-  addMicButton($('chat-box'), $('chat-input'));
+  wireMicButton($('mic'));
+  window.jarvisVisuals?.setLevelSource(levelNow);
+  addChatMic($('chat-box'), $('chat-input'));
   setButtons();
   // Voice was on last time: listen again once the link to the brain is up.
   window.__TAURI__.event.listen('jarvis-status', ({ payload }) => {

@@ -1,14 +1,17 @@
-/* The orb follows web-assistant's widget (glass sphere, glow, breathing), in
-   the Jarvis teal so the orb and Jarvis's chat bubbles match.
+/* The orb follows web-assistant's widget (glass sphere, glow, breathing), in its
+   sky blue, with a nebula inside (nebula.js) and the voice line under it. The
+   rest of the app uses the same blue so it matches the orb.
 
    Window sizes and where the orb's centre sits are mirrored in Rust
    (desk.rs: ORB_MINI and ORB_NORMAL). Change both together:
      orb only:  120 x 120, orb 84 px at (18, 18)  -> centre (60, 60)
-     normal:    300 x 440, orb 150 px at (75, 30) -> centre (150, 105) */
+     normal:    300 x 440, orb 150 px at (75, 30) -> centre (150, 105)
+   The voice line sits under the orb in the normal and maximized views. */
 :root {
   color-scheme: dark light;
-  --jarvis: #14B8A6;          /* Jarvis accent: orb glow and bubble edge */
-  --jarvis-rgb: 20, 184, 166;
+  --jarvis: #38BDF8;          /* Jarvis accent: orb glow and bubble edge */
+  --jarvis-rgb: 56, 189, 248;
+  --on-jarvis: #04203a;       /* text on the accent */
   --jarvis-bubble: #2D2D2D;
   --me: #2563EB;
   --ease: cubic-bezier(.2, .8, .2, 1);
@@ -17,8 +20,8 @@
   --panel-solid: #0c1016;
   --surface: rgba(10, 18, 26, .86);
   --line: rgba(var(--jarvis-rgb), .32);
-  --text: #e6f6f4;
-  --muted: rgba(204, 236, 232, .62);
+  --text: #e0f2fe;
+  --muted: rgba(186, 230, 253, .62);
   --field: rgba(255, 255, 255, .06);
   --view: rgba(6, 10, 16, .96);
 }
@@ -27,9 +30,9 @@
     --panel: rgba(250, 251, 252, .97);
     --panel-solid: #fafbfc;
     --surface: rgba(255, 255, 255, .93);
-    --line: rgba(15, 118, 110, .28);
-    --text: #10201e;
-    --muted: rgba(16, 32, 30, .58);
+    --line: rgba(14, 116, 184, .28);
+    --text: #0b1a33;
+    --muted: rgba(11, 26, 51, .58);
     --field: rgba(15, 23, 42, .05);
     --view: rgba(236, 242, 244, .97);
   }
@@ -51,7 +54,7 @@ button { font: inherit; }
 .orb {
   position: relative; width: 150px; height: 150px; flex: none; border-radius: 50%; padding: 0; cursor: grab; overflow: hidden;
   border: 1px solid rgba(var(--jarvis-rgb), .75);
-  background: radial-gradient(circle at 50% 50%, rgba(3, 14, 18, .8) 0, rgba(5, 30, 34, .84) 58%, rgba(13, 148, 136, .72) 100%);
+  background: radial-gradient(circle at 50% 50%, rgba(4, 12, 32, .9) 0, rgba(6, 24, 56, .88) 58%, rgba(14, 116, 184, .7) 100%);
   box-shadow: 0 0 22px 6px rgba(var(--jarvis-rgb), .6), inset 0 0 18px rgba(var(--jarvis-rgb), .45);
   animation: float 4s ease-in-out infinite, breathe 3s ease-in-out infinite;
   transition: transform .2s var(--ease), width .2s var(--ease), height .2s var(--ease);
@@ -60,8 +63,7 @@ button { font: inherit; }
 .orb:focus-visible { outline: 2px solid var(--jarvis); outline-offset: 3px; }
 .orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .orb::after { content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
-  background: radial-gradient(circle at 32% 26%, rgba(255,255,255,.75) 0, rgba(255,255,255,.18) 13%, transparent 26%),
-              radial-gradient(circle at 70% 82%, rgba(153,246,228,.25) 0, transparent 30%); }
+  background: radial-gradient(circle at 32% 26%, rgba(255,255,255,.22) 0, rgba(255,255,255,.06) 12%, transparent 24%); }
 .orb:hover { transform: scale(1.04); }
 .listening .orb { animation: listen 1.4s ease-in-out infinite; box-shadow: 0 0 30px 10px rgba(var(--jarvis-rgb), .7), inset 0 0 22px rgba(var(--jarvis-rgb), .5); }
 .thinking .orb { animation: pulse 1.1s ease-in-out infinite; box-shadow: 0 0 30px 10px rgba(var(--jarvis-rgb), .6), inset 0 0 20px rgba(var(--jarvis-rgb), .45); }
@@ -72,23 +74,37 @@ button { font: inherit; }
 @keyframes breathe { 50% { box-shadow: 0 0 32px 10px rgba(var(--jarvis-rgb), .8), inset 0 0 22px rgba(var(--jarvis-rgb), .55); } }
 @keyframes pulse { 50% { scale: 1.08; } }
 @keyframes listen { 0%, 100% { scale: 1; } 50% { scale: 1.05; box-shadow: 0 0 40px 16px rgba(var(--jarvis-rgb), .85), inset 0 0 26px rgba(var(--jarvis-rgb), .6); } }
-@keyframes glow { to { box-shadow: 0 0 38px 14px rgba(var(--jarvis-rgb), .75), inset 0 0 24px rgba(153,246,228,.55); } }
+@keyframes glow { to { box-shadow: 0 0 38px 14px rgba(var(--jarvis-rgb), .75), inset 0 0 24px rgba(125,211,252,.55); } }
 @media (prefers-reduced-motion: reduce) { .orb { animation: none !important; } }
 
-.status { margin-top: 10px; font-size: 11px; letter-spacing: .04em; color: var(--muted); min-height: 14px; }
-.mode-normal .status, .mode-mini .status { color: rgba(204,251,241,.9); text-shadow: 0 0 6px #000; }
+.status { margin-top: 4px; font-size: 11px; letter-spacing: .04em; color: var(--muted); min-height: 14px; }
+.mode-normal .status, .mode-mini .status { color: rgba(186,230,253,.9); text-shadow: 0 0 6px #000; }
 .offline .status { color: #fca5a5 !important; }
-/* voice: what Jarvis is hearing, and the mic buttons */
-.heard { max-width: 90%; min-height: 14px; margin-top: 2px; font-size: 11px; font-style: italic; color: rgba(204,251,241,.85); text-shadow: 0 0 6px #000; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* voice: the voice line with the mic in its middle, and what Jarvis is hearing */
+.voiceline { position: relative; width: 300px; height: 56px; flex: none; }
+.voiceline canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.mic { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer;
+  display: grid; place-items: center; color: #f0f9ff; background: rgba(2, 10, 26, .6); border: 1.5px solid rgba(186, 230, 253, .6);
+  opacity: .55; transition: opacity .2s, box-shadow .2s, border-color .2s; }
+.mic:hover, .mic:focus-visible { opacity: 1; }
+.mic:focus-visible { outline: 2px solid var(--jarvis); outline-offset: 3px; }
+.mic.on { opacity: 1; border-color: rgba(224, 242, 254, .95); box-shadow: 0 0 12px rgba(var(--jarvis-rgb), .8); }
+.listening .mic.on::before, .listening .mic.on::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; pointer-events: none;
+  border: 1.5px solid rgba(125, 211, 252, .8); animation: ripple 1.6s ease-out infinite; }
+.listening .mic.on::after { animation-delay: .8s; }
+@keyframes ripple { from { transform: scale(1); opacity: .9; } to { transform: scale(2.4); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .mic::before, .mic::after { animation: none !important; } }
+.chat-mic { opacity: .65; }
+.chat-mic:hover { opacity: 1; }
+.chat-mic.on { opacity: 1; filter: drop-shadow(0 0 6px rgba(var(--jarvis-rgb), .9)); }
+.offline .voiceline canvas { opacity: .35; filter: grayscale(1); }
+.heard { max-width: 90%; min-height: 14px; margin-top: 2px; font-size: 11px; font-style: italic; color: rgba(186,230,253,.85); text-shadow: 0 0 6px #000; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .heard:empty { visibility: hidden; }
 .heard.error { color: #fca5a5; font-style: normal; }
-.mic { opacity: .85; }
-.mic:hover { opacity: 1; }
-.mic.on { opacity: 1; filter: none; text-shadow: 0 0 8px rgba(var(--jarvis-rgb), .9); }
 
 /* ── cards ───────────────────────────────────────────────────────────── */
 .reply, .card, .box, .setup {
-  width: 272px; margin-top: 8px; border-radius: 14px; color: var(--text);
+  width: 280px; margin-top: 8px; border-radius: 14px; color: var(--text);
   background: var(--surface); border: 1px solid var(--line); box-shadow: 0 6px 24px rgba(0,0,0,.35);
 }
 .reply { padding: 10px 12px; font-size: 13px; line-height: 1.45; max-height: 110px; overflow-y: auto; user-select: text;
@@ -100,12 +116,15 @@ button { font: inherit; }
 .card-reason { font-size: 13px; margin-bottom: 8px; line-height: 1.4; }
 .card-buttons { display: flex; gap: 8px; }
 button.yes, button.no { flex: 1; border: 0; border-radius: 9px; padding: 7px; font-size: 13px; cursor: pointer; }
-button.yes { background: var(--jarvis); color: #fff; }
+button.yes { background: var(--jarvis); color: var(--on-jarvis); }
 button.no { background: rgba(148,163,184,.25); color: var(--text); }
-.box { display: flex; align-items: center; padding: 4px 4px 4px 12px; margin-top: auto; margin-bottom: 10px; }
-.box input { flex: 1; background: transparent; border: 0; outline: 0; color: var(--text); font-size: 13px; padding: 7px 0; }
+.box { display: flex; align-items: center; gap: 8px; height: 52px; padding: 6px 6px 6px 16px; margin-top: auto; margin-bottom: 10px; border-radius: 18px; border-color: rgba(var(--jarvis-rgb), .45); }
+.box input { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: var(--text); font-size: 15px; padding: 8px 0; }
+.box .send { width: 40px; height: 40px; flex: none; padding: 0; border-radius: 50%; display: grid; place-items: center;
+  background: var(--jarvis); color: var(--on-jarvis); box-shadow: 0 0 14px rgba(var(--jarvis-rgb), .5); }
+.box .send:hover { filter: brightness(1.1); }
 .box input::placeholder { color: var(--muted); }
-.box button, .chat-box button { border: 0; background: transparent; color: var(--jarvis); font-size: 15px; cursor: pointer; padding: 6px 8px; }
+.chat-box button { border: 0; background: transparent; color: var(--jarvis); font-size: 15px; cursor: pointer; padding: 6px 8px; }
 .setup { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin-bottom: 10px; border-color: var(--line); z-index: 5; }
 .setup input:not([type=checkbox]) { background: var(--field); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 7px 8px; font-size: 12px; width: 100%; }
 .field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
@@ -125,7 +144,8 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 
 /* ── normal view: orb with its message box ───────────────────────────── */
 .mode-normal .topbar, .mode-normal .chat, .mode-mini .topbar, .mode-mini .chat, .mode-mini .chat-fab, .mode-normal .chat-fab { display: none; }
-.mode-normal .stage { padding-top: 190px; }
+.mode-normal .stage { padding-top: 186px; }
+.mode-normal .reply { max-height: 72px; }
 .mode-normal .orb { position: absolute; left: 75px; top: 30px; width: 150px; height: 150px; }
 .drag { position: absolute; inset: 0 0 auto 0; height: 24px; cursor: grab; }
 .hoverctl { position: absolute; top: 2px; right: 4px; z-index: 4; opacity: 0; transition: opacity .15s;
@@ -139,7 +159,12 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .mode-normal .stage:has(#approval:not([hidden])) .reply { display: none; }
 
 /* ── orb only ────────────────────────────────────────────────────────── */
-.mode-mini .stage > :not(.orb) { display: none !important; }
+.mode-mini .stage > :not(.orb, .voiceline) { display: none !important; }
+/* No room for the line: the mic sits on the orb's centre. */
+.mode-mini .voiceline { position: absolute; left: 18px; top: 18px; width: 84px; height: 84px; pointer-events: none; }
+.mode-mini .voiceline canvas { display: none; }
+.mode-mini .mic { width: 26px; height: 26px; pointer-events: auto; }
+.mode-mini .mic svg { width: 13px; height: 13px; }
 .mode-mini .orb { position: absolute; left: 18px; top: 18px; width: 84px; height: 84px; }
 
 /* ── maximized view ──────────────────────────────────────────────────── */
@@ -156,6 +181,7 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .mode-max .reply { width: min(560px, 90%); max-height: 28vh; font-size: 14px; }
 .mode-max .card, .mode-max .setup { width: min(420px, 90%); }
 .mode-max .box { width: min(560px, 90%); margin-top: 16px; margin-bottom: 0; }
+.mode-max .voiceline { width: min(560px, 90%); height: 64px; }
 /* With the chat open, type there; the stage box shows when the chat is away. */
 .mode-max.chat-open .box { display: none; }
 .mode-max.chat-open .reply { display: none; }
@@ -210,14 +236,14 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .msg .meta { font-size: 11px; color: var(--muted); margin: 0 4px 3px; display: flex; gap: 6px; }
 .msg .meta b { font-weight: 600; }
 .msg .bubble { padding: 9px 12px; border-radius: 14px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; color: #fff; }
-/* Me: right, blue. Jarvis: left, charcoal with a teal edge. */
+/* Me: right, blue. Jarvis: left, charcoal with a sky-blue edge. */
 .msg.me { align-self: flex-end; align-items: flex-end; }
 .msg.me .bubble { background: var(--me); border-bottom-right-radius: 4px; }
 .msg.me .meta b { color: var(--me); }
 .msg.jarvis { align-self: flex-start; align-items: flex-start; }
 .msg.jarvis .bubble { background: var(--jarvis-bubble); border-left: 3px solid var(--jarvis); border-bottom-left-radius: 4px; }
 .msg.jarvis .meta b { color: var(--jarvis); }
-@media (prefers-color-scheme: light) { .msg.me .meta b { color: #1d4ed8; } .msg.jarvis .meta b { color: #0f766e; } }
+@media (prefers-color-scheme: light) { .msg.me .meta b { color: #1d4ed8; } .msg.jarvis .meta b { color: #0369a1; } }
 .msg.jarvis.pending .bubble::after { content: "●●●"; letter-spacing: 2px; font-size: 10px; color: var(--jarvis); animation: blink 1s infinite; }
 .msg.jarvis.pending .bubble:not(:empty)::after { content: ""; }
 .msg .note { font-size: 12px; color: var(--muted); margin: 3px 4px 0; }
@@ -232,7 +258,7 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .chat-box textarea:focus { border-color: var(--jarvis); }
 
 .chat-fab { position: absolute; right: 20px; bottom: 20px; z-index: 7; width: 52px; height: 52px; border-radius: 50%; border: 0; cursor: pointer; font-size: 22px;
-  background: var(--jarvis); color: #fff; box-shadow: 0 6px 20px rgba(var(--jarvis-rgb), .45); }
+  background: var(--jarvis); color: var(--on-jarvis); box-shadow: 0 6px 20px rgba(var(--jarvis-rgb), .45); }
 
 .dropzones { position: absolute; inset: 44px 0 0 0; z-index: 20; pointer-events: none; }
 .zone { position: absolute; display: grid; place-items: center; font-size: 13px; font-weight: 600; color: var(--jarvis);

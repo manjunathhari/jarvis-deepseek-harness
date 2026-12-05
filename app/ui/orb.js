@@ -37,7 +37,7 @@ function refreshActivity() {
   else if (currentRequest) activity = textStreaming ? 'speaking' : 'thinking';
   app.classList.remove('idle', 'listening', 'thinking', 'speaking', 'offline', 'asking');
   app.classList.add(activity);
-  window.jarvisGalaxySpeed(activity === 'thinking' ? 0.012 : activity === 'speaking' || activity === 'listening' ? 0.006 : 0.0025);
+  window.jarvisVisuals.setActivity(activity);
 }
 let textStreaming = false;
 let settingsForLink = false;   // settings were opened because the link needs them

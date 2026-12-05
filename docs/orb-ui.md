@@ -50,8 +50,21 @@ anywhere.
   scrolled up; then "Jump to latest" appears.
 - Dock side, sizes and open/collapsed/expanded/hidden are saved in `orb.json`.
 - Your messages: right, blue `#2563EB`, white text. Jarvis: left, charcoal `#2D2D2D` with
-  a teal `#14B8A6` edge. Each has a name label and the time. The orb's glow and galaxy use
-  the same teal. Light and dark follow Windows' app mode.
+  a sky-blue `#38BDF8` edge. Each has a name label and the time. The orb's glow uses the
+  same blue. Light and dark follow Windows' app mode.
+
+## The orb's look
+
+- Inside the orb is a nebula drawn by a WebGL shader (`ui/nebula.js`), modelled on the
+  butterfly nebula: two wings of blue gas with fine filaments stream out of a bright core.
+  Idle: small and slow. Listening, thinking, speaking: the wings open and flow faster
+  (fastest when thinking). Without WebGL the orb shows its plain glass gradient.
+- The CSS glow and beat stay on the orb itself (breathing when idle, quicker pulses when busy).
+- Under the orb is the voice line: glowing blue and violet waves. Calm when idle, stirred by
+  your voice while listening, swelling with George's voice while he speaks (real levels from
+  the mic and the speaker, via `jarvisVisuals.setLevelSource`), a light pulse while thinking.
+- The mic button sits in the middle of the voice line. In the orb-only view there is no line,
+  so the mic sits on the orb's centre. The message bar has no mic.
 - The conversation lives in the page for as long as Jarvis runs (last 500 messages). It
   survives link drops and reconnects; it is not written to disk.
 

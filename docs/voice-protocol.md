@@ -90,7 +90,7 @@ are made once).
 | `JARVIS_END_OF_TURN_MS` | `600` | quiet that ends a turn, 300 to 2000 |
 | `JARVIS_VOICE_THREADS` | `3` | CPU threads for Kokoro; keep equal to the service's `cpus` limit (more threads than CPUs made pieces 2 to 3 times slower on the VPS) |
 
-On the PC: the 🎙 button next to the message box, or Ctrl+Shift+Space, turns voice on and off.
+On the PC: the mic button in the middle of the voice line under the orb, or Ctrl+Shift+Space, turns voice on and off.
 The choice is remembered.
 
 ## Models (baked into the jarvis-voice image, SHA-256 pinned in `fetch_models.py`)
