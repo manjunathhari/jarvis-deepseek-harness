@@ -176,8 +176,10 @@ fn is_admin_url(url: &str) -> bool {
 fn open_admin(app: AppHandle) -> Result<(), String> {
     let url = shared(&app).admin_url.lock().unwrap().clone()
         .ok_or_else(|| "Connect to the server first.".to_string())?;
+    // explorer.exe opens Documents instead of a link with a query string, so hand the
+    // link to Windows' URL handler, which starts the default browser (no shell involved).
     #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("explorer.exe").arg(&url).spawn();
+    let result = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).spawn();
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(&url).spawn();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
