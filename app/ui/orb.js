@@ -1,44 +1,149 @@
 // The orb page. It never sees the device token or the network: it calls a few
-// Rust commands and listens for events.
+// Rust commands and listens for events. Rust owns the window (size, place,
+// always on top, tray, Win+Shift+J); this page owns the look of each state,
+// the chat panel and the conversation.
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
+const appWindow = window.__TAURI__.window.getCurrentWindow();
 
 const $ = (id) => document.getElementById(id);
-const wrap = $('wrap'), reply = $('reply'), statusEl = $('status');
+const app = $('app'), reply = $('reply'), statusEl = $('status'), orbEl = $('orb');
+const chat = $('chat'), body = $('body'), log = $('log');
+
 let currentRequest = null;
 let pendingApproval = null;
+let linkStatus = 'connecting';
+let voiceState = null;         // set by the voice layer: listening / speaking / null
+let mode = 'normal';
+let prefs = { chat: { dock: 'right', sideSize: 380, bottomSize: 300, state: 'open' }, userName: 'Manj', closeAction: null, alwaysOnTop: true };
 
 const STATUS_TEXT = {
   'needs-setup': 'Not set up yet',
   connecting: 'Connecting…',
   online: 'Online',
   offline: 'Server unreachable, retrying…',
-  refused: 'Device token refused. Click ⚙ to fix it',
+  refused: 'Device token refused. Open Settings to fix it',
 };
 
-function setMode(mode) {
-  wrap.classList.remove('idle', 'thinking', 'speaking', 'offline', 'asking');
-  wrap.classList.add(mode);
-  window.jarvisGalaxySpeed(mode === 'thinking' ? 0.012 : mode === 'speaking' ? 0.006 : 0.0025);
+// ── activity: idle / listening / thinking / speaking / asking / offline ──
+// One place decides how the orb looks, so the voice layer and the text chat
+// can both drive it without stepping on each other.
+function refreshActivity() {
+  let activity = 'idle';
+  if (linkStatus === 'offline' || linkStatus === 'connecting' || linkStatus === 'refused') activity = 'offline';
+  else if (pendingApproval) activity = 'asking';
+  else if (voiceState === 'listening') activity = 'listening';
+  else if (voiceState === 'speaking') activity = 'speaking';
+  else if (currentRequest) activity = textStreaming ? 'speaking' : 'thinking';
+  app.classList.remove('idle', 'listening', 'thinking', 'speaking', 'offline', 'asking');
+  app.classList.add(activity);
+  window.jarvisGalaxySpeed(activity === 'thinking' ? 0.012 : activity === 'speaking' || activity === 'listening' ? 0.006 : 0.0025);
 }
+let textStreaming = false;
+let settingsForLink = false;   // settings were opened because the link needs them
 
 function showStatus(status) {
+  linkStatus = status;
   statusEl.textContent = STATUS_TEXT[status] ?? status;
-  $('setup').hidden = status !== 'needs-setup' && status !== 'refused';
+  $('link-state').textContent = STATUS_TEXT[status] ?? status;
+  if (status === 'needs-setup' || status === 'refused') { openSettings(); settingsForLink = true; }
+  else if (status === 'online' && settingsForLink) { $('setup').hidden = true; settingsForLink = false; }
   $('box').hidden = status === 'needs-setup';
-  if (status === 'offline' || status === 'connecting' || status === 'refused') setMode('offline');
-  else if (!currentRequest) setMode('idle');
+  refreshActivity();
 }
 
-async function send(text) {
-  if (!text.trim()) return;
+// ── the conversation ─────────────────────────────────────────────────────
+const messages = [];            // { who: 'me'|'jarvis', text, at, requestId, el }
+const byRequest = new Map();    // requestId -> Jarvis message
+const MAX_MESSAGES = 500;
+
+const timeText = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+function nearBottom() {
+  return log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+}
+function scrollToLatest() {
+  log.scrollTop = log.scrollHeight;
+  $('jump').hidden = true;
+}
+/** Keep the newest message in view unless the user has scrolled up. */
+function afterChange(wasNearBottom) {
+  if (wasNearBottom) scrollToLatest();
+  else $('jump').hidden = false;
+}
+
+function addMessage(who, text, { requestId = null, pending = false } = {}) {
+  const wasNear = nearBottom();
+  const m = { who, text, at: Date.now(), requestId };
+  const li = document.createElement('li');
+  li.className = `msg ${who}` + (pending ? ' pending' : '');
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  const name = document.createElement('b');
+  name.textContent = who === 'me' ? prefs.userName : 'Jarvis';
+  const time = document.createElement('time');
+  time.textContent = timeText(m.at);
+  meta.append(name, time);
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;
+  li.append(meta, bubble);
+  log.append(li);
+  m.el = li;
+  messages.push(m);
+  if (requestId) byRequest.set(requestId, m);
+  while (messages.length > MAX_MESSAGES) {
+    const old = messages.shift();
+    old.el.remove();
+    if (old.requestId) byRequest.delete(old.requestId);
+  }
+  afterChange(wasNear);
+  return m;
+}
+
+function appendToMessage(m, delta) {
+  const wasNear = nearBottom();
+  m.text += delta;
+  m.el.querySelector('.bubble').textContent = m.text;
+  m.el.classList.remove('pending');
+  afterChange(wasNear);
+}
+
+function finishMessage(m, note, isError = false) {
+  m.el.classList.remove('pending');
+  if (isError) m.el.classList.add('error');
+  if (note) {
+    const n = document.createElement('div');
+    n.className = 'note';
+    n.textContent = note;
+    m.el.append(n);
+  }
+}
+
+function refreshNames() {
+  for (const m of messages) if (m.who === 'me') m.el.querySelector('.meta b').textContent = prefs.userName;
+}
+
+log.addEventListener('scroll', () => { if (nearBottom()) $('jump').hidden = true; });
+$('jump').addEventListener('click', scrollToLatest);
+
+// ── talking to the brain ─────────────────────────────────────────────────
+async function send(text, { via = 'text' } = {}) {
+  if (!text.trim()) return null;
   if (currentRequest) await invoke('cancel', { requestId: currentRequest });
   reply.textContent = '';
+  addMessage('me', text.trim());
   try {
     currentRequest = await invoke('say', { text });
-    setMode('thinking');
+    textStreaming = false;
+    addMessage('jarvis', '', { requestId: currentRequest, pending: true });
+    refreshActivity();
+    return currentRequest;
   } catch (error) {
+    const m = addMessage('jarvis', String(error));
+    finishMessage(m, null, true);
     reply.textContent = String(error);
+    return null;
   }
 }
 
@@ -49,66 +154,83 @@ $('box').addEventListener('submit', (event) => {
   send(text);
 });
 
-// Esc (or a tap on the orb while it talks) stops Jarvis mid-sentence.
+const chatInput = $('chat-input');
+function growInput() {
+  chatInput.style.height = 'auto';
+  chatInput.style.height = Math.min(chatInput.scrollHeight + 2, 140) + 'px';
+}
+chatInput.addEventListener('input', growInput);
+chatInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $('chat-box').requestSubmit();
+  }
+});
+$('chat-box').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const text = chatInput.value;
+  chatInput.value = '';
+  growInput();
+  send(text);
+});
+
 function stop() {
   if (currentRequest) invoke('cancel', { requestId: currentRequest });
 }
-document.addEventListener('keydown', (event) => { if (event.key === 'Escape') stop(); });
-$('orb').addEventListener('click', () => (currentRequest ? stop() : $('input').focus()));
 
 function answer(approve) {
   if (!pendingApproval) return;
   invoke('answer_approval', { approvalId: pendingApproval, approve });
   pendingApproval = null;
   $('approval').hidden = true;
-  setMode(currentRequest ? 'thinking' : 'idle');
+  refreshActivity();
 }
 $('approve').addEventListener('click', () => answer(true));
 $('reject').addEventListener('click', () => answer(false));
 
-$('setup').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  $('setup-error').textContent = '';
-  try {
-    await invoke('save_settings', { serverUrl: $('server-url').value, deviceToken: $('device-token').value });
-    $('device-token').value = '';
-  } catch (error) {
-    $('setup-error').textContent = String(error);
-  }
-});
-$('gear').addEventListener('click', () => { $('setup').hidden = !$('setup').hidden; });
-
 listen('jarvis-status', (event) => showStatus(event.payload));
 
 listen('jarvis-frame', ({ payload: f }) => {
+  const m = f.requestId ? byRequest.get(f.requestId) : null;
   switch (f.type) {
     case 'turn.start':
-      if (f.requestId === currentRequest) setMode('thinking');
+      if (f.requestId === currentRequest) refreshActivity();
       break;
     case 'text':
+      if (m) appendToMessage(m, f.delta);
       if (f.requestId !== currentRequest) break;
-      setMode('speaking');
+      textStreaming = true;
       reply.textContent += f.delta;
       reply.scrollTop = reply.scrollHeight;
+      refreshActivity();
       break;
     case 'turn.end':
+      if (m) {
+        if (f.status === 'failed') finishMessage(m, `Something went wrong: ${f.error?.message ?? 'unknown error'}`, true);
+        else if (f.status === 'cancelled') finishMessage(m, 'Stopped');
+        else finishMessage(m);
+        byRequest.delete(f.requestId);
+      }
       if (f.requestId !== currentRequest) break;
       currentRequest = null;
+      textStreaming = false;
       if (f.status === 'failed') reply.textContent += (reply.textContent ? '\n' : '') + `(Something went wrong: ${f.error?.message ?? 'unknown error'})`;
       if (f.status === 'cancelled') reply.textContent += ' …';
-      setMode('idle');
+      refreshActivity();
       break;
     case 'approval.request':
       pendingApproval = f.approvalId;
       $('approval-reason').textContent = f.reason;
       $('approval').hidden = false;
-      setMode('asking');
+      // The card needs room: grow from the orb-only view.
+      if (mode === 'mini') goMode('normal');
+      refreshActivity();
       break;
     case 'approval.closed':
       if (pendingApproval === f.approvalId) {
         pendingApproval = null;
         $('approval').hidden = true;
-        setMode(currentRequest ? 'thinking' : 'idle');
+        refreshActivity();
       }
       break;
     case 'busy':
@@ -116,9 +238,321 @@ listen('jarvis-frame', ({ payload: f }) => {
       break;
     case 'error':
       reply.textContent = f.message;
-      if (f.requestId && f.requestId === currentRequest) { currentRequest = null; setMode('idle'); }
+      if (m) { finishMessage(m, f.message, true); byRequest.delete(f.requestId); }
+      else addMessage('jarvis', f.message).el.classList.add('error');
+      if (f.requestId && f.requestId === currentRequest) { currentRequest = null; textStreaming = false; refreshActivity(); }
       break;
   }
 });
 
+// ── the three states ─────────────────────────────────────────────────────
+let switching = Promise.resolve();
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function applyMode(next) {
+  mode = next;
+  app.classList.remove('mode-mini', 'mode-normal', 'mode-max');
+  app.classList.add(`mode-${next}`);
+  orbEl.title = next === 'mini' ? 'Click to open, double-click to maximize, drag to move' : '';
+  if (next === 'max') applyChat();
+}
+
+/** Fade out, let Rust resize and place the window, fade back in (~300 ms). */
+function goMode(next) {
+  switching = switching.then(async () => {
+    if (next === mode) return;
+    app.classList.add('fading');
+    await wait(120);
+    try {
+      await invoke('orb_set_mode', { mode: next });
+      applyMode(next);
+    } catch (error) {
+      console.error(error);
+    }
+    await wait(30);
+    app.classList.remove('fading');
+    if (next === 'max' && prefs.chat.state !== 'hidden' && prefs.chat.state !== 'collapsed') chatInput.focus();
+    else if (next === 'normal') $('input').focus();
+  });
+  return switching;
+}
+
+function closeJarvis() {
+  if (prefs.closeAction) return invoke('orb_close', { action: prefs.closeAction, remember: false });
+  const ask = () => { $('confirm').hidden = false; $('confirm-tray').focus(); };
+  if (mode === 'mini') goMode('normal').then(ask); else ask();
+}
+function closeConfirm(action) {
+  $('confirm').hidden = true;
+  if (!action) return;
+  const remember = $('confirm-remember').checked;
+  if (remember) prefs.closeAction = action;
+  invoke('orb_close', { action, remember });
+}
+$('confirm-tray').addEventListener('click', () => closeConfirm('tray'));
+$('confirm-quit').addEventListener('click', () => closeConfirm('quit'));
+$('confirm-cancel').addEventListener('click', () => closeConfirm(null));
+
+function openSettings() {
+  if (mode === 'mini') goMode('normal');
+  $('user-name').value = prefs.userName;
+  $('on-top').checked = prefs.alwaysOnTop;
+  $('setup').hidden = false;
+}
+$('setup-close').addEventListener('click', () => { $('setup').hidden = true; });
+$('setup').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('setup-error').textContent = '';
+  try {
+    await invoke('save_settings', { serverUrl: $('server-url').value, deviceToken: $('device-token').value });
+    $('device-token').value = '';
+    $('setup').hidden = true;
+  } catch (error) {
+    $('setup-error').textContent = String(error);
+  }
+});
+$('user-name').addEventListener('change', () => {
+  prefs.userName = $('user-name').value.trim().slice(0, 32) || 'You';
+  invoke('orb_save_prefs', { prefs: { userName: prefs.userName } });
+  refreshNames();
+});
+$('on-top').addEventListener('change', () => invoke('orb_set_on_top', { on: $('on-top').checked }));
+
+// Every [data-action] button: window buttons, chat buttons, settings.
+const ACTIONS = {
+  minimize: () => goMode('mini'),
+  maximize: () => goMode(mode === 'max' ? 'normal' : 'max'),
+  restore: () => goMode('normal'),
+  close: closeJarvis,
+  settings: openSettings,
+  'chat-open': () => setChat({ state: 'open' }),
+  'chat-collapse': () => setChat({ state: 'collapsed' }),
+  'chat-expand': () => setChat({ state: prefs.chat.state === 'expanded' ? 'open' : 'expanded' }),
+  'chat-hide': () => setChat({ state: 'hidden' }),
+};
+document.addEventListener('click', (event) => {
+  const el = event.target.closest('[data-action]');
+  if (el && ACTIONS[el.dataset.action]) { event.preventDefault(); ACTIONS[el.dataset.action](); }
+});
+
+// Right-click menu (native, so it also works around the small orb).
+listen('orb-action', ({ payload }) => {
+  if (payload.startsWith('dock:')) {
+    setChat({ dock: payload.slice(5), state: prefs.chat.state === 'hidden' || prefs.chat.state === 'collapsed' ? 'open' : prefs.chat.state });
+    if (mode !== 'max') goMode('max');
+  } else if (ACTIONS[payload]) {
+    ACTIONS[payload]();
+  }
+});
+document.addEventListener('contextmenu', (event) => {
+  if (event.target.closest('input, textarea, .log, .reply')) return; // keep copy/paste menus
+  event.preventDefault();
+  invoke('orb_menu');
+});
+
+// ── dragging and clicking the orb ────────────────────────────────────────
+// Press and move = drag the window (Windows does the drag, Rust snaps and
+// remembers the spot afterwards). Click: orb only -> open; otherwise stop a
+// reply or focus the box. Double-click: maximize (or restore from maximized).
+let press = null, dragged = false, clickTimer = null;
+orbEl.addEventListener('pointerdown', (event) => {
+  dragged = false;
+  if (event.button !== 0 || mode === 'max') return;
+  press = { x: event.screenX, y: event.screenY };
+});
+window.addEventListener('pointermove', (event) => {
+  if (!press || !(event.buttons & 1)) { press = null; return; }
+  if (Math.hypot(event.screenX - press.x, event.screenY - press.y) > 4) {
+    press = null;
+    dragged = true;
+    appWindow.startDragging();
+  }
+});
+window.addEventListener('pointerup', () => { press = null; });
+orbEl.addEventListener('click', () => {
+  if (dragged) { dragged = false; return; }
+  if (clickTimer) {
+    clearTimeout(clickTimer);
+    clickTimer = null;
+    goMode(mode === 'max' ? 'normal' : 'max');
+    return;
+  }
+  if (mode === 'mini') {
+    // Wait to see if this is a double-click before the window grows.
+    clickTimer = setTimeout(() => { clickTimer = null; goMode('normal'); }, 240);
+  } else {
+    clickTimer = setTimeout(() => { clickTimer = null; }, 240);
+    if (currentRequest) stop(); else (mode === 'max' && chat.dataset.state !== 'hidden' ? chatInput : $('input')).focus();
+  }
+});
+
+// ── keyboard ─────────────────────────────────────────────────────────────
+// Esc: first stops a reply that is still coming, then shrinks to the orb.
+// Ctrl+Shift+M: maximize or restore. (Win+Shift+J is global, in Rust.)
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    if (!$('confirm').hidden) return closeConfirm(null);
+    if (!$('dockmenu').hidden) { $('dockmenu').hidden = true; return; }
+    if (currentRequest) return stop();
+    if (mode !== 'mini') goMode('mini');
+  } else if (event.ctrlKey && event.shiftKey && (event.key === 'M' || event.key === 'm')) {
+    event.preventDefault();
+    goMode(mode === 'max' ? 'normal' : 'max');
+  }
+});
+
+// ── chat panel: dock side, size, collapse / expand / hide ───────────────
+function setChat(change, { save = true } = {}) {
+  prefs.chat = { ...prefs.chat, ...change };
+  applyChat();
+  if (save) savePrefsSoon();
+  if (prefs.chat.state === 'open' || prefs.chat.state === 'expanded') { scrollToLatest(); if (mode === 'max') chatInput.focus(); }
+}
+
+function maxChatSize(dock) {
+  const r = body.getBoundingClientRect();
+  return Math.max(220, (dock === 'bottom' ? r.height : r.width) * 0.75);
+}
+
+function applyChat() {
+  const { dock, state } = prefs.chat;
+  const size = dock === 'bottom' ? prefs.chat.bottomSize : prefs.chat.sideSize;
+  chat.dataset.dock = dock;
+  chat.dataset.state = state;
+  body.dataset.dock = dock;
+  body.classList.toggle('chat-expanded', state === 'expanded');
+  app.classList.toggle('chat-open', state === 'open' || state === 'expanded');
+  chat.style.setProperty('--chat-size', Math.min(size, maxChatSize(dock)) + 'px');
+  $('chat-fab').hidden = state !== 'hidden';
+  $('chat-expand').title = state === 'expanded' ? 'Back to the side' : 'Fill the view';
+  for (const b of $('dockmenu').querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.dock === dock));
+}
+window.addEventListener('resize', () => { if (mode === 'max') applyChat(); });
+
+let saveTimer = null;
+function savePrefsSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => invoke('orb_save_prefs', { prefs: { chat: prefs.chat } }), 300);
+}
+
+$('dock-btn').addEventListener('click', (event) => { event.stopPropagation(); $('dockmenu').hidden = !$('dockmenu').hidden; });
+$('dockmenu').addEventListener('click', (event) => {
+  const b = event.target.closest('button[data-dock]');
+  if (!b) return;
+  $('dockmenu').hidden = true;
+  setChat({ dock: b.dataset.dock, state: prefs.chat.state === 'expanded' ? 'open' : prefs.chat.state });
+});
+document.addEventListener('pointerdown', (event) => { if (!event.target.closest('#dockmenu, #dock-btn')) $('dockmenu').hidden = true; });
+
+// Resize by dragging the panel's inner edge.
+const splitter = $('splitter');
+splitter.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  splitter.setPointerCapture(event.pointerId);
+  splitter.classList.add('active');
+});
+splitter.addEventListener('pointermove', (event) => {
+  if (!splitter.hasPointerCapture(event.pointerId)) return;
+  const r = body.getBoundingClientRect();
+  const dock = prefs.chat.dock;
+  const raw = dock === 'right' ? r.right - event.clientX : dock === 'left' ? event.clientX - r.left : r.bottom - event.clientY;
+  const size = Math.round(Math.min(Math.max(raw, dock === 'bottom' ? 160 : 260), maxChatSize(dock)));
+  setChat(dock === 'bottom' ? { bottomSize: size } : { sideSize: size }, { save: false });
+});
+const endResize = (event) => {
+  if (!splitter.hasPointerCapture(event.pointerId)) return;
+  splitter.releasePointerCapture(event.pointerId);
+  splitter.classList.remove('active');
+  savePrefsSoon();
+};
+splitter.addEventListener('pointerup', endResize);
+splitter.addEventListener('pointercancel', endResize);
+
+// Dock by dragging the panel's header to the left, right or bottom.
+const head = $('chat-head'), zones = $('dropzones');
+let dockDrag = null;
+function zoneAt(x, y) {
+  const r = body.getBoundingClientRect();
+  const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
+  if (fy > 0.68 && fx > 0.25 && fx < 0.75) return 'bottom';
+  if (fx < 0.3) return 'left';
+  if (fx > 0.7) return 'right';
+  if (fy > 0.68) return 'bottom';
+  return null;
+}
+head.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0 || event.target.closest('button, .dockmenu')) return;
+  dockDrag = { x: event.clientX, y: event.clientY, active: false, id: event.pointerId };
+  head.setPointerCapture(event.pointerId);
+});
+head.addEventListener('pointermove', (event) => {
+  if (!dockDrag) return;
+  if (!dockDrag.active && Math.hypot(event.clientX - dockDrag.x, event.clientY - dockDrag.y) > 8) {
+    dockDrag.active = true;
+    zones.hidden = false;
+    chat.classList.add('dragging');
+  }
+  if (!dockDrag.active) return;
+  const z = zoneAt(event.clientX, event.clientY);
+  for (const el of zones.children) el.classList.toggle('hot', el.dataset.zone === z);
+});
+const endDockDrag = (event) => {
+  if (!dockDrag) return;
+  const { active } = dockDrag;
+  dockDrag = null;
+  head.releasePointerCapture(event.pointerId);
+  zones.hidden = true;
+  chat.classList.remove('dragging');
+  if (!active || event.type === 'pointercancel') return;
+  const z = zoneAt(event.clientX, event.clientY);
+  if (z) setChat({ dock: z, state: prefs.chat.state === 'expanded' ? 'open' : prefs.chat.state });
+};
+head.addEventListener('pointerup', endDockDrag);
+head.addEventListener('pointercancel', endDockDrag);
+
+// ── windows Jarvis opened, shown in the maximized view ───────────────────
+function showWindows(list) {
+  const tasks = $('tasks');
+  tasks.replaceChildren(...list.map((w) => {
+    const b = document.createElement('button');
+    b.textContent = w.title;
+    b.title = `Bring “${w.title}” to the front`;
+    b.addEventListener('click', () => invoke('orb_focus_window', { windowId: w.windowId }));
+    return b;
+  }));
+}
+listen('orb-windows', ({ payload }) => showWindows(payload));
+
+// ── state from Rust ──────────────────────────────────────────────────────
+function applyState(s) {
+  prefs = { ...prefs, chat: s.chat, userName: s.userName, closeAction: s.closeAction, alwaysOnTop: s.alwaysOnTop };
+  $('on-top').checked = s.alwaysOnTop;
+  showWindows(s.windows);
+  refreshNames();
+  if (s.mode !== mode) applyMode(s.mode);
+  applyChat();
+}
+listen('orb-state', ({ payload }) => applyState(payload));
+listen('orb-shown', () => { if (mode === 'normal') $('input').focus(); });
+
+// ── hook for the voice layer ─────────────────────────────────────────────
+// The voice code (mic, speech recognition, Kokoro) drives the orb through
+// this and nothing else:
+//   jarvisOrb.setVoiceState('listening' | 'speaking' | null)  orb animation
+//   jarvisOrb.say(text, { via: 'voice' })   send what was heard; shows in chat
+//   jarvisOrb.onFrame(fn)                   every frame from the brain (text deltas to speak)
+//   jarvisOrb.stop()                        cancel the reply in flight
+//   jarvisOrb.mode()                        'mini' | 'normal' | 'max'
+const frameListeners = new Set();
+listen('jarvis-frame', ({ payload }) => { for (const fn of frameListeners) { try { fn(payload); } catch (e) { console.error(e); } } });
+window.jarvisOrb = Object.freeze({
+  setVoiceState(state) { voiceState = state === 'listening' || state === 'speaking' ? state : null; refreshActivity(); },
+  say: (text, opts) => send(text, opts),
+  onFrame(fn) { frameListeners.add(fn); return () => frameListeners.delete(fn); },
+  stop,
+  mode: () => mode,
+});
+
+// ── start ────────────────────────────────────────────────────────────────
+invoke('orb_state').then(applyState).catch(console.error).finally(() => invoke('orb_ready'));
 invoke('link_status').then(showStatus);

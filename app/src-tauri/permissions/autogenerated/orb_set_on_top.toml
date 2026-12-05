@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-orb-set-on-top"
+description = "Enables the orb_set_on_top command without any pre-configured scope."
+commands.allow = ["orb_set_on_top"]
+
+[[permission]]
+identifier = "deny-orb-set-on-top"
+description = "Denies the orb_set_on_top command without any pre-configured scope."
+commands.deny = ["orb_set_on_top"]

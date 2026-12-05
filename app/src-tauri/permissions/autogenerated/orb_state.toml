@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-orb-state"
+description = "Enables the orb_state command without any pre-configured scope."
+commands.allow = ["orb_state"]
+
+[[permission]]
+identifier = "deny-orb-state"
+description = "Denies the orb_state command without any pre-configured scope."
+commands.deny = ["orb_state"]

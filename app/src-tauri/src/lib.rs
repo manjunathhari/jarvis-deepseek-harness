@@ -5,6 +5,7 @@
 //! and listens for events. Task windows can only read their own content.
 
 mod desk;
+mod orb;
 mod settings;
 mod wm;
 
@@ -204,7 +205,10 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                     .min_inner_size(desk::MIN_W, desk::MIN_H)
                     .visible(false)
                     .build()
-                    .map(|win| wm::adopt(app, &win, &title))
+                    .map(|win| {
+                        wm::adopt(app, &win, &title);
+                        orb::windows_changed(app, Some(win.label()));
+                    })
                     .map_err(|e| e.to_string())
             }
         }
@@ -216,6 +220,7 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                     if let Some(title) = str_field(frame, "title", 60) {
                         w.title = title.clone();
                         wm::retitle(app, &window_id, &title);
+                        orb::windows_changed(app, None);
                         if let Some(win) = app.get_webview_window(&window_id) {
                             let _ = win.set_title(&format!("Jarvis · {title}"));
                         }
@@ -394,9 +399,21 @@ async fn link_loop(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        orb::toggle_visible(app);
+                    }
+                })
+                .build(),
+        )
         .manage(Shared::default())
         .manage(wm::Desk::default())
+        .manage(orb::Orb::default())
+        .on_menu_event(orb::on_menu)
         .setup(|app| {
             let handle = app.handle().clone();
             let config_dir = app.path().app_config_dir()?;
@@ -406,15 +423,36 @@ pub fn run() {
             *state.settings_path.lock().unwrap() = settings_path;
             *state.log_path.lock().unwrap() = app.path().app_log_dir()?.join("timings.log");
             wm::load_places(&handle, config_dir.join("window-places.json"));
+            orb::load(&handle, config_dir.join("orb.json"));
+            orb::restore(&handle);
+            if let Err(e) = orb::setup_tray(&handle) {
+                log_line(&handle, &format!("tray icon failed: {e}"));
+            }
+            // Win+Shift+J shows or hides Jarvis from anywhere.
+            if let Err(e) = app.global_shortcut().register(Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyJ)) {
+                log_line(&handle, &format!("Win+Shift+J is taken by another app: {e}"));
+            }
             tauri::async_runtime::spawn(link_loop(handle));
             Ok(())
         })
         .on_window_event(|window, event| {
             let label = window.label().to_string();
+            let app = window.app_handle();
+            if label == orb::LABEL {
+                match event {
+                    WindowEvent::Moved(_) => orb::on_moved(app),
+                    // Alt+F4 on the orb sends it to the tray instead of quitting.
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        orb::hide(app);
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if !label.starts_with("w-") {
                 return;
             }
-            let app = window.app_handle();
             match event {
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                     // Dragged or resized by hand (or by us): list_windows reads it
@@ -428,6 +466,7 @@ pub fn run() {
                     let by_server = shared(app).closing.lock().unwrap().remove(&label);
                     shared(app).windows.lock().unwrap().remove(&label);
                     wm::forget(app, &label);
+                    orb::windows_changed(app, None);
                     if !by_server {
                         send_frame(app, json!({ "v": 1, "type": "window.closed", "windowId": label }));
                     }
@@ -435,7 +474,22 @@ pub fn run() {
                 _ => {}
             }
         })
-        .invoke_handler(tauri::generate_handler![say, cancel, answer_approval, link_status, save_settings, window_content])
+        .invoke_handler(tauri::generate_handler![
+            say,
+            cancel,
+            answer_approval,
+            link_status,
+            save_settings,
+            window_content,
+            orb::orb_state,
+            orb::orb_ready,
+            orb::orb_set_mode,
+            orb::orb_set_on_top,
+            orb::orb_menu,
+            orb::orb_save_prefs,
+            orb::orb_close,
+            orb::orb_focus_window
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Jarvis");
 }

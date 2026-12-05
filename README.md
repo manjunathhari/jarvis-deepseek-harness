@@ -37,12 +37,13 @@ Design: [architecture proposal](docs/architecture-proposal.md),
 The spike proves the go/no-go points of the design:
 
 - [x] Send a typed request from the orb and stream the reply back word by word
-- [x] Cancel a reply mid-sentence (Esc or a tap on the orb)
+- [x] Cancel a reply mid-sentence (Esc while it is talking, or a tap on the orb)
 - [x] The brain opens, updates and closes a real window on the PC
 - [x] The brain moves, resizes, snaps, arranges, minimizes and focuses its own windows (multi-monitor, DPI-aware)
 - [x] Approvals: the brain asks, the orb shows a card, and only "Approve" lets the action run
 - [x] Refusals: wrong token, unknown frames and stray approval answers are stopped at the gate
 - [x] Offline state on the orb, with automatic reconnect
+- [x] The orb moves and remembers where it was left; orb only, normal and maximized views with a dockable chat panel ([docs/orb-ui.md](docs/orb-ui.md))
 - [x] Timings logged on both ends (`timings.log` in the app's log folder)
 - [ ] Run against the real server with Claude and Tailscale (needs the deploy below)
 

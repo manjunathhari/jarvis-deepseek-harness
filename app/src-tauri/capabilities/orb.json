@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "orb",
-  "description": "The orb: talks to the brain and shows replies and approval cards.",
+  "description": "The orb: talks to the brain and shows replies, approval cards and the chat panel, and changes its own size and place.",
   "windows": ["orb"],
   "permissions": [
     "core:event:allow-listen",
@@ -11,6 +11,14 @@
     "allow-cancel",
     "allow-answer-approval",
     "allow-link-status",
-    "allow-save-settings"
+    "allow-save-settings",
+    "allow-orb-state",
+    "allow-orb-ready",
+    "allow-orb-set-mode",
+    "allow-orb-set-on-top",
+    "allow-orb-menu",
+    "allow-orb-save-prefs",
+    "allow-orb-close",
+    "allow-orb-focus-window"
   ]
 }
