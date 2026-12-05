@@ -1,0 +1,5 @@
+# Jarvis voice service. Pinned; upgrade on purpose.
+kokoro-onnx==0.6.1
+sherpa-onnx==2.0.3
+websockets==17.4
+numpy==2.5.5

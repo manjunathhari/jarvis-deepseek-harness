@@ -7,3 +7,6 @@ release/
 app/src-tauri/target/
 app/src-tauri/gen/
 server/gate/target/
+__pycache__/
+.pytest_cache/
+server/test/node_modules

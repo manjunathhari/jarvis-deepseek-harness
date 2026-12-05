@@ -1,0 +1,259 @@
+"""Jarvis voice service: George's voice and streaming hearing, on localhost behind jarvis-gate.
+
+    python -m jarvis_voice.server
+
+The PC's orb reaches it only through the gate (`/v1/voice`), which checks the device token and
+every frame. The protocol is in docs/voice-protocol.md. In short, on one WebSocket:
+
+    PC -> here   binary: microphone, 16 kHz 16-bit mono PCM
+                 {"type":"listen","on":true|false}
+                 {"type":"speak","id":"p1","text":"...","voice"?,"speed"?}
+                 {"type":"hush"}                       drop queued and playing pieces
+    here -> PC   {"type":"ready",...}
+                 {"type":"speech.start"} / {"type":"heard.partial","text"} /
+                 {"type":"heard.final","text","ms"} / {"type":"heard.none"}
+                 {"type":"audio.start","id","rate"} binary... {"type":"audio.end","id"}
+                 {"type":"audio.none","id"}             nothing to say in that piece
+
+Settings (environment):
+    JARVIS_VOICE_LISTEN     host:port (127.0.0.1:8792)
+    JARVIS_UPSTREAM_TOKEN   the gate's secret; required
+    JARVIS_VOICE_MODELS     folder with the model files (/models)
+    JARVIS_VOICE_NAME       Kokoro voice (bm_george)
+    JARVIS_VOICE_SPEED      0.7 to 1.3 (1.0)
+    JARVIS_END_OF_TURN_MS   quiet that ends a turn, 300 to 2000 (600)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import json
+import logging
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from http import HTTPStatus
+from typing import Any
+
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
+from websockets.exceptions import ConnectionClosed
+from websockets.http11 import Request, Response
+
+from jarvis_voice.hearing import HearingSettings, Listener, Models
+from jarvis_voice.speech import SAMPLE_RATE, KokoroEngine, Speaker
+
+log = logging.getLogger("jarvis-voice")
+
+PROTOCOL = 1
+AUDIO_CHUNK = 16 * 1024        # bytes per binary frame going to the PC (about 0.34 s)
+MAX_QUEUE = 64                 # pieces waiting to be spoken
+MAX_MIC_FRAME = 16 * 1024
+MAX_ID = 128
+MAX_TEXT = 600
+
+
+def env(name: str, default: str) -> str:
+    value = os.environ.get(name, "").strip()
+    return value or default
+
+
+@dataclass
+class Service:
+    speaker: Speaker
+    models: Models | None
+    token: str
+    hearing: HearingSettings = field(default_factory=HearingSettings)
+    speech_pool: ThreadPoolExecutor = field(default_factory=lambda: ThreadPoolExecutor(1, "speech"))
+    started: float = field(default_factory=time.monotonic)
+
+    def health(self) -> dict[str, Any]:
+        return {"ok": True, "voice": self.speaker.default_voice, "hearing": self.models is not None}
+
+
+def response(status: HTTPStatus, body: dict[str, Any]) -> Response:
+    data = json.dumps(body).encode()
+    headers = Headers([("Content-Type", "application/json"), ("Content-Length", str(len(data)))])
+    return Response(status.value, status.phrase, headers, data)
+
+
+def make_process_request(service: Service):
+    def process_request(_conn: ServerConnection, request: Request) -> Response | None:
+        if request.path == "/health":
+            return response(HTTPStatus.OK, service.health())
+        if request.path != "/v1":
+            return response(HTTPStatus.NOT_FOUND, {"error": "not found"})
+        auth = request.headers.get("Authorization", "")
+        if not hmac.compare_digest(auth.encode(), f"Bearer {service.token}".encode()):
+            return response(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
+        return None
+
+    return process_request
+
+
+def parse(raw: str) -> dict[str, Any]:
+    """Validate one control frame from the PC (the gate already did; this is the second check)."""
+    frame = json.loads(raw)
+    if not isinstance(frame, dict) or frame.get("v") != PROTOCOL:
+        raise ValueError("unsupported frame")
+    kind = frame.get("type")
+    if kind == "speak":
+        fid, text = frame.get("id"), frame.get("text")
+        if not (isinstance(fid, str) and 0 < len(fid) <= MAX_ID):
+            raise ValueError("speak needs an id")
+        if not (isinstance(text, str) and 0 < len(text) <= MAX_TEXT):
+            raise ValueError(f"speak text must be 1 to {MAX_TEXT} characters")
+        if "voice" in frame and not isinstance(frame["voice"], str):
+            raise ValueError("voice must be a string")
+        if "speed" in frame and not isinstance(frame["speed"], (int, float)):
+            raise ValueError("speed must be a number")
+    elif kind == "listen":
+        if not isinstance(frame.get("on"), bool):
+            raise ValueError("listen needs on: true or false")
+    elif kind not in ("hush", "ping"):
+        raise ValueError("unknown frame type")
+    return frame
+
+
+class Session:
+    """One PC connection."""
+
+    def __init__(self, service: Service, ws: ServerConnection):
+        self.service = service
+        self.ws = ws
+        self.listening = False
+        self.listener = Listener(service.models, service.hearing) if service.models else None
+        self.hear_pool = ThreadPoolExecutor(1, "hearing")
+        self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(MAX_QUEUE)
+        self.generation = 0
+        self.send_lock = asyncio.Lock()
+
+    async def send(self, frame: dict[str, Any]) -> None:
+        async with self.send_lock:
+            await self.ws.send(json.dumps({"v": PROTOCOL, **frame}))
+
+    async def run(self) -> None:
+        speaker = self.service.speaker
+        await self.send({
+            "type": "ready", "voice": speaker.default_voice, "speed": speaker.default_speed,
+            "voices": speaker.engine.voices, "rate": SAMPLE_RATE, "micRate": 16000,
+            "hearing": self.listener is not None,
+        })
+        speaking = asyncio.create_task(self.speak_loop())
+        try:
+            async for message in self.ws:
+                if isinstance(message, bytes):
+                    await self.on_audio(message)
+                else:
+                    await self.on_control(message)
+        except ConnectionClosed:
+            pass
+        finally:
+            speaking.cancel()
+            self.hear_pool.shutdown(wait=False, cancel_futures=True)
+
+    async def on_audio(self, data: bytes) -> None:
+        if not self.listening or self.listener is None or len(data) > MAX_MIC_FRAME:
+            return
+        loop = asyncio.get_running_loop()
+        events = await loop.run_in_executor(self.hear_pool, self.listener.feed, data)
+        for event in events:
+            if event["type"] == "heard.final":
+                log.info("heard: words=%d speech_ms=%d flush_ms=%d",
+                         len(event["text"].split()), event["ms"]["speech"], event["ms"]["flush"])
+            await self.send(event)
+
+    async def on_control(self, raw: str) -> None:
+        try:
+            frame = parse(raw)
+        except (ValueError, json.JSONDecodeError) as e:
+            await self.send({"type": "error", "code": "BAD_FRAME", "message": str(e)})
+            return
+        kind = frame["type"]
+        if kind == "listen":
+            self.listening = frame["on"] and self.listener is not None
+            if self.listener is not None:
+                await asyncio.get_running_loop().run_in_executor(self.hear_pool, self.listener.reset)
+            if frame["on"] and self.listener is None:
+                await self.send({"type": "error", "code": "NO_HEARING", "message": "Hearing is not available."})
+        elif kind == "speak":
+            try:
+                self.queue.put_nowait({**frame, "generation": self.generation})
+            except asyncio.QueueFull:
+                await self.send({"type": "error", "code": "BUSY", "message": "Too much to say at once.", "id": frame["id"]})
+        elif kind == "hush":
+            self.generation += 1
+            while not self.queue.empty():
+                self.queue.get_nowait()
+        elif kind == "ping":
+            await self.send({"type": "pong", "at": int(time.time() * 1000)})
+
+    async def speak_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        speaker = self.service.speaker
+        while True:
+            job = await self.queue.get()
+            if job["generation"] != self.generation:
+                continue
+            t0 = time.monotonic()
+            try:
+                spoken = await loop.run_in_executor(
+                    self.service.speech_pool, speaker.speak, job["text"], job.get("voice"), job.get("speed"))
+            except Exception as e:  # a bad piece must not end the voice
+                log.warning("speak failed: %s", type(e).__name__)
+                await self.send({"type": "error", "code": "SPEAK_FAILED", "message": "I couldn't say that piece.", "id": job["id"]})
+                continue
+            if job["generation"] != self.generation:
+                continue
+            if not spoken.pcm:
+                await self.send({"type": "audio.none", "id": job["id"]})
+                continue
+            ms = int((time.monotonic() - t0) * 1000)
+            log.info("spoke: chars=%d make_ms=%d cached=%s", len(job["text"]), ms, spoken.cached)
+            await self.send({"type": "audio.start", "id": job["id"], "rate": SAMPLE_RATE,
+                             "bytes": len(spoken.pcm), "makeMs": ms})
+            for i in range(0, len(spoken.pcm), AUDIO_CHUNK):
+                if job["generation"] != self.generation:
+                    break
+                async with self.send_lock:
+                    await self.ws.send(spoken.pcm[i:i + AUDIO_CHUNK])
+            await self.send({"type": "audio.end", "id": job["id"]})
+
+
+async def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    token = env("JARVIS_UPSTREAM_TOKEN", "")
+    if len(token) < 24:
+        raise SystemExit("JARVIS_UPSTREAM_TOKEN (24+ characters) is required")
+    models_dir = env("JARVIS_VOICE_MODELS", "/models")
+    engine = KokoroEngine(f"{models_dir}/kokoro-v1.0.onnx", f"{models_dir}/voices-v1.0.bin")
+    speaker = Speaker(engine, env("JARVIS_VOICE_NAME", "bm_george"), float(env("JARVIS_VOICE_SPEED", "1.0")))
+    try:
+        models: Models | None = Models(f"{models_dir}/asr", f"{models_dir}/silero_vad.onnx")
+    except FileNotFoundError as e:
+        log.error("hearing off: %s", e)
+        models = None
+    end_ms = min(2000, max(300, int(env("JARVIS_END_OF_TURN_MS", "600"))))
+    service = Service(speaker, models, token, HearingSettings(end_of_turn_ms=end_ms))
+    # Warm up so the first real piece is not the slow one.
+    await asyncio.get_running_loop().run_in_executor(service.speech_pool, speaker.speak, "Ready.")
+    host, _, port = env("JARVIS_VOICE_LISTEN", "127.0.0.1:8792").rpartition(":")
+
+    async def handler(ws: ServerConnection) -> None:
+        log.info("orb connected")
+        await Session(service, ws).run()
+        log.info("orb disconnected")
+
+    async with serve(handler, host, int(port), process_request=make_process_request(service),
+                     max_size=64 * 1024, ping_interval=20, ping_timeout=20):
+        log.info("jarvis-voice ready on %s:%s (voice %s, hearing %s)", host, port,
+                 speaker.default_voice, "on" if models else "off")
+        await asyncio.Future()
+
+
+if __name__ == "__main__":
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(main())

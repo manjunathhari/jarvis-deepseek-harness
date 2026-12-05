@@ -7,6 +7,7 @@
 mod desk;
 mod orb;
 mod settings;
+mod voice;
 mod wm;
 
 use std::collections::{HashMap, HashSet};
@@ -73,8 +74,8 @@ struct Timing {
 }
 
 #[derive(Default)]
-struct Shared {
-    settings: Mutex<Settings>,
+pub(crate) struct Shared {
+    pub(crate) settings: Mutex<Settings>,
     settings_path: Mutex<PathBuf>,
     log_path: Mutex<PathBuf>,
     status: Mutex<String>,
@@ -89,7 +90,7 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-fn shared(app: &AppHandle) -> State<'_, Shared> {
+pub(crate) fn shared(app: &AppHandle) -> State<'_, Shared> {
     app.state::<Shared>()
 }
 
@@ -105,7 +106,7 @@ fn send_frame(app: &AppHandle, frame: Value) -> bool {
     }
 }
 
-fn log_line(app: &AppHandle, line: &str) {
+pub(crate) fn log_line(app: &AppHandle, line: &str) {
     let path = shared(app).log_path.lock().unwrap().clone();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -413,6 +414,7 @@ pub fn run() {
         .manage(Shared::default())
         .manage(wm::Desk::default())
         .manage(orb::Orb::default())
+        .manage(voice::Voice::default())
         .on_menu_event(orb::on_menu)
         .setup(|app| {
             let handle = app.handle().clone();
@@ -488,7 +490,11 @@ pub fn run() {
             orb::orb_menu,
             orb::orb_save_prefs,
             orb::orb_close,
-            orb::orb_focus_window
+            orb::orb_focus_window,
+            voice::voice_start,
+            voice::voice_stop,
+            voice::voice_audio,
+            voice::voice_control
         ])
         .run(tauri::generate_context!())
         .expect("error while running Jarvis");

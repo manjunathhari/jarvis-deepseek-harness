@@ -8,6 +8,7 @@
 
 mod auth;
 mod frames;
+mod voice;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,6 +31,7 @@ use crate::frames::{check_client, check_server, ClientFrame, ServerFrame, MAX_FR
 struct Config {
     listen: SocketAddr,
     upstream: String,
+    voice_upstream: String,
     upstream_token: String,
     tokens: Vec<DeviceToken>,
     tailscale_socket: Option<String>,
@@ -51,6 +53,7 @@ impl Config {
         Ok(Self {
             listen: env("JARVIS_GATE_LISTEN").unwrap_or_else(|| "127.0.0.1:8790".into()).parse()?,
             upstream: env("JARVIS_UPSTREAM_URL").unwrap_or_else(|| "ws://127.0.0.1:8791/v1".into()),
+            voice_upstream: env("JARVIS_VOICE_URL").unwrap_or_else(|| "ws://127.0.0.1:8792/v1".into()),
             upstream_token,
             tokens,
             tailscale_socket: env("JARVIS_TAILSCALE_SOCKET"),
@@ -71,6 +74,7 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/v1", get(connect))
+        .route("/v1/voice", get(connect_voice))
         .with_state(config.clone());
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     info!(
@@ -87,16 +91,13 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "ok": true, "gate": env!("CARGO_PKG_VERSION") }))
 }
 
-async fn connect(
-    State(config): State<Arc<Config>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
-) -> Response {
+/// The device name for a caller that passed both checks: the device token and, when
+/// configured, the Tailscale identity.
+async fn authorize(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> Result<String, Response> {
     let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
     let Some(device) = match_device(&config.tokens, authorization).map(str::to_string) else {
         warn!(%peer, "refused: bad or missing device token");
-        return StatusCode::UNAUTHORIZED.into_response();
+        return Err(StatusCode::UNAUTHORIZED.into_response());
     };
     if let Some(socket) = &config.tailscale_socket {
         let login = tailscale_whois(socket, peer.ip(), peer.port()).await.unwrap_or(None);
@@ -106,9 +107,44 @@ async fn connect(
         };
         if !allowed {
             warn!(%peer, %device, login = ?login, "refused: not an allowed tailnet user");
-            return StatusCode::UNAUTHORIZED.into_response();
+            return Err(StatusCode::UNAUTHORIZED.into_response());
         }
     }
+    Ok(device)
+}
+
+/// Microphone audio up, George's speech down (see voice.rs).
+async fn connect_voice(
+    State(config): State<Arc<Config>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let device = match authorize(&config, peer, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    info!(%peer, %device, "voice connected");
+    upgrade
+        .max_message_size(voice::MAX_SPEECH_FRAME)
+        .on_upgrade(move |socket| async move {
+            if let Err(error) = voice::pipe(socket, &config.voice_upstream, &config.upstream_token, &device).await {
+                warn!(%device, %error, "voice ended with an error");
+            }
+            info!(%device, "voice disconnected");
+        })
+}
+
+async fn connect(
+    State(config): State<Arc<Config>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let device = match authorize(&config, peer, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
     info!(%peer, %device, "device connected");
     upgrade
         .max_message_size(MAX_FRAME_BYTES)
