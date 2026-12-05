@@ -55,6 +55,44 @@ jobs:
           PLAYWRIGHT_PATH="$RUNNER_TEMP/pw/node_modules/playwright" VOICE_BUDGET_MS=5000 \
           JARVIS_VOICE_MODELS="$RUNNER_TEMP/models" server/test/run-voice-e2e.sh
 
+  # Lookout against the real web (search, BBC, Open-Meteo, feeds, captures).
+  # Real sites change and sometimes refuse cloud runners, so this reports
+  # without blocking the image.
+  lookout-live:
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - name: SearXNG, with the same settings as the server
+        run: |
+          python3 -c 'import yaml; print(yaml.safe_load(open("server/compose.yaml"))["configs"]["searxng-settings"]["content"])' > "$RUNNER_TEMP/settings.yml"
+          image="$(python3 -c 'import yaml; print(yaml.safe_load(open("server/compose.yaml"))["services"]["search"]["image"])')"
+          docker run -d --name search -p 8080:8080 -e SEARXNG_SECRET="$(openssl rand -hex 24)" -e SEARXNG_BASE_URL=http://127.0.0.1:8080/ \
+            -v "$RUNNER_TEMP/settings.yml:/etc/searxng/settings.yml:ro" "$image"
+          for _ in $(seq 1 30); do curl -sf 'http://127.0.0.1:8080/search?q=test&format=json' >/dev/null && break; sleep 2; done
+          curl -sf 'http://127.0.0.1:8080/search?q=test&format=json' | head -c 300 || { docker logs search; exit 1; }
+      - name: Headless browser (the pinned Playwright MCP)
+        working-directory: server/browser
+        run: |
+          npm ci --ignore-scripts
+          node node_modules/playwright/cli.js install --with-deps chromium >/dev/null
+          node node_modules/@playwright/mcp/cli.js --headless --isolated --no-sandbox --host 127.0.0.1 --port 8931 \
+            --viewport-size 1280x800 --block-service-workers --no-webmcp --codegen none --output-dir "$RUNNER_TEMP/out" > "$RUNNER_TEMP/browser.log" 2>&1 &
+          sleep 3
+      - name: Lookout live checks
+        run: |
+          (cd server/relay && npm ci --ignore-scripts)
+          node server/test/lookout-live.mjs
+        env:
+          LOOKOUT_SEARXNG_URL: http://127.0.0.1:8080
+          JARVIS_BROWSER_URL: http://127.0.0.1:8931/mcp
+          # Optional: used first when the repository has these secrets.
+          LOOKOUT_BRAVE_KEY: ${{ secrets.LOOKOUT_BRAVE_KEY }}
+          LOOKOUT_TAVILY_KEY: ${{ secrets.LOOKOUT_TAVILY_KEY }}
+
   # The pinned MemPalace image as compose runs it: starts, answers with the token only,
   # idles when no token is set, and cannot be reached from the browser's network.
   memory-image:

@@ -70,8 +70,44 @@ server/test/run-e2e.sh          # mock model -> DSH + relay -> gate -> fake PC (
 | `JARVIS_ALLOWED_LOGINS` | your Tailscale login |
 | `JARVIS_ADMIN_HOST` | `jarvis-brain.<your-tailnet>.ts.net` for the admin screen |
 
+   Optional, for Dan's Lookout (search, reading, weather, news, page capture):
+
+| Variable | What |
+|---|---|
+| `SEARXNG_SECRET` | random secret for the private SearXNG search container (`openssl rand -hex 24`) |
+| `LOOKOUT_BRAVE_KEY` | Brave Search API key; used first when set ([brave.com/api](https://brave.com/api)) |
+| `LOOKOUT_TAVILY_KEY` | Tavily key; used next when set |
+| `LOOKOUT_SEARXNG_URL` | defaults to the `search` container; empty turns SearXNG off |
+| `LOOKOUT_NEWS_FEEDS` | comma-separated RSS/Atom addresses (default BBC, Guardian, NPR, Al Jazeera) |
+| `LOOKOUT_DEFAULT_PLACE` | e.g. `Shanghai`, for "what's the weather" |
+| `LOOKOUT_UNITS` | `metric` (default) or `imperial` |
+
 3. The admin screen is at `https://jarvis-brain.<your-tailnet>.ts.net/`. Its sign-in
    link with the token is printed in the container log at each start.
+
+## Dan's Lookout
+
+Lookout is Dan's eyes on the web: six tools in `server/relay/src/lookout*`, shipped as a
+second row (`lookout`) of the relay's DSH bundle, the same layout as MemPalace's
+`.dsh-plugin` (npm package + `dsh.bundle.patch` + one `- insert:` row per plugin).
+
+| Tool | What it does |
+|---|---|
+| `lookout_search` | Brave, then Tavily, then SearXNG (whichever are set), no captchas, no duplicates |
+| `lookout_read` | just the article (Readability), robots.txt respected, browser fallback for JavaScript pages |
+| `lookout_weather` | Open-Meteo, no key, in the place's own time zone |
+| `lookout_news` | RSS headlines, the same story from several feeds kept once |
+| `lookout_capture` | the visible screen, the whole page as numbered screens, or one element, at zoom 0.5 to 2 |
+| `lookout_compare` | two to five pages read side by side |
+
+Page text is fenced and anything that reads like instructions to an AI is flagged. Only
+public http/https addresses are fetched, checked again after DNS and on every redirect.
+Results are cached (search 10 min, read 1 h, weather 15 min, news 5 min) and served,
+marked with their age, when the network fails. To turn Lookout off without uninstalling,
+add `- id: lookout` / `  disabled: true` to the profile's `cordis.patch.yml`.
+
+Tests: `cd server/relay && npm test` (offline), and `node server/test/lookout-live.mjs`
+against the real web (CI runs it with a SearXNG container and the headless browser).
 
 ## Install the app
 
