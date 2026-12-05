@@ -185,7 +185,14 @@ export function textOf(result: FetchResult): string {
 
 /** Fetch JSON; non-2xx is an error carrying the status. */
 export async function fetchJson<T>(fetcher: Fetcher, url: string, options: FetchOptions = {}): Promise<T> {
-  const res = await fetcher(url, { accept: 'application/json', ...options })
+  let res = await fetcher(url, { accept: 'application/json', ...options })
+  // Busy or rate limited (shared servers hit this): wait as asked, up to 3 s, and try once more.
+  if (res.status === 429 || res.status === 503) {
+    const asked = Number(res.headers['retry-after'])
+    const waitMs = Number.isFinite(asked) && asked > 0 ? Math.min(3, asked) * 1000 : 1500
+    await new Promise(resolve => setTimeout(resolve, waitMs))
+    if (options.signal?.aborted !== true) res = await fetcher(url, { accept: 'application/json', ...options })
+  }
   if (res.status < 200 || res.status >= 300) throw new LookoutError('http', `${new URL(url).hostname} answered ${res.status}`)
   try {
     return JSON.parse(textOf(res)) as T

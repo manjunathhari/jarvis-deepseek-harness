@@ -98,7 +98,9 @@ test('search tries Brave, then Tavily, then SearXNG, and merges no duplicates', 
   assert.ok(r.data.fetched_at)
   // Keys go in headers only, and never into anything Dan reads.
   assert.equal(calls[0].options.headers['x-subscription-token'], 'BSA-secret-key-123')
-  assert.equal(calls[1].options.headers.authorization, 'Bearer tvly-secret')
+  // Brave's 429 is asked twice (one wait and retry), then Tavily.
+  assert.equal(calls[1].url, calls[0].url)
+  assert.equal(calls[2].options.headers.authorization, 'Bearer tvly-secret')
   assert.doesNotMatch(JSON.stringify(r), /BSA-secret|tvly-secret/)
   assert.ok(!calls.some(c => c.url.includes('secret')))
 })
@@ -111,6 +113,16 @@ test('freshness reaches each backend in its own words', async () => {
   const r = await lookout.search('storm', 5, 'day')
   assert.equal(r.data.source, 'brave')
   assert.match(calls[0].url, /freshness=pd/)
+})
+
+test('a rate-limited API is asked once more after a short wait', async () => {
+  let calls = 0
+  const { fetcher } = fakeWeb([
+    ['https://api.search.brave.com/', () => (++calls === 1 ? { status: 429, headers: { 'retry-after': '1' }, body: {} } : { body: { web: { results: [{ title: 'A', url: 'https://a.example/' }] } } })],
+  ])
+  const r = await createLookout(settings({ braveKey: 'k' }), { fetcher, internalFetcher: fetcher }).search('x')
+  assert.equal(calls, 2)
+  assert.equal(r.data.source, 'brave')
 })
 
 test('with no backend configured, search says so plainly', async () => {
