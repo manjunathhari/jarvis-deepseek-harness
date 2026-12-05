@@ -16,6 +16,33 @@ if [ ! -e "${HOME:-/home/jarvis}/DSH" ] || { [ -d "${HOME:-/home/jarvis}/DSH" ] 
   rm -rf "${HOME:-/home/jarvis}/DSH" && ln -s /data/DSH "${HOME:-/home/jarvis}/DSH"
 fi
 
+# Identity check, printed here because DSH keeps its plugins' output out of the
+# container log. Names files only, never their contents: instruction files DSH
+# loads into every conversation, memory folders, and workspace notes that still
+# mention the old names (Jarvis, George, Manj).
+identity_check() {
+  local found=0 f d
+  for d in "$DSH_HOME" "${HOME:-/home/jarvis}/.agents" "$JARVIS_WORKSPACE" /data/DSH; do
+    for f in AGENTS.md CLAUDE.md AGENTS.local.md CLAUDE.local.md; do
+      if [ -f "$d/$f" ]; then
+        found=1
+        echo "identity check: $d/$f ($(wc -c < "$d/$f") bytes, loaded into conversations) mentions: $(grep -oE 'George|Jarvis|Manj' "$d/$f" | sort -u | tr '\n' ' ')"
+      fi
+    done
+  done
+  while IFS= read -r d; do
+    found=1
+    echo "identity check: memory folder $d ($(find "$d" -type f | wc -l) files)"
+  done < <(find "$DSH_HOME" /data/DSH "$JARVIS_WORKSPACE" -maxdepth 4 -type d -iname '*memor*' -not -path '*/node_modules/*' 2>/dev/null)
+  while IFS= read -r f; do
+    found=1
+    echo "identity check: note $f mentions: $(grep -oE 'George|Jarvis|Manj' "$f" | sort -u | tr '\n' ' ')"
+  done < <(find "$JARVIS_WORKSPACE" /data/DSH "$DSH_HOME/profiles/jarvis" -maxdepth 4 -type f \( -iname '*.md' -o -iname '*.txt' \) \
+             -not -path '*/node_modules/*' 2>/dev/null | head -500 | xargs -r grep -lE 'George|Jarvis|Manj' 2>/dev/null | head -50)
+  [ "$found" = 1 ] || echo "identity check: no instruction files, memory folders or notes mention the old names"
+}
+identity_check || true
+
 # First start: create the profile. Later starts keep the user's own layer,
 # because the admin screen (Models page etc.) writes to cordis.patch.yml.
 if [ ! -f "$PROFILE_DIR/cordis.patch.yml" ]; then
