@@ -10,11 +10,19 @@ export type ClientFrame =
   | { v: 1; type: 'approval.answer'; approvalId: string; outcome: ApprovalAnswer }
   | { v: 1; type: 'window.ack'; windowId: string; ok: boolean; error?: string }
   | { v: 1; type: 'window.closed'; windowId: string }
+  | { v: 1; type: 'desk.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'ping'; at?: number }
 
 export type TurnStatus = 'completed' | 'cancelled' | 'failed'
 
 export type WindowKind = 'note'
+
+/** Text styling for a note window. */
+export interface NoteStyle { fontSize?: number; monospace?: boolean; wrap?: boolean }
+
+/** Window-manager commands the PC carries out on Jarvis's own windows. */
+export const DESK_OPS = ['move', 'resize', 'snap', 'state', 'focus', 'arrange', 'list', 'screens'] as const
+export type DeskOp = typeof DESK_OPS[number]
 
 export type ServerFrame =
   | { v: 1; type: 'ready'; relayVersion: string; dshVersion: string; sessionId: string; model: string }
@@ -27,8 +35,9 @@ export type ServerFrame =
   }
   | { v: 1; type: 'approval.request'; approvalId: string; toolName: string; reason: string; expiresAt: number }
   | { v: 1; type: 'approval.closed'; approvalId: string; outcome: string }
-  | { v: 1; type: 'window.open'; windowId: string; kind: WindowKind; title: string; content: string }
-  | { v: 1; type: 'window.update'; windowId: string; title?: string; content?: string }
+  | { v: 1; type: 'window.open'; windowId: string; kind: WindowKind; title: string; content: string; style?: NoteStyle }
+  | { v: 1; type: 'window.update'; windowId: string; title?: string; content?: string; style?: NoteStyle }
+  | { v: 1; type: 'desk.command'; requestId: string; op: DeskOp; args: Record<string, unknown> }
   | { v: 1; type: 'window.close'; windowId: string }
   | { v: 1; type: 'busy'; requestId: string }
   | { v: 1; type: 'error'; code: string; message: string; requestId?: string }
@@ -79,6 +88,17 @@ export function parseClientFrame(raw: string): ClientFrame {
     case 'window.closed':
       if (!str(f.windowId)) throw new Error('invalid window.closed')
       return { v: 1, type: 'window.closed', windowId: f.windowId }
+    case 'desk.result': {
+      if (!str(f.requestId) || typeof f.ok !== 'boolean') throw new Error('invalid desk.result')
+      if (f.data !== undefined && (typeof f.data !== 'object' || f.data === null || Array.isArray(f.data))) {
+        throw new Error('invalid desk.result')
+      }
+      return {
+        v: 1, type: 'desk.result', requestId: f.requestId, ok: f.ok,
+        ...(typeof f.error === 'string' ? { error: f.error.slice(0, 500) } : {}),
+        ...(f.data === undefined ? {} : { data: f.data as Record<string, unknown> }),
+      }
+    }
     case 'ping':
       return { v: 1, type: 'ping', ...(typeof f.at === 'number' ? { at: f.at } : {}) }
     default:

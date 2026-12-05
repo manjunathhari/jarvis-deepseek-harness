@@ -8,17 +8,78 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
-import type { ServerFrame } from './protocol.js'
+import * as fmt from './format.js'
+import type { DeskOp, NoteStyle, ServerFrame } from './protocol.js'
 
 type WindowFrame = Extract<ServerFrame, { type: 'window.open' | 'window.update' | 'window.close' }>
+
+export interface DeskAnswer { ok: boolean; error?: string; data?: Record<string, unknown> }
 
 export interface WindowBridge {
   connected(): boolean
   openWindows(): Array<{ windowId: string; kind: string; title: string }>
   command(frame: WindowFrame, timeoutMs?: number): Promise<{ ok: boolean; error?: string }>
+  /** Ask the PC's window manager to act on Jarvis's own windows. */
+  desk(op: DeskOp, args: Record<string, unknown>, timeoutMs?: number): Promise<DeskAnswer>
+  /** Note a window the PC reports that the relay had lost track of. */
+  remember(windowId: string, kind: string, title: string): void
 }
 
 const MAX_CONTENT = 20_000
+
+const styleParams = {
+  fontSize: { type: 'integer', description: 'Text size in px, 10 to 40 (default 15).' },
+  monospace: { type: 'boolean', description: 'Fixed-width font, for code or tables.' },
+  wrap: { type: 'boolean', description: 'Wrap long lines (default true).' },
+} as const
+
+function styleOf(args: { fontSize?: number; monospace?: boolean; wrap?: boolean }): NoteStyle | undefined {
+  const style: NoteStyle = {
+    ...(args.fontSize === undefined ? {} : { fontSize: Math.min(40, Math.max(10, Math.round(args.fontSize))) }),
+    ...(args.monospace === undefined ? {} : { monospace: args.monospace }),
+    ...(args.wrap === undefined ? {} : { wrap: args.wrap }),
+  }
+  return Object.keys(style).length === 0 ? undefined : style
+}
+
+const windowIdParam = {
+  type: 'string',
+  description: 'Id from open_window or list_windows. Omit, or pass "focused", for the Jarvis window in front.',
+} as const
+
+const monitorParam = {
+  oneOf: [{ type: 'integer' }, { type: 'string', enum: ['primary'] }],
+  description: 'Monitor index from get_screens, or "primary". Default: the window\'s current monitor.',
+} as const
+
+const deskResult = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    ok: { type: 'boolean', required: true },
+    message: { type: 'string', required: true },
+  },
+} as const
+
+const deskOutput = {
+  schema: deskResult,
+  render: (_args: unknown, value: { ok: boolean; message: string }) => [{ type: 'text' as const, text: value.message }],
+}
+
+function failed(verb: string, windowId: string | undefined, error: string | undefined) {
+  const target = windowId === undefined || windowId === 'focused' ? '' : ` ${windowId}`
+  return { ok: false, message: `Could not ${verb}${target}: ${error ?? 'unknown error'}.` }
+}
+
+/** Drop arguments the model left out, so the PC sees only what was asked. */
+function defined(args: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined))
+}
+
+function screenCount(data: unknown): number | undefined {
+  const n = (data as { screenCount?: unknown } | undefined)?.screenCount
+  return typeof n === 'number' ? n : undefined
+}
 
 const windowResult = {
   type: 'object',
@@ -31,6 +92,17 @@ const windowResult = {
 } as const
 
 export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
+  // Every window Jarvis has open: what the relay knows plus what the PC reports
+  // (the PC keeps its windows if the brain restarts).
+  async function allWindowIds(): Promise<string[]> {
+    const ids = new Set(bridge.openWindows().map(w => w.windowId))
+    if (bridge.connected()) {
+      const answer = await bridge.desk('list', {})
+      for (const w of fmt.asWindows(answer.data)) ids.add(w.windowId)
+    }
+    return [...ids]
+  }
+
   ctx.tools.register(defineTool({
     name: 'open_window',
     description: 'Open a new window on the user\'s PC desktop and show content in it. '
@@ -41,6 +113,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
       kind: { type: 'string', required: true, enum: ['note'], description: 'Window type. Only "note" exists in the spike.' },
       title: { type: 'string', required: true, description: 'Short window title, at most 60 characters.' },
       content: { type: 'string', required: true, description: 'Text to show in the window.' },
+      ...styleParams,
     },
     output: {
       schema: windowResult,
@@ -54,6 +127,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
       const result = await bridge.command({
         v: 1, type: 'window.open', windowId, kind: 'note',
         title: args.title.slice(0, 60), content: args.content.slice(0, MAX_CONTENT),
+        ...(styleOf(args) === undefined ? {} : { style: styleOf(args) }),
       })
       return { windowId, ...result }
     },
@@ -61,11 +135,12 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
 
   ctx.tools.register(defineTool({
     name: 'update_window',
-    description: 'Replace the title or content of a window already open on the user\'s PC.',
+    description: 'Replace the title, content or text style of a window already open on the user\'s PC.',
     parameters: {
       windowId: { type: 'string', required: true, description: 'Id returned by open_window.' },
       title: { type: 'string', description: 'New title.' },
       content: { type: 'string', description: 'New content.' },
+      ...styleParams,
     },
     output: {
       schema: windowResult,
@@ -76,6 +151,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
         v: 1, type: 'window.update', windowId: args.windowId,
         ...(args.title === undefined ? {} : { title: args.title.slice(0, 60) }),
         ...(args.content === undefined ? {} : { content: args.content.slice(0, MAX_CONTENT) }),
+        ...(styleOf(args) === undefined ? {} : { style: styleOf(args) }),
       })
       return { windowId: args.windowId, ...result }
     },
@@ -93,7 +169,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
       render: (_args, value) => [{ type: 'text', text: value.ok ? `Closed ${value.windowId}.` : `Could not close: ${value.error ?? 'unknown error'}` }],
     },
     async execute(args) {
-      const ids = args.windowId === 'all' ? bridge.openWindows().map(w => w.windowId) : [args.windowId]
+      const ids = args.windowId === 'all' ? await allWindowIds() : [args.windowId]
       for (const windowId of ids) {
         const result = await bridge.command({ v: 1, type: 'window.close', windowId })
         if (!result.ok) return { windowId, ...result }
@@ -104,7 +180,8 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
 
   ctx.tools.register(defineTool({
     name: 'list_windows',
-    description: 'List the windows currently open on the user\'s PC, and whether the PC is connected.',
+    description: 'List Jarvis\'s windows on the PC: id, title, position and size, state, monitor, and which has focus. '
+      + 'Reflects windows the user moved by hand.',
     parameters: {},
     output: {
       schema: {
@@ -112,6 +189,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
         additionalProperties: false,
         properties: {
           pcConnected: { type: 'boolean', required: true },
+          screenCount: { type: 'integer' },
           windows: {
             type: 'array', required: true,
             items: {
@@ -120,6 +198,14 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
                 windowId: { type: 'string', required: true },
                 kind: { type: 'string', required: true },
                 title: { type: 'string', required: true },
+                x: { type: 'integer' },
+                y: { type: 'integer' },
+                width: { type: 'integer' },
+                height: { type: 'integer' },
+                state: { type: 'string' },
+                monitor: { type: 'integer' },
+                focused: { type: 'boolean' },
+                alwaysOnTop: { type: 'boolean' },
               },
             },
           },
@@ -128,14 +214,157 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
       render: (_args, value) => [{
         type: 'text',
         text: !value.pcConnected
-          ? 'The PC is offline.'
+          ? `The PC is offline.${value.windows.length > 0 ? ` Last known windows: ${value.windows.map(w => `${w.windowId} "${w.title}"`).join(', ')}.` : ''}`
           : value.windows.length === 0
             ? 'No windows are open.'
-            : value.windows.map(w => `${w.windowId}: ${w.title} (${w.kind})`).join('\n'),
+            : value.windows.map(w => w.x === undefined
+              ? `${w.windowId}: "${w.title}" (${w.kind})`
+              : fmt.windowLine(w as fmt.WindowInfo, value.screenCount)).join('\n'),
       }],
     },
     async execute() {
-      return { pcConnected: bridge.connected(), windows: bridge.openWindows() }
+      const known = new Map(bridge.openWindows().map(w => [w.windowId, w]))
+      if (!bridge.connected()) return { pcConnected: false, windows: [...known.values()] }
+      const answer = await bridge.desk('list', {})
+      if (!answer.ok) return { pcConnected: true, windows: [...known.values()] }
+      const windows = fmt.asWindows(answer.data).map((w) => {
+        const kind = known.get(w.windowId)?.kind ?? 'note'
+        bridge.remember(w.windowId, kind, w.title)
+        return {
+          windowId: w.windowId, kind, title: w.title,
+          x: w.x, y: w.y, width: w.width, height: w.height,
+          state: w.state, monitor: w.monitor, focused: w.focused, alwaysOnTop: w.alwaysOnTop,
+        }
+      })
+      const count = screenCount(answer.data)
+      return { pcConnected: true, ...(count === undefined ? {} : { screenCount: count }), windows }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'move_window',
+    description: 'Move a Jarvis window to x/y (logical px from the top-left of the monitor\'s work area, above the taskbar) '
+      + 'or to a named position. Corners and center keep the size; halves fill that half.',
+    parameters: {
+      windowId: windowIdParam,
+      position: {
+        type: 'string',
+        enum: ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center', 'left-half', 'right-half', 'top-half', 'bottom-half'],
+        description: 'Named position. Use instead of x/y.',
+      },
+      x: { type: 'integer', description: 'Left edge in logical px.' },
+      y: { type: 'integer', description: 'Top edge in logical px.' },
+      monitor: monitorParam,
+    },
+    output: deskOutput,
+    async execute(args) {
+      const answer = await bridge.desk('move', defined(args))
+      const w = fmt.asWindow(answer.data)
+      if (!answer.ok || w === undefined) return failed('move', args.windowId, answer.error)
+      return { ok: true, message: fmt.moved(w, args.position, screenCount(answer.data)) }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'resize_window',
+    description: 'Resize a Jarvis window to width x height (logical px) or a preset: small 400x300, medium 640x480, large 960x720, '
+      + 'or "bigger"/"smaller" to step from its current size. Keeps the top-left corner and stays on screen.',
+    parameters: {
+      windowId: windowIdParam,
+      preset: { type: 'string', enum: ['small', 'medium', 'large', 'bigger', 'smaller'], description: 'Size preset. Use instead of width/height.' },
+      width: { type: 'integer', description: 'Width in logical px (minimum 240).' },
+      height: { type: 'integer', description: 'Height in logical px (minimum 160).' },
+    },
+    output: deskOutput,
+    async execute(args) {
+      const answer = await bridge.desk('resize', defined(args))
+      const w = fmt.asWindow(answer.data)
+      if (!answer.ok || w === undefined) return failed('resize', args.windowId, answer.error)
+      const preset = (answer.data as { preset?: unknown }).preset
+      return { ok: true, message: fmt.resized(w, typeof preset === 'string' ? preset : undefined) }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'set_window_state',
+    description: 'Minimize, maximize or restore a Jarvis window ("normal" and "restored" both bring it back to its normal size).',
+    parameters: {
+      windowId: windowIdParam,
+      state: { type: 'string', required: true, enum: ['normal', 'minimized', 'maximized', 'restored'] },
+    },
+    output: deskOutput,
+    async execute(args) {
+      const answer = await bridge.desk('state', defined(args))
+      const w = fmt.asWindow(answer.data)
+      if (!answer.ok || w === undefined) return failed(`set the window to ${args.state}`, args.windowId, answer.error)
+      return { ok: true, message: fmt.stateChanged(w) }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'focus_window',
+    description: 'Bring a Jarvis window to the front and give it focus. Optionally pin it always on top (or unpin it).',
+    parameters: {
+      windowId: windowIdParam,
+      alwaysOnTop: { type: 'boolean', description: 'true pins the window above others, false unpins it.' },
+    },
+    output: deskOutput,
+    async execute(args) {
+      const answer = await bridge.desk('focus', defined(args))
+      const w = fmt.asWindow(answer.data)
+      if (!answer.ok || w === undefined) return failed('focus', args.windowId, answer.error)
+      return { ok: true, message: fmt.focused(w, args.alwaysOnTop) }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'snap_window',
+    description: 'Snap a Jarvis window like Windows does: left or right half, a quarter (top-left, top-right, bottom-left, bottom-right), or maximize.',
+    parameters: {
+      windowId: windowIdParam,
+      to: { type: 'string', required: true, enum: ['left', 'right', 'top-left', 'top-right', 'bottom-left', 'bottom-right', 'maximize'] },
+      monitor: monitorParam,
+    },
+    output: deskOutput,
+    async execute(args) {
+      const answer = await bridge.desk('snap', defined(args))
+      const w = fmt.asWindow(answer.data)
+      if (!answer.ok || w === undefined) return failed('snap', args.windowId, answer.error)
+      return { ok: true, message: fmt.snapped(w, args.to, screenCount(answer.data)) }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'arrange_windows',
+    description: 'Arrange every open Jarvis window. tile-vertical = side by side in columns (use for "tile my windows"), '
+      + 'tile-horizontal = stacked in rows, grid, or cascade.',
+    parameters: {
+      layout: { type: 'string', required: true, enum: ['cascade', 'tile-horizontal', 'tile-vertical', 'grid'] },
+      monitor: { ...monitorParam, description: 'Monitor index from get_screens, or "primary" (the default).' },
+    },
+    output: deskOutput,
+    async execute(args) {
+      const answer = await bridge.desk('arrange', defined(args))
+      if (!answer.ok) return failed('arrange the windows', undefined, answer.error)
+      const monitor = (answer.data as { monitor?: unknown } | undefined)?.monitor
+      const count = screenCount(answer.data)
+      return {
+        ok: true,
+        message: fmt.arranged(fmt.asWindows(answer.data), args.layout, count !== undefined && count > 1 && typeof monitor === 'number' ? monitor : undefined),
+      }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'get_screens',
+    description: 'List the PC\'s monitors: index, resolution, scaling (DPI) and work area (screen minus taskbar, in logical px).',
+    parameters: {},
+    output: deskOutput,
+    async execute() {
+      const answer = await bridge.desk('screens', {})
+      if (!answer.ok) return failed('read the screens', undefined, answer.error)
+      const screens = fmt.asScreens(answer.data)
+      return { ok: true, message: screens.length === 0 ? 'No monitors found.' : screens.map(fmt.screenLine).join('\n') }
     },
   }))
 

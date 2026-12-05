@@ -22,7 +22,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
 import { parseClientFrame, type ServerFrame, type TurnStatus } from './protocol.js'
-import { registerWindowTools, type WindowBridge } from './tools.js'
+import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval']
@@ -101,6 +101,7 @@ export function apply(ctx: Context): void {
   // ── window bridge used by the window tools ──────────────────────────────
   const windowAcks = new Map<string, (result: { ok: boolean; error?: string }) => void>()
   const openWindows = new Map<string, { kind: string; title: string }>()
+  const deskWaiters = new Map<string, (answer: DeskAnswer) => void>()
   const bridge: WindowBridge = {
     connected: () => pc !== undefined && pc.readyState === pc.OPEN,
     openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, ...w })),
@@ -124,6 +125,23 @@ export function apply(ctx: Context): void {
       }
       if (frame.type === 'window.close') openWindows.delete(windowId)
       return result
+    },
+    async desk(op, args, timeoutMs = 5_000) {
+      const requestId = randomUUID()
+      const answer = new Promise<DeskAnswer>((resolve) => {
+        deskWaiters.set(requestId, resolve)
+        setTimeout(() => {
+          if (deskWaiters.delete(requestId)) resolve({ ok: false, error: 'the PC did not answer in time' })
+        }, timeoutMs).unref()
+      })
+      if (!send({ v: 1, type: 'desk.command', requestId, op, args })) {
+        deskWaiters.delete(requestId)
+        return { ok: false, error: 'the PC is offline' }
+      }
+      return await answer
+    },
+    remember(windowId, kind, title) {
+      if (!openWindows.has(windowId)) openWindows.set(windowId, { kind, title })
     },
   }
   registerWindowTools(ctx, bridge)
@@ -317,6 +335,16 @@ export function apply(ctx: Context): void {
         case 'window.closed':
           openWindows.delete(frame.windowId)
           return
+        case 'desk.result': {
+          const resolve = deskWaiters.get(frame.requestId)
+          deskWaiters.delete(frame.requestId)
+          resolve?.({
+            ok: frame.ok,
+            ...(frame.error === undefined ? {} : { error: frame.error }),
+            ...(frame.data === undefined ? {} : { data: frame.data }),
+          })
+          return
+        }
       }
     })
 

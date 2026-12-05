@@ -15,8 +15,12 @@ pub enum ClientFrame {
     ApprovalAnswer { approval_id: String },
     WindowAck,
     WindowClosed,
+    DeskResult,
     Ping,
 }
+
+/// Window-manager commands the brain may send to the PC (`desk.command`).
+pub const DESK_OPS: &[&str] = &["move", "resize", "snap", "state", "focus", "arrange", "list", "screens"];
 
 fn id(obj: &Map<String, Value>, key: &str) -> Result<String, String> {
     match obj.get(key) {
@@ -91,6 +95,24 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             id(obj, "windowId")?;
             Ok(ClientFrame::WindowClosed)
         }
+        "desk.result" => {
+            only_keys(obj, &["v", "type", "requestId", "ok", "error", "data"])?;
+            id(obj, "requestId")?;
+            if !obj.get("ok").is_some_and(Value::is_boolean) {
+                return Err("ok must be true or false".into());
+            }
+            if let Some(e) = obj.get("error") {
+                if !e.as_str().is_some_and(|s| s.len() <= 500) {
+                    return Err("error must be a short string".into());
+                }
+            }
+            if let Some(d) = obj.get("data") {
+                if !d.is_object() {
+                    return Err("data must be an object".into());
+                }
+            }
+            Ok(ClientFrame::DeskResult)
+        }
         "ping" => {
             only_keys(obj, &["v", "type", "at"])?;
             Ok(ClientFrame::Ping)
@@ -109,7 +131,7 @@ pub enum ServerFrame {
 
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
-    "window.open", "window.update", "window.close", "busy", "error", "pong",
+    "window.open", "window.update", "window.close", "desk.command", "busy", "error", "pong",
 ];
 
 /// Check a frame from the brain before it goes to the PC. Unknown types are dropped.
@@ -126,6 +148,17 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             expires_at_ms: obj.get("expiresAt").and_then(Value::as_u64).ok_or("approval.request needs expiresAt")?,
         }),
         "approval.closed" => Ok(ServerFrame::ApprovalClosed { approval_id: id(obj, "approvalId")? }),
+        "desk.command" => {
+            only_keys(obj, &["v", "type", "requestId", "op", "args"])?;
+            id(obj, "requestId")?;
+            if !obj.get("op").and_then(Value::as_str).is_some_and(|op| DESK_OPS.contains(&op)) {
+                return Err("desk.command op is not allowed".into());
+            }
+            if !obj.get("args").is_none_or(Value::is_object) {
+                return Err("desk.command args must be an object".into());
+            }
+            Ok(ServerFrame::Other)
+        }
         _ => Ok(ServerFrame::Other),
     }
 }
@@ -161,6 +194,24 @@ mod tests {
             check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5}"#),
             Ok(ServerFrame::ApprovalRequest { approval_id: "a1".into(), expires_at_ms: 5 })
         );
+    }
+
+    #[test]
+    fn window_manager_frames() {
+        assert_eq!(
+            check_server(r#"{"v":1,"type":"desk.command","requestId":"d1","op":"move","args":{"windowId":"w-1","position":"top-right"}}"#),
+            Ok(ServerFrame::Other)
+        );
+        assert!(check_server(r#"{"v":1,"type":"desk.command","requestId":"d1","op":"kill-process","args":{}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"desk.command","requestId":"d1","op":"list","args":[1]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"desk.command","requestId":"d1","op":"list","cmd":"x"}"#).is_err());
+        assert_eq!(
+            check_client(r#"{"v":1,"type":"desk.result","requestId":"d1","ok":true,"data":{"windows":[]}}"#),
+            Ok(ClientFrame::DeskResult)
+        );
+        assert_eq!(check_client(r#"{"v":1,"type":"desk.result","requestId":"d1","ok":false,"error":"no Jarvis window w-1"}"#), Ok(ClientFrame::DeskResult));
+        assert!(check_client(r#"{"v":1,"type":"desk.result","requestId":"d1","ok":true,"data":"x"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"desk.result","requestId":"d1","ok":"yes"}"#).is_err());
     }
 
     #[test]

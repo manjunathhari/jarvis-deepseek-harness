@@ -39,6 +39,7 @@ The spike proves the go/no-go points of the design:
 - [x] Send a typed request from the orb and stream the reply back word by word
 - [x] Cancel a reply mid-sentence (Esc or a tap on the orb)
 - [x] The brain opens, updates and closes a real window on the PC
+- [x] The brain moves, resizes, snaps, arranges, minimizes and focuses its own windows (multi-monitor, DPI-aware)
 - [x] Approvals: the brain asks, the orb shows a card, and only "Approve" lets the action run
 - [x] Refusals: wrong token, unknown frames and stray approval answers are stopped at the gate
 - [x] Offline state on the orb, with automatic reconnect

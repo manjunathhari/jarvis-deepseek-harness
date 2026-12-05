@@ -18,15 +18,77 @@ function connect(bearer) {
   })
 }
 
+// A pretend window manager: one 1920x1080 monitor at 100% with a 48 px
+// taskbar, so the work area is 1920x1032. Geometry itself is unit-tested in
+// the app (app/src-tauri/src/desk.rs); this checks the brain -> gate -> PC path.
+const WORK = { w: 1920, h: 1032 }
+const PRESETS = [[400, 300], [640, 480], [960, 720]]
+
+function deskAnswer(frame, windows, deskLog) {
+  deskLog.push(frame)
+  const { op, args } = frame
+  const info = (id) => ({ windowId: id, title: windows.get(id).title, ...windows.get(id).rect, state: windows.get(id).state, monitor: 0, focused: id === [...windows.keys()].at(-1), alwaysOnTop: windows.get(id).onTop ?? false })
+  const pick = () => {
+    const id = args.windowId === undefined || args.windowId === 'focused' ? [...windows.keys()].at(-1) : args.windowId
+    if (id === undefined || !windows.has(id)) throw new Error(`no Jarvis window ${args.windowId ?? ''}`.trim())
+    return id
+  }
+  const data = (() => {
+    switch (op) {
+      case 'screens':
+        return { screens: [{ index: 0, name: 'Fake', primary: true, width: 1920, height: 1080, scalePercent: 100, workArea: { x: 0, y: 0, width: WORK.w, height: WORK.h } }] }
+      case 'list':
+        return { windows: [...windows.keys()].map(info) }
+      case 'move': {
+        const id = pick(); const r = windows.get(id).rect
+        if (args.position === 'top-right') Object.assign(r, { x: WORK.w - r.width, y: 0 })
+        else Object.assign(r, { x: args.x ?? r.x, y: args.y ?? r.y })
+        return { window: info(id) }
+      }
+      case 'resize': {
+        const id = pick(); const r = windows.get(id).rect
+        const next = PRESETS.find(([w]) => w > r.width * 1.2) ?? PRESETS.at(-1)
+        Object.assign(r, { width: next[0], height: next[1] })
+        return { window: info(id), preset: next[0] === 960 ? 'large' : next[0] === 640 ? 'medium' : 'small' }
+      }
+      case 'snap': {
+        const id = pick()
+        Object.assign(windows.get(id).rect, { x: 0, y: 0, width: WORK.w / 2, height: WORK.h })
+        return { window: info(id) }
+      }
+      case 'state': { const id = pick(); windows.get(id).state = args.state === 'restored' ? 'normal' : args.state; return { window: info(id) } }
+      case 'focus': { const id = pick(); windows.get(id).onTop = args.alwaysOnTop ?? false; return { window: info(id) } }
+      case 'arrange': {
+        const ids = [...windows.keys()]
+        ids.forEach((id, i) => Object.assign(windows.get(id).rect, { x: (WORK.w / ids.length) * i, y: 0, width: WORK.w / ids.length, height: WORK.h }))
+        return { windows: ids.map(info), monitor: 0 }
+      }
+      default:
+        throw new Error(`unknown window command ${op}`)
+    }
+  })()
+  return { ...data, screenCount: 1 }
+}
+
 function makeClient(ws) {
   const queue = []
   const waiters = []
   const windows = new Map()
+  const deskLog = []
   let approvalAnswer = 'allowed-once'
   ws.on('message', (data) => {
     const frame = JSON.parse(data.toString())
     // Behave like the app: open/close windows and answer approvals.
-    if (frame.type === 'window.open') windows.set(frame.windowId, frame)
+    if (frame.type === 'window.open') windows.set(frame.windowId, { ...frame, rect: { x: 680, y: 286, width: 560, height: 460 }, state: 'normal' })
+    if (frame.type === 'desk.command') {
+      let reply
+      try {
+        reply = { ok: true, data: deskAnswer(frame, windows, deskLog) }
+      } catch (error) {
+        reply = { ok: false, error: error.message }
+      }
+      ws.send(JSON.stringify({ v: 1, type: 'desk.result', requestId: frame.requestId, ...reply }))
+    }
     if (frame.type === 'window.close') windows.delete(frame.windowId)
     if (frame.type.startsWith('window.')) ws.send(JSON.stringify({ v: 1, type: 'window.ack', windowId: frame.windowId, ok: true }))
     if (frame.type === 'approval.request') {
@@ -37,6 +99,7 @@ function makeClient(ws) {
   })
   return {
     windows,
+    deskLog,
     setApprovalAnswer(a) { approvalAnswer = a },
     send(frame) { ws.send(JSON.stringify({ v: 1, ...frame })) },
     async next(pred, timeoutMs = 20_000) {
@@ -106,7 +169,61 @@ await check('brain opens a window on the PC', async () => {
   return `${[...c.windows.values()][0].title}; reply "${t.reply.trim()}"`
 })
 
-await check('brain closes the window', async () => {
+await check('a second window carries its text style', async () => {
+  const t = await turn(c, 'Please open another window')
+  assert.equal(t.status, 'completed')
+  assert.equal(c.windows.size, 2)
+  const second = [...c.windows.values()][1]
+  assert.deepEqual(second.style, { fontSize: 13, monospace: true })
+})
+
+await check('move the window to the top-right corner (flush)', async () => {
+  const t = await turn(c, 'Move the window to the top-right corner')
+  assert.equal(t.status, 'completed')
+  const id = [...c.windows.keys()][1]
+  assert.match(t.reply, new RegExp(`Moved ${id} to top-right \\(1360, 0, 560x460\\)\\.`))
+  return t.reply.trim()
+})
+
+await check('tile my windows puts every note side by side', async () => {
+  const t = await turn(c, 'Tile my windows')
+  assert.equal(t.status, 'completed')
+  assert.equal(c.deskLog.at(-1).args.layout, 'tile-vertical')
+  assert.match(t.reply, /Arranged 2 windows \(tile-vertical\): w-\w+ \(0, 0, 960x1032\), w-\w+ \(960, 0, 960x1032\)\./)
+  return t.reply.trim()
+})
+
+await check('make it bigger resizes the focused window to the next preset', async () => {
+  const t = await turn(c, 'Make it bigger')
+  assert.equal(t.status, 'completed')
+  assert.equal(c.deskLog.at(-1).args.windowId, undefined, 'no id means the focused window')
+  assert.match(t.reply, /Resized w-\w+ to large 960x720/)
+  return t.reply.trim()
+})
+
+await check('snap, minimize and pin on top', async () => {
+  assert.match((await turn(c, 'snap it left')).reply, /Snapped w-\w+ to the left half \(0, 0, 960x1032\)\./)
+  assert.match((await turn(c, 'minimize it')).reply, /w-\w+ is now minimized\./)
+  assert.match((await turn(c, 'pin it on top')).reply, /Brought w-\w+ to the front, always on top\./)
+})
+
+await check('list_windows reports position, state, focus', async () => {
+  const t = await turn(c, 'list my windows')
+  assert.match(t.reply, /w-\w+: "Test window" \(0, 0, 960x1032\) normal/)
+  assert.match(t.reply, /"Second window" \(0, 0, 960x1032\) minimized, focused, on top/)
+})
+
+await check('get_screens reports resolution, scaling and work area', async () => {
+  const t = await turn(c, 'what screens do I have')
+  assert.match(t.reply, /Monitor 0 \(primary\) "Fake": 1920x1080 at 100%, work area 1920x1032/)
+})
+
+await check('an unknown window id gives a short clear error', async () => {
+  const t = await turn(c, 'move window w-nope please')
+  assert.match(t.reply, /Could not move w-nope: no Jarvis window w-nope\./)
+})
+
+await check('clear the screen still closes everything', async () => {
   const t = await turn(c, 'clear the screen')
   assert.equal(t.status, 'completed')
   assert.equal(c.windows.size, 0)
