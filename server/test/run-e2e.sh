@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WORK="$(mktemp -d)"
 DSH_VERSION="${DSH_VERSION:-0.2.2-rc.5}"
-cleanup() { kill $(jobs -p) 2>/dev/null || true; rm -rf "$WORK"; }
+cleanup() { kill $(jobs -p) 2>/dev/null || true; [ -n "${KEEP_LOGS:-}" ] && cp "$WORK"/*.log "$KEEP_LOGS"/ 2>/dev/null; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 (cd "$ROOT/server/relay" && npm ci --ignore-scripts && npm run typecheck && npm run build && npm pack --pack-destination "$WORK" >/dev/null)
@@ -13,6 +13,22 @@ trap cleanup EXIT
 # dsh installs plugins with pnpm, which must be on PATH.
 (cd "$WORK" && npm init -y >/dev/null && npm install --ignore-scripts "@deepseek-ai/dsh@$DSH_VERSION" pnpm@10.28.0 >/dev/null)
 export PATH="$WORK/node_modules/.bin:$PATH"
+
+# Dan's browser: the pinned Playwright MCP server with Chromium, and a pretend site
+# served as http://site.test/ (BROWSER_E2E=0 skips it; BROWSER_EXECUTABLE reuses a local Chromium).
+if [ "${BROWSER_E2E:-1}" = 1 ]; then
+  mkdir -p "$WORK/browser" && cp "$ROOT"/server/browser/package*.json "$WORK/browser/"
+  (cd "$WORK/browser" && npm ci --ignore-scripts >/dev/null)
+  if [ -z "${BROWSER_EXECUTABLE:-}" ]; then node "$WORK/browser/node_modules/playwright/cli.js" install --with-deps chromium >/dev/null; fi
+  node "$ROOT/server/test/browse-site.mjs" &
+  # Chromium settings go in the config: the --browser flag would replace its launch options.
+  echo '{"browser":{"browserName":"chromium","launchOptions":{"args":["--host-resolver-rules=MAP site.test 127.0.0.1:8932"]}}}' > "$WORK/browser/config.json"
+  node "$WORK/browser/node_modules/@playwright/mcp/cli.js" --config "$WORK/browser/config.json" \
+    --headless --isolated --no-sandbox --host 127.0.0.1 --port 8931 --viewport-size 1280x800 \
+    --block-service-workers --no-webmcp --codegen none --output-dir "$WORK/browser/out" \
+    ${BROWSER_EXECUTABLE:+--executable-path "$BROWSER_EXECUTABLE"} > "$WORK/browser.log" 2>&1 &
+  export JARVIS_BROWSER_URL=http://127.0.0.1:8931/mcp JARVIS_SEARCH_URL='http://site.test/search?q=%s' EXPECT_BROWSER=1
+fi
 
 export DSH_HOME="$WORK/home" MOCK_LLM_KEY=x
 DSH="$WORK/node_modules/.bin/dsh"
@@ -26,7 +42,8 @@ cp "$ROOT/server/profile/cordis.patch.yml" "$DSH_HOME/profiles/jarvis/"
 node "$ROOT/server/test/mock-llm.mjs" &
 JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" JARVIS_MODEL_CHOICES="mock-george,mock-fast" \
   "$DSH" --profile jarvis --patch "$ROOT/server/test/mock-llm.patch.yml" --no-open --port 3080 > "$WORK/dsh.log" 2>&1 &
-JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \
+# The browser checks add turns; the real limit (30 a minute) is unit-tested in the gate.
+JARVIS_SAYS_PER_MINUTE=60 JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \
   "$ROOT/server/gate/target/release/jarvis-gate" > "$WORK/gate.log" 2>&1 &
 
 for _ in $(seq 1 60); do

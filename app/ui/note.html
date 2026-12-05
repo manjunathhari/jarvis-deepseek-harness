@@ -11,10 +11,17 @@
     pre { margin: 0; padding: 8px 22px 22px; white-space: pre-wrap; word-wrap: break-word; font: inherit; user-select: text; }
     pre.mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
     pre.nowrap { white-space: pre; word-wrap: normal; overflow-x: auto; }
+    /* Web windows: a screenshot from Dan's browser, its address as plain text. */
+    #url { padding: 0 22px 8px; color: #94a3b8; font-size: 12px; word-break: break-all; user-select: text; }
+    #shot { display: block; width: calc(100% - 44px); margin: 0 22px 16px; border-radius: 8px;
+            border: 1px solid rgba(125, 211, 252, .25); box-shadow: 0 6px 24px rgba(0, 0, 0, .45); }
+    [hidden] { display: none !important; }
   </style>
 </head>
 <body>
   <header id="title"></header>
+  <div id="url" hidden></div>
+  <img id="shot" alt="Screenshot of the page" hidden>
   <pre id="content"></pre>
   <script src="note.js"></script>
 </body>
