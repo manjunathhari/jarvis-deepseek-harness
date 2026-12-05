@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "task-window",
-  "description": "Task windows the brain opens. They can only read their own content: no brain, no files, no network.",
+  "description": "Task windows the brain opens. They can only read their own content and, for a web window, ask to open its own address in the default browser: no brain, no files, no network.",
   "windows": ["w-*"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "allow-window-content"
+    "allow-window-content",
+    "allow-open-window-url"
   ]
 }

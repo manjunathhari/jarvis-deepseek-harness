@@ -205,14 +205,38 @@ fn is_admin_url(url: &str) -> bool {
 fn open_admin(app: AppHandle) -> Result<(), String> {
     let url = shared(&app).admin_url.lock().unwrap().clone()
         .ok_or_else(|| "Connect to the server first.".to_string())?;
+    open_in_browser(&url)
+}
+
+/// Open a web window's own page address in the default browser, when the user
+/// clicks it. The address comes from what the app stored for that window (an
+/// http(s) link the gate and the app both checked), never from the page itself.
+#[tauri::command]
+fn open_window_url(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    let url = shared(&app).windows.lock().unwrap().get(window.label()).and_then(|w| w.url.clone())
+        .ok_or_else(|| "This window has no address.".to_string())?;
+    if !is_page_url(&url) {
+        return Err("That address can't be opened.".into());
+    }
+    open_in_browser(&url)
+}
+
+/// An http(s) link with only URL-safe characters, so it goes to the browser as one argument.
+fn is_page_url(url: &str) -> bool {
+    url.len() <= MAX_WINDOW_URL
+        && (url.starts_with("https://") || url.starts_with("http://"))
+        && url.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b))
+}
+
+fn open_in_browser(url: &str) -> Result<(), String> {
     // explorer.exe opens Documents instead of a link with a query string, so hand the
     // link to Windows' URL handler, which starts the default browser (no shell involved).
     #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    let result = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn();
     #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(&url).spawn();
+    let result = std::process::Command::new("open").arg(url).spawn();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(&url).spawn();
+    let result = std::process::Command::new("xdg-open").arg(url).spawn();
     result.map(|_| ()).map_err(|e| format!("I couldn't open the browser: {e}"))
 }
 
@@ -582,6 +606,7 @@ pub fn run() {
             save_settings,
             brain_settings,
             open_admin,
+            open_window_url,
             window_content,
             orb::orb_state,
             orb::orb_ready,

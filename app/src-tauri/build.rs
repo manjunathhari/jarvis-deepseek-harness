@@ -11,6 +11,7 @@ fn main() {
             "save_settings",
             "brain_settings",
             "open_admin",
+            "open_window_url",
             "window_content",
             "orb_state",
             "orb_ready",
