@@ -208,7 +208,7 @@ export function createLookout(settings: LookoutSettings, deps: LookoutDeps = {})
           message: `Captured ${r.url} at zoom ${r.zoom}: ${list}.${r.skipped.length > 0 ? ` Note: ${r.skipped.join('; ')}.` : ''}`,
           data: {
             url: r.url, title: r.title, mode, zoom: r.zoom, page_height: r.pageHeight, viewport_height: r.viewportHeight,
-            total_screens: r.totalTiles, images: r.shots.map(s => ({ index: s.index, bytes: s.bytes, ...(s.scrollY !== undefined ? { scroll_y: s.scrollY } : {}) })),
+            total_screens: r.totalTiles, items_on_first_screen: r.visibleItems, images: r.shots.map(s => ({ index: s.index, bytes: s.bytes, ...(s.scrollY !== undefined ? { scroll_y: s.scrollY } : {}) })),
             source: r.url, fetched_at: new Date().toISOString(),
           },
           shots: r.shots.map(s => ({ data: s.data, mimeType: s.mimeType })),

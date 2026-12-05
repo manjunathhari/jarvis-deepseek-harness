@@ -88,9 +88,12 @@ await check('6. zoom 0.5 shows noticeably more of the page than zoom 1.0', async
   if (tilesAt1 === undefined) throw new Error('needs check 5')
   const r = await lookout.capture('https://www.bbc.com/news', 'tiles', 0.5)
   assert.equal(r.ok, true, r.message)
-  // The same page in fewer screens means each screen holds more of it.
-  assert.ok(r.data.total_screens < tilesAt1.total_screens, `${r.data.total_screens} screens at 0.5 vs ${tilesAt1.total_screens} at 1.0`)
-  return `${tilesAt1.total_screens} screens at 1.0, ${r.data.total_screens} at 0.5`
+  // More of the page on one screen: more headings, paragraphs, links and pictures fit on it.
+  const at1 = tilesAt1.items_on_first_screen
+  const atHalf = r.data.items_on_first_screen
+  const note = `${at1} items on the first screen at 1.0, ${atHalf} at 0.5; ${tilesAt1.total_screens} vs ${r.data.total_screens} screens, page ${tilesAt1.page_height} vs ${r.data.page_height} px`
+  assert.ok(atHalf >= at1 * 1.5, note)
+  return note
 })
 
 await check('7. localhost and file: links are refused', async () => {

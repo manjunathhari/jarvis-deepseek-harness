@@ -290,7 +290,7 @@ test('capture returns numbered screens with sizes, and zoom passes through', asy
   const eyes = { capture: async (url, mode, zoom, selector) => {
     seen.push({ url, mode, zoom, selector })
     const n = zoom < 1 ? 3 : 6
-    return { url, title: 'BBC News', mode, zoom, pageHeight: n * 800, viewportHeight: 800, totalTiles: n, skipped: [],
+    return { url, title: 'BBC News', mode, zoom, pageHeight: n * 800, viewportHeight: 800, totalTiles: n, visibleItems: zoom < 1 ? 40 : 12, skipped: [],
       shots: Array.from({ length: Math.min(n, 8) }, (_, i) => ({ index: i + 1, data: 'AAAA', mimeType: 'image/jpeg', bytes: 210_000, scrollY: i * 800 })) }
   } }
   const lookout = createLookout(settings({ browserUrl: 'http://browser:8931/mcp' }), { eyes })
@@ -300,6 +300,7 @@ test('capture returns numbered screens with sizes, and zoom passes through', asy
   assert.match(tiles.message, /screen 1 of 6 \(210 KB\)/)
   const wide = await lookout.capture('https://www.bbc.com/news', 'tiles', 0.5)
   assert.ok(wide.data.total_screens < tiles.data.total_screens)
+  assert.ok(wide.data.items_on_first_screen > tiles.data.items_on_first_screen)
   assert.deepEqual(seen[0], { url: 'https://bbc.com/news', mode: 'tiles', zoom: 1, selector: undefined })
 })
 

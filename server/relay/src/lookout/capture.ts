@@ -32,6 +32,8 @@ export interface CaptureResult {
   pageHeight: number
   viewportHeight: number
   totalTiles: number
+  /** Headings, paragraphs, links and pictures wholly on the first screen: more when zoomed out. */
+  visibleItems: number
   shots: Shot[]
   skipped: string[]
 }
@@ -121,15 +123,21 @@ export class BrowserEyes {
     return this.run(async call => {
       const page = await this.open(call, url)
       const z = Math.max(0.5, Math.min(2, Math.round(zoom * 100) / 100))
+      // Zoom, let the page lay itself out again (two frames), then measure: how far the
+      // page scrolls, and how many headings, paragraphs, links and pictures fit on one screen.
       const setup = await call('browser_evaluate', {
-        function: `() => { document.documentElement.style.zoom = '${z}'; const s = document.scrollingElement || document.documentElement;`
-          + ' return { height: Math.max(s.scrollHeight, document.body ? document.body.scrollHeight : 0), viewport: window.innerHeight } }',
+        function: `() => { document.documentElement.style.zoom = '${z}'; return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => {`
+          + ' const s = document.scrollingElement || document.documentElement;'
+          + ' const visible = [...document.querySelectorAll("h1,h2,h3,h4,p,li,a,img,figure")].filter(e => { const b = e.getBoundingClientRect();'
+          + ' return b.width > 0 && b.height > 0 && b.top >= 0 && b.bottom <= window.innerHeight && b.left < window.innerWidth }).length;'
+          + ' done({ height: Math.max(s.scrollHeight, document.body ? document.body.scrollHeight : 0), viewport: window.innerHeight, visible }) }))) }',
       })
-      const size = (setup.ok ? resultValue(setup.text) : undefined) as { height?: number; viewport?: number } | undefined
+      const size = (setup.ok ? resultValue(setup.text) : undefined) as { height?: number; viewport?: number; visible?: number } | undefined
       const viewport = Math.max(200, Math.round(size?.viewport ?? 800))
       const height = Math.max(viewport, Math.round(size?.height ?? viewport))
       const out: CaptureResult = {
         url: page.url, title: page.title, mode, zoom: z, pageHeight: height, viewportHeight: viewport, totalTiles: 1, shots: [], skipped: [],
+        visibleItems: Math.max(0, Math.round(size?.visible ?? 0)),
       }
       const shoot = async (index: number, extra: Record<string, unknown> = {}, scrollY?: number) => {
         const shot = await call('browser_take_screenshot', { type: 'jpeg', ...extra })
@@ -153,11 +161,19 @@ export class BrowserEyes {
       } else if (mode === 'tiles') {
         out.totalTiles = Math.max(1, Math.ceil(height / viewport))
         const count = Math.min(MAX_TILES, out.totalTiles)
+        let last = -1
         for (let i = 0; i < count; i++) {
           const y = i * viewport
-          await call('browser_evaluate', { function: `() => { window.scrollTo(0, ${y}); return window.scrollY }` })
+          const moved = await call('browser_evaluate', { function: `() => { window.scrollTo(0, ${y}); return window.scrollY }` })
+          const at = Number(resultValue(moved.text))
+          // The page ended sooner than measured (it can shrink once zoomed): stop at the real end.
+          if (i > 0 && Number.isFinite(at) && at <= last + 5) {
+            out.totalTiles = i
+            break
+          }
+          last = Number.isFinite(at) ? at : y
           await call('browser_wait_for', { time: 0.4 })
-          await shoot(i + 1, {}, y)
+          await shoot(i + 1, {}, Number.isFinite(at) ? at : y)
         }
         if (out.totalTiles > count) out.skipped.push(`only the first ${count} of ${out.totalTiles} screens were captured; zoom out (0.5) to fit more`)
       } else {
