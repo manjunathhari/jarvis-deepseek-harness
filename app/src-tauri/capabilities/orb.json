@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "orb",
-  "description": "The orb: talks to the brain and shows replies, approval cards and the chat panel, changes its own size and place, and carries microphone audio and George's speech on the voice link.",
+  "description": "The orb: talks to the brain and shows replies, approval cards and the chat panel, changes its own size and place, and carries microphone audio and Dan's speech on the voice link.",
   "windows": ["orb"],
   "permissions": [
     "core:event:allow-listen",
@@ -13,6 +13,7 @@
     "allow-link-status",
     "allow-save-settings",
     "allow-brain-settings",
+    "allow-open-admin",
     "allow-orb-state",
     "allow-orb-ready",
     "allow-orb-set-mode",

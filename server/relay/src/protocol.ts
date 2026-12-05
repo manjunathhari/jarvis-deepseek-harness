@@ -46,6 +46,8 @@ export type ServerFrame =
   | {
     v: 1; type: 'settings'; voiceModel: string; textModel: string; persona: string; personaIsDefault: boolean
     models: Array<{ id: string; label: string }>
+    /** The admin screen's signed-in link (changes on every restart); absent when there is no web admin. */
+    adminUrl?: string
   }
 
 const MAX_TEXT = 8_000

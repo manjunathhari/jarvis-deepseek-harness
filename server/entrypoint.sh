@@ -48,6 +48,22 @@ identity_check || true
 if [ ! -f "$PROFILE_DIR/cordis.patch.yml" ]; then
   cp /opt/jarvis/profile/cordis.patch.yml "$PROFILE_DIR/cordis.patch.yml"
 fi
+# The first profile named the assistant "Jarvis, voiced as George". Swap that
+# persona for the shipped one, keeping everything else the admin screen wrote,
+# and keep a copy of the old file next to it.
+if grep -q 'voiced as George' "$PROFILE_DIR/cordis.patch.yml"; then
+  cp "$PROFILE_DIR/cordis.patch.yml" "$PROFILE_DIR/cordis.patch.yml.george-backup"
+  node -e '
+    const fs = require("fs"); const [live, shipped] = process.argv.slice(1);
+    const block = t => t.match(/    personaPrefix: >-\n(?:      .*\n)+/);
+    const old = fs.readFileSync(live, "utf8"); const fresh = block(fs.readFileSync(shipped, "utf8"));
+    const cur = block(old);
+    if (cur && fresh && cur[0].includes("voiced as George")) {
+      fs.writeFileSync(live, old.replace(cur[0], fresh[0]));
+      console.log("profile: replaced the old Jarvis/George admin persona (backup kept)");
+    }
+  ' "$PROFILE_DIR/cordis.patch.yml" /opt/jarvis/profile/cordis.patch.yml
+fi
 cat > "$PROFILE_DIR/cordis.yml" <<'YML'
 # dsh profile root. Edit cordis.patch.yml, not this file.
 []

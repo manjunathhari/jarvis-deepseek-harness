@@ -10,6 +10,7 @@ fn main() {
             "link_status",
             "save_settings",
             "brain_settings",
+            "open_admin",
             "window_content",
             "orb_state",
             "orb_ready",

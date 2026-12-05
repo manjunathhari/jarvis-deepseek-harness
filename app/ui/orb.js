@@ -345,6 +345,7 @@ function showBrain(f) {
   fillModels($('model-text'), f.models, f.textModel);
   if (!personaDirty) $('persona').value = f.persona;
   $('persona-reset').disabled = f.personaIsDefault;
+  $('open-admin').hidden = !f.adminUrl;
 }
 async function changeBrain(change, done) {
   note('Saving…');
@@ -369,6 +370,11 @@ $('persona-save').addEventListener('click', () => {
 $('persona-reset').addEventListener('click', () => {
   personaDirty = false;
   changeBrain({ persona: '' }, 'Back to the default prompt.');
+});
+
+$('open-admin').addEventListener('click', async () => {
+  try { await invoke('open_admin'); note('Opening the admin screen in your browser…'); }
+  catch (error) { note(String(error), true); }
 });
 
 // Every [data-action] button: window buttons, chat buttons, settings.
