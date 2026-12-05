@@ -5,7 +5,8 @@ export const PROTOCOL_VERSION = 1 as const
 export type ApprovalAnswer = 'allowed-once' | 'rejected'
 
 export type ClientFrame =
-  | { v: 1; type: 'say'; requestId: string; text: string; sentAt?: number }
+  | { v: 1; type: 'say'; requestId: string; text: string; sentAt?: number; via?: 'voice' | 'text' }
+  | { v: 1; type: 'settings.set'; voiceModel?: string; textModel?: string; persona?: string }
   | { v: 1; type: 'cancel'; requestId: string }
   | { v: 1; type: 'approval.answer'; approvalId: string; outcome: ApprovalAnswer }
   | { v: 1; type: 'window.ack'; windowId: string; ok: boolean; error?: string }
@@ -42,8 +43,14 @@ export type ServerFrame =
   | { v: 1; type: 'busy'; requestId: string }
   | { v: 1; type: 'error'; code: string; message: string; requestId?: string }
   | { v: 1; type: 'pong'; at: number }
+  | {
+    v: 1; type: 'settings'; voiceModel: string; textModel: string; persona: string; personaIsDefault: boolean
+    models: Array<{ id: string; label: string }>
+  }
 
 const MAX_TEXT = 8_000
+const MAX_PERSONA = 8_000
+const MAX_MODEL_ID = 80
 const MAX_ID = 128
 
 function str(value: unknown, max = MAX_ID): value is string {
@@ -70,7 +77,22 @@ export function parseClientFrame(raw: string): ClientFrame {
       return {
         v: 1, type: 'say', requestId: f.requestId, text: f.text,
         ...(typeof f.sentAt === 'number' ? { sentAt: f.sentAt } : {}),
+        ...(f.via === 'voice' || f.via === 'text' ? { via: f.via } : {}),
       }
+    case 'settings.set': {
+      const out: { v: 1; type: 'settings.set'; voiceModel?: string; textModel?: string; persona?: string } = { v: 1, type: 'settings.set' }
+      for (const key of ['voiceModel', 'textModel'] as const) {
+        if (f[key] === undefined) continue
+        if (!str(f[key], MAX_MODEL_ID)) throw new Error('invalid settings.set')
+        out[key] = f[key]
+      }
+      if (f.persona !== undefined) {
+        // An empty prompt means "back to the default".
+        if (typeof f.persona !== 'string' || f.persona.length > MAX_PERSONA) throw new Error('invalid settings.set')
+        out.persona = f.persona
+      }
+      return out
+    }
     case 'cancel':
       if (!str(f.requestId)) throw new Error('invalid cancel')
       return { v: 1, type: 'cancel', requestId: f.requestId }

@@ -12,6 +12,7 @@
     "allow-answer-approval",
     "allow-link-status",
     "allow-save-settings",
+    "allow-brain-settings",
     "allow-orb-state",
     "allow-orb-ready",
     "allow-orb-set-mode",

@@ -116,10 +116,10 @@ function makeClient(ws) {
   }
 }
 
-async function turn(c, text, { cancelAfterMs } = {}) {
+async function turn(c, text, { cancelAfterMs, via } = {}) {
   const requestId = randomUUID()
   const sentAt = Date.now()
-  c.send({ type: 'say', requestId, text, sentAt })
+  c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}) })
   if (cancelAfterMs !== undefined) setTimeout(() => c.send({ type: 'cancel', requestId }), cancelAfterMs)
   let reply = ''
   let firstWordAt = null
@@ -153,6 +153,16 @@ const c = makeClient(ws)
 await check('ready frame', async () => {
   const f = await c.next(x => x.type === 'ready')
   return `session ${f.sessionId}, model ${f.model}, DSH ${f.dshVersion}`
+})
+
+await check('settings frame follows ready', async () => {
+  const f = await c.next(x => x.type === 'settings')
+  assert.equal(f.voiceModel, 'mock-george')
+  assert.equal(f.textModel, 'mock-george')
+  assert.ok(f.personaIsDefault)
+  assert.match(f.persona, /^You are Dan,/)
+  assert.deepEqual(f.models.map(m => m.id), ['mock-george', 'mock-fast'])
+  return f.models.map(m => m.label).join(', ')
 })
 
 await check('send and streamed reply', async () => {
@@ -253,6 +263,57 @@ await check('cancel stops a reply mid-sentence', async () => {
 await check('next turn works after a cancel', async () => {
   const t = await turn(c, 'Are you still there')
   assert.equal(t.status, 'completed')
+})
+
+await check('Settings: spoken requests go to the model picked for voice', async () => {
+  c.drain()
+  c.send({ type: 'settings.set', voiceModel: 'mock-fast' })
+  const f = await c.next(x => x.type === 'settings', 5_000)
+  assert.equal(f.voiceModel, 'mock-fast')
+  assert.equal(f.textModel, 'mock-george')
+  const spoken = await turn(c, 'which brain are you', { via: 'voice' })
+  assert.equal(spoken.status, 'completed', JSON.stringify(spoken.error))
+  assert.match(spoken.reply, /This is mock-fast\./)
+  const typed = await turn(c, 'which brain are you', { via: 'text' })
+  assert.match(typed.reply, /This is mock-george\./)
+  return `voice ${spoken.reply.trim()} / typed ${typed.reply.trim()}`
+})
+
+await check('Settings: a model not on offer is refused', async () => {
+  c.drain()
+  c.send({ type: 'settings.set', textModel: 'gpt-nine' })
+  const e = await c.next(x => x.type === 'error', 5_000)
+  assert.equal(e.code, 'BAD_SETTINGS')
+  const f = await c.next(x => x.type === 'settings', 5_000)
+  assert.equal(f.textModel, 'mock-george')
+})
+
+await check('"switch to" by voice changes the brain for the next request', async () => {
+  c.send({ type: 'settings.set', voiceModel: 'mock-george' })
+  await c.next(x => x.type === 'settings' && x.voiceModel === 'mock-george', 5_000)
+  c.drain()
+  const t = await turn(c, 'switch to fast please', { via: 'voice' })
+  assert.match(t.reply, /Switched to .* for spoken requests/)
+  const f = await c.next(x => x.type === 'settings', 5_000)
+  assert.equal(f.voiceModel, 'mock-fast')
+  const next = await turn(c, 'which brain now', { via: 'voice' })
+  assert.match(next.reply, /This is mock-fast\./)
+  return t.reply.trim()
+})
+
+await check('Settings: the prompt changes live and resets to Dan', async () => {
+  c.drain()
+  c.send({ type: 'settings.set', persona: 'You are Testy. MOTTO: tea before tasks' })
+  const f = await c.next(x => x.type === 'settings', 5_000)
+  assert.equal(f.personaIsDefault, false)
+  const t = await turn(c, 'say your motto')
+  assert.match(t.reply, /My motto: tea before tasks/)
+  c.send({ type: 'settings.set', persona: '' })
+  const back = await c.next(x => x.type === 'settings' && x.personaIsDefault, 5_000)
+  assert.match(back.persona, /^You are Dan,/)
+  const after = await turn(c, 'say your motto')
+  assert.doesNotMatch(after.reply, /tea before tasks/)
+  assert.match(after.reply, /You are Dan/)
 })
 
 if (process.env.EXPECT_GATE === '1') {

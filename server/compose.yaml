@@ -37,6 +37,8 @@ services:
     environment:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       JARVIS_MODEL: ${JARVIS_MODEL:-claude-sonnet-5-5}
+      # Models offered in the orb's Settings (Brain). The choice itself is made in the app.
+      JARVIS_MODEL_CHOICES: ${JARVIS_MODEL_CHOICES:-claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5}
       JARVIS_PC_TOKENS: ${JARVIS_PC_TOKENS}
       JARVIS_UPSTREAM_TOKEN: ${JARVIS_UPSTREAM_TOKEN}
       JARVIS_TAILSCALE_SOCKET: /var/run/tailscale/tailscaled.sock

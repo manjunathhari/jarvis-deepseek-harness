@@ -6,11 +6,14 @@ use serde_json::{Map, Value};
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 const MAX_ID: usize = 128;
 const MAX_TEXT: usize = 8_000;
+const MAX_PERSONA: usize = 8_000;
+const MAX_MODEL_ID: usize = 80;
 
 /// A client frame that passed validation, with the facts the gate acts on.
 #[derive(Debug, PartialEq)]
 pub enum ClientFrame {
     Say,
+    SettingsSet,
     Cancel,
     ApprovalAnswer { approval_id: String },
     WindowAck,
@@ -51,7 +54,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
     let kind = obj.get("type").and_then(Value::as_str).ok_or("missing type")?;
     match kind {
         "say" => {
-            only_keys(obj, &["v", "type", "requestId", "text", "sentAt"])?;
+            only_keys(obj, &["v", "type", "requestId", "text", "sentAt", "via"])?;
             id(obj, "requestId")?;
             match obj.get("text") {
                 Some(Value::String(t)) if !t.trim().is_empty() && t.chars().count() <= MAX_TEXT => {}
@@ -62,7 +65,35 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
                     return Err("sentAt must be a number".into());
                 }
             }
+            if let Some(via) = obj.get("via") {
+                if !matches!(via.as_str(), Some("voice") | Some("text")) {
+                    return Err("via must be voice or text".into());
+                }
+            }
             Ok(ClientFrame::Say)
+        }
+        "settings.set" => {
+            // The brain model per input and the persona prompt (the relay checks the
+            // model is on offer). An empty prompt means "back to the default".
+            only_keys(obj, &["v", "type", "voiceModel", "textModel", "persona"])?;
+            for key in ["voiceModel", "textModel"] {
+                if let Some(m) = obj.get(key) {
+                    let ok = m.as_str().is_some_and(|s| {
+                        !s.is_empty()
+                            && s.len() <= MAX_MODEL_ID
+                            && s.chars().all(|c| c.is_ascii_alphanumeric() || "._:/-".contains(c))
+                    });
+                    if !ok {
+                        return Err(format!("{key} must be a model id"));
+                    }
+                }
+            }
+            if let Some(p) = obj.get("persona") {
+                if !p.as_str().is_some_and(|s| s.chars().count() <= MAX_PERSONA) {
+                    return Err(format!("persona must be text of at most {MAX_PERSONA} characters"));
+                }
+            }
+            Ok(ClientFrame::SettingsSet)
         }
         "cancel" => {
             only_keys(obj, &["v", "type", "requestId"])?;
@@ -131,7 +162,7 @@ pub enum ServerFrame {
 
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
-    "window.open", "window.update", "window.close", "desk.command", "busy", "error", "pong",
+    "window.open", "window.update", "window.close", "desk.command", "busy", "error", "pong", "settings",
 ];
 
 /// Check a frame from the brain before it goes to the PC. Unknown types are dropped.
@@ -178,6 +209,7 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","admin":true}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"say","requestId":"","text":"hi"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"say","requestId":"r","text":"   "}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r","text":"hi","via":"telepathy"}"#).is_err());
         assert!(check_client(r#"{"v":2,"type":"ping"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"shell","cmd":"rm -rf /"}"#).is_err());
         assert!(check_client("not json").is_err());
@@ -218,5 +250,21 @@ mod tests {
     fn drops_unknown_server_frames() {
         assert!(check_server(r#"{"v":1,"type":"exec","cmd":"x"}"#).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"text","requestId":"r","delta":"hi"}"#), Ok(ServerFrame::Other));
+    }
+
+    #[test]
+    fn settings_frames() {
+        assert_eq!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","via":"voice"}"#), Ok(ClientFrame::Say));
+        assert_eq!(
+            check_client(r#"{"v":1,"type":"settings.set","voiceModel":"claude-haiku-5-5","persona":"You are Dan."}"#),
+            Ok(ClientFrame::SettingsSet)
+        );
+        assert_eq!(check_client(r#"{"v":1,"type":"settings.set","persona":""}"#), Ok(ClientFrame::SettingsSet));
+        assert!(check_client(r#"{"v":1,"type":"settings.set","textModel":"x; rm -rf"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"settings.set","textModel":""}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"settings.set","apiKey":"sk-x"}"#).is_err());
+        let long = format!(r#"{{"v":1,"type":"settings.set","persona":"{}"}}"#, "x".repeat(8_001));
+        assert!(check_client(&long).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"settings","voiceModel":"a","textModel":"b","persona":"p","personaIsDefault":true,"models":[]}"#), Ok(ServerFrame::Other));
     }
 }

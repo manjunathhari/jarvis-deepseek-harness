@@ -19,13 +19,16 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-user-approval'
+import type {} from '@deepseek-ai/dsh-system-prompt'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
+import { BrainStore, HOUSE_RULES, matchModel, parseChoices, type Via } from './brain.js'
 import { parseClientFrame, type ServerFrame, type TurnStatus } from './protocol.js'
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 
 export const name = 'jarvis-relay'
-export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval']
+export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
 
 export const RELAY_VERSION = '0.1.0'
 
@@ -34,6 +37,7 @@ interface Settings {
   port: number
   sessionId: string
   workspace: string
+  brainFile: string
   approvalTimeoutMs: number
   tailscaleSocket: string | undefined
   allowedLogins: string[]
@@ -46,6 +50,7 @@ function readSettings(): Settings {
     port: Number(process.env.JARVIS_RELAY_PORT ?? 8791),
     sessionId: process.env.JARVIS_SESSION_ID ?? 'jarvis-main',
     workspace: process.env.JARVIS_WORKSPACE ?? join(dshHome, 'jarvis-workspace'),
+    brainFile: process.env.JARVIS_BRAIN_FILE ?? join(dshHome, 'jarvis-brain.json'),
     approvalTimeoutMs: Number(process.env.JARVIS_APPROVAL_TIMEOUT_MS ?? 60_000),
     tailscaleSocket: process.env.JARVIS_TAILSCALE_SOCKET || undefined,
     allowedLogins: (process.env.JARVIS_ALLOWED_LOGINS ?? '').split(',').map(s => s.trim()).filter(Boolean),
@@ -146,6 +151,59 @@ export function apply(ctx: Context): void {
   }
   registerWindowTools(ctx, bridge)
 
+  // ── brain settings: model per input (voice / typed) and the persona ──────
+  const fallback = ctx.agentDefaultModel.currentSelection()
+  const brain = new BrainStore(
+    settings.brainFile,
+    parseChoices(process.env.JARVIS_MODEL_CHOICES, fallback.model),
+    fallback.model,
+    message => ctx.logger.warn(`jarvis-relay: ${message}`),
+  )
+  const sendBrain = () => {
+    const b = brain.get()
+    send({
+      v: 1, type: 'settings', voiceModel: b.voiceModel, textModel: b.textModel,
+      persona: b.persona, personaIsDefault: brain.personaIsDefault(), models: brain.choices,
+    })
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'switch_brain',
+    description: 'Change which model (brain) answers the user from the next request on. '
+      + 'Use it when the user asks to switch, swap or try another model, e.g. "switch to Haiku" or "use Opus for typing". '
+      + `Models on offer: ${brain.choices.map(c => c.label).join(', ')}.`,
+    parameters: {
+      model: { type: 'string', required: true, description: 'The model the user named, e.g. "haiku", "Opus 5", "sonnet 5.5".' },
+      for: {
+        type: 'string', enum: ['both', 'voice', 'typed'],
+        description: 'Which requests it answers: spoken (voice), typed, or both (default).',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true } },
+      },
+      render: (_args, value) => [{ type: 'text', text: value.message }],
+    },
+    async execute(args) {
+      const id = matchModel(args.model, brain.choices)
+      if (id === undefined) {
+        return { ok: false, message: `No model matches "${args.model}". On offer: ${brain.choices.map(c => c.label).join(', ')}.` }
+      }
+      const target = args.for ?? 'both'
+      brain.update({
+        ...(target === 'typed' ? {} : { voiceModel: id }),
+        ...(target === 'voice' ? {} : { textModel: id }),
+      })
+      sendBrain()
+      const label = brain.choices.find(c => c.id === id)?.label ?? id
+      const which = target === 'both' ? 'spoken and typed requests' : target === 'voice' ? 'spoken requests' : 'typed requests'
+      ctx.logger.info(`jarvis-relay: switch_brain ${id} for ${target}`)
+      return { ok: true, message: `Switched to ${label} for ${which}, from the next request.` }
+    },
+  }))
+
   // ── the Jarvis session ──────────────────────────────────────────────────
   const sessionId = SessionId(settings.sessionId)
   const ownsAgent = (agent: unknown) => handle !== undefined && agent === handle.agent
@@ -153,7 +211,17 @@ export function apply(ctx: Context): void {
   async function openSession(): Promise<AgentHandle> {
     const selection = ctx.agentDefaultModel.currentSelection()
     model = `${selection.provider}/${selection.model}`
-    const setup = (agentCtx: Context) => { installModelSelection(agentCtx) }
+    const setup = (agentCtx: Context) => {
+      installModelSelection(agentCtx)
+      // The user's persona (Settings) for this session only, read fresh on every step,
+      // followed by the fixed house rules that keep windows and model switching working.
+      agentCtx.systemPrompt.section({
+        name: 'deployment:persona-prefix',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+        text: () => `${brain.get().persona}\n\n${HOUSE_RULES}`,
+        interpolate: false,
+      })
+    }
     try {
       return await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: selection, setup })
     } catch (error) {
@@ -207,10 +275,14 @@ export function apply(ctx: Context): void {
     // for a browser tab; non-Jarvis requests still reach it through next().
   }, { prepend: true })
 
-  async function runTurn(requestId: string, text: string): Promise<void> {
+  async function runTurn(requestId: string, text: string, via: Via): Promise<void> {
     if (handle === undefined) handle = await openSession()
     const agent = handle.agent
     await agent.whenIdle()
+    // The model the user picked for this kind of request, applied from this step on.
+    const chosen = brain.modelFor(via)
+    agent.model.select({ provider: fallback.provider, model: chosen })
+    model = `${fallback.provider}/${chosen}`
     turn = { requestId, received: Date.now(), firstText: null, endReason: undefined, endError: undefined }
     const active = turn
     send({ v: 1, type: 'turn.start', requestId })
@@ -291,6 +363,7 @@ export function apply(ctx: Context): void {
     void (async () => {
       if (handle === undefined) handle = await openSession()
       send({ v: 1, type: 'ready', relayVersion: RELAY_VERSION, dshVersion, sessionId: settings.sessionId, model })
+      sendBrain()
     })().catch((error) => {
       send({ v: 1, type: 'error', code: 'SESSION_UNAVAILABLE', message: errorText(error) })
     })
@@ -315,11 +388,20 @@ export function apply(ctx: Context): void {
             return
           }
           const requestId = frame.requestId
-          void runTurn(requestId, frame.text).catch((error) => {
+          void runTurn(requestId, frame.text, frame.via ?? 'text').catch((error) => {
             send({ v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
           })
           return
         }
+        case 'settings.set':
+          try {
+            brain.update(frame)
+            ctx.logger.info(`jarvis-relay: settings changed (${Object.keys(frame).filter(k => k !== 'v' && k !== 'type').join(', ')})`)
+          } catch (error) {
+            send({ v: 1, type: 'error', code: 'BAD_SETTINGS', message: errorText(error) })
+          }
+          sendBrain()
+          return
         case 'cancel':
           if (turn?.requestId === frame.requestId) handle?.agent.cancel({ kind: 'user' })
           return
