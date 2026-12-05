@@ -21,8 +21,8 @@
   const DUCK = 0.3;               // George's volume while someone talks over him
   // Piece sizes grow: a short first piece so George starts at once, then each one a little
   // longer, so the next piece is made while this one plays (web-assistant widget.js).
-  const PIECE_WORDS = [8, 10, 14, 18, 24, 32];
-  const FIRST_PIECE_MAX = 12;     // a first sentence longer than this is cut at a comma
+  const PIECE_WORDS = [6, 9, 13, 18, 24, 32];
+  const FIRST_PIECE_MAX = 8;      // a first sentence longer than this is cut at a comma (Kokoro on the VPS makes ~35 chars/s)
   const FILLERS = ['Right.', 'One moment.', 'Let me see.', 'Certainly.', 'Just a moment, sir.'];
   const STOP_WORDS = /^(stop|wait|cancel|hold on|pause|quiet|enough|shut up)$/;
   // Said while George talks, these mean "go on", not a new request (dsh-voice-mode's
