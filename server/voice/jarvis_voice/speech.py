@@ -54,13 +54,21 @@ def trim_silence(pcm: np.ndarray, rate: int = SAMPLE_RATE) -> np.ndarray:
 class KokoroEngine:
     """Loads Kokoro once. Never downloads: missing files raise ModelMissing first."""
 
-    def __init__(self, model_path: str, voices_path: str):
+    def __init__(self, model_path: str, voices_path: str, threads: int = 3):
         for label, path in (("model", model_path), ("voices", voices_path)):
             if not Path(path).is_file():
                 raise ModelMissing(f"speech {label} file not found: {path}")
+        import onnxruntime as ort
         from kokoro_onnx import Kokoro
 
-        self._kokoro = Kokoro(model_path, voices_path)
+        # One thread per CPU the container may use. ONNX Runtime otherwise starts one per CPU
+        # of the whole server, and under a CPU limit those threads stall each other: on the
+        # VPS a piece took 1.3 to 3 s instead of under 1 s.
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = max(1, threads)
+        options.inter_op_num_threads = 1
+        session = ort.InferenceSession(model_path, options, providers=["CPUExecutionProvider"])
+        self._kokoro = Kokoro.from_session(session, voices_path)
         self.voices = sorted(self._kokoro.get_voices())
 
     def synth(self, text: str, voice: str, speed: float) -> np.ndarray:

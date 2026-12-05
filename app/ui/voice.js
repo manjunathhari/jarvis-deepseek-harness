@@ -382,7 +382,15 @@
   });
 
   // ── on and off ───────────────────────────────────────────────────────────
-  async function setEnabled(on) {
+  // One change at a time: a click and the "online" event at start-up must not open two
+  // microphones or two voice links.
+  let changing = Promise.resolve();
+  function setEnabled(on) {
+    changing = changing.then(() => applyEnabled(on), () => applyEnabled(on));
+    return changing;
+  }
+  async function applyEnabled(on) {
+    if (on && enabled && linked) return;
     enabled = on;
     localStorage.setItem('jarvis.voice', on ? 'on' : 'off');
     setButtons();

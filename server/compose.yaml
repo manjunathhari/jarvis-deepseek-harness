@@ -57,9 +57,10 @@ services:
       JARVIS_VOICE_NAME: ${JARVIS_VOICE_NAME:-bm_george}
       JARVIS_VOICE_SPEED: ${JARVIS_VOICE_SPEED:-1.0}
       JARVIS_END_OF_TURN_MS: ${JARVIS_END_OF_TURN_MS:-600}
-    # Kokoro and the recognizer use up to two of the server's four CPUs, so a long answer
-    # never starves the brain or the other sites on the VPS.
-    cpus: 2
+      JARVIS_VOICE_THREADS: "3"
+    # George may use three of the server's four CPUs while he makes a piece (a second or so),
+    # leaving one for the brain and the other sites. Threads must match this limit.
+    cpus: 3
     mem_limit: 2g
     restart: unless-stopped
 

@@ -88,6 +88,7 @@ are made once).
 | `JARVIS_VOICE_NAME` | `bm_george` | any Kokoro v1.0 voice |
 | `JARVIS_VOICE_SPEED` | `1.0` | 0.7 to 1.3 |
 | `JARVIS_END_OF_TURN_MS` | `600` | quiet that ends a turn, 300 to 2000 |
+| `JARVIS_VOICE_THREADS` | `3` | CPU threads for Kokoro; keep equal to the service's `cpus` limit (more threads than CPUs made pieces 2 to 3 times slower on the VPS) |
 
 On the PC: the 🎙 button next to the message box, or Ctrl+Shift+Space, turns voice on and off.
 The choice is remembered.
