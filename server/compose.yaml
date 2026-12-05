@@ -1,21 +1,30 @@
 # Jarvis brain on the Hostinger VPS: its own Docker project, reachable only over Tailscale.
-# No ports are published to the internet.
+# No ports are published to the internet. Keys are typed into the project's
+# environment in Hostinger's Docker Manager, never committed.
 name: jarvis-brain
+
+configs:
+  ts-serve:
+    # Publishes the DSH admin screen on https://jarvis-brain.<tailnet>.ts.net/ (tailnet only).
+    content: |
+      {"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3080"}}}}}
 
 services:
   tailscale:
     image: tailscale/tailscale:v1.106.4
     hostname: jarvis-brain
     environment:
-      TS_AUTHKEY: ${TS_AUTHKEY:?Tailscale auth key (tag:jarvis)}
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
       TS_STATE_DIR: /var/lib/tailscale
       TS_SOCKET: /var/run/tailscale/tailscaled.sock
       TS_SERVE_CONFIG: /config/serve.json
       TS_USERSPACE: "false"
+    configs:
+      - source: ts-serve
+        target: /config/serve.json
     volumes:
       - ts-state:/var/lib/tailscale
       - ts-socket:/var/run/tailscale
-      - ./tailscale-serve.json:/config/serve.json:ro
     devices:
       - /dev/net/tun:/dev/net/tun
     cap_add: [NET_ADMIN]
@@ -26,12 +35,12 @@ services:
     network_mode: service:tailscale
     depends_on: [tailscale]
     environment:
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?Claude API key}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       JARVIS_MODEL: ${JARVIS_MODEL:-claude-sonnet-5-5}
-      JARVIS_PC_TOKENS: ${JARVIS_PC_TOKENS:?name:token for each PC}
-      JARVIS_UPSTREAM_TOKEN: ${JARVIS_UPSTREAM_TOKEN:?random secret between gate and relay}
+      JARVIS_PC_TOKENS: ${JARVIS_PC_TOKENS}
+      JARVIS_UPSTREAM_TOKEN: ${JARVIS_UPSTREAM_TOKEN}
       JARVIS_TAILSCALE_SOCKET: /var/run/tailscale/tailscaled.sock
-      JARVIS_ALLOWED_LOGINS: ${JARVIS_ALLOWED_LOGINS:?your Tailscale login, e.g. you@gmail.com}
+      JARVIS_ALLOWED_LOGINS: ${JARVIS_ALLOWED_LOGINS}
       JARVIS_ADMIN_HOST: ${JARVIS_ADMIN_HOST:-}
     volumes:
       - jarvis-data:/data
