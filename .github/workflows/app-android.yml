@@ -8,9 +8,12 @@ on:
   push:
     branches: [main, "claude/**"]
     paths: ["app/**", ".github/workflows/app-android.yml"]
-  pull_request:
-    paths: ["app/**", ".github/workflows/app-android.yml"]
   workflow_dispatch:
+# Push runs only (they show on the PR too): a second pull_request run of the same commit
+# doubled the Maven downloads and Maven Central answered 429 Too Many Requests.
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write # only the publish step uses it, to create the pre-release
@@ -31,6 +34,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      # Caches Gradle's downloads (Kotlin, the Android plugin) between runs.
+      - uses: gradle/actions/setup-gradle@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
@@ -93,7 +98,7 @@ jobs:
           path: app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
       - name: Publish as a pre-release (direct download for the phone)
-        if: matrix.rust == 'aarch64' && github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[publish]'))
+        if: matrix.rust == 'aarch64' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[publish]'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
