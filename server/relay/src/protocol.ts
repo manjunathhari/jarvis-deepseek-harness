@@ -16,7 +16,8 @@ export type ClientFrame =
 
 export type TurnStatus = 'completed' | 'cancelled' | 'failed'
 
-export type WindowKind = 'note'
+/** note = plain text; web = a page from Dan's browser (screenshot, address, text). */
+export type WindowKind = 'note' | 'web'
 
 /** Text styling for a note window. */
 export interface NoteStyle { fontSize?: number; monospace?: boolean; wrap?: boolean }
@@ -36,8 +37,12 @@ export type ServerFrame =
   }
   | { v: 1; type: 'approval.request'; approvalId: string; toolName: string; reason: string; expiresAt: number }
   | { v: 1; type: 'approval.closed'; approvalId: string; outcome: string }
-  | { v: 1; type: 'window.open'; windowId: string; kind: WindowKind; title: string; content: string; style?: NoteStyle }
-  | { v: 1; type: 'window.update'; windowId: string; title?: string; content?: string; style?: NoteStyle }
+  | {
+    v: 1; type: 'window.open'; windowId: string; kind: WindowKind; title: string; content: string; style?: NoteStyle
+    /** Web windows: the page's address and a screenshot as a data:image/jpeg or image/png URL. */
+    url?: string; image?: string
+  }
+  | { v: 1; type: 'window.update'; windowId: string; title?: string; content?: string; style?: NoteStyle; url?: string; image?: string }
   | { v: 1; type: 'desk.command'; requestId: string; op: DeskOp; args: Record<string, unknown> }
   | { v: 1; type: 'window.close'; windowId: string }
   | { v: 1; type: 'busy'; requestId: string }

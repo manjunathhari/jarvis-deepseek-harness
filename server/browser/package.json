@@ -1,0 +1,10 @@
+{
+  "name": "jarvis-browser",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Dan's web browser: Microsoft's Playwright MCP server with headless Chromium, pinned",
+  "license": "MIT",
+  "dependencies": {
+    "@playwright/mcp": "0.0.86"
+  }
+}

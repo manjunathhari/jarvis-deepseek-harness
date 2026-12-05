@@ -8,6 +8,11 @@ const MAX_ID: usize = 128;
 const MAX_TEXT: usize = 8_000;
 const MAX_PERSONA: usize = 8_000;
 const MAX_MODEL_ID: usize = 80;
+/// Frames from the brain may carry a screenshot for a web window.
+pub const MAX_SERVER_FRAME_BYTES: usize = 2 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 1_500_000;
+const MAX_URL: usize = 2_048;
+const WINDOW_KINDS: &[&str] = &["note", "web"];
 
 /// A client frame that passed validation, with the facts the gate acts on.
 #[derive(Debug, PartialEq)]
@@ -167,6 +172,9 @@ const SERVER_TYPES: &[&str] = &[
 
 /// Check a frame from the brain before it goes to the PC. Unknown types are dropped.
 pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
+    if raw.len() > MAX_SERVER_FRAME_BYTES {
+        return Err("upstream frame too large".into());
+    }
     let value: Value = serde_json::from_str(raw).map_err(|_| "upstream frame is not JSON".to_string())?;
     let obj = value.as_object().ok_or("upstream frame is not an object")?;
     let kind = obj.get("type").and_then(Value::as_str).ok_or("upstream frame has no type")?;
@@ -190,7 +198,36 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             }
             Ok(ServerFrame::Other)
         }
+        "window.open" | "window.update" => {
+            if kind == "window.open" && !obj.get("kind").and_then(Value::as_str).is_some_and(|k| WINDOW_KINDS.contains(&k)) {
+                return Err("window kind is not allowed".into());
+            }
+            check_window_extras(obj)?;
+            Ok(ServerFrame::Other)
+        }
         _ => Ok(ServerFrame::Other),
+    }
+}
+
+/// A web window's address and screenshot: only http(s) addresses, and only a
+/// JPEG or PNG data URL, so the PC never fetches anything on the brain's say-so.
+fn check_window_extras(obj: &Map<String, Value>) -> Result<(), String> {
+    match obj.get("url") {
+        None => {}
+        Some(Value::String(u)) if u.len() <= MAX_URL && (u.starts_with("https://") || u.starts_with("http://")) => {}
+        _ => return Err("window url must be an http(s) address".into()),
+    }
+    match obj.get("image") {
+        None => Ok(()),
+        Some(Value::String(i))
+            if i.len() <= MAX_IMAGE_BYTES
+                && ["data:image/jpeg;base64,", "data:image/png;base64,"].iter().any(|p| {
+                    i.strip_prefix(p).is_some_and(|b| b.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/' || c == b'='))
+                }) =>
+        {
+            Ok(())
+        }
+        _ => Err("window image must be a JPEG or PNG data URL".into()),
     }
 }
 
@@ -226,6 +263,20 @@ mod tests {
             check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5}"#),
             Ok(ServerFrame::ApprovalRequest { approval_id: "a1".into(), expires_at_ms: 5 })
         );
+    }
+
+    #[test]
+    fn web_windows_carry_only_safe_images_and_addresses() {
+        let ok = r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"web","title":"t","content":"c","url":"https://a.example/","image":"data:image/jpeg;base64,/9j/4AAQ=="}"#;
+        assert_eq!(check_server(ok), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"note","title":"t","content":"c"}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"shell","title":"t","content":"c"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","image":"https://evil.example/x.png"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","image":"data:text/html;base64,PGI+"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","image":"data:image/png;base64,AA"><script>"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","url":"file:///etc/passwd"}"#).is_err());
+        let big = format!(r#"{{"v":1,"type":"window.update","windowId":"w-1","image":"data:image/png;base64,{}"}}"#, "A".repeat(MAX_IMAGE_BYTES));
+        assert!(check_server(&big).is_err());
     }
 
     #[test]

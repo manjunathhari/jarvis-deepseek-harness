@@ -30,6 +30,7 @@ import { reportOldIdentity } from './diagnose.js'
 import { BrainStore, HOUSE_RULES, matchModel, parseChoices, type Via } from './brain.js'
 import { parseClientFrame, type ServerFrame, type TurnStatus } from './protocol.js'
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
+import { readBrowseSettings, registerBrowseTools } from './browse.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -158,6 +159,7 @@ export function apply(ctx: Context): void {
     },
   }
   registerWindowTools(ctx, bridge)
+  registerBrowseTools(ctx, bridge, readBrowseSettings())
 
   // ── brain settings: model per input (voice / typed) and the persona ──────
   const fallback = ctx.agentDefaultModel.currentSelection()

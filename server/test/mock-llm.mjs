@@ -12,6 +12,9 @@
 //   "say your motto"      -> repeats the MOTTO: line of the system prompt (persona setting)
 //   "switch to fast"      -> calls switch_brain for spoken requests
 //   "what did I say first" -> repeats the first user message in the history (fresh conversation check)
+//   browser lines         -> "search the web for X", "open the test site", "open the admin screen in the browser",
+//                            "click the next page link", "click buy now", "show me the page" call the browse tools
+//                            (refs are read from the last page the tools returned)
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -32,6 +35,16 @@ function lastUserText(messages) {
     return text
   }
   return ''
+}
+
+/** The ref of an element named in the latest page a browse tool returned. */
+function refFor(messages, pattern) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role !== 'tool') continue
+    const m = pattern.exec(String(messages[i].content ?? ''))
+    if (m) return m[1]
+  }
+  return 'e999'
 }
 
 function chunk(res, delta, finish = null) {
@@ -81,6 +94,10 @@ createServer((req, res) => {
       else if (/Opened window/.test(text)) await streamText(res, 'I have opened a window for you, sir.')
       else if (/Closed/.test(text)) await streamText(res, 'Screen cleared, sir.')
       else if (/^Switched to/.test(text)) await streamText(res, `Very good. ${text}`)
+      else if (/^Opened web window/.test(text)) await streamText(res, `On your screen now, sir. ${text}`)
+      else if (/^(Searched for|Opened http|Clicked|Read the page|Typed|Went back|Pressed)/.test(text)) {
+        await streamText(res, `${text.split('\n')[0]} ${/^Page: .*$/m.exec(text)?.[0] ?? ''}`)
+      }
       else await streamText(res, `Hmm. ${text}`)
     } else {
       const said = lastUserText(messages)
@@ -99,6 +116,18 @@ createServer((req, res) => {
       ].find(([phrase]) => lower.includes(phrase))
       if (desk !== undefined) {
         streamToolCall(res, desk[1], desk[2])
+      } else if (lower.includes('search the web for')) {
+        streamToolCall(res, 'web_search', { query: said.slice(lower.indexOf('search the web for') + 19).trim() })
+      } else if (lower.includes('open the test site')) {
+        streamToolCall(res, 'browse_open', { url: 'http://site.test/' })
+      } else if (lower.includes('open the admin screen in the browser')) {
+        streamToolCall(res, 'browse_open', { url: 'http://127.0.0.1:3080/' })
+      } else if (lower.includes('click the next page link')) {
+        streamToolCall(res, 'browse_click', { ref: refFor(messages, /link "Next page" \[ref=(\w+)\]/), element: 'Next page link' })
+      } else if (lower.includes('click buy now')) {
+        streamToolCall(res, 'browse_click', { ref: refFor(messages, /button "Buy now" \[ref=(\w+)\]/), element: 'the button' })
+      } else if (lower.includes('show me the page')) {
+        streamToolCall(res, 'browse_show', {})
       } else if (lower.includes('open a test window')) {
         streamToolCall(res, 'open_window', { kind: 'note', title: 'Test window', content: 'Hello from the brain on the server.\nThis window was opened by a tool call.' })
       } else if (lower.includes('close it') || lower.includes('clear')) {

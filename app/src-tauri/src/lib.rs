@@ -27,6 +27,10 @@ use tokio_tungstenite::tungstenite::Message;
 use settings::Settings;
 
 const MAX_WINDOW_TEXT: usize = 20_000;
+/// Screenshots from Dan's browser (a JPEG or PNG data URL); the gate checks the same.
+const MAX_WINDOW_IMAGE: usize = 1_500_000;
+const MAX_WINDOW_URL: usize = 2_048;
+const WINDOW_KINDS: &[&str] = &["note", "web"];
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +39,31 @@ struct WindowContent {
     content: String,
     kind: String,
     style: NoteStyle,
+    /// Web windows: the page's address, shown as text only (never opened or fetched).
+    url: Option<String>,
+    /// Web windows: a screenshot as a data:image/jpeg or data:image/png URL.
+    image: Option<String>,
+}
+
+/// Only an http(s) address, for display.
+fn url_field(frame: &Value) -> Option<String> {
+    frame
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|u| u.len() <= MAX_WINDOW_URL && (u.starts_with("https://") || u.starts_with("http://")))
+        .map(str::to_string)
+}
+
+/// Only a JPEG or PNG data URL of plain base64, so the page never loads anything from elsewhere.
+fn image_field(frame: &Value) -> Option<String> {
+    let image = frame.get("image").and_then(Value::as_str)?;
+    if image.len() > MAX_WINDOW_IMAGE {
+        return None;
+    }
+    let data = image.strip_prefix("data:image/jpeg;base64,").or_else(|| image.strip_prefix("data:image/png;base64,"))?;
+    data.bytes()
+        .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/' || c == b'=')
+        .then(|| image.to_string())
 }
 
 /// Text styling for a note window.
@@ -242,9 +271,11 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                 content: str_field(frame, "content", MAX_WINDOW_TEXT).unwrap_or_default(),
                 kind: str_field(frame, "kind", 32).unwrap_or_else(|| "note".into()),
                 style: NoteStyle::default(),
+                url: url_field(frame),
+                image: image_field(frame),
             };
             content.style.merge(frame);
-            if content.kind != "note" {
+            if !WINDOW_KINDS.contains(&content.kind.as_str()) {
                 Err(format!("unknown window kind {}", content.kind))
             } else if app.get_webview_window(&window_id).is_some() {
                 Err("a window with that id is already open".into())
@@ -282,6 +313,12 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                     w.style.merge(frame);
                     if let Some(content) = str_field(frame, "content", MAX_WINDOW_TEXT) {
                         w.content = content;
+                    }
+                    if let Some(url) = url_field(frame) {
+                        w.url = Some(url);
+                    }
+                    if let Some(image) = image_field(frame) {
+                        w.image = Some(image);
                     }
                     let _ = app.emit_to(window_id.as_str(), "content-updated", ());
                     Ok(())

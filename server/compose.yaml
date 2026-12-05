@@ -44,6 +44,8 @@ services:
       JARVIS_TAILSCALE_SOCKET: /var/run/tailscale/tailscaled.sock
       JARVIS_ALLOWED_LOGINS: ${JARVIS_ALLOWED_LOGINS}
       JARVIS_ADMIN_HOST: ${JARVIS_ADMIN_HOST:-}
+      # Dan's web browser (the `browser` service below). Empty turns the browser tools off.
+      JARVIS_BROWSER_URL: ${JARVIS_BROWSER_URL-http://browser:8931/mcp}
     volumes:
       - jarvis-data:/data
       - ts-socket:/var/run/tailscale:ro
@@ -64,6 +66,28 @@ services:
     # leaving one for the brain and the other sites. Threads must match this limit.
     cpus: 3
     mem_limit: 2g
+    restart: unless-stopped
+
+  # Dan's web browser: Playwright MCP + headless Chromium. Not in the Tailscale
+  # network: it sits on the compose network, reached only by the relay, and its
+  # own firewall refuses private, Docker and tailnet addresses (see server/browser/).
+  # NET_ADMIN is used once at start to set that firewall, then dropped.
+  browser:
+    image: ghcr.io/manjunathhari/jarvis-browser:${JARVIS_TAG:-main}
+    cap_add: [NET_ADMIN]
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m
+      - /home/browser:size=256m,uid=10002,gid=10002
+    shm_size: 512m
+    # A shared 4-CPU box: at most one CPU, and it gives way to Dan's voice and brain when busy.
+    cpus: 1
+    cpu_shares: 256
+    mem_limit: 1g
+    pids_limit: 512
+    environment:
+      # Closes Chromium after 5 idle minutes; the next request starts it again.
+      BROWSER_IDLE_MS: ${JARVIS_BROWSER_IDLE_MS:-300000}
     restart: unless-stopped
 
 volumes:
