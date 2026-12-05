@@ -23,6 +23,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
+import { reportOldIdentity } from './diagnose.js'
 import { BrainStore, HOUSE_RULES, matchModel, parseChoices, type Via } from './brain.js'
 import { parseClientFrame, type ServerFrame, type TurnStatus } from './protocol.js'
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
@@ -37,6 +38,7 @@ interface Settings {
   port: number
   sessionId: string
   workspace: string
+  dshHome: string
   brainFile: string
   approvalTimeoutMs: number
   tailscaleSocket: string | undefined
@@ -50,6 +52,7 @@ function readSettings(): Settings {
     port: Number(process.env.JARVIS_RELAY_PORT ?? 8791),
     sessionId: process.env.JARVIS_SESSION_ID ?? 'jarvis-main',
     workspace: process.env.JARVIS_WORKSPACE ?? join(dshHome, 'jarvis-workspace'),
+    dshHome,
     brainFile: process.env.JARVIS_BRAIN_FILE ?? join(dshHome, 'jarvis-brain.json'),
     approvalTimeoutMs: Number(process.env.JARVIS_APPROVAL_TIMEOUT_MS ?? 60_000),
     tailscaleSocket: process.env.JARVIS_TAILSCALE_SOCKET || undefined,
@@ -467,6 +470,10 @@ export function apply(ctx: Context): void {
     handle = await openSession()
     server.listen(settings.port, settings.host, () => {
       ctx.logger.info(`jarvis-relay: listening on ws://${settings.host}:${settings.port}/v1 (session ${sessionName}, ${model})`)
+      // Also on stdout, so the container log shows which conversation Dan is in.
+      process.stdout.write(`jarvis-relay: listening (session ${sessionName}, voice ${brain.modelFor('voice')}, typed ${brain.modelFor('text')}, `
+        + `prompt ${brain.personaIsDefault() ? 'default' : 'custom'})\n`)
+      try { reportOldIdentity(settings.dshHome, settings.workspace) } catch { /* informational only */ }
     })
   }).catch((error: unknown) => {
     ctx.logger.error(`jarvis-relay: failed to start: ${errorText(error)}`)
