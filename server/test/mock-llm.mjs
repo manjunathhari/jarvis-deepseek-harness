@@ -13,6 +13,7 @@
 //   "switch to fast"      -> calls switch_brain for spoken requests
 //   "what did I say first" -> repeats the first user message in the history (fresh conversation check)
 //   anything else         -> "Hello, sir. You said: ..."
+import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 
 const port = Number(process.env.MOCK_LLM_PORT ?? 9911)
@@ -65,6 +66,7 @@ createServer((req, res) => {
       return
     }
     const request = JSON.parse(body)
+    if (process.env.MOCK_DUMP) appendFileSync(process.env.MOCK_DUMP, body + '\n')
     if (process.env.MOCK_LOG) console.log('MOCKREQ', request.model, JSON.stringify(request.messages?.at(-1)).slice(0, 300))
     const messages = request.messages ?? []
     const last = messages[messages.length - 1]
@@ -106,6 +108,11 @@ createServer((req, res) => {
       } else if (lower.includes('what did i say first')) {
         const first = messages.find(m => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith('<system-reminder>'))
         await streamText(res, `You first said: ${first?.content ?? 'nothing'}`)
+      } else if (lower.includes('who are you')) {
+        // Everything the model sees (prompt, history, tool definitions), searched for the old names.
+        const seen = JSON.stringify(request)
+        const hits = [...seen.matchAll(/[^"\\]{0,60}\b(Jarvis|George)\b[^"\\]{0,60}/g)].map(m => m[0].trim())
+        await streamText(res, hits.length ? `Old names in my context: ${hits.slice(0, 5).join(' | ')}` : 'I am Dan.')
       } else if (lower.includes('which brain')) {
         await streamText(res, `This is ${request.model}.`)
       } else if (lower.includes('say your motto')) {
