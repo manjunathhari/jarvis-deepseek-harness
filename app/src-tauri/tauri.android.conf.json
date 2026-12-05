@@ -1,0 +1,13 @@
+{
+  "productName": "Dan",
+  "identifier": "com.manjunathhari.dan",
+  "app": {
+    "windows": [
+      {
+        "label": "orb",
+        "title": "Dan",
+        "url": "phone.html"
+      }
+    ]
+  }
+}

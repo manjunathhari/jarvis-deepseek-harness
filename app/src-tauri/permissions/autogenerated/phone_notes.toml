@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-notes"
+description = "Enables the phone_notes command without any pre-configured scope."
+commands.allow = ["phone_notes"]
+
+[[permission]]
+identifier = "deny-phone-notes"
+description = "Denies the phone_notes command without any pre-configured scope."
+commands.deny = ["phone_notes"]

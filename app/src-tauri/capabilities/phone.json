@@ -1,0 +1,29 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "phone",
+  "description": "The phone page: talks to the brain, shows replies, approval cards, notes and Settings, and carries microphone audio and Dan's speech on the voice link.",
+  "platforms": [
+    "android",
+    "iOS"
+  ],
+  "windows": [
+    "orb"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-say",
+    "allow-cancel",
+    "allow-answer-approval",
+    "allow-link-status",
+    "allow-save-settings",
+    "allow-brain-settings",
+    "allow-open-admin",
+    "allow-note-closed",
+    "allow-phone-notes",
+    "allow-voice-start",
+    "allow-voice-stop",
+    "allow-voice-audio",
+    "allow-voice-control"
+  ]
+}
