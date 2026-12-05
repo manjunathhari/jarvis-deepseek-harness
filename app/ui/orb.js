@@ -299,7 +299,7 @@ function openSettings() {
   $('on-top').checked = prefs.alwaysOnTop;
   $('setup').hidden = false;
 }
-$('setup-close').addEventListener('click', () => { $('setup').hidden = true; });
+for (const id of ['setup-close', 'setup-x']) $(id).addEventListener('click', () => { $('setup').hidden = true; });
 $('setup').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('setup-error').textContent = '';
