@@ -54,7 +54,7 @@ services:
     depends_on: [tailscale]
     environment:
       JARVIS_UPSTREAM_TOKEN: ${JARVIS_UPSTREAM_TOKEN}
-      JARVIS_VOICE_NAME: ${JARVIS_VOICE_NAME:-bm_george}
+      JARVIS_VOICE_NAME: ${JARVIS_VOICE_NAME:-bm_daniel}
       JARVIS_VOICE_SPEED: ${JARVIS_VOICE_SPEED:-1.0}
       JARVIS_END_OF_TURN_MS: ${JARVIS_END_OF_TURN_MS:-600}
       JARVIS_VOICE_THREADS: "3"

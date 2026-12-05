@@ -19,7 +19,7 @@ Settings (environment):
     JARVIS_VOICE_LISTEN     host:port (127.0.0.1:8792)
     JARVIS_UPSTREAM_TOKEN   the gate's secret; required
     JARVIS_VOICE_MODELS     folder with the model files (/models)
-    JARVIS_VOICE_NAME       Kokoro voice (bm_george)
+    JARVIS_VOICE_NAME       Kokoro voice (bm_daniel, Dan)
     JARVIS_VOICE_SPEED      0.7 to 1.3 (1.0)
     JARVIS_END_OF_TURN_MS   quiet that ends a turn, 300 to 2000 (600)
     JARVIS_VOICE_THREADS    CPU threads for George's voice; match the container's CPU limit (3)
@@ -45,7 +45,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
 from jarvis_voice.hearing import HearingSettings, Listener, Models
-from jarvis_voice.speech import SAMPLE_RATE, KokoroEngine, Speaker
+from jarvis_voice.speech import DEFAULT_VOICE, SAMPLE_RATE, KokoroEngine, Speaker
 
 log = logging.getLogger("jarvis-voice")
 
@@ -232,7 +232,7 @@ async def main() -> None:
     models_dir = env("JARVIS_VOICE_MODELS", "/models")
     threads = min(16, max(1, int(env("JARVIS_VOICE_THREADS", "3"))))
     engine = KokoroEngine(f"{models_dir}/kokoro-v1.0.onnx", f"{models_dir}/voices-v1.0.bin", threads)
-    speaker = Speaker(engine, env("JARVIS_VOICE_NAME", "bm_george"), float(env("JARVIS_VOICE_SPEED", "1.0")))
+    speaker = Speaker(engine, env("JARVIS_VOICE_NAME", DEFAULT_VOICE), float(env("JARVIS_VOICE_SPEED", "1.0")))
     try:
         models: Models | None = Models(f"{models_dir}/asr", f"{models_dir}/silero_vad.onnx")
     except FileNotFoundError as e:

@@ -17,7 +17,7 @@ needs_models = pytest.mark.skipif(not have_models(), reason="set JARVIS_VOICE_MO
 class FakeEngine:
     """Half a second of a tone per piece, with quiet at both ends like Kokoro leaves."""
 
-    voices = ["bf_emma", "bm_george"]
+    voices = ["bf_emma", "bm_george", "bm_daniel"]
 
     def __init__(self):
         self.calls = []

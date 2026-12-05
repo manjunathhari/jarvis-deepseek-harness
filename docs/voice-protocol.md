@@ -8,7 +8,7 @@ PC: orb page ── mic (getUserMedia, echo cancellation) ──▶ Rust app ─
      ▲  plays George (Web Audio, same page)                                                     │ localhost
      └──────────────────────────────── speech (16-bit PCM, 24 kHz) ◀────────────── jarvis-voice :8792 (Python)
                                                                                          ├─ hearing: Silero VAD + streaming Zipformer (sherpa-onnx, Kroko English)
-                                                                                         └─ George: Kokoro v1.0, bm_george, en-GB
+                                                                                         └─ Dan: Kokoro v1.0, bm_daniel, en-GB   
 ```
 
 The conversation itself is unchanged: what Jarvis heard is sent to the brain as a normal `say`
@@ -85,7 +85,7 @@ are made once).
 
 | variable | default | |
 |---|---|---|
-| `JARVIS_VOICE_NAME` | `bm_george` | any Kokoro v1.0 voice |
+| `JARVIS_VOICE_NAME` | `bm_daniel` | any Kokoro v1.0 voice |
 | `JARVIS_VOICE_SPEED` | `1.0` | 0.7 to 1.3 |
 | `JARVIS_END_OF_TURN_MS` | `600` | quiet that ends a turn, 300 to 2000 |
 | `JARVIS_VOICE_THREADS` | `3` | CPU threads for Kokoro; keep equal to the service's `cpus` limit (more threads than CPUs made pieces 2 to 3 times slower on the VPS) |

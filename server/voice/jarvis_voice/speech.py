@@ -19,7 +19,7 @@ from jarvis_voice.text import sayable, speakable
 
 SAMPLE_RATE = 24000          # Kokoro's own rate; the orb plays it as is
 MIN_SPEED, MAX_SPEED = 0.7, 1.3
-DEFAULT_VOICE = "bm_george"  # British male, as in the old JARVIS
+DEFAULT_VOICE = "bm_daniel"  # Dan: British male (was bm_george in the old JARVIS)
 CACHE_ITEMS = 96             # fillers, greetings and other repeated pieces are made once
 # Kokoro leaves quiet at both ends of every piece; two pieces in a row added up to a long pause
 # (web-assistant widget.js trimSilence). Kept: at most this much at each end, in seconds.
