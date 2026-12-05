@@ -31,6 +31,12 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
+    "publisher": "Manjunath Hari",
+    "copyright": "Copyright 2026 Manjunath Hari",
+    "category": "Productivity",
+    "shortDescription": "Jarvis desktop assistant",
+    "longDescription": "Jarvis: a floating orb on the Windows desktop that talks to your own Jarvis server over Tailscale.",
+    "homepage": "https://github.com/manjunathhari/jarvis-deepseek-harness",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
