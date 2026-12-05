@@ -31,6 +31,8 @@ import { BrainStore, HOUSE_RULES, matchModel, parseChoices, type Via } from './b
 import { parseClientFrame, type ServerFrame, type TurnStatus } from './protocol.js'
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
+import { MEMORY_RULES, registerMemoryTools } from './memory.js'
+import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -70,6 +72,8 @@ interface ActiveTurn {
   requestId: string
   received: number
   firstText: number | null
+  /** Dan's reply as streamed, for filing in long-term memory after the turn. */
+  reply: string
   endReason: string | undefined
   endError: { code: string; message: string } | undefined
 }
@@ -160,6 +164,8 @@ export function apply(ctx: Context): void {
   }
   registerWindowTools(ctx, bridge)
   registerBrowseTools(ctx, bridge, readBrowseSettings())
+  const memorySettings = readMemorySettings()
+  const memory = registerMemoryTools(ctx, memorySettings)
 
   // ── brain settings: model per input (voice / typed) and the persona ──────
   const fallback = ctx.agentDefaultModel.currentSelection()
@@ -290,6 +296,16 @@ export function apply(ctx: Context): void {
         text: () => `${brain.get().persona}\n\n${HOUSE_RULES}`,
         interpolate: false,
       })
+      // How to use long-term memory, only when it is switched on. A separate section, so
+      // turning memory on or off does not start a fresh conversation (the persona hash ignores it).
+      if (memoryEnabled(memorySettings)) {
+        agentCtx.systemPrompt.section({
+          name: 'deployment:memory',
+          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 1,
+          text: MEMORY_RULES,
+          interpolate: false,
+        })
+      }
     }
     let agent: AgentHandle
     try {
@@ -311,6 +327,7 @@ export function apply(ctx: Context): void {
     if (!ownsAgent(agent) || turn === undefined) return
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
     turn.firstText ??= Date.now()
+    if (turn.reply.length < 20_000) turn.reply += frame.chunk.text
     send({ v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
   }, { global: true })
 
@@ -357,7 +374,7 @@ export function apply(ctx: Context): void {
     const chosen = brain.modelFor(via)
     agent.model.select({ provider: fallback.provider, model: chosen })
     model = `${fallback.provider}/${chosen}`
-    turn = { requestId, received: Date.now(), firstText: null, endReason: undefined, endError: undefined }
+    turn = { requestId, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined }
     const active = turn
     send({ v: 1, type: 'turn.start', requestId })
     try {
@@ -383,6 +400,8 @@ export function apply(ctx: Context): void {
     })
     ctx.logger.info(`jarvis-relay: turn ${requestId} ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms`)
     if (turn === active) turn = undefined
+    // After the reply is out: file the exchange in long-term memory, in the background.
+    if (status === 'completed') memory.fileExchange(text, active.reply, via)
     rotateIfNeeded()
   }
 

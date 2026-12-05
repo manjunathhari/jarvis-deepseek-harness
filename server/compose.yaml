@@ -28,6 +28,9 @@ services:
     devices:
       - /dev/net/tun:/dev/net/tun
     cap_add: [NET_ADMIN]
+    # `memory` is its own network: the relay (sharing this container's network) reaches
+    # Dan's memory there, while the browser, on `default` only, cannot reach it at all.
+    networks: [default, memory]
     restart: unless-stopped
 
   jarvis:
@@ -46,6 +49,10 @@ services:
       JARVIS_ADMIN_HOST: ${JARVIS_ADMIN_HOST:-}
       # Dan's web browser (the `browser` service below). Empty turns the browser tools off.
       JARVIS_BROWSER_URL: ${JARVIS_BROWSER_URL-http://browser:8931/mcp}
+      # Dan's long-term memory (the `memory` service below). Off until JARVIS_MEMORY_TOKEN is set.
+      JARVIS_MEMORY_URL: ${JARVIS_MEMORY_URL-http://memory:8765/mcp}
+      JARVIS_MEMORY_TOKEN: ${JARVIS_MEMORY_TOKEN:-}
+      JARVIS_MEMORY_AUTOFILE: ${JARVIS_MEMORY_AUTOFILE:-1}
     volumes:
       - jarvis-data:/data
       - ts-socket:/var/run/tailscale:ro
@@ -90,7 +97,48 @@ services:
       BROWSER_IDLE_MS: ${JARVIS_BROWSER_IDLE_MS:-300000}
     restart: unless-stopped
 
+  # Dan's long-term memory: MemPalace (github.com/MemPalace/mempalace, MIT), pinned to
+  # 3.12.0 by digest. Verbatim memories in a SQLite file on the memory-data volume, embedded
+  # on this box with MiniLM (no API calls; the ~80 MB model downloads once on first start).
+  # Not on the tailnet and not on the browser's network: only the relay reaches it, with a token.
+  # With JARVIS_MEMORY_TOKEN unset it idles and stores nothing.
+  memory:
+    image: ghcr.io/mempalace/mempalace:3.12.0@sha256:437d8579e047a404a93a93af12b72736a2e004672ccddbbf1145a8abf6b71095
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        if [ -z "$${MEMPALACE_MCP_HTTP_TOKEN}" ]; then echo "memory: off (JARVIS_MEMORY_TOKEN is not set)"; exec sleep infinity; fi;
+        exec mempalace serve --host 0.0.0.0 --port 8765 --backend sqlite_exact
+    environment:
+      MEMPALACE_MCP_HTTP_TOKEN: ${JARVIS_MEMORY_TOKEN:-}
+      MEMPALACE_EMBEDDING_MODEL: minilm
+      MEMPALACE_EMBEDDING_THREADS: "1"
+      ANONYMIZED_TELEMETRY: "False"
+    networks: [memory]
+    volumes:
+      - memory-data:/data
+    # A search costs ~50 ms of one CPU; it gives way to voice and the brain when the box is busy.
+    cpus: 1
+    cpu_shares: 512
+    mem_limit: 768m
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,urllib.request; sys.exit(0) if not os.environ.get('MEMPALACE_MCP_HTTP_TOKEN') else sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=3).read().strip()==b'ok' else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+networks:
+  default:
+  memory:
+
 volumes:
   ts-state:
   ts-socket:
   jarvis-data:
+  memory-data:

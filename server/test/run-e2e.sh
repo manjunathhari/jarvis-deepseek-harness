@@ -30,6 +30,20 @@ if [ "${BROWSER_E2E:-1}" = 1 ]; then
   export JARVIS_BROWSER_URL=http://127.0.0.1:8931/mcp JARVIS_SEARCH_URL='http://site.test/search?q=%s' EXPECT_BROWSER=1
 fi
 
+# Dan's long-term memory: the pinned MemPalace, on loopback with a token as on the server
+# (MEMORY_E2E=0 skips it; MEMPALACE reuses an installed `mempalace` command).
+if [ "${MEMORY_E2E:-1}" = 1 ]; then
+  if [ -z "${MEMPALACE:-}" ]; then
+    python3 -m venv "$WORK/mempalace" && "$WORK/mempalace/bin/pip" install -q mempalace==3.12.0
+    MEMPALACE="$WORK/mempalace/bin/mempalace"
+  fi
+  mkdir -p "$WORK/memhome"
+  HOME="$WORK/memhome" MEMPALACE_MCP_HTTP_TOKEN=memory-secret-0123456789 MEMPALACE_EMBEDDING_MODEL=minilm \
+    "$MEMPALACE" serve --host 127.0.0.1 --port 8765 --backend sqlite_exact > "$WORK/memory.log" 2>&1 &
+  for _ in $(seq 1 30); do curl -sf http://127.0.0.1:8765/healthz >/dev/null && break; sleep 1; done
+  export JARVIS_MEMORY_URL=http://127.0.0.1:8765/mcp JARVIS_MEMORY_TOKEN=memory-secret-0123456789 EXPECT_MEMORY=1
+fi
+
 export DSH_HOME="$WORK/home" MOCK_LLM_KEY=x
 DSH="$WORK/node_modules/.bin/dsh"
 "$DSH" plugin --profile jarvis add "$WORK"/jarvis-dsh-relay-*.tgz >/dev/null
