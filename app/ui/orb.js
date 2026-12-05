@@ -300,7 +300,6 @@ function openSettings() {
   $('setup').hidden = false;
 }
 $('setup-close').addEventListener('click', () => { $('setup').hidden = true; });
-$('setup-x').addEventListener('click', () => { $('setup').hidden = true; });
 $('setup').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('setup-error').textContent = '';
@@ -394,7 +393,6 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (!$('confirm').hidden) return closeConfirm(null);
     if (!$('dockmenu').hidden) { $('dockmenu').hidden = true; return; }
-    if (!$('setup').hidden) { $('setup').hidden = true; return; }
     if (currentRequest) return stop();
     if (mode !== 'mini') goMode('mini');
   } else if (event.ctrlKey && event.shiftKey && (event.key === 'M' || event.key === 'm')) {
