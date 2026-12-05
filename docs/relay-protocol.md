@@ -66,7 +66,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `turn.end` | `requestId`, `status` (`completed` \| `cancelled` \| `failed`), `error?`, `timings` | The turn is over. |
 | `approval.request` | `approvalId`, `toolName`, `reason`, `expiresAt` | Show the approval card. Only one at a time. |
 | `approval.closed` | `approvalId`, `outcome` | The question was answered, expired or withdrawn. |
-| `window.open` | `windowId`, `kind`, `title`, `content`, `style?` | Open a task window. `style` = `{ fontSize?, monospace?, wrap? }`. |
+| `window.open` | `windowId`, `kind`, `title`, `content`, `style?`, `url?`, `image?` | Open a task window. `kind` is `note` (plain text) or `web` (a page from Dan's browser: `url` is an http(s) address shown as text, `image` a `data:image/jpeg` or `data:image/png` base64 screenshot of at most 1.5 MB). `style` = `{ fontSize?, monospace?, wrap? }`. The gate refuses other kinds, other image types and non-http addresses; frames from the brain may be up to 2 MB. |
 | `window.update` | `windowId`, `title?`, `content?`, `style?` | Change an open window. |
 | `desk.command` | `requestId`, `op`, `args` | Window manager: act on Jarvis's own windows (see below). |
 | `window.close` | `windowId` | Close a window. |

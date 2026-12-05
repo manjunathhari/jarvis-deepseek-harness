@@ -220,7 +220,15 @@ function renderNotes() {
   const n = notes.get(shownNote);
   $('note-title').textContent = n.title;
   const body = $('note-body');
-  body.textContent = n.content;
+  // Web windows (Dan's browser): the address as text and a screenshot (a data: image the
+  // app has checked). Nothing here loads or opens the page itself.
+  const isWeb = n.kind === 'web';
+  $('note-url').textContent = isWeb && n.url ? n.url : '';
+  $('note-url').hidden = !(isWeb && n.url);
+  const image = isWeb && typeof n.image === 'string' && /^data:image\/(jpeg|png);base64,/.test(n.image) ? n.image : '';
+  if (image) $('note-shot').src = image; else $('note-shot').removeAttribute('src');
+  $('note-shot').hidden = !image;
+  body.textContent = isWeb && n.content === n.url ? '' : n.content;
   body.style.fontSize = `${n.style?.fontSize ?? 15}px`;
   body.classList.toggle('mono', !!n.style?.monospace);
   body.classList.toggle('nowrap', n.style?.wrap === false);
@@ -236,7 +244,7 @@ function renderNotes() {
 }
 function onNote(e) {
   if (e.op === 'close') { notes.delete(e.windowId); renderNotes(); return; }
-  notes.set(e.windowId, { title: e.title, content: e.content, style: e.style });
+  notes.set(e.windowId, { title: e.title, content: e.content, style: e.style, kind: e.kind, url: e.url, image: e.image });
   if (e.op === 'open') shownNote = e.windowId;
   renderNotes();
 }
@@ -335,7 +343,7 @@ window.jarvisOrb = Object.freeze({
 
 // ── start ────────────────────────────────────────────────────────────────
 invoke('link_status').then(showStatus);
-invoke('phone_notes').then((list) => { for (const n of list) notes.set(n.windowId, { title: n.title, content: n.content, style: n.style }); renderNotes(); }).catch(() => {});
+invoke('phone_notes').then((list) => { for (const n of list) notes.set(n.windowId, { title: n.title, content: n.content, style: n.style, kind: n.kind, url: n.url, image: n.image }); renderNotes(); }).catch(() => {});
 // Tapping the orb stops Dan: voice.js silences his voice, this cancels the reply in flight.
 $('orb').addEventListener('click', stop);
 // Read by the emulator smoke test in CI (app/android/emulator-check.sh).

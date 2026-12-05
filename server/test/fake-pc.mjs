@@ -254,6 +254,51 @@ await check('approval: no on the orb blocks it', async () => {
   assert.match(t.reply, /left it alone/)
 })
 
+if (process.env.EXPECT_BROWSER === '1') {
+  await check('browser: web_search reads the results page', async () => {
+    const t = await turn(c, 'search the web for sea otters')
+    assert.equal(t.status, 'completed')
+    assert.match(t.reply, /Searched for "sea otters".*Page: Search results/)
+  })
+
+  await check('browser: opens a site and reads it', async () => {
+    const t = await turn(c, 'open the test site')
+    assert.match(t.reply, /Opened http:\/\/site\.test\/.*Page: Otter facts/)
+  })
+
+  await check('browser: a page\'s "click buy now" waits for the orb, and no means nothing happens', async () => {
+    c.drain()
+    c.setApprovalAnswer('rejected')
+    const t = await turn(c, 'click buy now')
+    const card = await c.next(f => f.type === 'approval.request', 2_000)
+    assert.match(card.reason, /Buy now.*site\.test/)
+    assert.match(t.reply, /left it alone/)
+    c.setApprovalAnswer('allowed-once')
+  })
+
+  await check('browser: a plain link is clicked without asking', async () => {
+    c.drain()
+    const t = await turn(c, 'click the next page link')
+    assert.match(t.reply, /Clicked Next page link.*Page: Page two/)
+    assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+  })
+
+  await check('browser: the admin screen and other local addresses are refused', async () => {
+    const t = await turn(c, 'open the admin screen in the browser')
+    assert.match(t.reply, /Not opened: private and local network addresses are off limits/)
+  })
+
+  await check('browser: show me the page opens a web window with a screenshot', async () => {
+    const t = await turn(c, 'show me the page')
+    assert.match(t.reply, /On your screen now/)
+    const web = [...c.windows.values()].find(w => w.kind === 'web')
+    assert.ok(web, 'no web window')
+    assert.equal(web.url, 'http://site.test/two')
+    assert.match(web.image, /^data:image\/jpeg;base64,\/9j\//)
+    return `${Math.round(web.image.length / 1024)} KB screenshot`
+  })
+}
+
 await check('cancel stops a reply mid-sentence', async () => {
   const t = await turn(c, 'talk slowly', { cancelAfterMs: 1_000 })
   assert.equal(t.status, 'cancelled')

@@ -53,7 +53,11 @@
         <button class="card-x" id="note-close" title="Close this note" aria-label="Close this note">✕</button>
       </header>
       <nav class="note-tabs" id="note-tabs"></nav>
-      <pre class="note-body" id="note-body"></pre>
+      <div class="note-scroll">
+        <div class="note-url" id="note-url" hidden></div>
+        <img class="note-shot" id="note-shot" alt="What Dan sees on the page" hidden>
+        <pre class="note-body" id="note-body"></pre>
+      </div>
     </section>
 
     <form class="sheet setup" id="setup" hidden autocomplete="off">
