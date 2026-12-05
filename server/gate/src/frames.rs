@@ -59,7 +59,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
     let kind = obj.get("type").and_then(Value::as_str).ok_or("missing type")?;
     match kind {
         "say" => {
-            only_keys(obj, &["v", "type", "requestId", "text", "sentAt", "via"])?;
+            only_keys(obj, &["v", "type", "requestId", "text", "sentAt", "via", "screen"])?;
             id(obj, "requestId")?;
             match obj.get("text") {
                 Some(Value::String(t)) if !t.trim().is_empty() && t.chars().count() <= MAX_TEXT => {}
@@ -73,6 +73,22 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             if let Some(via) = obj.get("via") {
                 if !matches!(via.as_str(), Some("voice") | Some("text")) {
                     return Err("via must be voice or text".into());
+                }
+            }
+            // The asking device's screen (the phone sends it so Dan can fit his replies).
+            if let Some(screen) = obj.get("screen") {
+                let s = screen.as_object().ok_or("screen must be an object")?;
+                only_keys(s, &["width", "height", "orientation"])?;
+                for key in ["width", "height"] {
+                    match s.get(key).and_then(Value::as_u64) {
+                        Some(n) if (1..=20_000).contains(&n) => {}
+                        _ => return Err(format!("screen.{key} must be 1 to 20000")),
+                    }
+                }
+                if let Some(o) = s.get("orientation") {
+                    if !matches!(o.as_str(), Some("portrait") | Some("landscape")) {
+                        return Err("screen.orientation must be portrait or landscape".into());
+                    }
                 }
             }
             Ok(ClientFrame::Say)
@@ -306,6 +322,13 @@ mod tests {
     #[test]
     fn settings_frames() {
         assert_eq!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","via":"voice"}"#), Ok(ClientFrame::Say));
+        assert_eq!(
+            check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","screen":{"width":412,"height":915,"orientation":"portrait"}}"#),
+            Ok(ClientFrame::Say)
+        );
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","screen":{"width":0,"height":915}}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","screen":{"width":4,"height":9,"extra":1}}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","screen":"big"}"#).is_err());
         assert_eq!(
             check_client(r#"{"v":1,"type":"settings.set","voiceModel":"claude-haiku-5-5","persona":"You are Dan."}"#),
             Ok(ClientFrame::SettingsSet)

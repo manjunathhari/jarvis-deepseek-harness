@@ -116,10 +116,10 @@ function makeClient(ws) {
   }
 }
 
-async function turn(c, text, { cancelAfterMs, via } = {}) {
+async function turn(c, text, { cancelAfterMs, via, screen } = {}) {
   const requestId = randomUUID()
   const sentAt = Date.now()
-  c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}) })
+  c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}), ...(screen ? { screen } : {}) })
   if (cancelAfterMs !== undefined) setTimeout(() => c.send({ type: 'cancel', requestId }), cancelAfterMs)
   let reply = ''
   let firstWordAt = null
@@ -491,8 +491,16 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     const desk = c.deskLog.length
     const t = await turn(phone, 'Tile my windows')
     assert.equal(t.status, 'completed')
+    assert.match(t.reply, /Nothing to do: the user is on the phone/, 'arranging on the phone is a calm no-op, not an error')
     assert.equal(c.deskLog.length, desk)
     assert.equal(phone.deskLog.length, 0)
+  })
+
+  await check('Dan is told which device each request comes from', async () => {
+    const onPhone = await turn(phone, 'Which device am I on?', { screen: { width: 412, height: 915, orientation: 'portrait' } })
+    assert.match(onPhone.reply, /You are on: phone, portrait 412x915/)
+    const onPc = await turn(c, 'Which device am I on?')
+    assert.match(onPc.reply, /You are on: pc\./)
   })
 
   await check('the approval card goes to the phone that asked', async () => {

@@ -159,8 +159,25 @@ pub(crate) fn log_line(app: &AppHandle, line: &str) {
 
 // ── commands the orb may call ─────────────────────────────────────────────
 
+/// The asking device's screen in CSS px, sent by the phone with each request so Dan can
+/// fit replies and windows to it. Odd values are dropped, never sent.
+#[derive(serde::Deserialize)]
+struct Screen { width: u32, height: u32, orientation: Option<String> }
+
+fn screen_json(screen: Option<Screen>) -> Option<serde_json::Value> {
+    let s = screen?;
+    if s.width == 0 || s.height == 0 || s.width > 20_000 || s.height > 20_000 { return None; }
+    let orientation = match s.orientation.as_deref() {
+        Some("landscape") => "landscape",
+        Some("portrait") => "portrait",
+        _ if s.width > s.height => "landscape",
+        _ => "portrait",
+    };
+    Some(json!({ "width": s.width, "height": s.height, "orientation": orientation }))
+}
+
 #[tauri::command]
-fn say(app: AppHandle, text: String, via: Option<String>) -> Result<String, String> {
+fn say(app: AppHandle, text: String, via: Option<String>, screen: Option<Screen>) -> Result<String, String> {
     let text = text.trim().to_string();
     if text.is_empty() || text.chars().count() > 8_000 {
         return Err("Say something between 1 and 8,000 characters.".into());
@@ -169,7 +186,8 @@ fn say(app: AppHandle, text: String, via: Option<String>) -> Result<String, Stri
     let sent_at = now_ms();
     // "voice" or "text": the brain answers each with the model picked for it in Settings.
     let via = if via.as_deref() == Some("voice") { "voice" } else { "text" };
-    let frame = json!({ "v": 1, "type": "say", "requestId": request_id, "text": text, "sentAt": sent_at, "via": via });
+    let mut frame = json!({ "v": 1, "type": "say", "requestId": request_id, "text": text, "sentAt": sent_at, "via": via });
+    if let Some(screen) = screen_json(screen) { frame["screen"] = screen; }
     if !send_frame(&app, frame) {
         return Err("I can't reach the server right now.".into());
     }

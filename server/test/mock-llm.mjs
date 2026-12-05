@@ -104,7 +104,10 @@ createServer((req, res) => {
       }
       else await streamText(res, `Hmm. ${text}`)
     } else {
-      const said = lastUserText(messages)
+      // The relay puts a device line ([device: phone, portrait 412x915]) in front of each request.
+      const raw = lastUserText(messages)
+      const device = /^\[device: ([^\]]*)\]\n?/.exec(raw)
+      const said = device ? raw.slice(device[0].length) : raw
       const lower = said.toLowerCase()
       const desk = [
         ['open another window', 'open_window', { kind: 'note', title: 'Second window', content: 'Another note.', monospace: true, fontSize: 13 }],
@@ -118,7 +121,9 @@ createServer((req, res) => {
         ['what screens', 'get_screens', {}],
         ['move window w-nope', 'move_window', { windowId: 'w-nope', x: 10, y: 10 }],
       ].find(([phrase]) => lower.includes(phrase))
-      if (desk !== undefined) {
+      if (lower.includes('which device am i on')) {
+        await streamText(res, device ? `You are on: ${device[1]}.` : 'No device line came with that request.')
+      } else if (desk !== undefined) {
         streamToolCall(res, desk[1], desk[2])
       } else if (lower.startsWith('remember that ')) {
         streamToolCall(res, 'remember', { fact: said.slice('remember that '.length).trim(), topic: 'facts' })
@@ -152,7 +157,7 @@ createServer((req, res) => {
         streamToolCall(res, 'protected_test_action', { what: 'pretend to tidy the desktop' })
       } else if (lower.includes('what did i say first')) {
         const first = messages.find(m => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith('<system-reminder>'))
-        await streamText(res, `You first said: ${first?.content ?? 'nothing'}`)
+        await streamText(res, `You first said: ${String(first?.content ?? 'nothing').replace(/^\[device: [^\]]*\]\n/, '')}`)
       } else if (lower.includes('who are you')) {
         // Everything the model sees (prompt, history, tool definitions), searched for the old names.
         const seen = JSON.stringify(request)

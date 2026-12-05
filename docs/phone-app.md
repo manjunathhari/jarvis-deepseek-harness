@@ -2,8 +2,8 @@
 
 The phone app is the same Tauri core as the Windows orb (`app/`), built for Android. It has
 one full-screen page (`app/ui/phone.html`): the orb and voice line on top, the conversation
-under it, the message box at the bottom. Notes Dan opens show as full-screen sheets, and
-Settings (server, token, brain models, Dan's prompt) is a sheet too.
+under it, the message box at the bottom. Windows Dan opens show as a stack of full-screen cards (swipe sideways between them, pull one down to close it, "All" shows every window, "‹ Chat" goes back), with Copy buttons on the whole window, each section heading (or long-press it) and each code block, and
+Settings (server, token, brain models, Dan's prompt) is a sheet.
 
 - **Same brain, same conversation.** The phone and the PC can be connected at once, both in
   the one Dan conversation (docs/relay-protocol.md). A request's reply, approval cards and
