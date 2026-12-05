@@ -22,6 +22,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-web-app'
+import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
@@ -40,6 +41,7 @@ interface Settings {
   port: number
   sessionId: string
   workspace: string
+  workspaceTitle: string
   dshHome: string
   brainFile: string
   approvalTimeoutMs: number
@@ -54,6 +56,7 @@ function readSettings(): Settings {
     port: Number(process.env.JARVIS_RELAY_PORT ?? 8791),
     sessionId: process.env.JARVIS_SESSION_ID ?? 'jarvis-main',
     workspace: process.env.JARVIS_WORKSPACE ?? join(dshHome, 'jarvis-workspace'),
+    workspaceTitle: process.env.JARVIS_WORKSPACE_TITLE ?? 'Dan',
     dshHome,
     brainFile: process.env.JARVIS_BRAIN_FILE ?? join(dshHome, 'jarvis-brain.json'),
     approvalTimeoutMs: Number(process.env.JARVIS_APPROVAL_TIMEOUT_MS ?? 60_000),
@@ -172,6 +175,40 @@ export function apply(ctx: Context): void {
       try { return webCtx.connection.authenticatedUrl(webCtx.webApp.getAdvertisedUrl()) } catch { return undefined }
     }
   })
+  // File the orb's conversations under their own "Dan" workspace in the admin screen.
+  // DSH lists a session under a workspace only once it is attached to that workspace's
+  // record (and the session's folder matches it); otherwise it shows as Ungrouped.
+  // create() reuses an existing record and never renames it, so a rename in the admin
+  // screen sticks. The folder is a real directory on the data volume: a symlinked path
+  // would canonicalize elsewhere and break the attach, as ~/DSH did.
+  let danWorkspace: Promise<Workspace | undefined> = Promise.resolve(undefined)
+  const fileSession = async (name: string, quiet = false): Promise<void> => {
+    const ws = await danWorkspace
+    if (ws === undefined || ws.sessionIds.includes(SessionId(name))) return
+    try {
+      await ws.attachSession(SessionId(name))
+    } catch (error) {
+      if (!quiet) ctx.logger.warn(`jarvis-relay: could not file ${name} under ${ws.title}: ${errorText(error)}`)
+    }
+  }
+  ctx.inject(['workspaceRegistry'], (wsCtx) => {
+    danWorkspace = wsCtx.workspaceRegistry.create(settings.workspace, settings.workspaceTitle).then(
+      (ws) => {
+        process.stdout.write(`jarvis-relay: orb sessions file under workspace '${ws.title}' (${ws.path})\n`)
+        return ws
+      },
+      (error) => {
+        ctx.logger.warn(`jarvis-relay: could not set up the ${settings.workspaceTitle} workspace: ${errorText(error)}`)
+        return undefined
+      },
+    )
+    // Earlier conversations too: jarvis-main, jarvis-main-1 ... up to the current one.
+    void (async () => {
+      for (let gen = 0; gen <= brain.sessionGeneration(); gen++) {
+        await fileSession(gen === 0 ? settings.sessionId : `${settings.sessionId}-${gen}`, true)
+      }
+    })()
+  })
   const sendBrain = () => {
     const b = brain.get()
     const url = adminUrl()
@@ -252,17 +289,20 @@ export function apply(ctx: Context): void {
         interpolate: false,
       })
     }
+    let agent: AgentHandle
     try {
-      return await ctx.agents.resume({ resumeSessionId: SessionId(sessionName), agentOptions: selection, setup })
+      agent = await ctx.agents.resume({ resumeSessionId: SessionId(sessionName), agentOptions: selection, setup })
     } catch (error) {
       ctx.logger.info(`jarvis-relay: starting a new session (${errorText(error)})`)
-      return await ctx.agents.create({
+      agent = await ctx.agents.create({
         sessionId: SessionId(sessionName),
         meta: { cwd: settings.workspace },
         agentOptions: selection,
         setup,
       })
     }
+    await fileSession(sessionName)
+    return agent
   }
 
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {

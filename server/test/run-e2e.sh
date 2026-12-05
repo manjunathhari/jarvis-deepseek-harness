@@ -38,3 +38,14 @@ curl -sf http://127.0.0.1:8791/health >/dev/null || { cat "$WORK/dsh.log"; exit 
 # The fake PC uses `ws` from the relay's dependencies.
 ln -sfn ../relay/node_modules "$ROOT/server/test/node_modules"
 EXPECT_GATE=1 JARVIS_TOKEN=test-token-0123456789abcdefghij node "$ROOT/server/test/fake-pc.mjs"
+
+# The orb's conversations are filed under their own "Dan" workspace in the admin screen.
+if grep -q "orb sessions file under workspace 'Dan'" "$WORK/dsh.log" && node -e '
+  const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  const ws = Object.values(d.tables.workspaces).find(w => w.title === "Dan");
+  if (!ws || !ws.sessionIds.some(id => id.startsWith("jarvis-main"))) process.exit(1);' "$DSH_HOME/storages/workspace.json"; then
+  echo "PASS orb conversations are filed under the Dan workspace"
+else
+  echo "FAIL orb conversations are filed under the Dan workspace"
+  cat "$DSH_HOME/storages/workspace.json" 2>/dev/null; grep -i workspace "$WORK/dsh.log" | tail -5; exit 1
+fi
