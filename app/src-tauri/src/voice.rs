@@ -122,13 +122,21 @@ pub fn voice_stop(app: AppHandle) {
 /// Microphone audio, sent by the page as raw bytes (16 kHz 16-bit mono PCM).
 #[tauri::command]
 pub fn voice_audio(app: AppHandle, request: Request<'_>) -> Result<(), String> {
-    let InvokeBody::Raw(bytes) = request.body() else {
-        return Err("send the microphone audio as raw bytes".into());
+    // Windows passes the bytes as they are. Android's web view can't hand a request body to
+    // the app, so Tauri sends invokes there as JSON and the bytes arrive as a list of numbers.
+    let bytes: Vec<u8> = match request.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        InvokeBody::Json(Value::Array(items)) if items.len() <= MAX_MIC_FRAME => items
+            .iter()
+            .map(|v| v.as_u64().filter(|n| *n <= 255).map(|n| n as u8))
+            .collect::<Option<_>>()
+            .ok_or("microphone audio must be bytes")?,
+        _ => return Err("send the microphone audio as bytes".into()),
     };
     if bytes.is_empty() || bytes.len() > MAX_MIC_FRAME || bytes.len() % 2 != 0 {
         return Err("microphone frame has the wrong size".into());
     }
-    send(&app, Message::Binary(bytes.clone().into()))
+    send(&app, Message::Binary(bytes.into()))
 }
 
 /// `listen`, `speak` or `hush` (the gate checks every field again).

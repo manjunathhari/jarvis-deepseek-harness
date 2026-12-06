@@ -186,6 +186,8 @@
   }
 
   // ── microphone ───────────────────────────────────────────────────────────
+  let micFailed = false;
+  document.addEventListener('pointerdown', () => { if (micCtx && micCtx.state === 'suspended') micCtx.resume().catch(() => {}); }, true);
   async function startMic() {
     if (micStream) return true;
     try {
@@ -202,11 +204,16 @@
     aecOn = micStream.getAudioTracks()[0]?.getSettings().echoCancellation === true;
     if (!aecOn) console.warn('voice: echo cancellation is off; talk-over limited to stop words');
     micCtx = new AudioContext({ sampleRate: 16000 });
+    // A context made without a fresh tap (voice back on at start-up) can begin suspended,
+    // which would leave the microphone silent: wake it now and on the next tap.
+    if (micCtx.state !== 'running') micCtx.resume().catch(() => {});
     await micCtx.audioWorklet.addModule('mic-worklet.js');
     micNode = new AudioWorkletNode(micCtx, 'mic-capture');
     micNode.port.onmessage = ({ data }) => {
       micLevel = rms16(data);
-      if (linked) invoke('voice_audio', new Uint8Array(data)).catch(() => {});
+      if (linked) invoke('voice_audio', new Uint8Array(data)).catch((error) => {
+        if (!micFailed) { micFailed = true; console.warn('voice: microphone audio refused:', error); showHeard(`Microphone audio not sent: ${error}`, 'error'); }
+      });
     };
     micCtx.createMediaStreamSource(micStream).connect(micNode);
     return true;
