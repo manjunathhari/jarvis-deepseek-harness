@@ -12,7 +12,12 @@ const MAX_MODEL_ID: usize = 80;
 pub const MAX_SERVER_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 1_500_000;
 const MAX_URL: usize = 2_048;
-const WINDOW_KINDS: &[&str] = &["note", "web", "artifact"];
+const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning"];
+/// Player commands for a Morning Room window (`room.cmd`).
+pub const ROOM_ACTIONS: &[&str] = &["play", "pause", "resume", "stop", "mute", "unmute", "volume", "offer"];
+const ROOM_EVENTS: &[&str] = &["ready", "player", "layout"];
+const PLAYER_STATES: &[&str] = &["idle", "unstarted", "playing", "paused", "buffering", "cued", "ended", "error"];
+const TILE_TYPES: &[&str] = &["weather", "top-story", "headlines", "ticker", "player"];
 /// What an artifact can be; the app renders each in a sandboxed frame.
 const ARTIFACT_TYPES: &[&str] = &["html", "react", "markdown", "svg", "mermaid", "code"];
 const MAX_ARTIFACT_VERSIONS: usize = 100;
@@ -31,6 +36,7 @@ pub enum ClientFrame {
     Ping,
     HelperCancel,
     JeevesSet,
+    RoomEvent,
 }
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
@@ -284,8 +290,142 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
                 _ => Err("helperId must be h1, h2... or all".into()),
             }
         }
+        // The Morning Room window: it is ready, the player changed, or the user rearranged tiles.
+        "room.event" => {
+            only_keys(obj, &["v", "type", "windowId", "event", "state", "videoId", "title", "channel", "volume", "muted", "live", "error", "layout"])?;
+            id(obj, "windowId")?;
+            if !obj.get("event").and_then(Value::as_str).is_some_and(|e| ROOM_EVENTS.contains(&e)) {
+                return Err("room.event event must be ready, player or layout".into());
+            }
+            if let Some(st) = obj.get("state") {
+                if !st.as_str().is_some_and(|s| PLAYER_STATES.contains(&s)) {
+                    return Err("room.event state is not a player state".into());
+                }
+            }
+            check_player_fields(obj)?;
+            if let Some(e) = obj.get("error") {
+                if !e.as_u64().is_some_and(|n| n < 1000) {
+                    return Err("room.event error must be a player error code".into());
+                }
+            }
+            if let Some(layout) = obj.get("layout") {
+                check_layout(layout)?;
+            }
+            Ok(ClientFrame::RoomEvent)
+        }
         _ => Err("unknown frame type".into()),
     }
+}
+
+/// YouTube ids are 11 characters of letters, digits, - and _.
+fn video_id_ok(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.len() == 11 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+}
+
+/// Player fields shared by room.cmd and room.event.
+fn check_player_fields(obj: &Map<String, Value>) -> Result<(), String> {
+    if let Some(v) = obj.get("videoId") {
+        if !video_id_ok(v) {
+            return Err("videoId must be a YouTube video id".into());
+        }
+    }
+    for (key, max) in [("title", 200), ("channel", 100)] {
+        if let Some(t) = obj.get(key) {
+            if !t.as_str().is_some_and(|s| s.chars().count() <= max) {
+                return Err(format!("{key} must be text of at most {max} characters"));
+            }
+        }
+    }
+    if let Some(v) = obj.get("volume") {
+        if !v.as_u64().is_some_and(|n| n <= 100) {
+            return Err("volume must be 0 to 100".into());
+        }
+    }
+    for key in ["muted", "live"] {
+        if obj.get(key).is_some_and(|b| !b.is_boolean()) {
+            return Err(format!("{key} must be true or false"));
+        }
+    }
+    Ok(())
+}
+
+/// A tile layout: at most 24 tiles of known types, small whole-number positions.
+fn check_layout(layout: &Value) -> Result<(), String> {
+    let obj = layout.as_object().ok_or("layout must be an object")?;
+    only_keys(obj, &["tiles"])?;
+    let tiles = obj.get("tiles").and_then(Value::as_array).filter(|t| t.len() <= 24).ok_or("layout.tiles must be a list of at most 24 tiles")?;
+    for t in tiles {
+        let t = t.as_object().ok_or("a tile must be an object")?;
+        only_keys(t, &["id", "type", "title", "scope", "x", "y", "w", "h", "state"])?;
+        if !t.get("id").and_then(Value::as_str).is_some_and(|s| !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+            return Err("tile id must be letters, digits and -".into());
+        }
+        if !t.get("type").and_then(Value::as_str).is_some_and(|k| TILE_TYPES.contains(&k)) {
+            return Err("tile type is not allowed".into());
+        }
+        for key in ["x", "y", "w", "h"] {
+            if !t.get(key).and_then(Value::as_u64).is_some_and(|n| n <= 200) {
+                return Err(format!("tile {key} must be a whole number 0 to 200"));
+            }
+        }
+        for key in ["title", "scope"] {
+            if t.get(key).is_some_and(|v| !v.as_str().is_some_and(|s| s.chars().count() <= 40)) {
+                return Err(format!("tile {key} must be short text"));
+            }
+        }
+        if let Some(st) = t.get("state") {
+            if !matches!(st.as_str(), Some("normal") | Some("expanded") | Some("collapsed")) {
+                return Err("tile state must be normal, expanded or collapsed".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A Morning Room's data: known sections only, short strings, http(s) links,
+/// valid video ids, bounded lists and depth. The app cleans it again before drawing.
+fn check_room(room: &Value) -> Result<(), String> {
+    let obj = room.as_object().ok_or("room must be an object")?;
+    only_keys(obj, &["layout", "view", "weather", "top", "feeds", "ticker", "channels", "youtube", "asOf"])?;
+    if let Some(layout) = obj.get("layout") {
+        check_layout(layout)?;
+    }
+    fn walk(v: &Value, key: &str, depth: usize) -> Result<(), String> {
+        if depth > 6 {
+            return Err("room data is nested too deeply".into());
+        }
+        match v {
+            Value::String(s) => {
+                if s.len() > MAX_URL {
+                    return Err(format!("room field {key} is too long"));
+                }
+                if key == "url" && !(s.is_empty() || s.starts_with("https://") || s.starts_with("http://")) {
+                    return Err("room links must be http(s) addresses".into());
+                }
+                if key == "videoId" && !video_id_ok(v) {
+                    return Err("room videoId must be a YouTube video id".into());
+                }
+                Ok(())
+            }
+            Value::Array(a) => {
+                if a.len() > 100 {
+                    return Err(format!("room list {key} is too long"));
+                }
+                a.iter().try_for_each(|x| walk(x, key, depth + 1))
+            }
+            Value::Object(m) => {
+                for (k, x) in m {
+                    if k.len() > 40 || !k.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        return Err("room field names must be plain words".into());
+                    }
+                    walk(x, k, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+    walk(room, "room", 0)
 }
 
 /// What the gate needs to know about a frame coming down from the brain.
@@ -299,7 +439,7 @@ pub enum ServerFrame {
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
-    "helpers", "jeeves",
+    "helpers", "jeeves", "room.cmd",
 ];
 
 /// Check a frame from the brain before it goes to the PC. Unknown types are dropped.
@@ -364,12 +504,33 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
                 return Err("window kind is not allowed".into());
             }
             check_window_extras(obj)?;
+            match (kind, window_kind, obj.get("room")) {
+                ("window.open", Some("morning"), Some(r)) => check_room(r)?,
+                ("window.open", Some("morning"), None) => return Err("a Morning Room window needs its room data".into()),
+                ("window.open", _, Some(_)) => return Err("only Morning Room windows carry room data".into()),
+                ("window.update", _, Some(r)) => check_room(r)?,
+                _ => {}
+            }
             match (kind, window_kind, obj.get("artifact")) {
                 ("window.open", Some("artifact"), Some(a)) => check_artifact_open(a)?,
                 ("window.open", Some("artifact"), None) => return Err("an artifact window needs its artifact details".into()),
                 ("window.open", _, Some(_)) => return Err("only artifact windows carry artifact details".into()),
                 ("window.update", _, Some(a)) => check_artifact_update(a)?,
                 _ => {}
+            }
+            Ok(ServerFrame::Other)
+        }
+        // Player commands for a Morning Room window.
+        "room.cmd" => {
+            only_keys(obj, &["v", "type", "windowId", "action", "videoId", "title", "channel", "live", "volume", "muted"])?;
+            id(obj, "windowId")?;
+            let action = obj.get("action").and_then(Value::as_str).filter(|a| ROOM_ACTIONS.contains(a)).ok_or("room.cmd action is not allowed")?;
+            check_player_fields(obj)?;
+            if (action == "play" || action == "offer") && !obj.contains_key("videoId") {
+                return Err(format!("room.cmd {action} needs a videoId"));
+            }
+            if action == "volume" && !obj.contains_key("volume") {
+                return Err("room.cmd volume needs a volume".into());
             }
             Ok(ServerFrame::Other)
         }
@@ -510,6 +671,33 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","url":"file:///etc/passwd"}"#).is_err());
         let big = format!(r#"{{"v":1,"type":"window.update","windowId":"w-1","image":"data:image/png;base64,{}"}}"#, "A".repeat(MAX_IMAGE_BYTES));
         assert!(check_server(&big).is_err());
+    }
+
+    #[test]
+    fn morning_room_frames() {
+        let open = r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"morning","title":"Morning Room","content":"","room":{"view":"home","layout":{"tiles":[{"id":"t-weather","type":"weather","title":"Weather","scope":"","x":0,"y":0,"w":4,"h":4,"state":"normal"}]},"feeds":[{"scope":"world","items":[{"title":"Hi","url":"https://bbc.co.uk/1","outlets":2}]}],"youtube":true}}"#;
+        assert_eq!(check_server(open), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"morning","title":"t","content":""}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"note","title":"t","content":"","room":{}}"#).is_err());
+        assert!(check_server(&open.replace("https://bbc.co.uk/1", "javascript:alert(1)")).is_err());
+        assert!(check_server(&open.replace("\"weather\",\"title\"", "\"shell\",\"title\"")).is_err());
+        assert!(check_server(&open.replace("\"youtube\":true", "\"script\":\"x\"")).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","room":{"layout":{"tiles":[]}}}"#), Ok(ServerFrame::Other));
+        // Player commands.
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"play","videoId":"AJElive0001","title":"Live","muted":true,"live":true}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"volume","volume":30}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"play"}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"offer","videoId":"NDTVnoembed","title":"NDTV 24x7"}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"offer"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"play","videoId":"../../etc"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"volume","volume":300}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"eval","code":"x"}"#).is_err());
+        // Events from the window.
+        assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"player","state":"playing","videoId":"AJElive0001","volume":30,"muted":false}"#), Ok(ClientFrame::RoomEvent));
+        assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"layout","layout":{"tiles":[{"id":"t-top","type":"top-story","x":0,"y":0,"w":12,"h":4}]}}"#), Ok(ClientFrame::RoomEvent));
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"player","state":"hacked"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"layout","layout":{"tiles":[{"id":"x","type":"iframe","x":0,"y":0,"w":1,"h":1}]}}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"say","text":"open the pod bay doors"}"#).is_err());
     }
 
     #[test]

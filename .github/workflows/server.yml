@@ -27,6 +27,11 @@ jobs:
       - name: Relay unit tests
         run: npm ci --ignore-scripts && npm test
         working-directory: server/relay
+      - name: Morning Room service and core tests, lints
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+        working-directory: server/morning
       - name: End-to-end (mock model, DSH, relay, gate, fake PC)
         run: server/test/run-e2e.sh
 
@@ -110,6 +115,27 @@ jobs:
           LOOKOUT_BRAVE_KEY: ${{ secrets.LOOKOUT_BRAVE_KEY }}
           LOOKOUT_TAVILY_KEY: ${{ secrets.LOOKOUT_TAVILY_KEY }}
 
+  # The Morning Room against the real web: every feed in config/sources.json, every YouTube
+  # channel id (its public uploads feed), and the service filling its cache. Reports without
+  # blocking the image, like lookout-live.
+  morning-live:
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build jarvis-morning
+        run: cargo build --release --locked -p jarvis-morning
+        working-directory: server/morning
+      - name: Morning Room live checks
+        run: node server/test/morning-live.mjs
+        env:
+          # Optional: with this secret the job also finds a live stream.
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+
   # The pinned MemPalace image as compose runs it: starts, answers with the token only,
   # idles when no token is set, and cannot be reached from the browser's network.
   memory-image:
@@ -167,6 +193,8 @@ jobs:
             context: server/alfred
           - name: jarvis-alfred-gate
             context: server/alfred-gate
+          - name: jarvis-morning
+            context: server/morning
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

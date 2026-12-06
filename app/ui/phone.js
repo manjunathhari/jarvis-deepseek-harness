@@ -522,8 +522,40 @@ function renderArtifactBar(n) {
   if (n.title !== v.info.title) { n.title = v.info.title; showHeader(); }
 }
 
+/**
+ * A Morning Room card: the room's tiles in one column (morning/room.js). Headlines copy
+ * their link here (open it from the PC); a video Dan cannot play inside the room opens
+ * in the YouTube app.
+ */
+function buildMorningCard(id, n) {
+  const data = n.room?.data ?? {};
+  if (n.el && n.roomView) { n.roomView.update(data); return n.el; }
+  const card = document.createElement('article');
+  card.className = 'card-page morning-card';
+  card.dataset.id = id;
+  const host = document.createElement('div');
+  host.className = 'morning-host';
+  card.append(host);
+  n.el = card;
+  n.roomView = window.MorningRoom.mount(host, data, {
+    device: 'phone',
+    send: (event) => invoke('room_event', { windowId: id, event }),
+    openLink: (url) => copyText(url, 'Link copied'),
+    openVideo: (videoId) => {
+      try { if (window.DanAndroid?.openYouTube) { window.DanAndroid.openYouTube(videoId); return; } } catch { /* fall back */ }
+      copyText(`https://www.youtube.com/watch?v=${videoId}`, 'YouTube link copied');
+    },
+    toast,
+  });
+  if (n.room?.player) n.roomView.command(n.room.player);
+  window.MorningCore.load('morning/').then(() => n.roomView?.update(n.room?.data ?? {})).catch(() => {});
+  pullToClose(card, host.querySelector('.mr-grid'), id);
+  return card;
+}
+
 function buildCard(id, n) {
   if (n.kind === 'artifact') return buildArtifactCard(id, n);
+  if (n.kind === 'morning') return buildMorningCard(id, n);
   const card = n.el ?? document.createElement('article');
   card.className = 'card-page';
   card.dataset.id = id;
@@ -634,6 +666,7 @@ function closeNote(id, tellPc = true) {
   const list = ids();
   const next = list[list.indexOf(id) + 1] ?? list[list.indexOf(id) - 1] ?? null;
   n.el?.remove();
+  n.roomView?.destroy();
   notes.delete(id);
   if (tellPc) invoke('note_closed', { windowId: id });
   if (currentId === id) currentId = next;
@@ -651,7 +684,7 @@ function renderGrid() {
     const title = document.createElement('b');
     title.textContent = n.title;
     const peek = document.createElement('span');
-    peek.textContent = n.kind === 'artifact'
+    peek.textContent = n.kind === 'morning' ? 'Weather, news and live TV' : n.kind === 'artifact'
       ? `${n.view?.typeLabel ?? 'Artifact'}${n.view?.info ? ` · ${n.view.versionLabel()}` : ''}`
       : n.kind === 'web' && n.url ? n.url : String(n.content ?? '').slice(0, 160);
     tile.append(title, peek);
@@ -679,9 +712,13 @@ function upsertNote(id, data, { open = false } = {}) {
 
 function onNote(e) {
   if (e.op === 'close') { closeNote(e.windowId, false); return; }
-  upsertNote(e.windowId, { title: e.title, content: e.content, style: e.style, kind: e.kind, url: e.url, image: e.image }, { open: e.op === 'open' });
+  upsertNote(e.windowId, { title: e.title, content: e.content, style: e.style, kind: e.kind, url: e.url, image: e.image, room: e.room }, { open: e.op === 'open' });
 }
 listen('phone-note', ({ payload }) => onNote(payload));
+// A player command for a Morning Room card.
+// The Morning Room's core (WebAssembly), loaded early so a room card is cleaned before it is drawn.
+window.MorningCore?.load('morning/').catch(() => {});
+listen('phone-room-cmd', ({ payload }) => notes.get(payload?.windowId)?.roomView?.command(payload.cmd));
 $('note-hide').addEventListener('click', hideSheet);
 $('note-close').addEventListener('click', () => { if (currentId) closeNote(currentId); });
 $('note-copy').addEventListener('click', () => {
@@ -689,6 +726,7 @@ $('note-copy').addEventListener('click', () => {
   if (!n) return;
   // An artifact: the version on screen, exactly.
   if (n.kind === 'artifact' && n.view) { n.view.copy(); return; }
+  if (n.kind === 'morning') { toast('Tap a headline to copy its link'); return; }
   const text = [n.kind === 'web' ? n.url : '', n.kind === 'web' && n.content === n.url ? '' : n.content].filter(Boolean).join('\n\n');
   copyText(text, 'Window copied');
 });
@@ -709,6 +747,7 @@ $('note-read').addEventListener('click', async () => {
   if (v.speaking()) { v.stop(); $('note-read').setAttribute('aria-pressed', 'false'); return; }
   const n = notes.get(currentId);
   if (n?.kind === 'artifact') { toast('Open the Code tab and copy it; apps are not read aloud'); return; }
+  if (n?.kind === 'morning') { toast('Ask Dan to read you the headlines'); return; }
   $('note-read').setAttribute('aria-pressed', 'true');
   if (!(await v.read(noteText(n)))) { toast('Voice is not connected'); $('note-read').setAttribute('aria-pressed', 'false'); }
 });
@@ -879,7 +918,7 @@ window.jarvisOrb = Object.freeze({
 
 // ── start ────────────────────────────────────────────────────────────────
 invoke('link_status').then(showStatus);
-invoke('phone_notes').then((list) => { for (const n of list) upsertNote(n.windowId, { title: n.title, content: n.content, style: n.style, kind: n.kind, url: n.url, image: n.image }); }).catch(() => {});
+invoke('phone_notes').then((list) => { for (const n of list) upsertNote(n.windowId, { title: n.title, content: n.content, style: n.style, kind: n.kind, url: n.url, image: n.image, room: n.room }); }).catch(() => {});
 // Tapping the orb stops Dan: voice.js silences his voice, this cancels the reply in flight.
 $('orb').addEventListener('click', stop);
 // Read by the emulator smoke test in CI (app/android/emulator-check.sh).

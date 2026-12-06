@@ -1,0 +1,96 @@
+/* The Morning Room: a 12-column grid of free tiles, in the orb's dark blue look.
+   Used by the PC window (morning.html) and the phone's card stack (phone.html). */
+.mr-window { margin: 0; color-scheme: dark; min-height: 100vh; color: #e0f2fe;
+  background: radial-gradient(ellipse at 40% 20%, #0b1730 0, #050a16 60%, #02040b 100%);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.mr-room { --row: 58px; --gap: 10px; --tile: rgba(14, 30, 58, .72); --line: rgba(125, 211, 252, .18);
+  --accent: #7dd3fc; --muted: #93a8c4; display: flex; flex-direction: column; height: 100%; min-height: 0; color: #e0f2fe; }
+.mr-window .mr-room { height: 100vh; }
+.mr-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px 8px; flex: none; }
+.mr-title { font-size: 18px; font-weight: 650; color: var(--accent); letter-spacing: .01em; }
+.mr-asof { color: var(--muted); font-size: 12px; }
+.mr-gap { flex: 1; }
+.mr-add, .mr-btn { background: rgba(125, 211, 252, .12); color: #e0f2fe; border: 1px solid var(--line); border-radius: 9px;
+  padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.mr-add option { background: #0b1730; }
+.mr-btn:hover, .mr-add:hover { background: rgba(125, 211, 252, .22); }
+.mr-ghost { background: transparent; }
+
+.mr-grid { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 16px; display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: var(--row); gap: var(--gap); align-content: start; }
+.mr-tile { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--tile);
+  border: 1px solid var(--line); border-radius: 14px; overflow: hidden; box-shadow: 0 6px 22px rgba(0, 0, 0, .35); }
+.mr-tile.mr-dragging { opacity: .45; }
+.mr-has-expanded .mr-expanded { grid-column: 1 / -1 !important; grid-row: 1 / span 12 !important; }
+.mr-tile-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px 4px 12px; flex: none; min-height: 30px; }
+.mr-draggable { cursor: grab; touch-action: none; }
+.mr-draggable:active { cursor: grabbing; }
+.mr-tile-name { flex: 1; font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--accent);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mr-tile-tools { display: flex; gap: 2px; opacity: .35; transition: opacity .15s; }
+.mr-tile:hover .mr-tile-tools, .mr-tile:focus-within .mr-tile-tools, .mr-phone .mr-tile-tools { opacity: 1; }
+.mr-tool { min-width: 26px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: #cfe8ff; cursor: pointer; font-size: 13px; }
+.mr-tool:hover { background: rgba(125, 211, 252, .18); }
+.mr-tile-body { flex: 1; min-height: 0; overflow: auto; padding: 2px 12px 12px; }
+.mr-grip { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none;
+  background: linear-gradient(135deg, transparent 50%, rgba(125, 211, 252, .45) 50%); border-bottom-right-radius: 14px; }
+.mr-ghost-tile { border: 2px dashed var(--accent); border-radius: 14px; background: rgba(125, 211, 252, .08); pointer-events: none; z-index: 5; }
+
+.mr-muted { color: var(--muted); font-size: 12.5px; }
+.mr-strong { font-weight: 650; }
+.mr-big { font-size: 34px; }
+.mr-stale { margin: 2px 0 8px; padding: 6px 8px; border-radius: 8px; background: rgba(251, 191, 36, .1); color: #fcd34d; font-size: 12.5px; }
+.mr-when { margin-top: 6px; color: var(--muted); font-size: 11.5px; }
+.mr-link { display: inline; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mr-link:hover:not(:disabled) { color: var(--accent); text-decoration: underline; }
+
+.mr-place { color: var(--muted); font-size: 13px; }
+.mr-weather-now { display: flex; align-items: baseline; gap: 10px; margin: 2px 0; }
+.mr-temp { font-size: 44px; font-weight: 300; line-height: 1; }
+.mr-cond { font-size: 16px; }
+.mr-days { display: flex; gap: 10px; margin-top: 10px; }
+.mr-day { flex: 1; display: flex; flex-direction: column; padding: 8px; border-radius: 10px; background: rgba(125, 211, 252, .07); }
+
+.mr-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+.mr-top-title { margin: 4px 0 6px; font-size: 19px; font-weight: 650; line-height: 1.3; }
+.mr-summary { color: #cfe0f5; }
+.mr-outlets { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
+.mr-chip { padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; }
+
+.mr-list { margin: 0; padding-left: 20px; }
+.mr-list li { margin: 0 0 9px; }
+.mr-headline { font-weight: 550; line-height: 1.35; }
+.mr-meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.mr-badge { margin-left: 6px; padding: 0 6px; border-radius: 6px; background: rgba(125, 211, 252, .16); color: var(--accent); font-size: 11px; }
+
+.mr-ticker .mr-tile-bar { display: none; }
+.mr-ticker:hover .mr-tile-bar { display: flex; position: absolute; right: 0; top: 0; z-index: 2; background: var(--tile); border-radius: 0 0 0 10px; }
+.mr-ticker .mr-tile-body { overflow: hidden; display: flex; align-items: center; padding: 0; }
+.mr-ticker-track { display: flex; gap: 40px; white-space: nowrap; padding-left: 100%; animation: mr-scroll linear infinite; }
+.mr-ticker:hover .mr-ticker-track { animation-play-state: paused; }
+.mr-ticker-item { font-size: 14px; }
+@keyframes mr-scroll { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) { .mr-ticker-track { animation: none; padding-left: 12px; overflow-x: auto; } }
+
+.mr-player { position: relative; display: flex; flex-direction: column; height: 100%; }
+.mr-player iframe { flex: 1; width: 100%; min-height: 0; border: 0; border-radius: 10px; background: #000; }
+.mr-player-bar { display: flex; align-items: center; gap: 8px; padding-top: 6px; }
+.mr-player-name { flex: 1; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mr-unmute { border: 0; border-radius: 9px; padding: 6px 12px; background: #7dd3fc; color: #04111f; font-weight: 650; cursor: pointer; }
+.mr-player-idle { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; }
+.mr-player-idle .mr-btn { margin-top: 8px; }
+
+.mr-toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 8px 14px; border-radius: 10px;
+  background: #0b1730; border: 1px solid rgba(125, 211, 252, .3); color: #e0f2fe; font-size: 13px; z-index: 50; }
+[hidden] { display: none !important; }
+
+/* The phone: one column of tiles, bigger touch targets; rows are a little shorter. */
+.mr-phone { --row: 50px; }
+.mr-phone .mr-head { padding: 8px 10px 6px; flex-wrap: wrap; }
+.mr-phone .mr-grid { padding: 4px 10px 14px; }
+.mr-phone .mr-tool { min-width: 36px; height: 34px; font-size: 16px; }
+.mr-phone .mr-add, .mr-phone .mr-btn { padding: 8px 12px; font-size: 14px; }
+.mr-phone .mr-headline { font-size: 15px; }
+/* No hover on a phone: the ticker keeps its buttons in view. */
+.mr-phone .mr-ticker .mr-tile-bar { display: flex; position: absolute; right: 0; top: 0; z-index: 2; padding: 2px; background: var(--tile); border-radius: 0 0 0 10px; }
+.mr-phone .mr-ticker .mr-tile-name { display: none; }

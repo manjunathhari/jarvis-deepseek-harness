@@ -1,0 +1,22 @@
+{
+ "https://feeds.bbci.co.uk/news/world/rss.xml": "bbc-world.xml",
+ "https://www.theguardian.com/world/rss": "guardian-world.xml",
+ "https://feeds.npr.org/1004/rss.xml": "npr-world.xml",
+ "https://www.aljazeera.com/xml/rss/all.xml": "aj-all.xml",
+ "https://www.thehindu.com/news/national/feeder": "hindu-national.xml",
+ "https://indianexpress.com/section/india/feed/": "ie-india.xml",
+ "https://feeds.bbci.co.uk/news/world/asia/india/rss.xml": "bbc-india.xml",
+ "https://www.thehindu.com/news/cities/bangalore/feeder": "hindu-bangalore.xml",
+ "https://www.thehindu.com/news/national/karnataka/feeder": "hindu-karnataka.xml",
+ "https://news.google.com/rss/search?q=Bengaluru": "gnews-local.xml",
+ "https://news.google.com/rss/headlines/section/topic/WORLD": "gnews-world.xml",
+ "https://api.gdeltproject.org/": "gdelt.json",
+ "https://api.open-meteo.com/": "open-meteo.json",
+ "https://www.youtube.com/feeds/videos.xml?channel_id=UCNye-wNBqNL5ZzHSJj3l8Bg": "yt-aje.xml",
+ "https://www.youtube.com/feeds/videos.xml?channel_id=UCknLrEdhRCp1aegoMqRaCZg": "yt-dw.xml",
+ "https://www.youtube.com/feeds/videos.xml?channel_id=UCZFMm1mMw0F81Z37aaEzTUA": "yt-ndtv.xml",
+ "https://www.youtube.com/feeds/videos.xml?channel_id=UCjElJyiXmQXnWmceQ1JyKrA": "yt-suvarna.xml",
+ "https://www.googleapis.com/youtube/v3/videos": "yt-videos.json",
+ "https://www.googleapis.com/youtube/v3/search": "yt-search.json",
+ "https://www.googleapis.com/youtube/v3/channels": "yt-channels-missing.json"
+}

@@ -34,6 +34,7 @@
     "allow-voice-control",
     "geolocation:allow-check-permissions",
     "geolocation:allow-request-permissions",
-    "geolocation:allow-get-current-position"
+    "geolocation:allow-get-current-position",
+    "allow-room-event"
   ]
 }

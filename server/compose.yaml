@@ -47,7 +47,8 @@ services:
     # Dan's memory there, while the browser, on `default` only, cannot reach it at all.
     # `alfred` is Alfred's private network: the relay drives Alfred and alfred-gate there.
     # Alfred's own firewall refuses connections back to this container (or anything private).
-    networks: [default, memory, alfred]
+    # `morning` likewise: the relay reaches the Morning Room's data service there.
+    networks: [default, memory, alfred, morning]
     restart: unless-stopped
 
   jarvis:
@@ -87,6 +88,9 @@ services:
       ALFRED_JOB_MAX_MINUTES: ${ALFRED_JOB_MAX_MINUTES:-60}
       ALFRED_MAX_ROUNDS: ${ALFRED_MAX_ROUNDS:-6}
       ALFRED_AUTO_MERGE: ${ALFRED_AUTO_MERGE:-0}
+      # The Morning Room (the `morning` service below). Off until JARVIS_MORNING_TOKEN is set.
+      JARVIS_MORNING_URL: ${JARVIS_MORNING_URL-http://morning:8796}
+      JARVIS_MORNING_TOKEN: ${JARVIS_MORNING_TOKEN:-}
     volumes:
       - jarvis-data:/data
       - ts-socket:/var/run/tailscale:ro
@@ -229,6 +233,26 @@ services:
     cpus: 0.5
     mem_limit: 256m
     pids_limit: 128
+
+  # The Morning Room's data: news feeds, weather, the most-covered story and YouTube live
+  # streams, fetched on timers into a warm cache so Dan answers without waiting on the web.
+  # Holds the YouTube key (nothing else sees it). Only the relay reaches it, with a token, on
+  # its own network; it fetches only from its allowlist and refuses private and tailnet addresses.
+  morning:
+    image: ghcr.io/manjunathhari/jarvis-morning:${JARVIS_TAG:-main}
+    environment:
+      JARVIS_MORNING_TOKEN: ${JARVIS_MORNING_TOKEN:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+    networks: [morning]
+    volumes:
+      - morning-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cpus: 0.5
+    cpu_shares: 256
+    mem_limit: 128m
+    pids_limit: 64
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: unless-stopped
@@ -237,6 +261,7 @@ networks:
   default:
   memory:
   alfred:
+  morning:
 
 volumes:
   ts-state:
@@ -245,3 +270,4 @@ volumes:
   memory-data:
   alfred-work:
   alfred-gate-data:
+  morning-data:
