@@ -264,12 +264,15 @@ export function apply(ctx: Context): void {
       const device = fileDevice(target)
       const name = target === 'phone' ? 'the phone' : 'the PC'
       if (device === undefined) return { ok: false, error: `${name} is offline` }
+      if (signal?.aborted) return { ok: false, error: `${name} did not answer in time` }
       const answer = new Promise<DeskAnswer>((resolve) => {
-        fsWaiters.set(requestId, { ws: device.ws, resolve })
-        const giveUp = () => { if (fsWaiters.delete(requestId)) resolve({ ok: false, error: `${name} did not answer in time` }) }
-        setTimeout(giveUp, timeoutMs).unref()
-        if (signal?.aborted) giveUp()
-        else signal?.addEventListener('abort', giveUp, { once: true })
+        // However the wait ends (answer, timeout, abort), the timer and the abort listener go.
+        const done = (a: DeskAnswer) => { clearTimeout(timer); signal?.removeEventListener('abort', giveUp); resolve(a) }
+        const giveUp = () => { if (fsWaiters.delete(requestId)) done({ ok: false, error: `${name} did not answer in time` }) }
+        const timer = setTimeout(giveUp, timeoutMs)
+        timer.unref()
+        signal?.addEventListener('abort', giveUp, { once: true })
+        fsWaiters.set(requestId, { ws: device.ws, resolve: done })
       })
       // A helper's file command names the helper, so the device's audit log says who did it.
       const actor = actorStore.getStore()
@@ -277,6 +280,8 @@ export function apply(ctx: Context): void {
         v: 1, type: 'fs.command', requestId, op, args,
         ...(approvalId === undefined ? {} : { approvalId }), ...(actor === undefined ? {} : { actor }),
       })) {
+        // Resolving it clears the timer and the abort listener; nobody awaits the promise.
+        fsWaiters.get(requestId)?.resolve({ ok: false, error: `${name} is offline` })
         fsWaiters.delete(requestId)
         return { ok: false, error: `${name} is offline` }
       }
@@ -575,7 +580,7 @@ export function apply(ctx: Context): void {
       morning: {
         configured: morning.configured,
         health: () => morning.call('GET', '/health'),
-        digest: scope => morning.digest(scope, 1),
+        digest: scope => morning.digest(scope, 10),
         top: () => morning.top(),
         channels: () => morning.channels(),
       },
@@ -611,7 +616,7 @@ export function apply(ctx: Context): void {
           if (def === undefined) return undefined
           const turnSignal = (exec as { signal?: AbortSignal } | undefined)?.signal
           const joined = turnSignal === undefined ? signal : AbortSignal.any([signal, turnSignal])
-          const real = typeof exec === 'object' && exec !== null ? Object.create(exec, { signal: { value: joined } }) : { signal: joined }
+          const real = typeof exec === 'object' && exec !== null ? { ...exec, signal: joined } : { signal: joined }
           return (def.execute as (a: unknown, e: unknown) => Promise<never>)(args, real)
         },
       },

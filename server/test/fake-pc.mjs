@@ -1017,8 +1017,9 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(t.status, 'completed')
     assert.match(t.reply, /^Health check: Health: \d+ (fail|warn|ok|skipped)/)
     for (const [name, device] of [['PC', c], ['phone', phone]]) {
-      const got = device.fsLog.slice(before[name === 'PC' ? 'pc' : 'phone'])
-      assert.equal(got.length, 1, `the ${name} got ${got.length} commands: ${got.map(f => f.op)}`)
+      // The relay's own sync listings (every 30 s) are not the Health check's.
+      const got = device.fsLog.slice(before[name === 'PC' ? 'pc' : 'phone']).filter(f => f.actor === 'Health check')
+      assert.equal(got.length, 1, `the ${name} got ${got.length} Health check commands`)
       assert.equal(got[0].op, 'list')
       assert.equal(got[0].actor, 'Health check')
       assert.equal(got[0].approvalId, undefined)

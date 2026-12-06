@@ -184,6 +184,7 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
   for (const target of ['pc', 'phone'] as const) {
     const name = target === 'pc' ? 'the PC' : 'the phone'
     // One listing per device, shared by the link and the folder check: it also times the round trip.
+    // It takes the limit and signal of whichever check asks first: keep both checks on the run's default timeout.
     const listing = (ctx: CheckContext, files: NonNullable<HealthDeps['files']>) => ctx.memo(`folder:${target}`, async () => {
       const started = ctx.now()
       // A little under the check's own limit, so a slow device is reported by the folder check, not cut off with the link.
@@ -235,7 +236,7 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
     const feeds = await Promise.all(scopes.map(s => m.digest(s)))
     const counts = feeds.map(f => (Array.isArray(f.items) ? f.items.length : 0))
     const ages = feeds.map(f => (f.asOf > 0 ? ctx.now() - f.asOf * 1000 : Infinity))
-    const text = scopes.map((s, i) => `${s}: ${counts[i]} items, ${Number.isFinite(ages[i]!) ? ago(ages[i]!) : 'never'}${feeds[i]!.stale ? ' (stale)' : ''}`).join('; ')
+    const text = scopes.map((s, i) => `${s}: ${counts[i]} ${counts[i] === 1 ? 'item' : 'items'}, ${Number.isFinite(ages[i]!) ? ago(ages[i]!) : 'never'}${feeds[i]!.stale ? ' (stale)' : ''}`).join('; ')
     if (counts.some(n => n === 0)) return fail(`empty feed: ${text}`)
     return ages.some(a => a > HEADLINE_FRESH_MS) || feeds.some(f => f.stale) ? warn(text) : ok(text)
   })
@@ -243,9 +244,10 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
     if (m === undefined || !m.configured) return MORNING_OFF
     const t = await m.top()
     // method, not gdeltOnly: gdeltOnly is also true when Google News disagrees while GDELT is up.
-    if (t.method.includes('gdelt')) return t.stale ? warn('wider index reachable, but the cached story is stale') : ok('wider index reachable')
-    if (t.method === 'feeds') return warn("worked out from the room's own feeds")
-    return warn(`unknown method "${t.method}"`)
+    const method = String(t.method ?? '')
+    if (method.includes('gdelt')) return t.stale ? warn('wider index reachable, but the cached story is stale') : ok('wider index reachable')
+    if (method === 'feeds') return warn("worked out from the room's own feeds")
+    return warn(`unknown method "${method}"`)
   })
   add('room.channels', 'YouTube channels', async () => {
     if (m === undefined || !m.configured) return MORNING_OFF

@@ -21,7 +21,7 @@ The reply starts with a summary (`Health: 1 fail, 2 warn, 14 ok, 3 skipped.`), t
 | `room.headlines` | per scope (world, india, local): item count and age. An empty feed = fail; over 30 min or stale = warn |
 | `room.top` | by the top story's `method`: `gdelt` or `gdelt+gnews` = ok (wider index reachable; warn if the cached story is stale); `feeds` = warn (worked out from the room's own feeds). `gdeltOnly` is not used: it is also true when GDELT is up and Google News disagrees |
 | `room.channels` | channels from the service's cache (no quota): how many, which are live; warn if YouTube is off in the service |
-| `room.open`, `room.player` | is the room open; the player's last state with muted, volume and live, *reported by the device, unverified* (warn if buffering or unstarted for over 15 s) |
+| `room.open`, `room.player` | is the room open; the player's last state with muted, volume and live (the relay sets muted and volume itself when it plays or controls), *reported by the device, unverified* (warn if buffering or unstarted for over 15 s) |
 | `alfred.worker`, `alfred.gate`, `alfred.jobs` | Alfred's `/health` endpoints and job counts; skipped when Alfred is off |
 | `jeeves.state`, `jeeves.next` | paused = warn; a failed last run = warn; skipped when Jeeves is off or his schedule is off |
 | `memory.recall` | one read-only memory search; skipped when memory is off |
