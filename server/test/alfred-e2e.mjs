@@ -224,7 +224,10 @@ await check('7. over budget: Alfred stops; Dan says so plainly and shows a parti
   assert.match(receipt, /Stopped:.*over budget/)
   assert.ok(gateAudit().some(l => l.job === 'j2' && l.action === 'llm' && !l.ok && /budget_exceeded/.test(l.detail.refused)))
   assert.ok(!branches().some(b => b.startsWith('alfred/j2-')), 'nothing pushed')
-  return 'stopped by the gate'
+  // Its money is spent, so it cannot carry on (nothing is paid for twice).
+  const r = await turn('let alfred carry on with j2')
+  assert.match(r.reply, /spent its whole \$5\.00 budget/)
+  return 'stopped by the gate; carrying on refused'
 })
 
 // 8 ─────────────────────────────────────────────────────────────────────────

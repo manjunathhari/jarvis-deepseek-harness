@@ -1,7 +1,7 @@
 // Unit tests for Alfred's rules: plans, receipts, branches and the tool guard.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { changesCode, failedRun, checkPlan, isTestRun, looksLikeTests, planTestCommands, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
+import { changesCode, failedRun, checkPlan, isTestRun, classifyShell, shellParts, planTestCommands, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
 
 const plan = `# Dark mode for the sketch pad
 
@@ -110,8 +110,8 @@ test('building: full access inside the checkout, with the hard lines held', () =
 test('helpers', () => {
   assert.equal(touchesSecret('id_rsa.pub'), true)
   assert.equal(touchesSecret('server/compose.yaml'), false)
-  assert.equal(looksLikeTests('cd server/gate && cargo test --locked'), true)
-  assert.equal(looksLikeTests('npm run build'), false)
+  assert.equal(isTestRun('cd server/gate && cargo test --locked'), true)
+  assert.equal(isTestRun('npm run build'), false)
 })
 
 test('the developer loop: what counts as a change, and a failed run', () => {
@@ -145,4 +145,30 @@ test('the plan\'s own checks count as test runs (a docs-only job, a repo with no
   const c = checkPlan('j3', vague)
   assert.equal(c.ok, false)
   assert.match(c.problems.join(' '), /## Tests must name the commands/)
+})
+
+test('job j5: edits dressed up as test runs no longer count, and piped runs are refused', () => {
+  // Each of these was recorded as a passing test run in j5's receipt.
+  const sedThenTest = `cd server/relay && sed -i "s#'./memory-policy.js'#'./memory-policy.ts'#" src/health.ts && node --test test/health.test.mjs`
+  assert.equal(changesCode('bash', { command: sedThenTest }), true)
+  assert.equal(isTestRun(sedThenTest), true) // the edit comes first, so the run after it counts
+  const pyEdit = `cd /work/jobs/j5/repo && python3 - <<'EOF'\np='README.md'\ns=open(p).read()\ns=s.replace("npm test", "node --test")\nopen(p,'w').write(s)\nEOF`
+  assert.equal(changesCode('bash', { command: pyEdit }), true)
+  assert.equal(isTestRun(pyEdit), false)
+  assert.deepEqual(shellParts(pyEdit), ['cd /work/jobs/j5/repo', 'python3 - <<DOC'])
+  const testThenEdit = 'node --test test/a.test.mjs && sed -i s/a/b/ src/a.ts'
+  assert.equal(isTestRun(testThenEdit), false)
+  assert.equal(changesCode('bash', { command: testThenEdit }), true)
+  // Piped: the exit code is head's, so the run proves nothing.
+  const piped = 'cd server/relay && node --test test/health.test.mjs 2>&1 | grep -v "^#" | head -60'
+  assert.equal(classifyShell(piped).pipedTest, true)
+  assert.equal(isTestRun(piped), false)
+  assert.equal(changesCode('bash', { command: piped }), false)
+  assert.match(refusal('build', 'bash', { command: piped }, '/work/r') ?? '', /without a pipe/)
+  assert.equal(refusal('build', 'bash', { command: `set -o pipefail; ${piped}` }, '/work/r'), undefined)
+  assert.equal(isTestRun('cd server/relay && npm test 2>&1'), true)
+  assert.equal(isTestRun('cd server/relay && node --experimental-strip-types --test test/*.test.mjs'), true)
+  // Looking around never counts as a change.
+  for (const c of ['grep -rn foo src | head -20', 'sed -n 1,40p src/a.ts', 'cat a.ts | wc -l', 'git diff --stat', 'ls -la && pwd']) assert.equal(changesCode('bash', { command: c }), false, c)
+  for (const c of ['cat a > b', 'echo x | tee a.ts', 'node scripts/gen.mjs', 'npm install']) assert.equal(changesCode('bash', { command: c }), true, c)
 })

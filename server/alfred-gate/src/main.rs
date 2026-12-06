@@ -145,6 +145,9 @@ macro_rules! relay_only {
 struct NewJob {
     budget_usd: Option<f64>,
     budget_tokens: Option<u64>,
+    /// A resumed job: give it a fresh token allowance on top of what it has used.
+    #[serde(default)]
+    extend_tokens: bool,
 }
 
 async fn create_job(State(s): State<S>, Path(id): Path<String>, headers: HeaderMap, body: Option<Json<NewJob>>) -> Response {
@@ -160,6 +163,9 @@ async fn create_job(State(s): State<S>, Path(id): Path<String>, headers: HeaderM
         let job = jobs.entry(id.clone()).or_insert_with(|| Job::new(&id, usd, tokens));
         job.budget_usd = usd;
         job.budget_tokens = tokens;
+        if b.extend_tokens {
+            job.budget_tokens = job.tokens.saturating_add(tokens);
+        }
         s.save(&jobs);
     }
     s.audit(&id, "job.budget", true, json!({ "usd": usd, "tokens": tokens }));
@@ -361,7 +367,7 @@ impl Drop for UsageGuard {
         let cost = price_for(&self.state.cfg.prices, &self.model).map(|p| usage.cost(p)).unwrap_or(0.0);
         let after = self.state.with_job(&self.job, |j| {
             j.spent_usd += cost;
-            j.tokens += usage.total();
+            j.tokens += usage.fresh();
             (j.spent_usd, j.tokens)
         });
         if let Some((spent, tokens)) = after {

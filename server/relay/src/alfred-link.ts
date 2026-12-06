@@ -543,6 +543,38 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   }))
 
   ctx.tools.register(defineTool({
+    name: 'alfred_resume',
+    description: 'Let Alfred carry on a build that stopped (over budget, over time, or a restart) from where he left off: same approved plan, same branch. Only when the user asks; they confirm on the orb. The job keeps its original money budget.',
+    parameters: { jobId: { type: 'string', required: true, description: 'e.g. j5.' } },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      if (j.state !== 'failed' || !j.approved || j.pr) return { ok: false, message: `${j.id} is not a stopped build (${j.state}${j.pr ? `, PR ${j.pr.number}` : ''}).` }
+      const g: { status: number; body: Record<string, unknown> } = await gate(`/jobs/${j.id}`).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (g.status !== 200) return { ok: false, message: `Cannot reach Alfred's gate: ${String(g.body.error ?? g.status)}.` }
+      const spent = Number(g.body.spent_usd ?? 0)
+      const budget = Number(g.body.budget_usd ?? 0)
+      if (g.body.cancelled === true) return { ok: false, message: `${j.id} was cancelled; start a new job instead.` }
+      if (spent >= budget) return { ok: false, message: `${j.id} has spent its whole $${budget.toFixed(2)} budget, so it cannot carry on. Start a new job for what is left.` }
+      const outcome = await ask(exec, 'alfred_resume', `Let Alfred carry on ${j.id} (${j.approved.branch}) from where he stopped? It stopped: ${j.note}. $${(budget - spent).toFixed(2)} of its $${budget.toFixed(2)} budget is left.`)
+      if (outcome !== 'allowed-once') {
+        store.audit(j, { event: 'resume.declined', outcome })
+        return { ok: true, message: `Not resumed (${outcome}); ${j.id} stays stopped.` }
+      }
+      const b = await gate(`/jobs/${j.id}`, { method: 'POST', body: JSON.stringify({ budget_usd: budget, extend_tokens: true }) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (b.status !== 200) return { ok: false, message: `Alfred's gate refused: ${String(b.body.error ?? b.status)}.` }
+      const w = await worker(`/jobs/${j.id}/resume`, { method: 'POST' }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (w.status !== 200) return { ok: false, message: `Alfred cannot carry on: ${String(w.body.error ?? w.status)}.` }
+      setState(j, 'building', 'carrying on where he stopped')
+      store.audit(j, { event: 'resumed', by: host.asker()?.device })
+      void watch(j)
+      return { ok: true, message: `Alfred is carrying on with ${j.id} from his commits on ${j.approved.branch}. $${(budget - spent).toFixed(2)} of the budget is left. Updates come as [alfred update] lines.` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
     name: 'alfred_merge',
     description: 'Merge a finished job\'s pull request into main. Only when the user asks: they confirm on the orb. A no leaves the pull request open.',
     parameters: { jobId: { type: 'string', required: true, description: 'e.g. j3.' } },

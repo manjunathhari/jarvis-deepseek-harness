@@ -155,6 +155,14 @@ impl Usage {
         self.input + self.output + self.cache_write + self.cache_read
     }
 
+    /// Tokens the model actually had to process: everything except cache reads. A cache read
+    /// replays context already paid for at a tenth of the price, and a long build re-reads its
+    /// context every turn, so counting them made the token budget run out long before the money
+    /// (job j5 stopped at 4 million tokens with $2.56 of $5 spent).
+    pub fn fresh(&self) -> u64 {
+        self.input + self.output + self.cache_write
+    }
+
     pub fn cost(&self, price: &Price) -> f64 {
         (self.input as f64 * price.input
             + self.cache_write as f64 * price.input * 1.25
@@ -335,6 +343,7 @@ mod tests {
             s.feed(piece);
         }
         assert_eq!(s.finish(), Usage { input: 1200, output: 250, cache_write: 0, cache_read: 300 });
+        assert_eq!(Usage { input: 1200, output: 250, cache_write: 100, cache_read: 3_000_000 }.fresh(), 1550);
     }
 
     #[test]

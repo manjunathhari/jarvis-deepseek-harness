@@ -167,6 +167,16 @@ progress note and the spend so far. `alfred_receipt(jobId)` gives the receipt's
 path, its artifact, the PR link and the steps. `alfred_cancel(jobId)` tells the
 gate first (from that moment nothing more can be pushed or spent), then stops
 Alfred within seconds. The branch is kept.
+`alfred_resume(jobId)` lets a build that stopped (over the token or time budget, or
+because Alfred was restarted) carry on from his commits, after the user's yes on the
+orb. It keeps the same approved plan, branch and money budget, so nothing is paid
+for twice, and it's refused once the money is spent. A job can carry on twice at most.
+
+A test run counts only when it runs a test runner or one of the plan's checks
+directly, after any edits in the same command and without a pipe. A pipe hides
+the exit code, so the worker refuses piped test runs unless they `set -o
+pipefail`. The text of a here-document (`python3 - <<EOF`) is never read as a
+command.
 
 ## Safety
 
@@ -193,7 +203,8 @@ Alfred within seconds. The branch is kept.
   with its tokens and cost, every bundle, push, PR and merge, every refusal). The
   receipt says where both are.
 - **Budget.** Each job gets a money budget (`ALFRED_JOB_BUDGET_USD`, default $5)
-  and a token budget (`ALFRED_JOB_BUDGET_TOKENS`, default 4 million), both enforced
+  and a token budget (`ALFRED_JOB_BUDGET_TOKENS`, default 4 million, counting the tokens
+  the model processes but not cache reads, which replay context already paid for), both enforced
   by the gate, plus a build time limit (`ALFRED_JOB_MAX_MINUTES`, default 60)
   enforced by the worker. When one runs out, Alfred stops, nothing is pushed, and
   Dan shows the partial receipt.
