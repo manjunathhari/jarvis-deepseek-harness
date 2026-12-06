@@ -1,0 +1,521 @@
+// The Morning Room: a dashboard of free tiles (weather, the most-covered story, headlines,
+// a ticker and a YouTube player) on a 12-column grid. Shared by the PC window
+// (morning.html) and the phone's card stack (phone.js).
+//
+// - Everything is drawn as text (textContent), never as markup: headlines are other
+//   people's words. The data is cleaned by the core (WebAssembly) before drawing.
+// - The user moves, resizes, expands, collapses, removes and adds tiles by hand; Dan does
+//   the same with room_tile. A hand change is worked out here by the core, drawn at once,
+//   and sent to the server, which keeps the layout per device.
+// - The player is a youtube-nocookie embed driven through YouTube's postMessage protocol.
+//   No YouTube script ever runs in this page; the embed is a separate, cross-origin frame.
+(function () {
+  const YT = 'https://www.youtube-nocookie.com';
+  const COLS = 12;
+  const ROW_PX = 58;
+  const GAP_PX = 10;
+  const STATES = { '-1': 'unstarted', 0: 'ended', 1: 'playing', 2: 'paused', 3: 'buffering', 5: 'cued' };
+  const NO_EMBED = new Set([101, 150, 152, 153]);
+  const KIND_NAMES = { weather: 'Weather', 'top-story': 'Most covered', headlines: 'Headlines', ticker: 'Ticker', player: 'Live TV' };
+  const SCOPE_NAMES = { world: 'World', india: 'India', local: 'Bengaluru & Karnataka' };
+  const ADD_CHOICES = [
+    ['weather', '', 'Weather'], ['top-story', '', 'Most covered'], ['headlines', 'world', 'World headlines'],
+    ['headlines', 'india', 'India headlines'], ['headlines', 'local', 'Bengaluru & Karnataka'], ['ticker', '', 'Ticker'], ['player', '', 'Live TV'],
+  ];
+
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  };
+  const button = (cls, text, label, onClick) => {
+    const b = el('button', cls, text);
+    b.type = 'button';
+    if (label) { b.title = label; b.setAttribute('aria-label', label); }
+    b.addEventListener('click', (e) => { e.stopPropagation(); onClick(e); });
+    return b;
+  };
+  const core = () => window.MorningCore;
+
+  function relative(then) {
+    if (!then) return '';
+    const now = Math.floor(Date.now() / 1000);
+    try { if (core()?.ready) return core().call('relative', { now, then }); } catch { /* fall through */ }
+    const m = Math.round((now - then) / 60);
+    return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+  }
+  function flag(code) {
+    try { if (core()?.ready && code) return core().call('flag', { code }); } catch { /* none */ }
+    return '';
+  }
+
+  /** The window's data, cleaned by the core (the same rules as the server) when it is loaded. */
+  function clean(data) {
+    if (!core()?.ready) return data;
+    try {
+      const out = core().call('check', { snapshot: data });
+      // The core fills sections the update left out with empty ones; keep only what came.
+      for (const k of Object.keys(out)) if (!(k in data)) delete out[k];
+      return out;
+    } catch { return data; }
+  }
+
+  // ── the player ───────────────────────────────────────────────────────
+
+  class Player {
+    constructor(room) {
+      this.room = room;
+      this.box = el('div', 'mr-player');
+      this.frame = null;
+      this.cmd = null;            // the play/offer command now shown
+      this.info = { state: 'idle' };
+      this.wantMuted = true;
+      this.ready = false;
+      this.onMessage = this.onMessage.bind(this);
+      window.addEventListener('message', this.onMessage);
+      this.drawIdle();
+    }
+
+    drawIdle() {
+      this.frame = null;
+      this.ready = false;
+      const idle = el('div', 'mr-player-idle');
+      if (this.room.data.youtube === false) {
+        idle.append(el('div', 'mr-big', '📺'), el('div', '', 'YouTube is not set up on the server yet.'));
+        this.box.replaceChildren(idle);
+        return;
+      }
+      idle.append(el('div', 'mr-big', '📺'), el('div', '', 'Ask Dan to play a news channel.'));
+      const chans = this.room.data.channels ?? [];
+      if (chans.length) idle.append(el('div', 'mr-muted', `For example: ${chans.slice(0, 4).map(c => `"play ${c.name}"`).join(', ')}.`));
+      this.box.replaceChildren(idle);
+    }
+
+    play(cmd) {
+      this.cmd = cmd;
+      this.wantMuted = cmd.muted !== false;
+      this.ready = false;
+      this.info = { state: 'buffering', videoId: cmd.videoId, title: cmd.title, channel: cmd.channel, live: cmd.live, muted: this.wantMuted };
+      const q = new URLSearchParams({
+        enablejsapi: '1', autoplay: '1', mute: this.wantMuted ? '1' : '0', playsinline: '1', rel: '0',
+        origin: location.origin,
+      });
+      const f = document.createElement('iframe');
+      f.src = `${YT}/embed/${encodeURIComponent(cmd.videoId)}?${q}`;
+      f.title = cmd.title || 'YouTube player';
+      f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+      f.allowFullscreen = true;
+      // YouTube refuses an embed that does not say which site it is on (errors 152/153).
+      f.referrerPolicy = 'strict-origin-when-cross-origin';
+      f.addEventListener('load', () => this.listen());
+      this.frame = f;
+      const bar = el('div', 'mr-player-bar');
+      const name = el('span', 'mr-player-name', `${cmd.live ? '● LIVE · ' : ''}${cmd.channel || ''}`);
+      this.unmute = button('mr-unmute', '🔇 Tap to unmute', 'Unmute', () => { this.wantMuted = false; this.send('unMute'); this.send('setVolume', [this.info.volume || 60]); this.send('playVideo'); });
+      this.unmute.hidden = !this.wantMuted;
+      bar.append(name, this.unmute);
+      this.box.replaceChildren(f, bar);
+      this.report();
+    }
+
+    offer(cmd) {
+      this.stop(false);
+      this.cmd = cmd;
+      const box = el('div', 'mr-player-idle');
+      box.append(el('div', 'mr-big', '▶'), el('div', 'mr-strong', cmd.title || 'This video'),
+        el('div', 'mr-muted', 'Its owner allows it only on YouTube, so it cannot play inside the room.'));
+      box.append(button('mr-btn', 'Open on YouTube', 'Open on YouTube', () => this.room.opts.openVideo(cmd.videoId)));
+      this.box.replaceChildren(box);
+    }
+
+    stop(report = true) {
+      this.cmd = null;
+      this.info = { state: 'idle' };
+      this.drawIdle();
+      if (report) this.room.event({ event: 'player', state: 'idle' });
+    }
+
+    /** Ask the embed to tell us about itself (repeated until it answers). */
+    listen() {
+      let tries = 0;
+      const ask = () => {
+        if (this.ready || !this.frame || tries++ > 20) return;
+        this.post({ event: 'listening', id: 1, channel: 'widget' });
+        setTimeout(ask, 250);
+      };
+      ask();
+    }
+
+    post(obj) {
+      try { this.frame?.contentWindow?.postMessage(JSON.stringify(obj), YT); } catch { /* frame gone */ }
+    }
+    send(func, args = []) { this.post({ event: 'command', func, args, id: 1, channel: 'widget' }); }
+
+    command(cmd) {
+      switch (cmd.action) {
+        case 'play': this.play(cmd); return;
+        case 'offer': this.offer(cmd); return;
+        case 'stop': this.send('stopVideo'); this.stop(); return;
+        case 'pause': this.send('pauseVideo'); return;
+        case 'resume': this.send('playVideo'); return;
+        case 'mute': this.wantMuted = true; this.send('mute'); return;
+        case 'unmute': this.wantMuted = false; this.send('unMute'); return;
+        case 'volume': this.wantMuted = false; this.send('unMute'); this.send('setVolume', [cmd.volume]); return;
+      }
+    }
+
+    onMessage(e) {
+      if (!this.frame || e.origin !== YT || e.source !== this.frame.contentWindow) return;
+      let d;
+      try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
+      if (!d || typeof d !== 'object') return;
+      const before = JSON.stringify(this.info);
+      if (d.event === 'onReady') {
+        this.ready = true;
+        if (!this.wantMuted) this.send('unMute');
+      } else if (d.event === 'onStateChange' && STATES[d.info] !== undefined) {
+        this.info.state = STATES[d.info];
+      } else if (d.event === 'onError') {
+        const code = Number(d.info);
+        this.info.state = 'error';
+        this.info.error = Number.isInteger(code) && code >= 0 && code < 1000 ? code : 5;
+        if (NO_EMBED.has(code) && this.cmd) { const c = this.cmd; this.report(); this.offer(c); return; }
+      } else if (d.event === 'infoDelivery' && d.info && typeof d.info === 'object') {
+        this.ready = true;
+        const i = d.info;
+        if (STATES[i.playerState] !== undefined) this.info.state = STATES[i.playerState];
+        if (Number.isFinite(i.volume)) this.info.volume = Math.max(0, Math.min(100, Math.round(i.volume)));
+        if (typeof i.muted === 'boolean') this.info.muted = i.muted;
+      } else {
+        return;
+      }
+      if (this.info.state === 'playing') delete this.info.error;
+      if (this.unmute) this.unmute.hidden = this.info.muted === false;
+      if (JSON.stringify(this.info) !== before) this.report();
+    }
+
+    report() {
+      clearTimeout(this.reportTimer);
+      // A burst of changes (buffering, playing, volume) goes as one event.
+      this.reportTimer = setTimeout(() => this.room.event({ event: 'player', ...this.info }), 150);
+    }
+
+    /** Move the player into a (re)drawn tile without reloading the video. */
+    attach(host) { if (this.box.parentNode !== host) host.replaceChildren(this.box); }
+    destroy() { window.removeEventListener('message', this.onMessage); clearTimeout(this.reportTimer); }
+  }
+
+  // ── the room ─────────────────────────────────────────────────────────
+
+  class Room {
+    /**
+     * opts: { device: 'pc' | 'phone', send(event) -> Promise, openLink(url), openVideo(videoId), toast(text) }
+     */
+    constructor(host, data, opts) {
+      this.host = host;
+      this.opts = opts;
+      this.device = opts.device;
+      this.data = clean(data ?? {});
+      this.root = el('div', `mr-room mr-${this.device}`);
+      this.head = el('div', 'mr-head');
+      this.grid = el('div', 'mr-grid');
+      this.root.append(this.head, this.grid);
+      host.replaceChildren(this.root);
+      this.player = new Player(this);
+      this.tickTimer = setInterval(() => this.refreshTimes(), 30_000);
+      this.render();
+      this.event({ event: 'ready' });
+    }
+
+    get layout() { return this.data.layout ?? { tiles: [] }; }
+
+    update(data) {
+      this.data = clean({ ...this.data, ...data });
+      this.render();
+    }
+
+    event(e) { Promise.resolve(this.opts.send(e)).catch(() => {}); }
+    command(cmd) { this.player.command(cmd); }
+
+    /** A hand change: worked out by the core, drawn at once, saved on the server. */
+    change(op) {
+      if (!core()?.ready) { this.opts.toast?.('The room is still loading.'); return; }
+      try {
+        const layout = core().call('apply', { layout: this.layout, op, device: this.device });
+        this.data.layout = layout;
+        this.render();
+        this.event({ event: 'layout', layout });
+      } catch (e) {
+        this.opts.toast?.(String(e.message ?? e));
+      }
+    }
+
+    renderHead() {
+      const title = el('div', 'mr-title', 'Morning Room');
+      const when = el('div', 'mr-asof');
+      when.dataset.asof = String(this.data.asOf ?? '');
+      when.textContent = this.data.asOf ? `Updated ${relative(this.data.asOf)}` : '';
+      const add = document.createElement('select');
+      add.className = 'mr-add';
+      add.setAttribute('aria-label', 'Add a tile');
+      add.append(new Option('+ Add tile', ''));
+      ADD_CHOICES.forEach(([type, scope, label], i) => add.append(new Option(label, String(i))));
+      add.addEventListener('change', () => {
+        const c = ADD_CHOICES[Number(add.value)];
+        add.value = '';
+        if (c) this.change({ action: 'add', type: c[0], ...(c[1] ? { scope: c[1] } : {}) });
+      });
+      const reset = button('mr-btn mr-ghost', 'Reset', 'Back to the starting layout', () => this.change({ action: 'reset' }));
+      this.head.replaceChildren(title, when, el('span', 'mr-gap'), add, reset);
+    }
+
+    refreshTimes() {
+      for (const t of this.root.querySelectorAll('[data-asof]')) {
+        const n = Number(t.dataset.asof);
+        if (n) t.textContent = `${t.classList.contains('mr-asof') ? 'Updated ' : ''}${relative(n)}`;
+      }
+    }
+
+    render() {
+      this.renderHead();
+      const tiles = [...this.layout.tiles];
+      const expanded = tiles.find(t => t.state === 'expanded');
+      this.grid.classList.toggle('mr-has-expanded', !!expanded);
+      this.grid.style.setProperty('--row', `${ROW_PX}px`);
+      const keep = new Set();
+      for (const t of tiles) {
+        let node = this.grid.querySelector(`:scope > [data-id="${CSS.escape(t.id)}"]`);
+        if (!node) { node = el('section', 'mr-tile'); node.dataset.id = t.id; this.grid.append(node); }
+        keep.add(node);
+        this.drawTile(node, t, expanded);
+      }
+      for (const node of [...this.grid.children]) if (!keep.has(node)) node.remove();
+      if (!tiles.some(t => t.type === 'player') && this.player.cmd) this.player.stop();
+    }
+
+    drawTile(node, t, expanded) {
+      const rows = t.state === 'collapsed' ? 1 : t.h;
+      node.className = `mr-tile mr-${t.type} mr-${t.state}`;
+      node.hidden = !!expanded && expanded !== t;
+      if (this.device === 'phone') {
+        node.style.gridColumn = '1 / -1';
+        node.style.gridRow = `auto / span ${rows}`;
+        node.style.order = String(t.y);
+      } else {
+        node.style.gridColumn = `${t.x + 1} / span ${Math.min(t.w, COLS - t.x)}`;
+        node.style.gridRow = `${t.y + 1} / span ${rows}`;
+      }
+      const name = t.title || (t.type === 'headlines' ? SCOPE_NAMES[t.scope] ?? 'Headlines' : KIND_NAMES[t.type]);
+      const bar = el('header', 'mr-tile-bar');
+      const label = el('span', 'mr-tile-name', name);
+      const tools = el('span', 'mr-tile-tools');
+      if (this.device === 'phone') {
+        tools.append(
+          button('mr-tool', '↑', `Move ${name} up`, () => this.step(t, -1)),
+          button('mr-tool', '↓', `Move ${name} down`, () => this.step(t, 1)),
+        );
+      }
+      tools.append(
+        button('mr-tool', t.state === 'collapsed' ? '▢' : '▁', t.state === 'collapsed' ? `Show ${name}` : `Fold ${name}`,
+          () => this.change({ action: t.state === 'collapsed' ? 'restore' : 'collapse', tile: t.id })),
+        button('mr-tool', t.state === 'expanded' ? '🗗' : '⛶', t.state === 'expanded' ? `Back to the grid` : `Fill the room with ${name}`,
+          () => this.change({ action: t.state === 'expanded' ? 'restore' : 'expand', tile: t.id })),
+        button('mr-tool', '×', `Remove ${name}`, () => this.change({ action: 'remove', tile: t.id })),
+      );
+      bar.append(label, tools);
+      // The body stays in place (never taken out and put back), so a playing video is not reloaded.
+      const oldBar = node.querySelector(':scope > .mr-tile-bar');
+      if (oldBar) oldBar.replaceWith(bar); else node.prepend(bar);
+      let body = node.querySelector(':scope > .mr-tile-body');
+      if (!body) { body = el('div', 'mr-tile-body'); node.append(body); }
+      node.querySelector(':scope > .mr-grip')?.remove();
+      body.hidden = t.state === 'collapsed';
+      if (t.state !== 'collapsed') this.drawBody(body, t);
+      if (this.device === 'pc' && t.state === 'normal' && !expanded) {
+        this.dragToMove(node, bar, t);
+        const grip = el('div', 'mr-grip');
+        grip.title = 'Drag to resize';
+        this.dragToResize(node, grip, t);
+        node.append(grip);
+      }
+    }
+
+    /** On the phone tiles stack, and a move's y is the place in the list (0 = top). */
+    step(t, dir) {
+      const order = [...this.layout.tiles].sort((a, b) => a.y - b.y || a.x - b.x);
+      const to = order.findIndex(x => x.id === t.id) + dir;
+      if (to < 0 || to >= order.length) return;
+      this.change({ action: 'move', tile: t.id, x: 0, y: to });
+    }
+
+    cell(clientX, clientY) {
+      const r = this.grid.getBoundingClientRect();
+      const colW = (r.width + GAP_PX) / COLS;
+      return {
+        x: Math.max(0, Math.min(COLS - 1, Math.floor((clientX - r.left) / colW))),
+        y: Math.max(0, Math.floor((clientY - r.top + this.grid.scrollTop) / (ROW_PX + GAP_PX))),
+        colW,
+      };
+    }
+
+    ghost(x, y, w, h) {
+      let g = this.grid.querySelector(':scope > .mr-ghost-tile');
+      if (!g) { g = el('div', 'mr-ghost-tile'); this.grid.append(g); }
+      g.style.gridColumn = `${x + 1} / span ${Math.min(w, COLS - x)}`;
+      g.style.gridRow = `${y + 1} / span ${h}`;
+      return g;
+    }
+
+    dragToMove(node, bar, t) {
+      bar.classList.add('mr-draggable');
+      bar.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('button')) return;
+        e.preventDefault();
+        const start = this.cell(e.clientX, e.clientY);
+        const grabX = start.x - t.x, grabY = start.y - t.y;
+        let to = { x: t.x, y: t.y }, moved = false;
+        bar.setPointerCapture(e.pointerId);
+        const move = (m) => {
+          const c = this.cell(m.clientX, m.clientY);
+          to = { x: Math.max(0, Math.min(COLS - t.w, c.x - grabX)), y: Math.max(0, c.y - grabY) };
+          moved ||= to.x !== t.x || to.y !== t.y;
+          node.classList.add('mr-dragging');
+          this.ghost(to.x, to.y, t.w, t.h);
+        };
+        const up = () => {
+          bar.removeEventListener('pointermove', move);
+          node.classList.remove('mr-dragging');
+          this.grid.querySelector(':scope > .mr-ghost-tile')?.remove();
+          if (moved) this.change({ action: 'move', tile: t.id, x: to.x, y: to.y });
+        };
+        bar.addEventListener('pointermove', move);
+        bar.addEventListener('pointerup', up, { once: true });
+        bar.addEventListener('pointercancel', up, { once: true });
+      });
+    }
+
+    dragToResize(node, grip, t) {
+      grip.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        let size = { w: t.w, h: t.h };
+        grip.setPointerCapture(e.pointerId);
+        const move = (m) => {
+          const c = this.cell(m.clientX, m.clientY);
+          size = { w: Math.max(1, Math.min(COLS - t.x, c.x - t.x + 1)), h: Math.max(1, Math.min(12, c.y - t.y + 1)) };
+          this.ghost(t.x, t.y, size.w, size.h);
+        };
+        const up = () => {
+          grip.removeEventListener('pointermove', move);
+          this.grid.querySelector(':scope > .mr-ghost-tile')?.remove();
+          if (size.w !== t.w || size.h !== t.h) this.change({ action: 'resize', tile: t.id, w: size.w, h: size.h });
+        };
+        grip.addEventListener('pointermove', move);
+        grip.addEventListener('pointerup', up, { once: true });
+        grip.addEventListener('pointercancel', up, { once: true });
+      });
+    }
+
+    // ── tile contents (all text) ──
+
+    drawBody(body, t) {
+      if (t.type === 'player') { this.player.attach(body); return; }
+      body.replaceChildren();
+      if (t.type === 'weather') this.drawWeather(body);
+      else if (t.type === 'top-story') this.drawTop(body);
+      else if (t.type === 'headlines') this.drawHeadlines(body, t.scope || 'world');
+      else if (t.type === 'ticker') this.drawTicker(body);
+    }
+
+    link(text, url, cls) {
+      const a = el('button', `mr-link ${cls ?? ''}`, text);
+      a.type = 'button';
+      if (url) {
+        a.title = url;
+        a.addEventListener('click', () => this.opts.openLink(url));
+      } else {
+        a.disabled = true;
+      }
+      return a;
+    }
+
+    stale(body, note) { if (note) body.append(el('div', 'mr-stale', `⚠ ${note}`)); }
+
+    drawWeather(body) {
+      const w = this.data.weather;
+      if (!w) { body.append(el('div', 'mr-muted', 'Weather is on its way…')); return; }
+      const now = el('div', 'mr-weather-now');
+      now.append(el('span', 'mr-temp', `${Math.round(w.temp)}°`), el('span', 'mr-cond', w.condition));
+      body.append(el('div', 'mr-place', w.place), now,
+        el('div', 'mr-muted', `Feels like ${Math.round(w.feelsLike)}° · sunrise ${w.sunrise} · sunset ${w.sunset}`));
+      const days = el('div', 'mr-days');
+      for (const [name, d] of [['Today', w.today], ['Tomorrow', w.tomorrow]]) {
+        if (!d) continue;
+        const day = el('div', 'mr-day');
+        day.append(el('b', '', name), el('span', '', `${Math.round(d.high)}° / ${Math.round(d.low)}°`), el('span', 'mr-muted', `☂ ${d.rainChance}%`));
+        days.append(day);
+      }
+      body.append(days);
+      const asof = el('div', 'mr-when');
+      asof.dataset.asof = String(w.asOf ?? '');
+      asof.textContent = relative(w.asOf);
+      body.append(asof);
+      if (w.stale) this.stale(body, 'The weather service is not answering; this may be old.');
+    }
+
+    drawTop(body) {
+      const t = this.data.top;
+      if (!t) { body.append(el('div', 'mr-muted', 'Working out the most-covered story…')); return; }
+      body.append(el('div', 'mr-label', `Carried by ${t.outletCount} outlets`), el('div', 'mr-top-title', t.title));
+      if (t.summary) body.append(el('div', 'mr-summary', t.summary));
+      const outlets = el('div', 'mr-outlets');
+      for (const o of t.outlets ?? []) outlets.append(this.link(o.name, o.url, 'mr-chip'));
+      body.append(outlets);
+      if (t.method === 'feeds') body.append(el('div', 'mr-muted', 'Worked out from the room\'s own feeds.'));
+      if (t.stale) this.stale(body, 'This may be a little old.');
+    }
+
+    drawHeadlines(body, scope) {
+      const feed = (this.data.feeds ?? []).find(f => f.scope === scope);
+      if (!feed) { body.append(el('div', 'mr-muted', 'No headlines yet.')); return; }
+      if (feed.stale) this.stale(body, feed.note || 'Some feeds are down; the list may be a little old.');
+      const list = el('ol', 'mr-list');
+      for (const h of feed.items ?? []) {
+        const li = el('li');
+        li.append(this.link(h.title, h.url, 'mr-headline'));
+        const meta = el('div', 'mr-meta');
+        const f = flag(h.country);
+        meta.append(document.createTextNode(`${f ? `${f} ` : ''}${h.source} · `));
+        const when = el('span', '', relative(h.published));
+        when.dataset.asof = String(h.published ?? '');
+        meta.append(when);
+        if (h.outlets > 1) meta.append(el('span', 'mr-badge', `${h.outlets} outlets`));
+        li.append(meta);
+        list.append(li);
+      }
+      body.append(list);
+    }
+
+    drawTicker(body) {
+      const items = this.data.ticker ?? [];
+      const track = el('div', 'mr-ticker-track');
+      // Twice over, so the scroll loops without a gap.
+      for (let n = 0; n < 2; n++) {
+        for (const h of items) {
+          track.append(this.link(`${h.source}: ${h.title}`, h.url, 'mr-ticker-item'));
+        }
+      }
+      track.style.animationDuration = `${Math.max(30, items.length * 6)}s`;
+      body.append(track);
+    }
+
+    destroy() { clearInterval(this.tickTimer); this.player.destroy(); }
+  }
+
+  window.MorningRoom = {
+    /** Draw a room into `host`. Returns the room: update(data), command(cmd), destroy(). */
+    mount(host, data, opts) { return new Room(host, data, opts); },
+  };
+})();

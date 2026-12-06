@@ -12,3 +12,6 @@ __pycache__/
 .pytest_cache/
 server/test/node_modules
 app/ui/artifact/lib/
+server/morning/target/
+app/morning-wasm/target/
+app/ui/morning/morning.wasm

@@ -42,6 +42,7 @@ import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES } from './alfred.js'
 import { startAlfred } from './alfred-link.js'
+import { MORNING_RULES, MorningClient, handleRoomEvent, registerMorningTools, type Device, type Room, type RoomBridge } from './morning.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -218,6 +219,25 @@ export function apply(ctx: Context): void {
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
   registerArtifactTools(ctx, bridge, artifacts)
+
+  // ── Morning Room: news, weather and YouTube from the jarvis-morning service ─
+  const morning = new MorningClient(process.env.JARVIS_MORNING_URL ?? 'http://morning:8796', process.env.JARVIS_MORNING_TOKEN ?? '')
+  if (!morning.configured) ctx.logger.warn('jarvis-relay: JARVIS_MORNING_TOKEN is not set, so the Morning Room is off')
+  const room: Room = { windows: new Map() }
+  const kindOf = (c: Client | undefined): Device | undefined => (isOpen(c) ? (c.phone ? 'phone' : 'pc') : undefined)
+  const roomBridge: RoomBridge = {
+    windows: bridge,
+    askerDevice: () => kindOf(deskTarget()),
+    deviceOf: (windowId) => {
+      const owner = openWindows.get(windowId)?.owner
+      return owner === undefined ? undefined : kindOf(clients.get(owner))
+    },
+    send: (frame) => {
+      const owner = openWindows.get(frame.windowId)?.owner
+      return owner !== undefined && sendTo(clients.get(owner), frame)
+    },
+  }
+  registerMorningTools(ctx, morning, roomBridge, room)
 
   // ── Dan's folders: the PC's, and the phone app's own. fs.command / fs.result ─
   const pcClient = (): Client | undefined => [...clients.values()].find(c => isOpen(c) && !c.phone)
@@ -486,6 +506,13 @@ export function apply(ctx: Context): void {
         name: 'deployment:artifacts',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 3,
         text: ARTIFACT_RULES,
+        interpolate: false,
+      })
+      // Morning Room: its own section too.
+      agentCtx.systemPrompt.section({
+        name: 'deployment:morning',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 5,
+        text: MORNING_RULES,
         interpolate: false,
       })
       // Helpers: their own section too.
@@ -791,7 +818,15 @@ export function apply(ctx: Context): void {
         }
         case 'window.closed':
           openWindows.delete(frame.windowId)
+          for (const [d, w] of room.windows) if (w === frame.windowId) room.windows.delete(d)
           return
+        case 'room.event': {
+          // Only from the device that has that room open.
+          const w = openWindows.get(frame.windowId)
+          if (w === undefined || w.kind !== 'morning' || w.owner !== ws) return
+          void handleRoomEvent(morning, room, client.phone ? 'phone' : 'pc', frame, m => ctx.logger.warn(`jarvis-relay: ${m}`))
+          return
+        }
         case 'desk.result':
         case 'fs.result': {
           let resolve: ((answer: DeskAnswer) => void) | undefined

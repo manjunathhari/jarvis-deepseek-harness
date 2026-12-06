@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Stricter than the app's own policy: this page loads nothing but its own files, and
+       frames only YouTube's privacy-enhanced player. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Morning Room</title>
+  <link rel="stylesheet" href="morning.css">
+</head>
+<body class="mr-window">
+  <div id="room"></div>
+  <div id="toast" class="mr-toast" hidden></div>
+  <script src="core.js"></script>
+  <script src="room.js"></script>
+  <script src="morning.js"></script>
+</body>
+</html>

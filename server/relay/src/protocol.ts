@@ -17,6 +17,18 @@ export type ClientFrame =
   | { v: 1; type: 'fs.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'ping'; at?: number }
   | { v: 1; type: 'helper.cancel'; helperId: string }
+  | RoomEventFrame
+
+/** The Morning Room window reports: it is ready, the player changed, or the user rearranged its tiles. */
+export interface RoomEventFrame {
+  v: 1; type: 'room.event'; windowId: string; event: 'ready' | 'player' | 'layout'
+  state?: string; videoId?: string; title?: string; channel?: string
+  volume?: number; muted?: boolean; live?: boolean; error?: number
+  layout?: { tiles: Array<{ id: string; type: string; title: string; scope: string; x: number; y: number; w: number; h: number; state: string }> }
+}
+
+export const ROOM_ACTIONS = ['play', 'pause', 'resume', 'stop', 'mute', 'unmute', 'volume', 'offer'] as const
+export type RoomAction = typeof ROOM_ACTIONS[number]
 
 /** The asking device's screen, in CSS px (the phone sends it with every request). */
 export interface Screen { width: number; height: number; orientation: 'portrait' | 'landscape' }
@@ -67,7 +79,7 @@ export function parseWhere(value: unknown): Where | undefined {
 export type TurnStatus = 'completed' | 'cancelled' | 'failed'
 
 /** note = plain text; web = a page from Dan's browser (screenshot, address, text); artifact = the artifact panel. */
-export type WindowKind = 'note' | 'web' | 'artifact'
+export type WindowKind = 'note' | 'web' | 'artifact' | 'morning'
 
 /** What an artifact can be (artifacts.ts; the app renders each in a sandboxed frame). */
 export const ARTIFACT_TYPES = ['html', 'react', 'markdown', 'svg', 'mermaid', 'code'] as const
@@ -120,11 +132,20 @@ export type ServerFrame =
     url?: string; image?: string
     /** Artifact windows (kind artifact). */
     artifact?: ArtifactOpen
+    /** Morning Room windows (kind morning): the room's snapshot (layout, weather, news, channels). */
+    room?: Record<string, unknown>
   }
   | {
     v: 1; type: 'window.update'; windowId: string; title?: string; content?: string; style?: NoteStyle; url?: string; image?: string
     /** Artifact windows: `content` is this new version. */
     artifact?: { version: number }
+    /** Morning Room windows: the parts of the snapshot that changed (e.g. just the layout). */
+    room?: Record<string, unknown>
+  }
+  /** A player command for a Morning Room window ("offer" shows an Open on YouTube button instead). */
+  | {
+    v: 1; type: 'room.cmd'; windowId: string; action: RoomAction
+    videoId?: string; title?: string; channel?: string; live?: boolean; volume?: number; muted?: boolean
   }
   | { v: 1; type: 'desk.command'; requestId: string; op: DeskOp; args: Record<string, unknown> }
   /** actor: set when a helper sent it ("Helper h1 (files)"), for the PC's audit log. */
@@ -224,7 +245,65 @@ export function parseClientFrame(raw: string): ClientFrame {
     case 'helper.cancel':
       if (typeof f.helperId !== 'string' || !/^(h\d{1,6}|all)$/.test(f.helperId)) throw new Error('invalid helper.cancel')
       return { v: 1, type: 'helper.cancel', helperId: f.helperId }
+    case 'room.event':
+      return parseRoomEvent(f)
     default:
       throw new Error('unknown frame type')
   }
+}
+
+const PLAYER_STATES = ['idle', 'unstarted', 'playing', 'paused', 'buffering', 'cued', 'ended', 'error']
+const TILE_TYPES = ['weather', 'top-story', 'headlines', 'ticker', 'player']
+
+function parseRoomEvent(f: Record<string, unknown>): RoomEventFrame {
+  const bad = () => new Error('invalid room.event')
+  if (!str(f.windowId) || (f.event !== 'ready' && f.event !== 'player' && f.event !== 'layout')) throw bad()
+  const out: RoomEventFrame = { v: 1, type: 'room.event', windowId: f.windowId, event: f.event }
+  if (f.state !== undefined) {
+    if (typeof f.state !== 'string' || !PLAYER_STATES.includes(f.state)) throw bad()
+    out.state = f.state
+  }
+  if (f.videoId !== undefined) {
+    if (typeof f.videoId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(f.videoId)) throw bad()
+    out.videoId = f.videoId
+  }
+  for (const [key, max] of [['title', 200], ['channel', 100]] as const) {
+    if (f[key] === undefined) continue
+    if (typeof f[key] !== 'string') throw bad()
+    out[key] = (f[key] as string).slice(0, max)
+  }
+  if (f.volume !== undefined) {
+    if (!Number.isInteger(f.volume) || (f.volume as number) < 0 || (f.volume as number) > 100) throw bad()
+    out.volume = f.volume as number
+  }
+  for (const key of ['muted', 'live'] as const) {
+    if (f[key] === undefined) continue
+    if (typeof f[key] !== 'boolean') throw bad()
+    out[key] = f[key] as boolean
+  }
+  if (f.error !== undefined) {
+    if (!Number.isInteger(f.error) || (f.error as number) < 0 || (f.error as number) >= 1000) throw bad()
+    out.error = f.error as number
+  }
+  if (f.layout !== undefined) {
+    const l = f.layout as { tiles?: unknown }
+    if (typeof l !== 'object' || l === null || !Array.isArray(l.tiles) || l.tiles.length > 24) throw bad()
+    const tiles = l.tiles.map((raw: unknown) => {
+      const t = raw as Record<string, unknown>
+      if (typeof t !== 'object' || t === null || !str(t.id, 40) || !/^[A-Za-z0-9-]+$/.test(t.id) || typeof t.type !== 'string' || !TILE_TYPES.includes(t.type)) throw bad()
+      const n = (k: string) => {
+        const v = t[k]
+        if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 200) throw bad()
+        return v as number
+      }
+      const state = t.state === undefined ? 'normal' : t.state
+      if (state !== 'normal' && state !== 'expanded' && state !== 'collapsed') throw bad()
+      return {
+        id: t.id, type: t.type, title: typeof t.title === 'string' ? t.title.slice(0, 40) : '',
+        scope: typeof t.scope === 'string' ? t.scope.slice(0, 40) : '', x: n('x'), y: n('y'), w: n('w'), h: n('h'), state,
+      }
+    })
+    out.layout = { tiles }
+  }
+  return out
 }

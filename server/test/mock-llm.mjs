@@ -30,6 +30,10 @@
 //                            "have a helper save the quiz" (files + a slow writer), "send a researcher to the trap page";
 //                            a "[helper update]" line makes Dan say "Update: <the lines>"
 //   a helper's own turns  -> scripted by its task (see helperReply below)
+//   Morning Room          -> "open the morning room", "india headlines", "world headlines", "what is the top story",
+//                            "move the player to the top left", "make the player bigger", "play al jazeera", "play ndtv",
+//                            "turn the volume to 30", "pause the news", "what is playing", "stop the news",
+//                            "close the morning room" call the morning tools; the reply repeats the tool's result
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -156,6 +160,7 @@ createServer((req, res) => {
     } else if (last?.role === 'tool') {
       const text = String(last.content ?? '')
       if (lastCall.startsWith('alfred_')) await streamText(res, `Alfred tool said: ${text}`)
+      else if (/Morning Room|headlines \(|Most covered story|^Done \(|^Done: |^Playing |^Player |cannot be played inside the room|^Nothing is playing/.test(text)) await streamText(res, `Morning: ${text}`)
       else if (/^(Moved|Resized|Snapped|Arranged|Brought|Could not|w-|Monitor|No windows)/.test(text) || /is now/.test(text)) await streamText(res, `Done. ${text}`)
       else if (/Approved/.test(text)) await streamText(res, 'Approved and done, sir.')
       else if (/Not approved/.test(text)) await streamText(res, 'Very good, sir. I left it alone.')
@@ -190,6 +195,21 @@ createServer((req, res) => {
         ['what screens', 'get_screens', {}],
         ['move window w-nope', 'move_window', { windowId: 'w-nope', x: 10, y: 10 }],
       ].find(([phrase]) => lower.includes(phrase))
+      const morning = [
+        ['open the morning room', 'morning_open', {}],
+        ['close the morning room', 'morning_close', {}],
+        ['india headlines', 'news_digest', { scope: 'india', count: 3 }],
+        ['world headlines', 'news_digest', { scope: 'world', count: 10 }],
+        ['what is the top story', 'top_story', {}],
+        ['move the player to the top left', 'room_tile', { action: 'move', tile: 'player', x: 0, y: 0 }],
+        ['make the player bigger', 'room_tile', { action: 'resize', tile: 'player', w: 8, h: 6 }],
+        ['play al jazeera', 'yt_play', { channel: 'aljazeera' }],
+        ['play ndtv', 'yt_play', { channel: 'NDTV' }],
+        ['turn the volume to 30', 'yt_control', { action: 'volume', volume: 30 }],
+        ['pause the news', 'yt_control', { action: 'pause' }],
+        ['stop the news', 'yt_control', { action: 'stop' }],
+        ['what is playing', 'yt_status', {}],
+      ].find(([phrase]) => lower.includes(phrase))
       const slow = (n, extra = {}) => Array.from({ length: n }, (_, i) => ['spawn_helper', { task: `slow job ${i + 1}`, role: 'writer', ...extra }])
       // Alfred lines: the job id is the one named, or the last one in the conversation.
       const jobId = /\b(j\d+)\b/.exec(said)?.[1]
@@ -210,7 +230,9 @@ createServer((req, res) => {
         [/^merge alfred's pr/, 'alfred_merge', { jobId }],
         [/^cancel the alfred job/, 'alfred_cancel', { jobId }],
       ].map(([re, tool, args]) => { const m = re.exec(asked); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
-      if (alfredLine) {
+      if (morning) {
+        streamToolCall(res, morning[1], morning[2])
+      } else if (alfredLine) {
         streamToolCall(res, ...alfredLine)
       } else if (said.includes('[alfred update]')) {
         const lines = said.split('\n').filter(l => /^alfred j\d+/.test(l))

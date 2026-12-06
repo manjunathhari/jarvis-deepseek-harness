@@ -161,3 +161,8 @@ body.ptt .phone .mic { opacity: 1; box-shadow: 0 0 0 6px color-mix(in srgb, var(
 .helpers .queued { opacity: .7; }
 .helpers .done { border-color: #34d399; }
 .helpers .failed, .helpers .cancelled { border-color: #f87171; opacity: .8; }
+
+/* A Morning Room card: the room fills the card and scrolls inside. */
+.morning-card { display: flex; flex-direction: column; }
+.morning-host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.morning-host .mr-room { flex: 1; min-height: 0; }

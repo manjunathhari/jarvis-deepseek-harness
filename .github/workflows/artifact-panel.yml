@@ -3,13 +3,15 @@ name: Artifact panel (renderer and sandbox)
 # the way the app does: a sandboxed iframe on another origin with the app's CSP. Checks the
 # calculator, chart and document, the version arrows and buttons on the PC panel and the
 # phone card, and that an artifact cannot reach the network, storage, its parent or Tauri.
+# Also draws the Morning Room (app/ui/morning) with its WebAssembly core: tiles, hand
+# changes, the player protocol against a stub YouTube embed, and the phone column.
 
 on:
   push:
     branches: [main, "claude/**"]
-    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/phone.*", ".github/workflows/artifact-panel.yml"]
+    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", ".github/workflows/artifact-panel.yml"]
   pull_request:
-    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/phone.*", ".github/workflows/artifact-panel.yml"]
+    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", ".github/workflows/artifact-panel.yml"]
   workflow_dispatch:
 
 permissions:
@@ -29,6 +31,11 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
+      - name: Build the Morning Room core (WebAssembly) and test it
+        run: |
+          rustup target add wasm32-unknown-unknown
+          (cd app/morning-wasm && cargo test --locked)
+          sh app/morning-wasm/build.sh
       - name: Install Chromium for the tests
         working-directory: app/artifact-lib
         run: npx playwright install --with-deps chromium
