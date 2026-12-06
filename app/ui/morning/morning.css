@@ -14,8 +14,8 @@ html:has(> .mr-window), .mr-window { background: transparent; }
   background:
     linear-gradient(118deg, rgba(255, 255, 255, 0) 36%, rgba(255, 255, 255, .055) 40%, rgba(255, 255, 255, 0) 44%,
       rgba(255, 255, 255, 0) 47%, rgba(255, 255, 255, .03) 49%, rgba(255, 255, 255, 0) 51%),
-    radial-gradient(ellipse at 40% 0%, rgba(4, 12, 30, .80) 0, rgba(2, 6, 17, .84) 55%, rgba(1, 3, 10, .88) 100%); }
-.mr-window .mr-tile { --tile: rgba(8, 20, 44, .62); border-color: rgba(186, 230, 253, .18);
+    radial-gradient(ellipse at 40% 0%, rgba(4, 12, 30, .55) 0, rgba(2, 6, 17, .58) 55%, rgba(1, 3, 10, .62) 100%); }
+.mr-window .mr-tile { --tile: rgba(8, 20, 44, .42); border-color: rgba(186, 230, 253, .18);
   background-image: linear-gradient(180deg, rgba(255, 255, 255, .05) 0, rgba(255, 255, 255, 0) 3px);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .20), inset 0 -1px 0 rgba(0, 0, 0, .4), 0 10px 28px rgba(0, 0, 0, .45); }
 .mr-room { --row: 58px; --gap: 10px; --tile: rgba(14, 30, 58, .72); --line: rgba(125, 211, 252, .18);
