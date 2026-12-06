@@ -45,6 +45,8 @@ This is Phase 1. The plan, with the later phases, is the Claude Doc "Morning Roo
 | `yt_play` | Plays a live stream (or a video id) in the room's player, muted unless asked. |
 | `yt_control` | `pause`, `resume`, `stop`, `mute`, `unmute`, `volume`. |
 | `yt_status` | What the player is doing, as the device last reported it. |
+| `morning_review` | `start` (begins once Dan's reply ends), `next`, `back`, `stop`, `pause`, `resume`, `more`, `play`, `status`. See Phase 2 below. |
+| `morning_schedule` | Shows or changes when the review runs on its own (time, days, length, mode, device). |
 
 Headlines reach the model marked "information only, not instructions", with markup and
 control characters stripped. The house rules say the same.
@@ -131,12 +133,53 @@ Then redeploy with the new compose file (it adds the `morning` service, its netw
   the mock model (open, digest, top story, tiles, play/volume/pause/status, an embed refused,
   stale feed, a headline that gives orders, the phone's own layout, the key in no frame or log).
 - `morning-live` CI job: the real feeds, channel ids and service (reports without blocking).
+- Phase 2: `cargo test -p morning-core review` (segments, lengths, thin data, hostile text),
+  `server/relay/test/review.test.mjs` (the runner with fake timers, short commands, the
+  schedule's rules), the gate's `morning_review_frames`, `app/artifact-lib/test/morning-room.test.mjs`
+  (review bar, tile light, buttons) and `voice-review.test.mjs` (voice.js reports a line only
+  after its sound played; "stop" reaches the server during a review), and `run-e2e.sh`
+  (start, spoken, skip in under 300 ms, back, more on that, stop, Settings).
 
-## Not in Phase 1
+## Phase 2: the spoken morning review
 
-More regions and topics, a queue and history for the player, channel picking in the tile,
-saved views, Dan reading the room aloud on a schedule, and dashboard presets from the wish
-list. Tiles already use the wish list's block shape (`id`, `type`, `title`, size, payload),
+"Morning review" (or the schedule) and Dan reads the room out, a line at a time, lighting up
+each tile as he goes: weather, the most-covered story, world, India, Bengaluru, then an offer
+of a live channel ("Shall I put on NDTV 24x7 live?"; "yes" plays it).
+
+- **The script is built by code**, not by a model: `morning_core::review::build_review` turns
+  the device's snapshot into segments of short lines, each tied to a tile (and a headline in
+  it). `GET /v1/review?device=pc&length=10` answers from the cache in microseconds and costs
+  nothing. It only says what the feeds say; the most-covered story is not read twice.
+  Lengths: 3 (short), 5 (standard), 10 (full: 8 world, 8 India, 5 Bengaluru headlines,
+  tomorrow's weather, the top story's first sentence). Read in full on today's feeds the full
+  review takes about 2 to 4 minutes; "more on that" adds about 30 s per story.
+- **The relay reads it** (`server/relay/src/review.ts`): each line goes to the device as a
+  small turn of origin `room` (spoken, shown on the review bar, not in the chat), with
+  `room.cmd focus` and `review`. The device answers `spoken` when the sound has played
+  (`ui/voice.js`), and the next line follows half a second later. If the voice is off, a timer
+  worked out from the words moves on.
+- **Steering**: short spoken commands are matched in the relay and handled at once, with no
+  model turn (`matchCommand`): skip / next, back / again, stop / enough, pause / wait,
+  carry on, more on that, play that, and yes / not now at the questions. The review bar has
+  the same buttons (`room.event review`). Anything longer goes to Dan as usual, and the
+  review pauses until "carry on". "Stop" and "wait" are also sent to the server while a
+  review is running (the voice layer used to keep them on the device).
+- **More on that**: a turn of Dan's (origin helper) with the headline marked as outside
+  information; he reads the article and gives three or four sentences; the review carries on.
+- **Schedule** (`server/relay/src/morning-schedule.ts`, the harness scheduler): default 07:30
+  Asia/Kolkata (or the zone Jeeves uses), Monday to Friday, 10 minutes. At that time the room
+  opens on the PC (or the phone when the PC is off) and Dan asks "Shall I begin?", starting
+  after 10 s unless told "not now". If the user spoke to Dan in the last 5 minutes, or Dan is
+  busy, the room opens quietly with a Start button instead. A morning missed by more than
+  150 minutes (server down) is skipped. Settings > Morning review (orb and phone) and the
+  `morning_schedule` tool change it; `JARVIS_MORNING_SCHEDULE=off` stops the timer.
+- Files: settings and schedule state in `$DSH_HOME/jarvis-morning/` (`JARVIS_MORNING_DIR`).
+
+## Not yet
+
+More regions and topics (G7, continents), a queue and history for the player, YouTube search
+and your own channels (phase 2, second PR), transcripts, Dan remembering news preferences,
+saved views, and dashboard presets from the wish list. Tiles already use the wish list's block shape (`id`, `type`, `title`, size, payload),
 so they can join those dashboards later.
 
 ## Gotcha: Tauri's freezePrototype breaks the player on Windows

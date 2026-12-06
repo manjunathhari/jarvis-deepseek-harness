@@ -254,6 +254,45 @@ pub(crate) fn jeeves_frame(change: &Value) -> Result<Value, String> {
     Ok(frame)
 }
 
+/// The morning review's schedule from the Settings panel: only these keys go up as a
+/// `morning.set` frame; the gate and the relay check every value again.
+#[tauri::command]
+fn morning_settings(app: AppHandle, change: Value) -> Result<(), String> {
+    let frame = morning_frame(&change)?;
+    if !send_frame(&app, frame) {
+        return Err("I can't reach the server right now.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn morning_frame(change: &Value) -> Result<Value, String> {
+    const KEYS: &[&str] = &["time", "days", "length", "mode", "device"];
+    let obj = change.as_object().ok_or("That is not a settings change.")?;
+    let mut frame = json!({ "v": 1, "type": "morning.set" });
+    for (k, v) in obj {
+        if !KEYS.contains(&k.as_str()) {
+            return Err(format!("{k} is not one of the morning review's settings."));
+        }
+        frame[k] = v.clone();
+    }
+    Ok(frame)
+}
+
+/// The voice finished reading a line of the morning review, so the server reads the next.
+/// Only review lines ("room-..." requests) are reported.
+#[tauri::command]
+fn review_spoken(app: AppHandle, request_id: String) -> Result<(), String> {
+    if !review_line_id(&request_id) {
+        return Err("not a review line".into());
+    }
+    send_frame(&app, json!({ "v": 1, "type": "spoken", "requestId": request_id }));
+    Ok(())
+}
+
+pub(crate) fn review_line_id(id: &str) -> bool {
+    id.len() <= 64 && id.starts_with("room-") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// An https link with only URL-safe characters, so it can go to the browser as one argument.
 fn is_admin_url(url: &str) -> bool {
     url.len() <= 512
@@ -594,7 +633,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -783,6 +822,8 @@ fn run_phone() {
             save_settings,
             brain_settings,
             jeeves_settings,
+            morning_settings,
+            review_spoken,
             open_admin,
             phone::note_closed,
             phone::phone_notes,
@@ -891,6 +932,8 @@ fn run_desktop() {
             save_settings,
             brain_settings,
             jeeves_settings,
+            morning_settings,
+            review_spoken,
             open_admin,
             open_window_url,
             window_content,
@@ -927,6 +970,17 @@ fn run_desktop() {
 mod jeeves_tests {
     use super::jeeves_frame;
     use serde_json::json;
+
+    #[test]
+    fn only_morning_settings_go_up() {
+        let f = super::morning_frame(&json!({ "time": "07:30", "days": [1, 2], "length": 5, "mode": "quiet", "device": "pc" })).unwrap();
+        assert_eq!(f["type"], "morning.set");
+        assert_eq!(f["length"], 5);
+        assert!(super::morning_frame(&json!({ "script": "x" })).is_err());
+        assert!(super::review_line_id("room-1b2c-3d"));
+        assert!(!super::review_line_id("r-1"));
+        assert!(!super::review_line_id("room-<x>"));
+    }
 
     #[test]
     fn only_jeeves_settings_go_up() {
