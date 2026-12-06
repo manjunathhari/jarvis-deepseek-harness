@@ -154,6 +154,18 @@ mod tests {
         assert!(heads.contains(&format!("{commit} refs/heads/alfred/j1-test")), "{heads}");
         assert!(heads.contains("refs/heads/main"), "{heads}");
 
+        // A thin bundle (only the commits past the checkout's base) is enough: the mirror
+        // already holds the base, so the worker never sends the whole history.
+        std::fs::write(work.join("c.txt"), "three").unwrap();
+        sh(&work, &["add", "."]).await;
+        sh(&work, &["commit", "--quiet", "-m", "three"]).await;
+        let thin = t.path().join("thin.bundle");
+        sh(&work, &["bundle", "create", "--quiet", thin.to_str().unwrap(), "alfred/j1-test", "^main"]).await;
+        let thin_commit = m.push_bundle("j1", "alfred/j1-test", &thin).await.unwrap();
+        assert_ne!(thin_commit, commit);
+        let check = Command::new("git").args(["--git-dir", origin.to_str().unwrap(), "rev-parse", "refs/heads/alfred/j1-test"]).output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&check.stdout).trim(), thin_commit);
+
         // A bundle without the named branch is refused.
         assert!(m.push_bundle("j1", "alfred/j1-other", &out).await.unwrap_err().to_string().contains("no refs/heads/alfred/j1-other"));
 

@@ -392,7 +392,29 @@ fn plan_header(headers: &HeaderMap) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-async fn push(State(s): State<S>, Query(q): Query<JobQuery>, headers: HeaderMap, body: Bytes) -> Response {
+/// Largest bundle Alfred may hand back.
+const MAX_PUSH_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Write a request body to `file` chunk by chunk, so a big bundle never sits in memory
+/// (the gate runs in 256 MB and a 115 MB bundle held twice got it killed mid-push).
+async fn body_to_file(body: Body, file: &std::path::Path) -> Result<u64, String> {
+    use tokio::io::AsyncWriteExt;
+    let mut out = tokio::fs::File::create(file).await.map_err(|e| e.to_string())?;
+    let mut stream = body.into_data_stream();
+    let mut n: u64 = 0;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        n += chunk.len() as u64;
+        if n > MAX_PUSH_BYTES {
+            return Err(format!("the bundle is over {} MB", MAX_PUSH_BYTES / 1024 / 1024));
+        }
+        out.write_all(&chunk).await.map_err(|e| e.to_string())?;
+    }
+    out.flush().await.map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
+async fn push(State(s): State<S>, Query(q): Query<JobQuery>, headers: HeaderMap, body: Body) -> Response {
     let Some(job) = s.job(&q.job) else { return err(StatusCode::NOT_FOUND, "no such job") };
     if let Some(why) = job.push_refusal(&q.branch, &plan_header(&headers)) {
         s.audit(&q.job, "git.push", false, json!({ "branch": q.branch, "refused": why }));
@@ -400,14 +422,19 @@ async fn push(State(s): State<S>, Query(q): Query<JobQuery>, headers: HeaderMap,
     }
     let _g = s.git_lock.lock().await;
     let file = s.cfg.data.join(format!("in-{}.bundle", q.job));
-    if let Err(e) = std::fs::write(&file, &body) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    }
+    let bytes = match body_to_file(body, &file).await {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&file);
+            s.audit(&q.job, "git.push", false, json!({ "branch": q.branch, "error": e }));
+            return err(StatusCode::PAYLOAD_TOO_LARGE, e);
+        }
+    };
     let r = s.mirror.push_bundle(&q.job, &q.branch, &file).await;
     let _ = std::fs::remove_file(&file);
     match r {
         Ok(commit) => {
-            s.audit(&q.job, "git.push", true, json!({ "branch": q.branch, "commit": commit, "bytes": body.len() }));
+            s.audit(&q.job, "git.push", true, json!({ "branch": q.branch, "commit": commit, "bytes": bytes }));
             Json(json!({ "ok": true, "commit": commit })).into_response()
         }
         Err(e) => {

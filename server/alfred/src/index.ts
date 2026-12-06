@@ -778,13 +778,25 @@ export function apply(ctx: Context): void {
     if (!f.commits) return stopWithPartial(j, 'no changes were committed on the branch')
     setState(j, 'pushing', `pushing ${a.branch}`)
     const bundle = join(dirOf(j.id), 'out.bundle')
-    await git(j.id, ['bundle', 'create', bundle, a.branch])
     const planB64 = Buffer.from(plan, 'utf8').toString('base64')
-    const pushed = await gate(`/git/push?job=${j.id}&branch=${encodeURIComponent(a.branch)}`, {
-      method: 'POST', body: readFileSync(bundle), headers: { 'content-type': 'application/octet-stream', 'x-alfred-plan': planB64 },
-    })
-    rmSync(bundle, { force: true })
-    const pv = await pushed.json() as { ok?: boolean; error?: string; commit?: string }
+    // Only the commits the gate lacks: everything up to the checkout's base is already in its
+    // mirror. A whole-history bundle (115 MB) once got the gate killed mid-push.
+    const send = async (thin: boolean) => {
+      const whole = () => git(j.id, ['bundle', 'create', bundle, a.branch])
+      if (thin && j.baseCommit) await git(j.id, ['bundle', 'create', bundle, a.branch, `^${j.baseCommit}`]).catch(whole)
+      else await whole()
+      try {
+        const r = await gate(`/git/push?job=${j.id}&branch=${encodeURIComponent(a.branch)}`, {
+          method: 'POST', body: readFileSync(bundle), headers: { 'content-type': 'application/octet-stream', 'x-alfred-plan': planB64 },
+        })
+        return { r, v: await r.json().catch(() => ({})) as { ok?: boolean; error?: string; commit?: string } }
+      } finally {
+        rmSync(bundle, { force: true })
+      }
+    }
+    let { r: pushed, v: pv } = await send(true)
+    // A thin bundle the gate cannot complete (it lacks the base) goes again whole.
+    if ((!pushed.ok || !pv.ok) && j.baseCommit && /prerequisite|lacks|verify/i.test(pv.error ?? '')) ({ r: pushed, v: pv } = await send(false))
     if (!pushed.ok || !pv.ok) throw new Error(pv.error ?? `gate answered ${pushed.status}`)
     audit(j.id, { event: 'pushed', branch: a.branch, commit: pv.commit })
     const title = `Alfred: ${(/^#\s+(.+)$/m.exec(plan)?.[1] ?? j.request).slice(0, 90)}`
