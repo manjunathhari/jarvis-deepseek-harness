@@ -69,15 +69,16 @@ impl Mirror {
         let head = format!("refs/heads/{}", self.base);
         self.run(Some(&self.dir), &["symbolic-ref", "HEAD", &head]).await?;
         let spec = format!("+refs/heads/{0}:refs/heads/{0}", self.base);
-        self.run(Some(&self.dir), &["fetch", "--quiet", "--no-tags", &self.remote, &spec]).await?;
+        // Alfred's own earlier branches too (read-only for him), so a job can carry on from one.
+        self.run(Some(&self.dir), &["fetch", "--quiet", "--no-tags", "--prune", &self.remote, &spec, "+refs/heads/alfred/*:refs/heads/alfred/*"]).await?;
         Ok(())
     }
 
-    /// A bundle of the base branch, for Alfred's checkout.
+    /// A bundle of the base branch and Alfred's earlier `alfred/*` branches, for his checkout.
     pub async fn bundle_base(&self, out: &Path) -> anyhow::Result<()> {
         self.refresh().await?;
         let out_s = out.to_string_lossy().into_owned();
-        self.run(Some(&self.dir), &["bundle", "create", "--quiet", &out_s, "HEAD", &self.base]).await?;
+        self.run(Some(&self.dir), &["bundle", "create", "--quiet", &out_s, "HEAD", &self.base, "--branches=alfred/*"]).await?;
         Ok(())
     }
 
@@ -144,6 +145,14 @@ mod tests {
         assert_eq!(commit.len(), 40);
         let check = Command::new("git").args(["--git-dir", origin.to_str().unwrap(), "rev-parse", "refs/heads/alfred/j1-test"]).output().await.unwrap();
         assert_eq!(String::from_utf8_lossy(&check.stdout).trim(), commit);
+
+        // The next job's bundle carries j1's branch, so it can carry on from it.
+        let next = t.path().join("next.bundle");
+        m.bundle_base(&next).await.unwrap();
+        let heads = Command::new("git").args(["bundle", "list-heads", next.to_str().unwrap()]).output().await.unwrap();
+        let heads = String::from_utf8_lossy(&heads.stdout).into_owned();
+        assert!(heads.contains(&format!("{commit} refs/heads/alfred/j1-test")), "{heads}");
+        assert!(heads.contains("refs/heads/main"), "{heads}");
 
         // A bundle without the named branch is refused.
         assert!(m.push_bundle("j1", "alfred/j1-other", &out).await.unwrap_err().to_string().contains("no refs/heads/alfred/j1-other"));

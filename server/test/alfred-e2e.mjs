@@ -303,6 +303,9 @@ await check('9. the developer loop: helpers (checked, at most 5), a failing test
   assert.equal(gh.failing.length, 1, 'one failing check run, then green')
   const pr = gh.prs.find(p => p.head.ref.startsWith('alfred/j4-'))
   assert.match(git('log', '--format=%s', pr.head.ref, '-1'), /checked marker/)
+  // Earlier jobs' branches come with the checkout (a job can carry on from one).
+  const seeded = execFileSync('git', ['-C', join(process.env.ALFRED_WORK, 'jobs', 'j4', 'repo'), 'branch', '--list', 'alfred/j1-*'], { encoding: 'utf8' })
+  assert.match(seeded, /alfred\/j1-dark-mode/, 'j1\'s branch is in j4\'s checkout')
   const st = await turn('alfred status j4')
   assert.match(st.reply, /j4 "a developer loop job" done/)
   return `${helpers.length} helpers, fixed a failing test and a failing check`
