@@ -1,0 +1,25 @@
+[package]
+name = "morning-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "The Morning Room's tile layout and payload checks (morning-core) as WebAssembly for the PC and phone apps."
+
+# Its own workspace: built only for wasm32-unknown-unknown (see build.sh).
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+morning-core = { path = "../../server/morning/core" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

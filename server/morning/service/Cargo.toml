@@ -1,0 +1,18 @@
+[package]
+name = "jarvis-morning"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+morning-core = { version = "0.1.0", path = "../core" }
+quick-xml = "0.42.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip", "http2"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+subtle = "2.6.1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "fs", "sync", "signal"] }

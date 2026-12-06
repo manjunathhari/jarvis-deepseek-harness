@@ -45,7 +45,8 @@ services:
     cap_add: [NET_ADMIN]
     # `memory` is its own network: the relay (sharing this container's network) reaches
     # Dan's memory there, while the browser, on `default` only, cannot reach it at all.
-    networks: [default, memory]
+    # `morning` likewise: the relay reaches the Morning Room's data service there.
+    networks: [default, memory, morning]
     restart: unless-stopped
 
   jarvis:
@@ -76,6 +77,9 @@ services:
       JARVIS_MEMORY_URL: ${JARVIS_MEMORY_URL-http://memory:8765/mcp}
       JARVIS_MEMORY_TOKEN: ${JARVIS_MEMORY_TOKEN:-}
       JARVIS_MEMORY_AUTOFILE: ${JARVIS_MEMORY_AUTOFILE:-1}
+      # The Morning Room (the `morning` service below). Off until JARVIS_MORNING_TOKEN is set.
+      JARVIS_MORNING_URL: ${JARVIS_MORNING_URL-http://morning:8796}
+      JARVIS_MORNING_TOKEN: ${JARVIS_MORNING_TOKEN:-}
     volumes:
       - jarvis-data:/data
       - ts-socket:/var/run/tailscale:ro
@@ -173,12 +177,37 @@ services:
       start_period: 60s
     restart: unless-stopped
 
+  # The Morning Room's data: news feeds, weather, the most-covered story and YouTube live
+  # streams, fetched on timers into a warm cache so Dan answers without waiting on the web.
+  # Holds the YouTube key (nothing else sees it). Only the relay reaches it, with a token, on
+  # its own network; it fetches only from its allowlist and refuses private and tailnet addresses.
+  morning:
+    image: ghcr.io/manjunathhari/jarvis-morning:${JARVIS_TAG:-main}
+    environment:
+      JARVIS_MORNING_TOKEN: ${JARVIS_MORNING_TOKEN:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+    networks: [morning]
+    volumes:
+      - morning-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cpus: 0.5
+    cpu_shares: 256
+    mem_limit: 128m
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
 networks:
   default:
   memory:
+  morning:
 
 volumes:
   ts-state:
   ts-socket:
   jarvis-data:
   memory-data:
+  morning-data:

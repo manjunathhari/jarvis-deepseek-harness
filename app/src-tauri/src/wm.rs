@@ -308,6 +308,11 @@ pub fn dock(app: &AppHandle, win: &WebviewWindow) -> Result<(), String> {
 }
 
 pub fn adopt(app: &AppHandle, win: &WebviewWindow, title: &str) {
+    adopt_sized(app, win, title, desk::DEFAULT_SIZE);
+}
+
+/// Adopt a window whose first size (when nothing is remembered for its title) is `size`.
+pub fn adopt_sized(app: &AppHandle, win: &WebviewWindow, title: &str, size: (f64, f64)) {
     let state = desk(app);
     let seq = {
         let mut s = state.seq.lock().unwrap();
@@ -324,7 +329,7 @@ pub fn adopt(app: &AppHandle, win: &WebviewWindow, title: &str) {
                 let s = screens.iter().find(|s| s.name == p.monitor).unwrap_or(&screens[primary_index(&screens)]);
                 desk::clamp(s.to_physical(Rect::new(p.x, p.y, p.w, p.h)), s)
             }
-            None => desk::initial_place(open, &screens[primary_index(&screens)]),
+            None => desk::initial_place_sized(open, &screens[primary_index(&screens)], size),
         }
     });
     if let Some(r) = target {

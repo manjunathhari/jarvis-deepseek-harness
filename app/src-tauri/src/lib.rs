@@ -16,6 +16,7 @@ mod orb;
 #[cfg(mobile)]
 mod phone;
 mod place;
+mod room;
 mod settings;
 mod voice;
 #[cfg(desktop)]
@@ -43,7 +44,7 @@ const MAX_WINDOW_TEXT: usize = 20_000;
 /// Screenshots from Dan's browser (a JPEG or PNG data URL); the gate checks the same.
 const MAX_WINDOW_IMAGE: usize = 1_500_000;
 const MAX_WINDOW_URL: usize = 2_048;
-const WINDOW_KINDS: &[&str] = &["note", "web", "artifact"];
+const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning"];
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +59,8 @@ pub(crate) struct WindowContent {
     image: Option<String>,
     /// Artifact windows: the type and every version this device has (artifact.rs).
     artifact: Option<artifact::Artifact>,
+    /// Morning Room windows: the room's data and its player's last command (room.rs).
+    room: Option<room::Room>,
 }
 
 /// Only an http(s) address, for display.
@@ -361,6 +364,7 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
             let kind = str_field(frame, "kind", 32).unwrap_or_else(|| "note".into());
             // An artifact keeps its content whole (never cut short) with its versions.
             let art = if kind == "artifact" { Some(artifact::Artifact::from_open(frame)) } else { None };
+            let morning = if kind == "morning" { Some(room::Room::from_open(frame)) } else { None };
             let mut content = WindowContent {
                 title: str_field(frame, "title", 60).unwrap_or_else(|| "Jarvis".into()),
                 content: match &art {
@@ -372,9 +376,12 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                 url: url_field(frame),
                 image: image_field(frame),
                 artifact: None,
+                room: None,
             };
             content.style.merge(frame);
             if let Some(Err(e)) = art {
+                Err(e)
+            } else if let Some(Err(e)) = morning {
                 Err(e)
             } else if !WINDOW_KINDS.contains(&content.kind.as_str()) {
                 Err(format!("unknown window kind {}", content.kind))
@@ -382,6 +389,7 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                 Err("a window with that id is already open".into())
             } else {
                 content.artifact = art.and_then(Result::ok);
+                content.room = morning.and_then(Result::ok);
                 // The content is in place before the window asks for it.
                 shared(app).windows.lock().unwrap().insert(window_id.clone(), content.clone());
                 let opened = open_window(app, &window_id, content);
@@ -399,6 +407,11 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                     // An artifact checks its new version first, so a refused one changes nothing.
                     if let Some(a) = w.artifact.as_mut() {
                         if let Err(e) = a.apply_update(frame) {
+                            break 'update Err(e);
+                        }
+                    }
+                    if let Some(r) = w.room.as_mut() {
+                        if let Err(e) = r.apply_update(frame) {
                             break 'update Err(e);
                         }
                     }
@@ -463,8 +476,14 @@ fn open_window(app: &AppHandle, window_id: &str, content: WindowContent) -> Resu
     let title = content.title.clone();
     let is_artifact = content.artifact.is_some();
     // An artifact is a panel with its own controls, docked beside the orb's chat.
-    let page = if is_artifact { "artifact/panel.html" } else { "note.html" };
-    let size = if is_artifact { desk::DOCK_SIZE } else { desk::DEFAULT_SIZE };
+    // A Morning Room is a big window of tiles.
+    let (page, size) = if is_artifact {
+        ("artifact/panel.html", desk::DOCK_SIZE)
+    } else if content.room.is_some() {
+        ("morning/morning.html", desk::ROOM_SIZE)
+    } else {
+        ("note.html", desk::DEFAULT_SIZE)
+    };
     // Built hidden, then placed (remembered spot for this title, or
     // near the center) and shown, so it never flashes elsewhere.
     WebviewWindowBuilder::new(app, window_id, WebviewUrl::App(page.into()))
@@ -477,7 +496,7 @@ fn open_window(app: &AppHandle, window_id: &str, content: WindowContent) -> Resu
             if is_artifact {
                 wm::adopt_docked(app, &win, &title);
             } else {
-                wm::adopt(app, &win, &title);
+                wm::adopt_sized(app, &win, &title, size);
             }
             orb::windows_changed(app, Some(win.label()));
         })
@@ -548,6 +567,11 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             // Build windows on the main thread.
             let app2 = app.clone();
             let _ = app.run_on_main_thread(move || handle_window_frame(&app2, &frame));
+            return;
+        }
+        "room.cmd" => {
+            // A player command for a Morning Room window (room.rs).
+            room::handle_cmd(app, &frame);
             return;
         }
         "desk.command" => {
@@ -724,6 +748,7 @@ fn run_phone() {
             open_admin,
             phone::note_closed,
             phone::phone_notes,
+            room::room_event,
             artifact::artifact_info,
             artifact::artifact_source,
             artifact::artifact_network,
@@ -847,6 +872,8 @@ fn run_desktop() {
             artifact::artifact_save,
             artifact::artifact_dock,
             artifact::artifact_fullscreen,
+            room::room_event,
+            room::room_open_link,
             place::device_position,
             voice::voice_start,
             voice::voice_stop,

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "task-window",
-  "description": "Task windows the brain opens. They can only read their own content and, for a web window, ask to open its own address in the default browser; an artifact panel can also copy, download, save (after a yes on the orb), dock, go full screen and switch its own network access: no brain, no other windows, no network.",
+  "description": "Task windows the brain opens. They can only read their own content and, for a web window, ask to open its own address in the default browser; an artifact panel can also copy, download, save (after a yes on the orb), dock, go full screen and switch its own network access; a Morning Room can report its player and layout and open the links it shows: no brain, no other windows, no network.",
   "windows": [
     "w-*"
   ],
@@ -16,7 +16,9 @@
     "allow-artifact-download",
     "allow-artifact-save",
     "allow-artifact-dock",
-    "allow-artifact-fullscreen"
+    "allow-artifact-fullscreen",
+    "allow-room-event",
+    "allow-room-open-link"
   ],
   "platforms": [
     "windows",
