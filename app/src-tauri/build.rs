@@ -19,6 +19,7 @@ fn main() {
             "jeeves_settings",
             "morning_settings",
             "review_spoken",
+            "chat_history",
             "open_admin",
             "open_window_url",
             "window_content",

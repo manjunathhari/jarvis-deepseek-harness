@@ -319,3 +319,10 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 /* Settings > Morning review: the days as a row of small checkboxes. */
 .day-row { display: flex; flex-wrap: wrap; gap: 2px 10px; color: inherit; }
 .day-row .day { font-size: 12px; }
+
+/* The chat saved on this PC, shown while offline; things still waiting for the user. */
+.chat-offline { flex: none; margin: 6px 14px 0; padding: 5px 9px; border-radius: 8px; font-size: 12px; color: #fcd34d; background: rgba(251,191,36,.12); }
+.waiting { flex: none; display: flex; flex-direction: column; gap: 5px; margin: 6px 14px 0; }
+.waiting .wait { display: flex; gap: 8px; align-items: center; padding: 6px 9px; border-radius: 9px; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); font-size: 13px; }
+.waiting .wait span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.waiting .wait button { flex: none; padding: 4px 10px; border: 0; border-radius: 7px; background: rgba(56,189,248,.3); color: inherit; font-size: 12px; cursor: pointer; }

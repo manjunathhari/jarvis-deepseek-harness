@@ -166,3 +166,10 @@ body.ptt .phone .mic { opacity: 1; box-shadow: 0 0 0 6px color-mix(in srgb, var(
 .morning-card { display: flex; flex-direction: column; }
 .morning-host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .morning-host .mr-room { flex: 1; min-height: 0; }
+
+/* The chat saved on this phone, shown while offline; things still waiting for the user. */
+.phone .chat-offline { flex: none; margin: 4px 14px 0; padding: 6px 10px; border-radius: 10px; font-size: 13px; color: #fcd34d; background: rgba(251,191,36,.12); }
+.phone .waiting { flex: none; display: flex; flex-direction: column; gap: 6px; margin: 6px 14px 0; }
+.phone .waiting .wait { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 12px; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); font-size: 14px; }
+.phone .waiting .wait span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.phone .waiting .wait button { flex: none; min-height: 36px; padding: 0 12px; border: 0; border-radius: 10px; background: rgba(56,189,248,.3); color: inherit; font-size: 14px; }

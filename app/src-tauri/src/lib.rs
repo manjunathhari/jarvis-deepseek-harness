@@ -289,6 +289,19 @@ fn review_spoken(app: AppHandle, request_id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Ask the server for this device's chat after the last line the page already has
+/// (`afterSeq`), so a reopened app shows the conversation again. Answered by a `history` frame.
+#[tauri::command]
+fn chat_history(app: AppHandle, after_seq: Option<u64>, limit: Option<u64>) -> Result<(), String> {
+    let mut frame = json!({ "v": 1, "type": "history.get" });
+    if let Some(n) = after_seq.filter(|n| *n <= 9_007_199_254_740_991) { frame["afterSeq"] = json!(n); }
+    if let Some(n) = limit { frame["limit"] = json!(n.clamp(1, 300)); }
+    if !send_frame(&app, frame) {
+        return Err("I can't reach the server right now.".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn review_line_id(id: &str) -> bool {
     id.len() <= 64 && id.starts_with("room-") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
@@ -633,7 +646,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -824,6 +837,7 @@ fn run_phone() {
             jeeves_settings,
             morning_settings,
             review_spoken,
+            chat_history,
             open_admin,
             phone::note_closed,
             phone::phone_notes,
@@ -934,6 +948,7 @@ fn run_desktop() {
             jeeves_settings,
             morning_settings,
             review_spoken,
+            chat_history,
             open_admin,
             open_window_url,
             window_content,

@@ -28,7 +28,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
 import { reportOldIdentity } from './diagnose.js'
 import { BrainStore, HOUSE_RULES, matchModel, parseChoices, type Via } from './brain.js'
-import { parseClientFrame, type Clock, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
+import { parseClientFrame, type Clock, type PendingItem, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
 import { deviceLine, placesStatus, type Where } from './place.js'
 
 interface TurnContext { screen?: Screen; clock?: Clock; where?: Where }
@@ -41,9 +41,10 @@ import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, registerArtifactTools, showArtifact } from './artifacts.js'
 import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
-import { ALFRED_RULES } from './alfred.js'
+import { ALFRED_RULES, ENDED } from './alfred.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, isCorrection } from './activity.js'
+import { ChatLog } from './chat-log.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { MORNING_RULES, MorningClient, MorningError, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
@@ -108,8 +109,10 @@ interface ActiveTurn {
 
 interface PendingApproval {
   approvalId: string
-  /** The device whose orb shows the card; only its answer counts. */
+  /** The device whose orb shows the card; only its answer counts. A reconnect of that device takes it over. */
   client: Client
+  /** The card as sent, to show it again when the device comes back on a new link. */
+  frame: ServerFrame
   resolve: (outcome: 'allowed-once' | 'rejected' | 'cancelled') => void
 }
 
@@ -139,6 +142,11 @@ export function apply(ctx: Context): void {
   let turn: ActiveTurn | undefined
   let approval: PendingApproval | undefined
   const approvalFreed: Array<() => void> = []
+  // What the devices show as the chat, so a device that was closed can show it again.
+  const chat = new ChatLog(
+    process.env.JARVIS_CHAT_LOG ?? join(settings.dshHome, 'jarvis-chat', 'chat.jsonl'),
+    message => ctx.logger.warn(`jarvis-relay: ${message}`),
+  )
   let dshVersion = 'unknown'
   let model = 'unknown'
 
@@ -748,22 +756,26 @@ export function apply(ctx: Context): void {
     const approvalId = randomUUID()
     if (fileAction !== undefined) fileApprovals.shown(String(req.callId), approvalId)
     const reason = req.reason ?? `Dan wants to run ${req.toolName}.`
+    let shownTo: Client = asker
     const outcome = await new Promise<'allowed-once' | 'rejected' | 'cancelled'>((resolve) => {
-      approval = { approvalId, client: asker, resolve }
-      const timer = setTimeout(() => resolve('cancelled'), settings.approvalTimeoutMs)
-      timer.unref()
-      req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
-      sendTo(asker, {
+      const frame: ServerFrame = {
         v: 1, type: 'approval.request', approvalId, toolName: req.toolName,
         reason: helper === undefined ? reason : reason.replace(/^Dan wants/, `${helpers.label(helper)} wants`),
         expiresAt: Date.now() + settings.approvalTimeoutMs,
         ...(fileAction === undefined ? {} : { action: fileAction }),
         ...(helper === undefined ? {} : { helperId: helper.id }),
-      })
+      }
+      approval = { approvalId, client: asker, frame, resolve }
+      const timer = setTimeout(() => resolve('cancelled'), settings.approvalTimeoutMs)
+      timer.unref()
+      req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
+      sendTo(asker, frame)
     })
+    // The device may have come back on a new link while the card was open.
+    shownTo = (approval as PendingApproval | undefined)?.client ?? shownTo
     approval = undefined
     for (const resolve of approvalFreed.splice(0)) resolve()
-    sendTo(asker, { v: 1, type: 'approval.closed', approvalId, outcome })
+    sendTo(shownTo, { v: 1, type: 'approval.closed', approvalId, outcome })
     // A no on a helper's card stops that helper only; Dan and the other helpers carry on.
     if (helper !== undefined && outcome === 'rejected') helpers.manager.cancel(helper.id, 'the user said no to its file change')
     return outcome
@@ -797,6 +809,7 @@ export function apply(ctx: Context): void {
     // The user asked something else mid-review: the review waits until they say carry on.
     if (origin === 'user') { lastUserTurn = Date.now(); review.interrupt() }
     sendTo(client, { v: 1, type: 'turn.start', requestId, ...(origin === 'helper' ? { origin } : {}) })
+    if (origin === 'user') chat.add({ id: `${requestId}:me`, who: 'me', text, device: client.device })
     try {
       // Dan sees which device each request comes from, so he can fit replies and windows to it,
       // and hears about helpers that finished since his last turn.
@@ -811,7 +824,8 @@ export function apply(ctx: Context): void {
     }
     const status = statusOf(active.endReason)
     const now = Date.now()
-    sendTo(client, {
+    // active.client, not client: the device may have come back on a new link mid-reply.
+    sendTo(active.client, {
       v: 1, type: 'turn.end', requestId, status,
       ...(status === 'failed'
         ? { error: active.endError ?? { code: 'TURN_FAILED', message: `turn ended: ${active.endReason ?? 'unknown'}` } }
@@ -828,6 +842,13 @@ export function apply(ctx: Context): void {
       firstTextMs: active.firstText === null ? null : active.firstText - active.received, ...(origin === 'user' ? {} : { origin }),
     })
     if (origin === 'user' && isCorrection(text)) activity.record({ kind: 'correction', text, device: client.device })
+    // The reply as the device showed it (after the turn.end, off the live path).
+    if (active.reply.trim() !== '' || status !== 'completed') {
+      chat.add({
+        id: `${requestId}:dan`, who: 'dan', text: active.reply, device: active.client.device,
+        ...(status === 'completed' ? {} : { status }), ...(origin === 'helper' ? { origin } : {}),
+      })
+    }
     if (turn === active) turn = undefined
     // A review Dan started in this reply begins now that the reply is out.
     review.turnEnded()
@@ -881,6 +902,21 @@ export function apply(ctx: Context): void {
     })
   })
 
+  /** What is still waiting when a device (re)connects: its reply being written, Alfred needing the user. */
+  function pendingFor(client: Client): PendingItem[] {
+    const out: PendingItem[] = []
+    if (turn !== undefined && turn.client === client) {
+      out.push({ kind: 'reply', requestId: turn.requestId, text: turn.reply })
+    }
+    for (const j of alfred?.store.all() ?? []) {
+      if (j.id.startsWith('q') || ENDED.has(j.state)) continue
+      const what = j.request.replace(/\s+/g, ' ').slice(0, 80)
+      if (j.question) out.push({ kind: 'alfred', id: j.id, text: `Alfred asks (${j.id}, ${what}): ${j.question.slice(0, 600)}` })
+      else if (j.state === 'awaiting_review') out.push({ kind: 'alfred', id: j.id, text: `Alfred's plan for ${j.id} (${what}) is waiting for your OK.` })
+    }
+    return out.slice(0, 20)
+  }
+
   function onConnection(ws: WebSocket, device: string): void {
     // A device that reconnects replaces its own older link; other devices stay connected.
     for (const other of clients.values()) {
@@ -892,6 +928,10 @@ export function apply(ctx: Context): void {
     const client: Client = { ws, device, phone: isPhone(device) }
     clients.set(ws, client)
     const send = (frame: ServerFrame) => sendTo(client, frame)
+    // The same device back on a new link (the phone's link drops every minute or so): a reply
+    // being written for it, and a card it has open, follow it to the new link.
+    if (turn !== undefined && turn.client.device === device && turn.client !== client) turn.client = client
+    if (approval !== undefined && approval.client.device === device && approval.client !== client) approval.client = client
     ctx.logger.info(`jarvis-relay: ${device} connected${client.phone ? ' (phone)' : ''}`)
     setTimeout(() => { void syncRound() }, 3_000).unref()
     let lastSeen = Date.now()
@@ -907,6 +947,8 @@ export function apply(ctx: Context): void {
       sendHelpers(client)
       sendJeeves(client)
       sendMorning(client)
+      // An approval card still open for this device (it went away while the card was up).
+      if (approval !== undefined && approval.client === client) send(approval.frame)
       // Helpers that finished while no device was connected.
       if (notices.length > 0 || alfredNotices.length > 0) scheduleAnnounce(1_500)
     })().catch((error) => {
@@ -1002,6 +1044,11 @@ export function apply(ctx: Context): void {
         case 'spoken':
           review.spoken(frame.requestId)
           return
+        case 'history.get': {
+          const { lines, reset } = chat.since(client.device, frame.afterSeq, frame.limit)
+          send({ v: 1, type: 'history', lines, latestSeq: chat.latestSeq, reset, pending: pendingFor(client) })
+          return
+        }
         case 'morning.set': {
           const { v: _v, type: _t, ...change } = frame
           try {
@@ -1056,8 +1103,8 @@ export function apply(ctx: Context): void {
       clearInterval(heartbeat)
       if (clients.get(ws) === client) {
         clients.delete(ws)
-        // A dropped link withdraws its open approval card rather than leaving the brain waiting.
-        if (approval?.client === client) approval.resolve('cancelled')
+        // A dropped link keeps its open approval card until it expires: the device may be back
+        // in a moment (the phone's link drops often) and is shown the card again.
         for (const [windowId, w] of openWindows) if (w.owner === ws) openWindows.delete(windowId)
         ctx.logger.info(`jarvis-relay: ${device} disconnected`)
       }
