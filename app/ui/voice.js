@@ -110,10 +110,12 @@
         prepareFillers();
         break;
       case 'speech.start':
+        check.speech++;
         if (isSpeaking()) duck(true);
         showHeard('…');
         break;
       case 'heard.partial':
+        check.speech++;
         showHeard(f.text);
         if (isSpeaking() && STOP_WORDS.test(norm(f.text).join(' '))) { hush(); orb.stop(); showHeard('Stopped.'); }
         break;
@@ -140,7 +142,7 @@
         break;
       case 'error':
         if (f.code === 'VOICE_OFFLINE') showHeard('My voice is offline on the server. Retrying…', 'error');
-        else console.warn('voice:', f.code, f.message);
+        else { console.warn('voice:', f.code, f.message); check.serverError = `${f.code}: ${f.message}`; showHeard(`Voice: ${f.message}`, 'error'); }
         break;
       case 'closed':
         linked = false;
@@ -187,6 +189,9 @@
 
   // ── microphone ───────────────────────────────────────────────────────────
   let micFailed = false;
+  // A small health check, shown under the orb when sound goes in but nothing is heard.
+  const check = { sent: 0, refused: 0, lastError: '', serverError: '', speech: 0, loudSince: 0, speechAtLoud: 0 };
+  window.danVoiceCheck = () => ({ ...check, linked, enabled, rate: micCtx?.sampleRate, state: micCtx?.state, aec: aecOn });
   document.addEventListener('pointerdown', () => { if (micCtx && micCtx.state === 'suspended') micCtx.resume().catch(() => {}); }, true);
   async function startMic() {
     if (micStream) return true;
@@ -211,7 +216,9 @@
     micNode = new AudioWorkletNode(micCtx, 'mic-capture');
     micNode.port.onmessage = ({ data }) => {
       micLevel = rms16(data);
-      if (linked) invoke('voice_audio', new Uint8Array(data)).catch((error) => {
+      watchHearing();
+      if (linked) invoke('voice_audio', new Uint8Array(data)).then(() => { check.sent++; }, (error) => {
+        check.refused++; check.lastError = String(error);
         if (!micFailed) { micFailed = true; console.warn('voice: microphone audio refused:', error); showHeard(`Microphone audio not sent: ${error}`, 'error'); }
       });
     };
@@ -225,6 +232,16 @@
   }
 
   // ── sound level for the voice line ───────────────────────────────────────
+  // Loud for 4 s with no "speech started" from the server: say what the app sees.
+  function watchHearing() {
+    const now = performance.now();
+    if (!enabled || isSpeaking() || micLevel < 0.12) { if (micLevel < 0.05 && now > check.loudSince) check.loudSince = 0; return; }
+    if (!check.loudSince) { check.loudSince = now; check.speechAtLoud = check.speech; return; }
+    if (now - check.loudSince > 4000 && check.speech === check.speechAtLoud) {
+      check.loudSince = now + 6000;   // at most every 10 s
+      showHeard(`I hear sound but the server hears nothing. Check: link ${linked ? 'up' : 'down'}, sent ${check.sent}, refused ${check.refused}, mic ${micCtx?.sampleRate} Hz ${micCtx?.state}${check.lastError ? `, error: ${check.lastError}` : ''}${check.serverError ? `, server: ${check.serverError}` : ''}`, 'error');
+    }
+  }
   function rms16(buffer) {
     const a = new Int16Array(buffer);
     let sum = 0;

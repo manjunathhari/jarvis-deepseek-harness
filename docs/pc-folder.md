@@ -59,6 +59,25 @@ The folder and the pause switch live in `files.json` in the app's config
 folder. Settings → Dan's folder changes the folder (it must be a folder of its
 own: not a whole drive, not your user folder itself, not inside a protected one).
 
+## The phone's Dan folder
+
+The Dan phone app has its own Dan folder, separate from the PC's: `Dan` in the
+app's private storage (Android scoped storage, no storage permission). Dan can
+reach nothing else on the phone: not photos, downloads or other apps' data.
+The same `dan-files` rules run on the phone, with three differences:
+
+- every tool takes `target`: `"pc"` (the default) or `"phone"`;
+- the approval card for a phone change shows in the phone app, and only a yes
+  there lets the phone carry it out (the PC's card stays on the PC, whoever asked);
+- deletes go to `dan-bin` beside the folder (Dan cannot see it), since a phone
+  has no Recycle Bin. Audit lines carry `"device": "phone"` (or `"pc"`).
+
+When the PC is offline and the phone is connected, a PC tool answers that the
+PC is offline and that the phone's folder can be used instead; Dan offers it
+and switches only when the user agrees. The phone app's Settings has its own
+"Pause Dan's file access" switch. The two folders are not synced yet: that is
+the next step, decided on 2026-12-06.
+
 ## Protocol
 
 See [relay-protocol.md](relay-protocol.md): `fs.command` (server → PC),
@@ -73,6 +92,11 @@ matters to memory with `remember`. MemPalace's tools appear for Dan only once
 `JARVIS_MEMORY_TOKEN` is set on the server (see [memory.md](memory.md)).
 
 ## Tests
+
+Phone: `phone_check1_…` (a folder called Manjunath after approval),
+`phone_check2_…` (nothing outside the folder: photos, downloads, the bin) and
+`phone_audit_lines_are_marked_phone`, plus two end-to-end checks (the phone's
+card and change stay on the phone; with the PC offline Dan offers the phone).
 
 ```sh
 (cd app/dan-files && cargo test)   # the five checks below, plus the guard's edge cases

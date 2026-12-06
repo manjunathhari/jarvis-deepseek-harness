@@ -10,7 +10,6 @@
 mod artifact;
 #[cfg(desktop)]
 mod desk;
-#[cfg(desktop)]
 mod files;
 #[cfg(desktop)]
 mod orb;
@@ -314,8 +313,7 @@ fn answer_approval(app: AppHandle, approval_id: String, approve: bool) {
         files::on_local_answer(&app, &approval_id, approve);
         return;
     }
-    // A yes on a file action is what lets the PC carry it out (dan-files checks it).
-    #[cfg(desktop)]
+    // A yes on a file action is what lets this device carry it out (dan-files checks it).
     files::on_approval_answer(&app, &approval_id, approve);
     send_frame(&app, json!({ "v": 1, "type": "approval.answer", "approvalId": approval_id, "outcome": outcome }));
 }
@@ -543,7 +541,6 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
-    #[allow(unused_mut)] // only the desktop build edits approval cards
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
     let kind = frame["type"].as_str().unwrap_or_default().to_string();
     match kind.as_str() {
@@ -560,21 +557,14 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             return;
         }
         "fs.command" => {
-            // Dan's folder: checked and run on this PC (see files.rs and the dan-files crate).
-            #[cfg(desktop)]
+            // Dan's folder: checked and run on this device, PC or phone (files.rs and the dan-files crate).
             files::on_command(app, frame);
-            #[cfg(mobile)]
-            if let Some(id) = frame["requestId"].as_str() {
-                send_frame(app, json!({ "v": 1, "type": "fs.result", "requestId": id, "ok": false, "error": "Dan's folder lives on the PC, not the phone" }));
-            }
             return;
         }
         "approval.request" => {
+            files::on_approval_request(app, &mut frame);
             #[cfg(desktop)]
-            {
-                files::on_approval_request(app, &mut frame);
-                files::server_card(app, frame["approvalId"].as_str());
-            }
+            files::server_card(app, frame["approvalId"].as_str());
         }
         #[cfg(desktop)]
         "approval.closed" => files::server_card(app, None),
@@ -715,8 +705,11 @@ fn run_phone() {
         .plugin(tauri_plugin_geolocation::init())
         .manage(Shared::default())
         .manage(voice::Voice::default())
+        .manage(files::FilesState::default())
         .setup(|app| {
-            start_core(app)?;
+            let config_dir = start_core(app)?;
+            // Dan's folder on the phone: the app's own private storage (files.rs).
+            files::load(app.handle(), config_dir.join("files.json"));
             tauri::async_runtime::spawn(link_loop(app.handle().clone()));
             Ok(())
         })
@@ -735,6 +728,8 @@ fn run_phone() {
             artifact::artifact_source,
             artifact::artifact_network,
             artifact::artifact_download,
+            files::files_settings,
+            files::files_set,
             voice::voice_start,
             voice::voice_stop,
             voice::voice_audio,

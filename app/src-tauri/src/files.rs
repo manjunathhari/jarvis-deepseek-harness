@@ -1,4 +1,4 @@
-//! Dan's folder on this PC: the glue between the link to the brain, the orb
+//! Dan's folder on this PC, or in the phone app's private storage: the glue between the link to the brain, the orb
 //! and the `dan-files` crate, which holds every rule (path guard, approvals,
 //! limits, Recycle Bin, audit log). See docs/pc-folder.md.
 //!
@@ -9,12 +9,16 @@
 //!   clicked on this orb lets that exact change run, once.
 //! - The folder and the pause switch are kept in `files.json` in the app's
 //!   config folder; Settings and the orb's right-click menu change them.
+//! - On the phone the folder is fixed: `Dan` in the app's private data folder
+//!   (no storage permission, none of the phone's own files), deletes go to
+//!   `dan-bin` beside it, and audit lines are marked "phone".
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+#[cfg(desktop)]
 use std::time::Duration;
 
-use dan_files::Files;
+use dan_files::{Files, Options};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -33,7 +37,11 @@ struct Saved {
     paused: bool,
 }
 
+/// The window that shows Settings and cards: the orb on the PC, the page on the phone.
+const PAGE: &str = "orb";
+
 /// A save the user asked for from an artifact panel, waiting for their yes on the orb.
+#[cfg_attr(mobile, allow(dead_code))] // only the PC's artifact panels save locally
 struct LocalSave {
     approval_id: String,
     window_id: String,
@@ -42,6 +50,7 @@ struct LocalSave {
 }
 
 #[derive(Default)]
+#[cfg_attr(mobile, allow(dead_code))] // artifact saves and the server card are PC only
 pub struct FilesState {
     files: Mutex<Option<Files>>,
     local: Mutex<Option<LocalSave>>,
@@ -61,7 +70,7 @@ fn default_root(home: Option<&Path>) -> PathBuf {
 }
 
 fn chosen_root(saved: &Saved, home: Option<&Path>) -> PathBuf {
-    if saved.root.trim().is_empty() {
+    if cfg!(mobile) || saved.root.trim().is_empty() {
         default_root(home)
     } else {
         PathBuf::from(saved.root.trim())
@@ -70,9 +79,21 @@ fn chosen_root(saved: &Saved, home: Option<&Path>) -> PathBuf {
 
 /// At start: read files.json and open (create) the folder.
 pub fn load(app: &AppHandle, path: PathBuf) {
-    let home = app.path().home_dir().ok();
     let saved: Saved = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let files = Files::new(&chosen_root(&saved, home.as_deref()), home.as_deref(), saved.paused);
+    // `home` is where the folder goes by default (and, on the PC, the user folder it must not be).
+    #[cfg(desktop)]
+    let (home, guard_home, options) = {
+        let home = app.path().home_dir().ok();
+        (home.clone(), home, Options::default())
+    };
+    // The phone: the app's own private storage, with the bin beside the folder.
+    #[cfg(mobile)]
+    let (home, guard_home, options) = {
+        let data = app.path().app_data_dir().ok();
+        let bin = data.as_ref().map(|d| d.join("dan-bin"));
+        (data, None::<PathBuf>, Options { device: "phone", bin })
+    };
+    let files = Files::with_options(&chosen_root(&saved, home.as_deref()), guard_home.as_deref(), saved.paused, options);
     if let Err(e) = files.root() {
         log_line(app, &format!("Dan folder unavailable: {e}"));
     }
@@ -95,6 +116,7 @@ fn save(app: &AppHandle) {
     }
 }
 
+#[cfg_attr(mobile, allow(dead_code))] // the orb menu's switch; the phone uses Settings
 pub fn paused(app: &AppHandle) -> bool {
     state(app).files.lock().unwrap().as_ref().is_some_and(Files::paused)
 }
@@ -107,7 +129,7 @@ pub fn set_paused(app: &AppHandle, paused: bool) {
     st.saved.lock().unwrap().paused = paused;
     save(app);
     log_line(app, if paused { "Dan's file access paused" } else { "Dan's file access resumed" });
-    let _ = app.emit_to(crate::orb::LABEL, "files-changed", status(app));
+    let _ = app.emit_to(PAGE, "files-changed", status(app));
 }
 
 fn status(app: &AppHandle) -> Value {
@@ -120,7 +142,10 @@ fn status(app: &AppHandle) -> Value {
         Some(Err(e)) => (chosen_root(&saved, home.as_deref()).display().to_string(), Some(e.clone())),
         None => (chosen_root(&saved, home.as_deref()).display().to_string(), Some("not loaded".to_string())),
     };
-    json!({ "root": root, "paused": saved.paused, "error": error, "default": default_root(home.as_deref()).display().to_string() })
+    json!({
+        "root": root, "paused": saved.paused, "error": error, "default": default_root(home.as_deref()).display().to_string(),
+        "device": if cfg!(mobile) { "phone" } else { "pc" },
+    })
 }
 
 /// An approval card for a file action: remember the action, and put the PC's own
@@ -139,6 +164,7 @@ pub fn on_approval_request(app: &AppHandle, frame: &mut Value) {
     }
 }
 
+#[cfg(desktop)]
 /// The server's card on the orb: shown (Some) or closed (None).
 pub fn server_card(app: &AppHandle, approval_id: Option<&str>) {
     let st = state(app);
@@ -151,17 +177,22 @@ pub fn server_card(app: &AppHandle, approval_id: Option<&str>) {
 
 // ── saving an artifact in Dan's folder (asked on the panel, approved on the orb) ──
 
+#[cfg(desktop)]
 const LOCAL_PREFIX: &str = "local-";
+#[cfg(desktop)]
 const LOCAL_TTL: Duration = Duration::from_secs(60);
 
+#[cfg(desktop)]
 pub fn is_local_approval(approval_id: &str) -> bool {
     approval_id.starts_with(LOCAL_PREFIX)
 }
 
+#[cfg(desktop)]
 fn tell_panel(app: &AppHandle, window_id: &str, ok: bool, message: &str) {
     let _ = app.emit_to(window_id, "artifact-saved", json!({ "ok": ok, "message": message }));
 }
 
+#[cfg(desktop)]
 /// Show a card on the orb for writing `content` to `path` in Dan's folder. The yes goes
 /// through the same rules as Dan's own writes (dan-files: path guard, the exact
 /// content's hash, single use, audit log); the card is the PC's own, never the server's.
@@ -204,6 +235,7 @@ pub fn ask_local_save(app: &AppHandle, window_id: &str, path: &str, content: Str
     Ok(())
 }
 
+#[cfg(desktop)]
 /// The user's answer on the orb to a card from `ask_local_save` (or its time running out).
 pub fn on_local_answer(app: &AppHandle, approval_id: &str, yes: bool) {
     let st = state(app);
@@ -286,6 +318,9 @@ pub fn files_settings(app: AppHandle) -> Value {
 #[tauri::command]
 pub fn files_set(app: AppHandle, root: Option<String>, paused: Option<bool>) -> Result<Value, String> {
     if let Some(root) = root {
+        if cfg!(mobile) {
+            return Err("On the phone, Dan's folder is always the app's own private folder.".into());
+        }
         let root = root.trim().to_string();
         if root.len() > 1_024 {
             return Err("That path is too long.".into());

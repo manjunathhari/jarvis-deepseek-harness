@@ -1,7 +1,7 @@
 // Unit tests for Dan's folder tools: what the model reads back, and what the orb card says.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { FileApprovals, describe, reasonFor } from '../src/files.ts'
+import { FileApprovals, describe, reasonFor, unreachable } from '../src/files.ts'
 
 test('a listing shows folders, sizes and dates', () => {
   const text = describe('list', {
@@ -46,4 +46,16 @@ test('the approval id reaches the tool only for its own call', () => {
   assert.equal(a.close('call-1'), 'appr-1')
   assert.equal(a.actionFor('call-1'), undefined)
   assert.equal(a.close('call-1'), undefined)
+})
+
+test('the phone folder: its own wording on the card, and the way out when the PC is offline', () => {
+  assert.equal(reasonFor({ op: 'mkdir', path: 'Manjunath' }, 'phone'), 'Dan wants to make the folder Manjunath in the Dan folder on this phone.')
+  assert.equal(reasonFor({ op: 'delete', path: 'a.txt' }, 'phone'), 'Dan wants to move a.txt to Dan\'s bin on this phone.')
+  assert.match(unreachable('pc', true), /PC is offline[\s\S]*target "phone"[\s\S]*only if the user agrees/)
+  assert.equal(unreachable('pc', false), 'The PC is offline, so I cannot reach the Dan folder.')
+  assert.match(unreachable('phone', true), /phone app is not connected/)
+  const a = new FileApprovals()
+  a.open('c', { op: 'mkdir', path: 'x' }, 'phone')
+  assert.equal(a.targetFor('c'), 'phone')
+  assert.equal(a.targetFor('other'), undefined)
 })

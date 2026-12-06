@@ -784,6 +784,34 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(t.status, 'completed')
     assert.equal(pcClosed, false)
   })
+
+  await check('the phone\'s own Dan folder: the card and the change stay on the phone', async () => {
+    phone.setApprovalAnswer('allowed-once')
+    c.drain()
+    phone.drain()
+    const pcFs = c.fsLog.length
+    const t = await turn(phone, 'make a folder called Manjunath on the phone')
+    const card = await phone.next(f => f.type === 'approval.request', 1_000)
+    assert.deepEqual(card.action, { op: 'mkdir', path: 'Manjunath' })
+    assert.match(card.reason, /Manjunath in the Dan folder on this phone/)
+    const sent = phone.fsLog.at(-1)
+    assert.equal(sent.op, 'mkdir')
+    assert.equal(sent.approvalId, card.approvalId)
+    assert.equal(c.fsLog.length, pcFs, 'the PC must not get the phone\'s change')
+    assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+    assert.match(t.reply, /Created Manjunath/)
+  })
+
+  await check('PC offline: Dan says so and offers the phone\'s folder', async () => {
+    ws.close()
+    await new Promise(r => setTimeout(r, 500))
+    phone.drain()
+    const before = phone.fsLog.length
+    const t = await turn(phone, 'make a folder called Manjunath')
+    assert.match(t.reply, /PC is offline[\s\S]*target "phone"/)
+    assert.equal(phone.fsLog.length, before, 'nothing changes until the user agrees to the phone')
+    assert.equal(await phone.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+  })
 }
 
 ws.close()
