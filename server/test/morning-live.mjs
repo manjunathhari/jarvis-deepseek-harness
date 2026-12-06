@@ -15,7 +15,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'morning')
 const sources = JSON.parse(readFileSync(join(root, 'config', 'sources.json'), 'utf8'))
-const UA = 'Mozilla/5.0 (compatible; MorningRoom/0.1)'
+// The same User-Agent as the service (server/morning/service/src/net.rs): some sites refuse others.
+const UA = 'DanMorningRoom/0.1 (personal news dashboard; few requests)'
 const results = []
 const report = (ok, name, detail = '') => {
   results.push({ ok, name })
@@ -29,7 +30,7 @@ async function text(url) {
 }
 const count = (body, tag) => (body.match(new RegExp(`<${tag}[\\s>]`, 'g')) ?? []).length
 const decode = s => s.replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
-const words = s => decode(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !['news', 'live', 'english', 'the'].includes(w))
+const words = s => decode(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length >= 2 && !['news', 'live', 'english', 'the'].includes(w))
 
 // 1. Feeds
 for (const f of sources.feeds) {

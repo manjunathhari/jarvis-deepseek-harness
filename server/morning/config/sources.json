@@ -10,7 +10,7 @@
 
     { "scope": "india", "source": "NDTV", "country": "IN", "url": "https://feeds.feedburner.com/ndtvnews-top-stories" },
     { "scope": "india", "source": "The Hindu", "country": "IN", "url": "https://www.thehindu.com/news/national/feeder/default.rss" },
-    { "scope": "india", "source": "Indian Express", "country": "IN", "url": "https://indianexpress.com/section/india/feed/" },
+    { "scope": "india", "source": "Indian Express", "country": "IN", "url": "https://indianexpress.com/section/india/feed/", "optional": true },
     { "scope": "india", "source": "BBC", "country": "GB", "url": "https://feeds.bbci.co.uk/news/world/asia/india/rss.xml" },
     { "scope": "india", "source": "Google News", "country": "IN", "url": "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en", "viaGoogle": true, "fallback": true },
 

@@ -26,6 +26,9 @@ use crate::store::{now_s, Budget};
 
 pub const USER_AGENT: &str = "DanMorningRoom/0.1 (personal news dashboard; few requests)";
 const TIMEOUT: Duration = Duration::from_secs(8);
+/// GDELT's article search is slow and sometimes slow to connect; it runs on a timer, off any turn.
+const SLOW_HOSTS: &[&str] = &["api.gdeltproject.org"];
+const SLOW_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_BODY: usize = 4 * 1024 * 1024;
 
 type Validators = (Option<String>, Option<String>);
@@ -114,7 +117,7 @@ impl Fetcher {
         let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .timeout(TIMEOUT)
-            .connect_timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(10))
             .dns_resolver(Arc::new(PublicOnly))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 let ok = attempt.url().scheme() == "https" && attempt.url().host_str().is_some_and(|h| redirect_allow.contains(&h.to_ascii_lowercase()));
@@ -167,6 +170,9 @@ impl Fetcher {
         loop {
             attempt += 1;
             let mut req = self.client.get(url);
+            if SLOW_HOSTS.contains(&host.as_str()) {
+                req = req.timeout(SLOW_TIMEOUT);
+            }
             if let Some((etag, modified)) = self.validators.lock().unwrap().get(url).cloned() {
                 if let Some(e) = etag {
                     req = req.header(IF_NONE_MATCH, e);
