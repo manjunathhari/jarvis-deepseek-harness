@@ -75,6 +75,10 @@ function makeClient(ws) {
   const waiters = []
   const windows = new Map()
   const deskLog = []
+  // Dan's folder, as the app treats it: a change runs only with a yes on this orb's card for that exact action.
+  const fsLog = []
+  const fileCards = new Map()
+  const approvedFiles = new Map()
   let approvalAnswer = 'allowed-once'
   ws.on('message', (data) => {
     const frame = JSON.parse(data.toString())
@@ -92,7 +96,28 @@ function makeClient(ws) {
     if (frame.type === 'window.close') windows.delete(frame.windowId)
     if (frame.type.startsWith('window.')) ws.send(JSON.stringify({ v: 1, type: 'window.ack', windowId: frame.windowId, ok: true }))
     if (frame.type === 'approval.request') {
-      setTimeout(() => ws.send(JSON.stringify({ v: 1, type: 'approval.answer', approvalId: frame.approvalId, outcome: approvalAnswer })), 200)
+      if (frame.action) fileCards.set(frame.approvalId, frame.action)
+      const outcome = approvalAnswer
+      setTimeout(() => {
+        if (outcome === 'allowed-once' && fileCards.has(frame.approvalId)) approvedFiles.set(frame.approvalId, fileCards.get(frame.approvalId))
+        ws.send(JSON.stringify({ v: 1, type: 'approval.answer', approvalId: frame.approvalId, outcome }))
+      }, 200)
+    }
+    if (frame.type === 'fs.command') {
+      fsLog.push(frame)
+      const { op, args, approvalId } = frame
+      let reply
+      if (['list', 'read', 'search', 'info'].includes(op)) {
+        reply = { ok: true, data: { path: '.', entries: [{ path: 'notes', kind: 'folder', size: null, modified: 1796499499 }], summary: 'listed 1 entries' } }
+      } else {
+        const approved = approvedFiles.get(approvalId)
+        approvedFiles.delete(approvalId)
+        const same = approved && approved.op === op && approved.path === args.path && approved.dst === args.dst && approved.content === args.content
+        reply = same
+          ? { ok: true, data: { path: args.path, summary: op === 'delete' ? `sent ${args.path} to the Recycle Bin` : `created ${args.path}` } }
+          : { ok: false, error: 'this change was not approved on the orb' }
+      }
+      ws.send(JSON.stringify({ v: 1, type: 'fs.result', requestId: frame.requestId, ...reply }))
     }
     queue.push(frame)
     for (const w of [...waiters]) w()
@@ -100,6 +125,7 @@ function makeClient(ws) {
   return {
     windows,
     deskLog,
+    fsLog,
     setApprovalAnswer(a) { approvalAnswer = a },
     send(frame) { ws.send(JSON.stringify({ v: 1, ...frame })) },
     async next(pred, timeoutMs = 20_000) {
@@ -252,6 +278,39 @@ await check('approval: no on the orb blocks it', async () => {
   const t = await turn(c, 'test approval again')
   assert.equal(t.status, 'completed')
   assert.match(t.reply, /left it alone/)
+})
+
+await check('Dan\'s folder: listing runs on the PC with no card', async () => {
+  c.drain()
+  const t = await turn(c, 'list my dan folder')
+  assert.match(t.reply, /Contents of \. \(1\):\s+notes\//)
+  assert.equal(c.fsLog.at(-1).op, 'list')
+  assert.equal(c.fsLog.at(-1).approvalId, undefined)
+  assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+})
+
+await check('Dan\'s folder: a save shows the exact change on the card; no sends nothing to the PC', async () => {
+  c.setApprovalAnswer('rejected')
+  c.drain()
+  const before = c.fsLog.length
+  const t = await turn(c, 'save a shopping note')
+  const card = await c.next(f => f.type === 'approval.request', 1_000)
+  assert.deepEqual(card.action, { op: 'write', path: 'notes/shopping.md', content: 'Milk\nEggs\n' })
+  assert.match(card.reason, /save notes\/shopping\.md/)
+  assert.match(t.reply, /left it alone/)
+  assert.equal(c.fsLog.length, before, 'a declined change must never reach the PC')
+})
+
+await check('Dan\'s folder: yes on the orb sends the change with that card\'s id', async () => {
+  c.setApprovalAnswer('allowed-once')
+  c.drain()
+  const t = await turn(c, 'save a shopping note')
+  const card = await c.next(f => f.type === 'approval.request', 1_000)
+  const sent = c.fsLog.at(-1)
+  assert.equal(sent.op, 'write')
+  assert.equal(sent.approvalId, card.approvalId)
+  assert.deepEqual(sent.args, { path: 'notes/shopping.md', content: 'Milk\nEggs\n' })
+  assert.match(t.reply, /Created notes\/shopping\.md/)
 })
 
 if (process.env.EXPECT_MEMORY === '1') {
@@ -510,6 +569,20 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(t.reply, /Approved/)
     const leaked = await c.next(x => x.type === 'approval.request', 300).catch(() => undefined)
     assert.equal(leaked, undefined)
+  })
+
+  await check('Dan\'s folder from the phone: the card goes to the PC\'s orb, and files never touch the phone', async () => {
+    c.setApprovalAnswer('allowed-once')
+    phone.setApprovalAnswer('rejected')
+    c.drain()
+    phone.drain()
+    const t = await turn(phone, 'bin the shopping note')
+    const card = await c.next(f => f.type === 'approval.request', 1_000)
+    assert.deepEqual(card.action, { op: 'delete', path: 'notes/shopping.md' })
+    assert.equal(await phone.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+    assert.equal(phone.fsLog.length, 0)
+    assert.equal(c.fsLog.at(-1).op, 'delete')
+    assert.match(t.reply, /Recycle Bin/)
   })
 
   await check('the PC still talks to Dan with the phone connected', async () => {

@@ -23,6 +23,7 @@ PC (Windows)                               Server (Hostinger VPS, Docker)
 | Part | Language | Folder |
 |---|---|---|
 | Desktop app: orb, link, window manager | Rust (Tauri 2); orb page in HTML/JS | `app/` |
+| Dan's folder on the PC: path guard, approvals, audit log | Rust | `app/dan-files/` |
 | Gate facing the tailnet | Rust | `server/gate/` |
 | Relay and window tools inside DSH | TypeScript (DSH only loads JS/TS plugins) | `server/relay/` |
 | Server profile, Docker image, compose | YAML, shell | `server/` |
@@ -47,6 +48,7 @@ The spike proves the go/no-go points of the design:
 - [x] Voice: talk to the orb and George answers out loud (filler at 1.2 s, talk-over, stop words)
 - [x] The orb moves and remembers where it was left; orb only, normal and maximized views with a dockable chat panel ([docs/orb-ui.md](docs/orb-ui.md))
 - [x] Timings logged on both ends (`timings.log` in the app's log folder)
+- [x] Dan's folder on the PC: read freely, every change approved on the orb and checked by the PC ([docs/pc-folder.md](docs/pc-folder.md))
 - [ ] Run against the real server with Claude and Tailscale (needs the deploy below)
 
 ## Run the tests
@@ -54,6 +56,7 @@ The spike proves the go/no-go points of the design:
 ```sh
 server/test/run-e2e.sh          # mock model -> DSH + relay -> gate -> fake PC (11 checks)
 (cd server/gate && cargo test)  # gate unit tests
+(cd app/dan-files && cargo test) # Dan's folder: path guard, approvals, Recycle Bin, audit log
 ```
 
 ## Deploy the brain

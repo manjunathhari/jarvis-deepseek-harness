@@ -1,0 +1,17 @@
+[package]
+name = "dan-files"
+version = "0.1.0"
+description = "Dan's folder on the PC: the path guard, the file tools, approvals and the audit log"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+trash = "5"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+pdf-extract = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

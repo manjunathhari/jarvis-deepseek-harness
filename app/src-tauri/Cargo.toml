@@ -26,6 +26,8 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
+# Dan's folder (Stage A of PC access): path guard, approvals, audit log. Tested on its own.
+dan-files = { path = "../dan-files" }
 
 # Measures the invisible resize borders of a window so snapping is flush, and
 # tells when a drag of the orb has ended (mouse button up).
@@ -36,5 +38,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "abort"
+# unwind, not abort: a damaged PDF in Dan's folder must not take the orb down
+# (dan-files catches the PDF reader's panics).
+panic = "unwind"
 strip = true

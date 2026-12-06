@@ -24,12 +24,17 @@ pub enum ClientFrame {
     WindowAck,
     WindowClosed,
     DeskResult,
+    FsResult,
     Ping,
 }
 
 /// Window-manager commands the brain may send to the PC (`desk.command`).
 pub const DESK_OPS: &[&str] = &["move", "resize", "snap", "state", "focus", "arrange", "list", "screens"];
 
+/// Dan's folder on the PC (`fs.command`). The PC checks every path, approval and limit itself.
+pub const FS_OPS: &[&str] = &["list", "read", "search", "info", "write", "append", "move", "copy", "delete", "mkdir"];
+/// Changes; their approval card carries the exact action.
+const FS_CHANGE_OPS: &[&str] = &["write", "append", "move", "copy", "delete", "mkdir"];
 fn id(obj: &Map<String, Value>, key: &str) -> Result<String, String> {
     match obj.get(key) {
         Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_ID => Ok(s.clone()),
@@ -147,7 +152,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             id(obj, "windowId")?;
             Ok(ClientFrame::WindowClosed)
         }
-        "desk.result" => {
+        "desk.result" | "fs.result" => {
             only_keys(obj, &["v", "type", "requestId", "ok", "error", "data"])?;
             id(obj, "requestId")?;
             if !obj.get("ok").is_some_and(Value::is_boolean) {
@@ -163,7 +168,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
                     return Err("data must be an object".into());
                 }
             }
-            Ok(ClientFrame::DeskResult)
+            Ok(if kind == "fs.result" { ClientFrame::FsResult } else { ClientFrame::DeskResult })
         }
         "ping" => {
             only_keys(obj, &["v", "type", "at"])?;
@@ -183,7 +188,7 @@ pub enum ServerFrame {
 
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
-    "window.open", "window.update", "window.close", "desk.command", "busy", "error", "pong", "settings",
+    "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
 ];
 
 /// Check a frame from the brain before it goes to the PC. Unknown types are dropped.
@@ -198,10 +203,29 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         return Err(format!("upstream frame type {kind} is not allowed"));
     }
     match kind {
-        "approval.request" => Ok(ServerFrame::ApprovalRequest {
+        "approval.request" => {
+            if let Some(action) = obj.get("action") {
+                check_file_action(action)?;
+            }
+            Ok(ServerFrame::ApprovalRequest {
             approval_id: id(obj, "approvalId")?,
             expires_at_ms: obj.get("expiresAt").and_then(Value::as_u64).ok_or("approval.request needs expiresAt")?,
-        }),
+            })
+        }
+        "fs.command" => {
+            only_keys(obj, &["v", "type", "requestId", "op", "args", "approvalId"])?;
+            id(obj, "requestId")?;
+            if !obj.get("op").and_then(Value::as_str).is_some_and(|op| FS_OPS.contains(&op)) {
+                return Err("fs.command op is not allowed".into());
+            }
+            if !obj.get("args").is_some_and(Value::is_object) {
+                return Err("fs.command args must be an object".into());
+            }
+            if obj.contains_key("approvalId") {
+                id(obj, "approvalId")?;
+            }
+            Ok(ServerFrame::Other)
+        }
         "approval.closed" => Ok(ServerFrame::ApprovalClosed { approval_id: id(obj, "approvalId")? }),
         "desk.command" => {
             only_keys(obj, &["v", "type", "requestId", "op", "args"])?;
@@ -223,6 +247,26 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         _ => Ok(ServerFrame::Other),
     }
+}
+
+/// The file change shown on an approval card: a known change, text paths, optional text content.
+fn check_file_action(action: &Value) -> Result<(), String> {
+    let obj = action.as_object().ok_or("approval action must be an object")?;
+    only_keys(obj, &["op", "path", "dst", "content"])?;
+    if !obj.get("op").and_then(Value::as_str).is_some_and(|op| FS_CHANGE_OPS.contains(&op)) {
+        return Err("approval action op is not allowed".into());
+    }
+    for key in ["path", "dst"] {
+        match obj.get(key) {
+            None if key == "dst" => {}
+            Some(Value::String(p)) if !p.is_empty() && p.len() <= 1_024 => {}
+            _ => return Err(format!("approval action {key} must be a path")),
+        }
+    }
+    if !obj.get("content").is_none_or(Value::is_string) {
+        return Err("approval action content must be text".into());
+    }
+    Ok(())
 }
 
 /// A web window's address and screenshot: only http(s) addresses, and only a
@@ -311,6 +355,26 @@ mod tests {
         assert_eq!(check_client(r#"{"v":1,"type":"desk.result","requestId":"d1","ok":false,"error":"no Jarvis window w-1"}"#), Ok(ClientFrame::DeskResult));
         assert!(check_client(r#"{"v":1,"type":"desk.result","requestId":"d1","ok":true,"data":"x"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"desk.result","requestId":"d1","ok":"yes"}"#).is_err());
+    }
+
+    #[test]
+    fn file_frames() {
+        assert_eq!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{"path":"."}}"#), Ok(ServerFrame::Other));
+        assert_eq!(
+            check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"write","args":{"path":"a.md","content":"x"},"approvalId":"a1"}"#),
+            Ok(ServerFrame::Other)
+        );
+        assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"run","args":{}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"shell":"x"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"approvalId":""}"#).is_err());
+        assert_eq!(check_client(r#"{"v":1,"type":"fs.result","requestId":"f1","ok":true,"data":{"entries":[]}}"#), Ok(ClientFrame::FsResult));
+        assert!(check_client(r#"{"v":1,"type":"fs.result","requestId":"f1","ok":true,"data":[1]}"#).is_err());
+        let card = r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"fs_write","reason":"r","expiresAt":5,"action":{"op":"write","path":"a.md","content":"x"}}"#;
+        assert_eq!(check_server(card), Ok(ServerFrame::ApprovalRequest { approval_id: "a1".into(), expires_at_ms: 5 }));
+        assert!(check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5,"action":{"op":"list","path":"."}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5,"action":{"op":"move","path":"a","dst":7}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5,"action":{"op":"delete","path":"a","run":"x"}}"#).is_err());
     }
 
     #[test]

@@ -19,12 +19,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: app/src-tauri
+          workspaces: |
+            app/src-tauri
+            app/dan-files
       - name: Install the Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
       - name: Window geometry tests
         run: cargo test --lib
         working-directory: app/src-tauri
+      - name: Dan's folder tests (path guard, approvals, Recycle Bin, audit log)
+        run: cargo test --locked
+        working-directory: app/dan-files
       - name: Build the installer
         run: cargo tauri build
         working-directory: app/src-tauri

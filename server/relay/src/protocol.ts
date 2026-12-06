@@ -12,6 +12,7 @@ export type ClientFrame =
   | { v: 1; type: 'window.ack'; windowId: string; ok: boolean; error?: string }
   | { v: 1; type: 'window.closed'; windowId: string }
   | { v: 1; type: 'desk.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
+  | { v: 1; type: 'fs.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'ping'; at?: number }
 
 /** The asking device's screen, in CSS px (the phone sends it with every request). */
@@ -47,6 +48,17 @@ export interface NoteStyle { fontSize?: number; monospace?: boolean; wrap?: bool
 export const DESK_OPS = ['move', 'resize', 'snap', 'state', 'focus', 'arrange', 'list', 'screens'] as const
 export type DeskOp = typeof DESK_OPS[number]
 
+/** Dan's folder on the PC (docs/pc-folder.md). The PC checks and runs these. */
+export const FS_READ_OPS = ['list', 'read', 'search', 'info'] as const
+export const FS_CHANGE_OPS = ['write', 'append', 'move', 'copy', 'delete', 'mkdir'] as const
+export type FsOp = typeof FS_READ_OPS[number] | typeof FS_CHANGE_OPS[number]
+
+/**
+ * A file change, as put on the approval card. The PC keeps its own copy and
+ * carries out a change only if it matches one the user said yes to.
+ */
+export interface FileAction { op: typeof FS_CHANGE_OPS[number]; path: string; dst?: string; content?: string }
+
 export type ServerFrame =
   | { v: 1; type: 'ready'; relayVersion: string; dshVersion: string; sessionId: string; model: string }
   | { v: 1; type: 'turn.start'; requestId: string }
@@ -56,7 +68,7 @@ export type ServerFrame =
     error?: { code: string; message: string }
     timings: { received: number; firstText: number | null; total: number }
   }
-  | { v: 1; type: 'approval.request'; approvalId: string; toolName: string; reason: string; expiresAt: number }
+  | { v: 1; type: 'approval.request'; approvalId: string; toolName: string; reason: string; expiresAt: number; action?: FileAction }
   | { v: 1; type: 'approval.closed'; approvalId: string; outcome: string }
   | {
     v: 1; type: 'window.open'; windowId: string; kind: WindowKind; title: string; content: string; style?: NoteStyle
@@ -65,6 +77,7 @@ export type ServerFrame =
   }
   | { v: 1; type: 'window.update'; windowId: string; title?: string; content?: string; style?: NoteStyle; url?: string; image?: string }
   | { v: 1; type: 'desk.command'; requestId: string; op: DeskOp; args: Record<string, unknown> }
+  | { v: 1; type: 'fs.command'; requestId: string; op: FsOp; args: Record<string, unknown>; approvalId?: string }
   | { v: 1; type: 'window.close'; windowId: string }
   | { v: 1; type: 'busy'; requestId: string }
   | { v: 1; type: 'error'; code: string; message: string; requestId?: string }
@@ -139,13 +152,14 @@ export function parseClientFrame(raw: string): ClientFrame {
     case 'window.closed':
       if (!str(f.windowId)) throw new Error('invalid window.closed')
       return { v: 1, type: 'window.closed', windowId: f.windowId }
-    case 'desk.result': {
-      if (!str(f.requestId) || typeof f.ok !== 'boolean') throw new Error('invalid desk.result')
+    case 'desk.result':
+    case 'fs.result': {
+      if (!str(f.requestId) || typeof f.ok !== 'boolean') throw new Error(`invalid ${f.type}`)
       if (f.data !== undefined && (typeof f.data !== 'object' || f.data === null || Array.isArray(f.data))) {
-        throw new Error('invalid desk.result')
+        throw new Error(`invalid ${f.type}`)
       }
       return {
-        v: 1, type: 'desk.result', requestId: f.requestId, ok: f.ok,
+        v: 1, type: f.type, requestId: f.requestId, ok: f.ok,
         ...(typeof f.error === 'string' ? { error: f.error.slice(0, 500) } : {}),
         ...(f.data === undefined ? {} : { data: f.data as Record<string, unknown> }),
       }

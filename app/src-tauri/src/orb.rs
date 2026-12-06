@@ -462,6 +462,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &MenuItem::with_id(app, "orb:maximize", max_label, true, Some("Ctrl+Shift+M"))?,
             &dock_menu,
             &CheckMenuItem::with_id(app, "orb:ontop", "Always on top", true, p.always_on_top, None::<&str>)?,
+            &CheckMenuItem::with_id(app, "orb:fs-pause", "Pause Dan's file access", true, crate::files::paused(app), None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "orb:settings", "Settings", true, None::<&str>)?,
             &MenuItem::with_id(app, "orb:close", "Close", true, None::<&str>)?,
@@ -476,6 +477,7 @@ pub fn on_menu(app: &AppHandle, event: MenuEvent) {
         "tray:show" => show(app),
         "tray:hide" => hide(app),
         "tray:quit" => app.exit(0),
+        "orb:fs-pause" => crate::files::set_paused(app, !crate::files::paused(app)),
         "orb:ontop" => {
             let on = !orb(app).prefs.lock().unwrap().always_on_top;
             set_on_top(app, on);

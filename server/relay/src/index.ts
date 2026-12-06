@@ -32,6 +32,7 @@ import { deviceLine, parseClientFrame, type Screen, type ServerFrame, type TurnS
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
+import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge } from './files.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 
 export const name = 'jarvis-relay'
@@ -91,6 +92,8 @@ interface ActiveTurn {
 
 interface PendingApproval {
   approvalId: string
+  /** The device whose orb shows the card; only its answer counts. */
+  client: Client
   resolve: (outcome: 'allowed-once' | 'rejected' | 'cancelled') => void
 }
 
@@ -198,6 +201,29 @@ export function apply(ctx: Context): void {
   }
   registerWindowTools(ctx, bridge)
   registerBrowseTools(ctx, bridge, readBrowseSettings())
+
+  // ── Dan's folder on the PC: fs.command / fs.result, never to a phone ─────
+  const pcClient = (): Client | undefined => [...clients.values()].find(c => isOpen(c) && !c.phone)
+  const fsWaiters = new Map<string, (answer: DeskAnswer) => void>()
+  const fileApprovals = new FileApprovals()
+  const fileBridge: FileBridge = {
+    pcConnected: () => pcClient() !== undefined,
+    async files(op, args, approvalId, timeoutMs = 20_000) {
+      const requestId = randomUUID()
+      const answer = new Promise<DeskAnswer>((resolve) => {
+        fsWaiters.set(requestId, resolve)
+        setTimeout(() => {
+          if (fsWaiters.delete(requestId)) resolve({ ok: false, error: 'the PC did not answer in time' })
+        }, timeoutMs).unref()
+      })
+      if (!sendTo(pcClient(), { v: 1, type: 'fs.command', requestId, op, args, ...(approvalId === undefined ? {} : { approvalId }) })) {
+        fsWaiters.delete(requestId)
+        return { ok: false, error: 'the PC is offline' }
+      }
+      return await answer
+    },
+  }
+  registerFileTools(ctx, fileBridge, fileApprovals)
   const memorySettings = readMemorySettings()
   const memory = registerMemoryTools(ctx, memorySettings)
 
@@ -334,6 +360,13 @@ export function apply(ctx: Context): void {
       })
       // How to use long-term memory, only when it is switched on. A separate section, so
       // turning memory on or off does not start a fresh conversation (the persona hash ignores it).
+      // Dan's folder on the PC: its own section, like memory, so the persona hash ignores it.
+      agentCtx.systemPrompt.section({
+        name: 'deployment:files',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 2,
+        text: FILE_RULES,
+        interpolate: false,
+      })
       if (memoryEnabled(memorySettings)) {
         agentCtx.systemPrompt.section({
           name: 'deployment:memory',
@@ -378,13 +411,18 @@ export function apply(ctx: Context): void {
 
   // Approvals for the Jarvis session go to the device that asked (orb or phone) while it is connected.
   // Anything else (web UI sessions, or no device) falls through to the next answerer.
+  // A file change on the PC is always asked on the PC's orb, even when the request came from the
+  // phone: the PC carries out only changes approved on its own orb. With no PC there is no card.
   ctx.on('approval/request', async (req, next) => {
-    const asker = turn?.client
+    const fileAction = fileApprovals.actionFor(req.callId === undefined ? undefined : String(req.callId))
+    if (fileAction !== undefined && ownsAgent(req.agent) && pcClient() === undefined) return 'cancelled'
+    const asker = fileAction !== undefined ? pcClient() : turn?.client
     if (!ownsAgent(req.agent) || !isOpen(asker)) return next()
     if (approval !== undefined) return 'rejected' // one card at a time
     const approvalId = randomUUID()
+    if (fileAction !== undefined) fileApprovals.shown(String(req.callId), approvalId)
     const outcome = await new Promise<'allowed-once' | 'rejected' | 'cancelled'>((resolve) => {
-      approval = { approvalId, resolve }
+      approval = { approvalId, client: asker, resolve }
       const timer = setTimeout(() => resolve('cancelled'), settings.approvalTimeoutMs)
       timer.unref()
       req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
@@ -392,6 +430,7 @@ export function apply(ctx: Context): void {
         v: 1, type: 'approval.request', approvalId, toolName: req.toolName,
         reason: req.reason ?? `Dan wants to run ${req.toolName}.`,
         expiresAt: Date.now() + settings.approvalTimeoutMs,
+        ...(fileAction === undefined ? {} : { action: fileAction }),
       })
     })
     approval = undefined
@@ -554,7 +593,7 @@ export function apply(ctx: Context): void {
           if (turn?.requestId === frame.requestId) handle?.agent.cancel({ kind: 'user' })
           return
         case 'approval.answer':
-          if (approval?.approvalId === frame.approvalId && turn?.client === client) approval.resolve(frame.outcome)
+          if (approval?.approvalId === frame.approvalId && approval.client === client) approval.resolve(frame.outcome)
           return
         case 'window.ack': {
           const resolve = windowAcks.get(frame.windowId)
@@ -565,9 +604,12 @@ export function apply(ctx: Context): void {
         case 'window.closed':
           openWindows.delete(frame.windowId)
           return
-        case 'desk.result': {
-          const resolve = deskWaiters.get(frame.requestId)
-          deskWaiters.delete(frame.requestId)
+        case 'desk.result':
+        case 'fs.result': {
+          if (frame.type === 'fs.result' && client.phone) return // only the PC runs file tools
+          const waiters = frame.type === 'fs.result' ? fsWaiters : deskWaiters
+          const resolve = waiters.get(frame.requestId)
+          waiters.delete(frame.requestId)
           resolve?.({
             ok: frame.ok,
             ...(frame.error === undefined ? {} : { error: frame.error }),
@@ -583,7 +625,7 @@ export function apply(ctx: Context): void {
       if (clients.get(ws) === client) {
         clients.delete(ws)
         // A dropped link withdraws its open approval card rather than leaving the brain waiting.
-        if (turn?.client === client) approval?.resolve('cancelled')
+        if (approval?.client === client) approval.resolve('cancelled')
         for (const [windowId, w] of openWindows) if (w.owner === ws) openWindows.delete(windowId)
         ctx.logger.info(`jarvis-relay: ${device} disconnected`)
       }
