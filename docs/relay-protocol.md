@@ -70,6 +70,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `fs.result` | `requestId`, `ok`, `error?`, `data?` | Answer to an `fs.command` (Dan's folder). Only accepted from the device the command went to. |
 | `ping` | `at` | Keep-alive. |
 | `helper.cancel` | `helperId` (`h1`, `h2`... or `all`) | Stop one of Dan's helpers from its badge ([helpers.md](helpers.md)). |
+| `jeeves.set` | `meetingTime?` (`HH:MM`), `budgetMinutes?` (2–60), `budgetUsd?` (0.05–20), `topics?` (`{models, harness, voice, memory, safety}` booleans), `scorecardDay?` (0 Sunday – 6), `paused?`, `timeZone?` (`auto` or an IANA name) | Change Jeeves's settings from the orb ([jeeves.md](jeeves.md)). Answered with `jeeves`; refused with `error` code `BAD_SETTINGS`. The gate checks every field. |
 | `room.event` | `windowId`, `event` (`ready` \| `player` \| `layout`), `state?`, `videoId?`, `title?`, `channel?`, `volume?`, `muted?`, `live?`, `error?`, `layout?` | From a Morning Room window ([morning-room.md](morning-room.md)): it is drawn, what its player is doing (`state` one of `idle`, `unstarted`, `playing`, `paused`, `buffering`, `cued`, `ended`, `error`; `error` a YouTube player code), or the tiles the user arranged by hand (`layout` = `{ tiles: [{ id, type, title?, scope?, x, y, w, h, state? }] }`, at most 24, types `weather`, `top-story`, `headlines`, `ticker`, `player`). Accepted only from the device that has that room open. |
 
 ## Server → PC
@@ -92,6 +93,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `error` | `code`, `message`, `requestId?` | Protocol or server problem. |
 | `pong` | `at` | Reply to `ping`. |
 | `settings` | `voiceModel`, `textModel`, `persona`, `personaIsDefault`, `models` (`[{ id, label }]`) | The brain settings. Sent after `ready` and after every change (from Settings or by voice). |
+| `jeeves` | `meetingTime`, `budgetMinutes`, `budgetUsd`, `topics`, `scorecardDay`, `paused`, `timeZone`, `zone` (the zone in use), `next?`, `last?` | Jeeves's settings and schedule for the orb's Settings panel. Sent after `ready` and on every change. |
 | `helpers` | `helpers` (`[{ id, role, task, state, note, elapsedS }]`) | Dan's helpers for the orb's badges: those queued or running, and those that ended in the last minute. Sent after `ready`, on every change (at most 4 a second) and every 5 s while one runs. |
 
 ### Brain settings

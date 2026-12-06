@@ -230,6 +230,30 @@ fn brain_settings(app: AppHandle, voice_model: Option<String>, text_model: Optio
     Ok(())
 }
 
+/// Jeeves's settings from the Settings panel: only these keys go up as a `jeeves.set`
+/// frame; the gate and the relay check every value again.
+#[tauri::command]
+fn jeeves_settings(app: AppHandle, change: Value) -> Result<(), String> {
+    let frame = jeeves_frame(&change)?;
+    if !send_frame(&app, frame) {
+        return Err("I can't reach the server right now.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn jeeves_frame(change: &Value) -> Result<Value, String> {
+    const KEYS: &[&str] = &["meetingTime", "budgetMinutes", "budgetUsd", "topics", "scorecardDay", "paused", "timeZone"];
+    let obj = change.as_object().ok_or("That is not a settings change.")?;
+    let mut frame = json!({ "v": 1, "type": "jeeves.set" });
+    for (k, v) in obj {
+        if !KEYS.contains(&k.as_str()) {
+            return Err(format!("{k} is not one of Jeeves's settings."));
+        }
+        frame[k] = v.clone();
+    }
+    Ok(frame)
+}
+
 /// An https link with only URL-safe characters, so it can go to the browser as one argument.
 fn is_admin_url(url: &str) -> bool {
     url.len() <= 512
@@ -745,6 +769,7 @@ fn run_phone() {
             link_status,
             save_settings,
             brain_settings,
+            jeeves_settings,
             open_admin,
             phone::note_closed,
             phone::phone_notes,
@@ -852,6 +877,7 @@ fn run_desktop() {
             link_status,
             save_settings,
             brain_settings,
+            jeeves_settings,
             open_admin,
             open_window_url,
             window_content,
@@ -882,4 +908,19 @@ fn run_desktop() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Jarvis");
+}
+
+#[cfg(test)]
+mod jeeves_tests {
+    use super::jeeves_frame;
+    use serde_json::json;
+
+    #[test]
+    fn only_jeeves_settings_go_up() {
+        let f = jeeves_frame(&json!({ "meetingTime": "12:00", "paused": true, "topics": { "voice": false } })).unwrap();
+        assert_eq!(f["type"], "jeeves.set");
+        assert_eq!(f["meetingTime"], "12:00");
+        assert!(jeeves_frame(&json!({ "installPlugin": "x" })).is_err());
+        assert!(jeeves_frame(&json!("12:00")).is_err());
+    }
 }

@@ -18,6 +18,7 @@
     "allow-link-status",
     "allow-save-settings",
     "allow-brain-settings",
+    "allow-jeeves-settings",
     "allow-open-admin",
     "allow-note-closed",
     "allow-phone-notes",

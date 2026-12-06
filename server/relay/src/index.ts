@@ -42,6 +42,8 @@ import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES } from './alfred.js'
 import { startAlfred } from './alfred-link.js'
+import { ActivityLog, isCorrection } from './activity.js'
+import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { MORNING_RULES, MorningClient, handleRoomEvent, registerMorningTools, type Device, type Room, type RoomBridge } from './morning.js'
 
 export const name = 'jarvis-relay'
@@ -415,6 +417,44 @@ export function apply(ctx: Context): void {
     asker: () => turn?.client,
     notify: (line, owner) => { alfredNotices.push({ line, owner }); scheduleAnnounce(400) },
   })
+  // ── Dan's activity log and Jeeves, his daily idea scout (docs/jeeves.md) ─
+  const activity = new ActivityLog(
+    process.env.JARVIS_ACTIVITY_DIR ?? join(settings.dshHome, 'jarvis-activity'), Date.now,
+    message => ctx.logger.warn(`jarvis-relay: ${message}`),
+  )
+  /** Lines for Dan's next request from the user: Jeeves never starts a turn of his own. */
+  const jeevesNotices: string[] = []
+  const jeeves = process.env.JARVIS_JEEVES === 'disabled' ? undefined : startJeeves({
+    ctx, dshHome: settings.dshHome, workspace: settings.workspace, provider: fallback.provider, modelFor: helperModel,
+    danSession: () => sessionName,
+    isDan: agent => ownsAgent(agent),
+    asker: () => turn?.client,
+    activity, artifacts, alfred,
+    helperAudit: process.env.JARVIS_HELPER_AUDIT ?? join(settings.dshHome, 'jarvis-helpers', 'audit.log'),
+    notify: (line) => { jeevesNotices.push(line); ctx.logger.info(`jarvis-relay: ${line}`) },
+    changed: () => sendJeeves(),
+  })
+  const sendJeeves = (to?: Client) => {
+    if (jeeves === undefined) return
+    const frame: ServerFrame = { v: 1, type: 'jeeves', ...jeeves.frame() }
+    if (to === undefined) broadcast(frame)
+    else sendTo(to, frame)
+  }
+  // Dan's tool calls for the activity log: name, outcome and time, never arguments or results.
+  // Wrapped around dispatch (not read from the session) because tools here answer {ok:false, message}.
+  ctx.on('tools/execute', async (exec, next) => {
+    if (!ownsAgent(exec.agent)) return next()
+    const t = Date.now()
+    const result = await next()
+    const value = result.isError ? undefined : result.value as { ok?: unknown; message?: unknown } | null
+    const failed = result.isError || (typeof value === 'object' && value !== null && value.ok === false)
+    activity.record({
+      kind: 'tool', name: exec.name, ok: !failed, ms: Date.now() - t,
+      ...(failed ? { error: result.isError ? result.error.message : String(value?.message ?? 'failed') } : {}),
+    })
+    return result
+  }, { global: true })
+
   // Running badges tick their seconds; finished rows drop off after a minute.
   setInterval(() => {
     if (helpers.manager.all().some(h => h.state === 'running' || (h.endedAt !== undefined && Date.now() - h.endedAt < 70_000))) sendHelpers()
@@ -436,7 +476,9 @@ export function apply(ctx: Context): void {
     const fresh = notices.splice(0).filter(h => !h.delivered)
     for (const h of fresh) h.delivered = true
     const alfred = alfredNotices.splice(0)
+    const jeevesLines = jeevesNotices.splice(0)
     const parts: string[] = []
+    if (jeevesLines.length > 0) parts.push(`[jeeves update]\n${jeevesLines.join('\n')}\n[/jeeves update]`)
     if (fresh.length > 0) parts.push(`[helper update]\n${fresh.map(h => helpers.manager.noticeLine(h)).join('\n')}\n[/helper update]`)
     if (alfred.length > 0) parts.push(`[alfred update]\n${alfred.map(n => n.line).join('\n')}\n[/alfred update]`)
     return parts.join('\n')
@@ -522,6 +564,14 @@ export function apply(ctx: Context): void {
         text: HELPER_RULES,
         interpolate: false,
       })
+      if (jeeves !== undefined) {
+        agentCtx.systemPrompt.section({
+          name: 'deployment:jeeves',
+          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 6,
+          text: JEEVES_RULES,
+          interpolate: false,
+        })
+      }
       // Alfred: only when he is switched on; its own section too.
       if (alfred !== undefined) {
         agentCtx.systemPrompt.section({
@@ -584,6 +634,8 @@ export function apply(ctx: Context): void {
     const fileTarget = fileApprovals.targetFor(callId) ?? 'pc'
     // A helper's request (only its files role ever asks): the folder's device, named after the helper.
     const helper = helpers.helperOf(req.agent)
+    // Jeeves and his meeting never ask the user for anything.
+    if (jeeves?.owns(req.agent)) return 'rejected'
     const ours = ownsAgent(req.agent) || helper !== undefined
     if (helper !== undefined && fileAction === undefined) return 'rejected'
     if (fileAction !== undefined && ours && fileDevice(fileTarget) === undefined) return 'cancelled'
@@ -635,6 +687,7 @@ export function apply(ctx: Context): void {
 
   async function runTurnInner(client: Client, requestId: string, text: string, via: Via, context: TurnContext, origin: 'user' | 'helper'): Promise<void> {
     rotateIfNeeded()
+    if (context.clock !== undefined) jeeves?.settings.sawZone(context.clock.tz)
     if (rotating !== undefined) await rotating
     if (handle === undefined) handle = await openSession()
     const agent = handle.agent
@@ -672,6 +725,11 @@ export function apply(ctx: Context): void {
       },
     })
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}) ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms`)
+    activity.record({
+      kind: 'turn', device: client.device, via, status, totalMs: now - active.received,
+      firstTextMs: active.firstText === null ? null : active.firstText - active.received, ...(origin === 'user' ? {} : { origin }),
+    })
+    if (origin === 'user' && isCorrection(text)) activity.record({ kind: 'correction', text, device: client.device })
     if (turn === active) turn = undefined
     // After the reply is out: file the exchange in long-term memory, in the background.
     if (status === 'completed' && origin === 'user') memory.fileExchange(text, active.reply, via)
@@ -746,6 +804,7 @@ export function apply(ctx: Context): void {
       send({ v: 1, type: 'ready', relayVersion: RELAY_VERSION, dshVersion, sessionId: sessionName, model })
       sendBrain(client)
       sendHelpers(client)
+      sendJeeves(client)
       // Helpers that finished while no device was connected.
       if (notices.length > 0 || alfredNotices.length > 0) scheduleAnnounce(1_500)
     })().catch((error) => {
@@ -804,6 +863,18 @@ export function apply(ctx: Context): void {
           }
           sendBrain()
           return
+        case 'jeeves.set': {
+          if (jeeves === undefined) { send({ v: 1, type: 'error', code: 'BAD_SETTINGS', message: 'Jeeves is switched off on this server.' }); return }
+          const { v: _v, type: _t, ...change } = frame
+          try {
+            jeeves.update(change as Parameters<typeof jeeves.update>[0])
+            ctx.logger.info(`jarvis-relay: Jeeves settings changed (${Object.keys(change).join(', ')})`)
+          } catch (error) {
+            send({ v: 1, type: 'error', code: 'BAD_SETTINGS', message: errorText(error) })
+          }
+          sendJeeves()
+          return
+        }
         case 'cancel':
           if (turn?.requestId === frame.requestId) handle?.agent.cancel({ kind: 'user' })
           return

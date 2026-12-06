@@ -38,7 +38,7 @@ use tracing::{info, warn};
 
 use crate::git::Mirror;
 use crate::github::GitHub;
-use crate::rules::{model_of, parse_prices, price_for, valid_branch, valid_job, Approval, Job, Price, UsageScanner, DEFAULT_PRICES};
+use crate::rules::{is_question, model_of, parse_prices, price_for, valid_branch, valid_job, Approval, Job, Price, UsageScanner, DEFAULT_PRICES};
 
 struct Config {
     listen: SocketAddr,
@@ -180,6 +180,10 @@ async fn get_job(State(s): State<S>, Path(id): Path<String>) -> Response {
 
 async fn approve(State(s): State<S>, Path(id): Path<String>, headers: HeaderMap, Json(a): Json<Approval>) -> Response {
     relay_only!(s, headers);
+    if is_question(&id) {
+        s.audit(&id, "plan.approved", false, json!({ "refused": "a question can never be approved" }));
+        return err(StatusCode::FORBIDDEN, "a read-only question can never be approved");
+    }
     if !valid_branch(&id, &a.branch) || a.sha256.len() != 64 {
         return err(StatusCode::BAD_REQUEST, "bad approval");
     }

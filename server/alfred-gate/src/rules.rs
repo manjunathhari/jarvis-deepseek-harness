@@ -17,9 +17,15 @@ pub fn valid_branch(job: &str, branch: &str) -> bool {
         && !rest.contains("--")
 }
 
-/// Job ids come from Dan's relay: `j` and up to six digits.
+/// Job ids come from Dan's relay: `j` and up to six digits, or `q` and up to six
+/// digits for a read-only question (Jeeves's alfred_ask), which can never be approved.
 pub fn valid_job(job: &str) -> bool {
-    job.len() >= 2 && job.len() <= 7 && job.starts_with('j') && job[1..].bytes().all(|b| b.is_ascii_digit())
+    job.len() >= 2 && job.len() <= 7 && (job.starts_with('j') || job.starts_with('q')) && job[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A read-only question: it may read the code and spend its small budget, nothing else.
+pub fn is_question(job: &str) -> bool {
+    job.starts_with('q')
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -267,6 +273,9 @@ mod tests {
         assert!(!valid_job("x1"));
         assert!(!valid_job("j1/../x"));
         assert!(!valid_job("j1234567"));
+        assert!(valid_job("q7"));
+        assert!(is_question("q7"));
+        assert!(!is_question("j7"));
     }
 
     fn approved(plan: &str) -> Job {

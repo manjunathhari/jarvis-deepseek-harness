@@ -17,7 +17,21 @@ export type ClientFrame =
   | { v: 1; type: 'fs.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'ping'; at?: number }
   | { v: 1; type: 'helper.cancel'; helperId: string }
+  | ({ v: 1; type: 'jeeves.set' } & JeevesChange)
   | RoomEventFrame
+
+/** A change to Jeeves's settings from the orb's or phone's Settings panel. */
+export interface JeevesChange {
+  meetingTime?: string
+  budgetMinutes?: number
+  budgetUsd?: number
+  topics?: Record<string, boolean>
+  scorecardDay?: number
+  paused?: boolean
+  timeZone?: string
+}
+
+export const JEEVES_TOPICS = ['models', 'harness', 'voice', 'memory', 'safety'] as const
 
 /** The Morning Room window reports: it is ready, the player changed, or the user rearranged its tiles. */
 export interface RoomEventFrame {
@@ -162,6 +176,11 @@ export type ServerFrame =
     /** The admin screen's signed-in link (changes on every restart); absent when there is no web admin. */
     adminUrl?: string
   }
+  /** Jeeves's settings, and when he meets next (local time). */
+  | {
+    v: 1; type: 'jeeves'; meetingTime: string; budgetMinutes: number; budgetUsd: number; topics: Record<string, boolean>
+    scorecardDay: number; paused: boolean; timeZone: string; zone: string; next?: string; last?: string
+  }
 
 const MAX_TEXT = 8_000
 const MAX_PERSONA = 8_000
@@ -245,6 +264,28 @@ export function parseClientFrame(raw: string): ClientFrame {
     case 'helper.cancel':
       if (typeof f.helperId !== 'string' || !/^(h\d{1,6}|all)$/.test(f.helperId)) throw new Error('invalid helper.cancel')
       return { v: 1, type: 'helper.cancel', helperId: f.helperId }
+    case 'jeeves.set': {
+      // Shape only; the relay checks ranges and answers with a readable message.
+      const out: { v: 1; type: 'jeeves.set' } & JeevesChange = { v: 1, type: 'jeeves.set' }
+      const bad = () => { throw new Error('invalid jeeves.set') }
+      for (const k of Object.keys(f)) if (!['v', 'type', 'meetingTime', 'budgetMinutes', 'budgetUsd', 'topics', 'scorecardDay', 'paused', 'timeZone'].includes(k)) bad()
+      if (f.meetingTime !== undefined) { if (typeof f.meetingTime !== 'string' || !/^\d{1,2}:\d{2}$/.test(f.meetingTime)) bad(); out.meetingTime = f.meetingTime as string }
+      if (f.budgetMinutes !== undefined) { if (!Number.isInteger(f.budgetMinutes)) bad(); out.budgetMinutes = f.budgetMinutes as number }
+      if (f.budgetUsd !== undefined) { if (typeof f.budgetUsd !== 'number' || !Number.isFinite(f.budgetUsd)) bad(); out.budgetUsd = f.budgetUsd as number }
+      if (f.scorecardDay !== undefined) { if (!Number.isInteger(f.scorecardDay)) bad(); out.scorecardDay = f.scorecardDay as number }
+      if (f.paused !== undefined) { if (typeof f.paused !== 'boolean') bad(); out.paused = f.paused as boolean }
+      if (f.timeZone !== undefined) { if (typeof f.timeZone !== 'string' || f.timeZone.length > 64) bad(); out.timeZone = f.timeZone as string }
+      if (f.topics !== undefined) {
+        if (typeof f.topics !== 'object' || f.topics === null || Array.isArray(f.topics)) bad()
+        const topics: Record<string, boolean> = {}
+        for (const [k, v] of Object.entries(f.topics as Record<string, unknown>)) {
+          if (!(JEEVES_TOPICS as readonly string[]).includes(k) || typeof v !== 'boolean') bad()
+          topics[k] = v as boolean
+        }
+        out.topics = topics
+      }
+      return out
+    }
     case 'room.event':
       return parseRoomEvent(f)
     default:
