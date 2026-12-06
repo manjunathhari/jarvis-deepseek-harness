@@ -153,11 +153,18 @@ $('chat-box').addEventListener('submit', (event) => {
 // ── Dan's folder on this phone (kept in the app's private storage) ───────
 function showFiles(s) {
   $('files-paused').checked = s.paused;
-  $('files-note').textContent = s.error ? `Not available: ${s.error}` : s.paused ? 'Paused: Dan cannot see or change any files here.' : '';
+  $('files-sync').checked = !!s.sync;
+  $('files-note').textContent = s.error ? `Not available: ${s.error}`
+    : s.paused ? 'Paused: Dan cannot see or change any files here, and sync stops.'
+    : s.sync ? "Sync is on here. It runs while the PC is connected and has sync on too. Deletes go to Dan's bin." : '';
   $('files-note').style.color = s.error ? '#f87171' : '';
 }
 $('files-paused').addEventListener('change', async () => {
   try { showFiles(await invoke('files_set', { paused: $('files-paused').checked })); }
+  catch (error) { $('files-note').textContent = String(error); }
+});
+$('files-sync').addEventListener('change', async () => {
+  try { showFiles(await invoke('files_set', { sync: $('files-sync').checked })); }
   catch (error) { $('files-note').textContent = String(error); }
 });
 listen('files-changed', ({ payload }) => showFiles(payload));

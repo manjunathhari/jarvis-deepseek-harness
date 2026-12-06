@@ -35,6 +35,9 @@ struct Saved {
     root: String,
     #[serde(default)]
     paused: bool,
+    /// Keep this folder the same as the other device's (the PC's and the phone's). Off until the user turns it on.
+    #[serde(default)]
+    sync: bool,
 }
 
 /// The window that shows Settings and cards: the orb on the PC, the page on the phone.
@@ -84,16 +87,18 @@ pub fn load(app: &AppHandle, path: PathBuf) {
     #[cfg(desktop)]
     let (home, guard_home, options) = {
         let home = app.path().home_dir().ok();
-        (home.clone(), home, Options::default())
+        (home.clone(), home, Options { sync_state: path.parent().map(|d| d.join("sync-base.json")), ..Options::default() })
     };
     // The phone: the app's own private storage, with the bin beside the folder.
     #[cfg(mobile)]
     let (home, guard_home, options) = {
         let data = app.path().app_data_dir().ok();
         let bin = data.as_ref().map(|d| d.join("dan-bin"));
-        (data, None::<PathBuf>, Options { device: "phone", bin })
+        let sync_state = path.parent().map(|d| d.join("sync-base.json"));
+        (data, None::<PathBuf>, Options { device: "phone", bin, sync_state })
     };
-    let files = Files::with_options(&chosen_root(&saved, home.as_deref()), guard_home.as_deref(), saved.paused, options);
+    let mut files = Files::with_options(&chosen_root(&saved, home.as_deref()), guard_home.as_deref(), saved.paused, options);
+    files.set_sync(saved.sync);
     if let Err(e) = files.root() {
         log_line(app, &format!("Dan folder unavailable: {e}"));
     }
@@ -143,7 +148,7 @@ fn status(app: &AppHandle) -> Value {
         None => (chosen_root(&saved, home.as_deref()).display().to_string(), Some("not loaded".to_string())),
     };
     json!({
-        "root": root, "paused": saved.paused, "error": error, "default": default_root(home.as_deref()).display().to_string(),
+        "root": root, "paused": saved.paused, "sync": saved.sync, "error": error, "default": default_root(home.as_deref()).display().to_string(),
         "device": if cfg!(mobile) { "phone" } else { "pc" },
     })
 }
@@ -314,9 +319,10 @@ pub fn files_settings(app: AppHandle) -> Value {
     status(&app)
 }
 
-/// Change the folder (empty = the default) or the pause switch.
+/// Change the folder (empty = the default), the pause switch, or sync with the other device.
+/// Only the user can call this (Settings); Dan has no tool for it.
 #[tauri::command]
-pub fn files_set(app: AppHandle, root: Option<String>, paused: Option<bool>) -> Result<Value, String> {
+pub fn files_set(app: AppHandle, root: Option<String>, paused: Option<bool>, sync: Option<bool>) -> Result<Value, String> {
     if let Some(root) = root {
         if cfg!(mobile) {
             return Err("On the phone, Dan's folder is always the app's own private folder.".into());
@@ -339,6 +345,16 @@ pub fn files_set(app: AppHandle, root: Option<String>, paused: Option<bool>) -> 
     }
     if let Some(paused) = paused {
         set_paused(&app, paused);
+    }
+    if let Some(on) = sync {
+        let st = state(&app);
+        if let Some(files) = st.files.lock().unwrap().as_mut() {
+            files.set_sync(on);
+        }
+        st.saved.lock().unwrap().sync = on;
+        save(&app);
+        log_line(&app, if on { "sync with the other device switched on" } else { "sync switched off" });
+        let _ = app.emit_to(PAGE, "files-changed", status(&app));
     }
     Ok(status(&app))
 }

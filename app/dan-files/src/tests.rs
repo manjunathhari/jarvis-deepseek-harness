@@ -409,7 +409,7 @@ fn phone_setup() -> (tempfile::TempDir, PathBuf, PathBuf, Files) {
     let bin = data.join("dan-bin");
     std::fs::create_dir_all(dir.path().join("photos")).unwrap();
     std::fs::write(dir.path().join("photos").join("me.jpg"), "photo").unwrap();
-    let files = Files::with_options(&root, None, false, Options { device: "phone", bin: Some(bin.clone()) });
+    let files = Files::with_options(&root, None, false, Options { device: "phone", bin: Some(bin.clone()), sync_state: None });
     assert!(files.root().is_ok());
     (dir, root, bin, files)
 }

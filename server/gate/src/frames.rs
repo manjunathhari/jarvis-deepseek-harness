@@ -46,7 +46,12 @@ const JEEVES_TOPICS: &[&str] = &["models", "harness", "voice", "memory", "safety
 pub const DESK_OPS: &[&str] = &["move", "resize", "snap", "state", "focus", "arrange", "list", "screens"];
 
 /// Dan's folder on the PC (`fs.command`). The PC checks every path, approval and limit itself.
-pub const FS_OPS: &[&str] = &["list", "read", "search", "info", "write", "append", "move", "copy", "delete", "mkdir"];
+pub const FS_OPS: &[&str] = &[
+    "list", "read", "search", "info", "write", "append", "move", "copy", "delete", "mkdir",
+    // Sync between the PC's and the phone's folders: each device runs these only with its own sync switch on.
+    "sync_manifest", "sync_get", "sync_put", "sync_mkdir", "sync_delete", "sync_rename", "sync_base",
+];
+const FS_SYNC_PREFIX: &str = "sync_";
 /// Changes; their approval card carries the exact action.
 const FS_CHANGE_OPS: &[&str] = &["write", "append", "move", "copy", "delete", "mkdir"];
 fn id(obj: &Map<String, Value>, key: &str) -> Result<String, String> {
@@ -484,6 +489,12 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             if obj.contains_key("approvalId") {
                 id(obj, "approvalId")?;
             }
+            // Sync steps are the relay's own: never with a card's id or a helper's name.
+            if obj.get("op").and_then(Value::as_str).is_some_and(|op| op.starts_with(FS_SYNC_PREFIX))
+                && (obj.contains_key("approvalId") || obj.contains_key("actor"))
+            {
+                return Err("fs.command sync steps carry no approval or actor".into());
+            }
             Ok(ServerFrame::Other)
         }
         "approval.closed" => Ok(ServerFrame::ApprovalClosed { approval_id: id(obj, "approvalId")? }),
@@ -745,6 +756,10 @@ mod tests {
             Ok(ServerFrame::Other)
         );
         assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"run","args":{}}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"sync_manifest","args":{"from":0}}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"sync_put","args":{},"approvalId":"a1"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"sync_delete","args":{},"actor":"Helper h1"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"sync_everything","args":{}}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list"}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"shell":"x"}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"approvalId":""}"#).is_err());
