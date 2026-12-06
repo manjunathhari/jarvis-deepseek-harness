@@ -38,6 +38,7 @@ import {
   type Mode,
 } from './rules.js'
 import { warm, type WarmResult } from './warm.js'
+import { addRun, describeCall, emptyBoard, failureOf, tailLines, todosFrom, type Board } from './board.js'
 
 export const name = 'jarvis-alfred-worker'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'systemPrompt']
@@ -49,12 +50,14 @@ export type JobState = 'discussing' | 'awaiting_review' | 'approved' | 'building
 export interface JobEvent {
   seq: number
   at: string
-  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused' | 'question'
+  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused' | 'question' | 'progress'
   text?: string
   version?: number
   amendment?: boolean
   state?: JobState
   partial?: boolean
+  /** With kind progress: the Jobs dashboard's view of the job (only the newest is kept). */
+  board?: Board
 }
 
 interface Approval { version: number; sha256: string; branch: string; trusted?: boolean; approver: string; at: string }
@@ -92,6 +95,8 @@ interface Job {
   ask?: boolean
   /** For an ask: a third-party repository at a pinned commit, fetched beside the code to read. */
   plugin?: string
+  /** For the Jobs dashboard: checklist, current action, test runs, where it stopped. */
+  board?: Board
 }
 
 /** Where plugin sources are fetched from (tests point it at local bare repos). */
@@ -170,6 +175,7 @@ export function apply(ctx: Context): void {
   }
   const emit = (j: Job, e: Omit<JobEvent, 'seq' | 'at'>) => {
     j.seq += 1
+    if (e.kind === 'progress') j.events = j.events.filter(x => x.kind !== 'progress')
     j.events.push({ seq: j.seq, at: new Date().toISOString(), ...e })
     if (j.events.length > 200) j.events.splice(0, j.events.length - 200)
     save(j)
@@ -180,7 +186,25 @@ export function apply(ctx: Context): void {
     j.state = state
     j.note = note
     audit(j.id, { event: 'state', state, note })
+    if ((state === 'failed' || state === 'done' || state === 'cancelled') && j.ask !== true && j.board !== undefined) {
+      const b = j.board
+      if (state === 'failed') b.failure = failureOf(b, note || j.error || 'stopped')
+      b.action = undefined
+      progress(j, true)
+    }
     emit(j, { kind: 'state', state, text: note })
+  }
+  const boardOf = (j: Job): Board => (j.board ??= emptyBoard())
+  const progressTimers = new Map<string, NodeJS.Timeout>()
+  /** Tell the relay what the dashboard shows: now, or at most every 3 s while busy. */
+  function progress(j: Job, now = false): void {
+    if (j.ask === true) return
+    const send = () => { progressTimers.delete(j.id); emit(j, { kind: 'progress', board: structuredClone(boardOf(j)) }) }
+    if (now) { clearTimeout(progressTimers.get(j.id)); send(); return }
+    if (progressTimers.has(j.id)) return
+    const t = setTimeout(send, 3_000)
+    t.unref?.()
+    progressTimers.set(j.id, t)
   }
 
   // Jobs from before a restart: their agents are gone, so a running build cannot carry on.
@@ -297,6 +321,12 @@ export function apply(ctx: Context): void {
       return why
     }
     if (j.mode !== 'build') return undefined
+    const b = boardOf(j)
+    b.action = `${who === 'alfred' ? '' : `${who}: `}${describeCall(exec.name, args, repo)}`
+    b.actionAt = new Date().toISOString()
+    const todos = who === 'alfred' && exec.name === 'todo_write' ? todosFrom(args) : undefined
+    if (todos !== undefined) b.todos = todos
+    progress(j, todos !== undefined)
     if (changesCode(exec.name, args)) {
       const l = loopOf(j)
       l.lastChange = ++l.step
@@ -309,11 +339,18 @@ export function apply(ctx: Context): void {
   }
 
   function noteResult(j: Job, who: string, exec: Exec, result: { isError: boolean; content: unknown }): void {
-    if (j.mode !== 'build' || exec.name !== 'bash') return
+    if (j.mode !== 'build') return
+    const out = textOf(result.content)
+    if (result.isError) {
+      boardOf(j).lastError = { what: `${who === 'alfred' ? '' : `${who}: `}${describeCall(exec.name, argsOf(exec), repoOf(j.id))}`, at: new Date().toISOString(), lines: tailLines(out, 15) }
+    }
+    if (exec.name !== 'bash') return
     const cmd = String(argsOf(exec).command ?? '')
     if (!isTestRun(cmd, planChecks(j))) return
     const l = loopOf(j)
-    const pass = !failedRun(textOf(result.content), result.isError)
+    const pass = !failedRun(out, result.isError)
+    addRun(boardOf(j), { cmd: cmd.slice(0, 200), pass, by: who, at: new Date().toISOString(), tail: tailLines(out, pass ? 5 : 25) })
+    progress(j, true)
     l.step += 1
     if (pass) l.lastPass = l.step
     else l.fails += 1
@@ -604,7 +641,7 @@ export function apply(ctx: Context): void {
     j.mode = 'build'
     j.error = undefined
     j.receiptDraft = undefined
-    if (kind === 'plan') j.loop = undefined
+    if (kind === 'plan') { j.loop = undefined; j.board = emptyBoard() } else if (j.board) delete j.board.failure
     if (kind === 'checks') loopOf(j).fails = 0
     // The warm setup (started with the checkout) is usually ready by now; it does not count as build time.
     let setupNote = ''

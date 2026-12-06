@@ -152,6 +152,20 @@ export class ArtifactStore {
     return r
   }
 
+  /** Change the latest version in place (a live view such as Alfred's Jobs dashboard: no version per refresh). */
+  replace(id: string, content: string, title?: string): ArtifactRecord | undefined {
+    const r = this.get(id)
+    if (!r) return undefined
+    const now = Date.now()
+    const top = latest(r)
+    top.content = content
+    top.at = now
+    if (title?.trim()) r.title = title.trim().slice(0, MAX_TITLE)
+    r.updated = now
+    this.save(r)
+    return r
+  }
+
   setWindow(id: string, windowId: string | undefined): void {
     const r = this.get(id)
     if (!r || r.windowId === windowId) return
@@ -216,22 +230,28 @@ function ago(ms: number): string {
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`
 }
 
+/**
+ * Show an artifact: update its open window, or open a new one with its history.
+ * With onlyIfOpen, a closed one stays closed (a live refresh never pops a window up).
+ */
+export async function showArtifact(bridge: WindowBridge, store: ArtifactStore, r: ArtifactRecord, onlyIfOpen = false): Promise<{ ok: boolean; windowId?: string; error?: string }> {
+  const open = r.windowId !== undefined && bridge.openWindows().some(w => w.windowId === r.windowId)
+  if (open) {
+    const windowId = r.windowId!
+    const result = await bridge.command(updateFrame(r, windowId), 8_000)
+    if (result.ok) return { ok: true, windowId }
+    // The window went away without telling us: open a fresh one.
+  }
+  if (onlyIfOpen) return { ok: false, error: 'not open' }
+  const windowId = `w-${randomUUID().slice(0, 8)}`
+  const result = await bridge.command(openFrame(r, windowId), 10_000)
+  store.setWindow(r.artifactId, result.ok ? windowId : undefined)
+  return result.ok ? { ok: true, windowId } : { ok: false, ...(result.error ? { error: result.error } : {}) }
+}
+
 export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store: ArtifactStore): void {
   const isOpen = (r: ArtifactRecord) => r.windowId !== undefined && bridge.openWindows().some(w => w.windowId === r.windowId)
-
-  /** Show the record: update its open window, or open a new one with its history. */
-  async function show(r: ArtifactRecord): Promise<{ ok: boolean; windowId?: string; error?: string }> {
-    if (isOpen(r)) {
-      const windowId = r.windowId!
-      const result = await bridge.command(updateFrame(r, windowId), 8_000)
-      if (result.ok) return { ok: true, windowId }
-      // The window went away without telling us: open a fresh one.
-    }
-    const windowId = `w-${randomUUID().slice(0, 8)}`
-    const result = await bridge.command(openFrame(r, windowId), 10_000)
-    store.setWindow(r.artifactId, result.ok ? windowId : undefined)
-    return result.ok ? { ok: true, windowId } : { ok: false, ...(result.error ? { error: result.error } : {}) }
-  }
+  const show = (r: ArtifactRecord) => showArtifact(bridge, store, r)
 
   ctx.tools.register(defineTool({
     name: 'open_artifact',

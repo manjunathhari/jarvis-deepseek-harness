@@ -17,6 +17,7 @@ import {
   type AlfredJob, type AlfredSettings, type JobState,
 } from './alfred.js'
 import type { ArtifactStore } from './artifacts.js'
+import { BOARD_TITLE, cleanBoard, renderJobsBoard } from './alfred-board.js'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -30,6 +31,10 @@ export interface AlfredHost {
   asker(): { device: string } | undefined
   /** A line for Dan's next turn (or a turn of his own when idle). */
   notify(line: string, owner: unknown): void
+  /** Show an artifact (update its window, or open one); with onlyIfOpen a closed one stays closed. */
+  show?(artifactId: string, onlyIfOpen: boolean): Promise<{ ok: boolean; error?: string }>
+  /** The user's time zone, for the Jobs dashboard's clock and "today". */
+  timeZone?(): string
 }
 
 export interface AlfredRuntime {
@@ -46,7 +51,8 @@ export interface AlfredRuntime {
 
 interface WorkerEvent {
   seq: number
-  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused' | 'question'
+  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused' | 'question' | 'progress'
+  board?: unknown
   text?: string
   version?: number
   amendment?: boolean
@@ -107,6 +113,46 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
     store.save(j)
     return j.planArtifact
   }
+
+  // ── the Jobs dashboard: one html artifact, refreshed in place while it is open ──
+  const boardFile = join(s.dir, 'board.json')
+  let boardId: string | undefined = (() => { try { return String(JSON.parse(readFileSync(boardFile, 'utf8')).artifactId ?? '') || undefined } catch { return undefined } })()
+  let boardTimer: NodeJS.Timeout | undefined
+  const spendChecked = new Set<string>()
+  /** Money per job from the gate: every refresh while a job runs, once after it ends. */
+  async function refreshSpend(): Promise<void> {
+    await Promise.all(store.all().filter(j => !j.id.startsWith('q')).slice(0, 40).map(async j => {
+      if (ENDED.has(j.state) && spendChecked.has(j.id)) return
+      const g = await gate(`/jobs/${j.id}`, {}, 5_000).catch(() => undefined)
+      if (g?.status !== 200) return
+      j.spentUsd = Number(g.body.spent_usd ?? 0)
+      j.budgetUsd = Number(g.body.budget_usd ?? 0)
+      store.saveQuiet(j)
+      if (ENDED.has(j.state)) spendChecked.add(j.id)
+    }))
+  }
+  async function renderBoard(open: boolean): Promise<{ ok: boolean; error?: string }> {
+    await refreshSpend()
+    const html = renderJobsBoard(store.all(), { now: Date.now(), timeZone: host.timeZone?.() ?? 'Asia/Kolkata' })
+    if (boardId === undefined || !host.artifacts.get(boardId)) {
+      if (!open) return { ok: false, error: 'no dashboard yet' }
+      boardId = host.artifacts.create('html', BOARD_TITLE, html).artifactId
+      try { writeFileSync(boardFile, JSON.stringify({ artifactId: boardId })) } catch { /* shown anyway */ }
+    } else {
+      host.artifacts.replace(boardId, html, BOARD_TITLE)
+    }
+    return host.show ? host.show(boardId, !open) : { ok: false, error: 'no screen' }
+  }
+  /** A job changed: refresh the dashboard soon (at most every 2 s), only if it is open. */
+  function boardChanged(): void {
+    if (boardId === undefined || boardTimer !== undefined) return
+    boardTimer = setTimeout(() => {
+      boardTimer = undefined
+      renderBoard(false).catch(err => ctx.logger.warn(`jarvis-relay: Alfred dashboard: ${errorText(err)}`))
+    }, 2_000)
+    boardTimer.unref?.()
+  }
+  store.onSave(boardChanged)
 
   async function take(j: AlfredJob, e: WorkerEvent): Promise<void> {
     if (e.seq <= j.seq) return
@@ -169,6 +215,11 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         j.question = (e.text ?? '').slice(0, 2000)
         store.audit(j, { event: 'question', chars: j.question.length })
         say(j, `Alfred has a question while building: "${j.question}" Answer it from what you know, or ask the user (in one plain line) and pass on their words; then send the answer with alfred_answer. He waits up to 20 minutes.`)
+        break
+      }
+      case 'progress': {
+        const b = cleanBoard(e.board)
+        if (b) { j.board = b; store.save(j) }
         break
       }
       case 'refused': {
@@ -613,6 +664,25 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
       store.audit(j, { event: 'resumed', by: host.asker()?.device })
       void watch(j)
       return { ok: true, message: `Alfred is carrying on with ${j.id} from his commits on ${j.approved.branch}. $${(budget - spent).toFixed(2)} of the budget is left. Updates come as [alfred update] lines.` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_jobs',
+    description: 'Show the Jobs dashboard in the artifact panel: every Alfred job, what is waiting for the user, what is running (his live checklist, '
+      + 'current step and test runs), recent jobs with where a stopped one stopped, and today\'s spend. It keeps itself up to date while open.',
+    parameters: {},
+    output: ok,
+    async execute(_args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const shown = await renderBoard(true)
+      const jobs = store.all().filter(j => !j.id.startsWith('q'))
+      const running = jobs.filter(j => !ENDED.has(j.state) && j.state !== 'awaiting_review').length
+      const waiting = jobs.filter(j => j.state === 'awaiting_review' || j.question || (j.pr && !j.merged && j.state === 'done')).length
+      const summary = `${running} running, ${waiting} waiting for the user, ${jobs.length} in all.`
+      return shown.ok
+        ? { ok: true, message: `The Jobs dashboard is open (artifact ${boardId}): ${summary}` }
+        : { ok: false, message: `Could not show the dashboard: ${shown.error ?? 'no device is connected'}. ${summary}` }
     },
   }))
 

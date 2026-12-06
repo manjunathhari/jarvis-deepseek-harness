@@ -171,6 +171,27 @@ allowed but not recorded as a pass unless it sets `-o pipefail`, since the pipe 
 the exit code. The text of a here-document (`python3 - <<EOF`) is never read as a
 command.
 
+## Jobs dashboard
+
+"Show my jobs" (Dan's `alfred_jobs`) opens one html artifact, "Alfred's jobs", in the
+artifact panel. While it is open the relay refreshes it in place (at most every 2 s,
+no new version per refresh); a closed one stays closed. Sections:
+
+- **Waiting for you:** plans to approve, Alfred's open question, PRs that need your
+  merge yes (or are waiting for GitHub's checks).
+- **Running:** for each job, the checklist Alfred keeps himself with `todo_write`
+  (✓ done, ● in progress, ○ pending), what he is doing now and how long ago it started,
+  and every test run (PASS/FAIL, command, who ran it, time). A failing run shows the
+  end of its output; so does the latest run.
+- **Recent:** the last 20 finished jobs. A stopped job shows the step it stopped at
+  (the checklist item in progress, else the last action), the error, and the last
+  log lines (the failing test run's output, else the last tool error).
+- The header shows the money spent today (gate figures, the user's time zone).
+
+The worker keeps this view per job (`server/alfred/src/board.ts`) and sends it as a
+`progress` event (only the newest is kept); the relay renders it
+(`server/relay/src/alfred-board.ts`). Approvals stay on orb cards.
+
 ## Alfred's machine
 
 Alfred's box is set up the way a developer's machine (or a Claude Code session) is:

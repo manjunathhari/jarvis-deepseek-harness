@@ -1,0 +1,193 @@
+/**
+ * The Jobs dashboard: one html artifact that shows all of Alfred's jobs, kept up to
+ * date in place while it is open (docs/alfred.md, "Jobs dashboard"). For each job:
+ * the checklist Alfred keeps himself (todo_write), what he is doing now, every test
+ * run with its result, and where a stopped job stopped (the step, the error and the
+ * last log lines). Pure: no DSH imports, so it is unit-tested directly.
+ */
+
+import type { AlfredJob, JobState } from './alfred.js'
+
+/** As alfred.ts (kept here as a value so the tests run straight from the source). */
+const ENDED: ReadonlySet<JobState> = new Set(['done', 'failed', 'cancelled'])
+
+export type TodoStatus = 'pending' | 'in_progress' | 'completed'
+/** The worker's view of a job (alfred/src/board.ts). */
+export interface JobBoard {
+  todos: Array<{ content: string; status: TodoStatus }>
+  action?: string
+  actionAt?: string
+  runs: Array<{ cmd: string; pass: boolean; by: string; at: string; tail?: string[] }>
+  lastError?: { what: string; at: string; lines: string[] }
+  failure?: { step: string; error: string; log: string[] }
+}
+
+export const BOARD_TITLE = "Alfred's jobs"
+const RECENT = 20
+
+const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))
+
+/** A worker board from an event, checked field by field (it crosses a process boundary). */
+export function cleanBoard(raw: unknown): JobBoard | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const o = raw as Record<string, unknown>
+  const str = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : undefined)
+  const lines = (v: unknown, n: number) => (Array.isArray(v) ? v.slice(-n).map(l => String(l).slice(0, 400)) : [])
+  const todos = (Array.isArray(o.todos) ? o.todos : []).slice(0, 40).flatMap(t => {
+    const x = t as Record<string, unknown>
+    const content = str(x?.content, 200)
+    const status = x?.status === 'completed' || x?.status === 'in_progress' ? x.status : 'pending'
+    return content ? [{ content, status: status as TodoStatus }] : []
+  })
+  const runs = (Array.isArray(o.runs) ? o.runs : []).slice(-30).flatMap(r => {
+    const x = r as Record<string, unknown>
+    const cmd = str(x?.cmd, 200)
+    if (!cmd) return []
+    const tail = lines(x.tail, 30)
+    return [{ cmd, pass: x.pass === true, by: str(x.by, 60) ?? 'alfred', at: str(x.at, 40) ?? '', ...(tail.length ? { tail } : {}) }]
+  })
+  const b: JobBoard = { todos, runs }
+  const action = str(o.action, 200)
+  if (action) { b.action = action; b.actionAt = str(o.actionAt, 40) ?? '' }
+  const le = o.lastError as Record<string, unknown> | undefined
+  if (le && typeof le === 'object') b.lastError = { what: str(le.what, 200) ?? '', at: str(le.at, 40) ?? '', lines: lines(le.lines, 20) }
+  const f = o.failure as Record<string, unknown> | undefined
+  if (f && typeof f === 'object') b.failure = { step: str(f.step, 200) ?? '', error: str(f.error, 500) ?? '', log: lines(f.log, 30) }
+  return b
+}
+
+export type BoardJob = AlfredJob
+
+/** Which section a job belongs in. */
+export function sectionOf(j: BoardJob): 'waiting' | 'running' | 'recent' {
+  if (j.state === 'awaiting_review' || j.question) return 'waiting'
+  if (j.pr && !j.merged && (j.state === 'done' || j.state === 'checking')) return 'waiting'
+  if (ENDED.has(j.state)) return 'recent'
+  return 'running'
+}
+
+function waitingFor(j: BoardJob): string {
+  if (j.question) return `Alfred asks: ${j.question}`
+  if (j.state === 'awaiting_review') return `Plan v${j.plans.at(-1)?.version ?? '?'} is ready for your yes, changes or no.`
+  if (j.pr && !j.merged && j.state === 'done') return `PR ${j.pr.number} is ready: merging needs your yes.`
+  if (j.pr && j.state === 'checking') return `PR ${j.pr.number} is open; GitHub's checks are running.`
+  return ''
+}
+
+/** Day key (YYYY-MM-DD) in the user's time zone. */
+export function dayOf(ms: number, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms)
+}
+
+function clock(iso: string | number | undefined, timeZone: string): string {
+  if (iso === undefined || iso === '') return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(d)
+}
+
+const MARK: Record<TodoStatus, string> = { completed: '✓', in_progress: '●', pending: '○' }
+
+function jobCard(j: BoardJob, open: boolean, tz: string): string {
+  const b = j.board
+  const money = j.spentUsd !== undefined ? `$${j.spentUsd.toFixed(2)}${j.budgetUsd ? ` of $${j.budgetUsd.toFixed(2)}` : ''}` : ''
+  const branch = j.approved?.branch ?? ''
+  const head = `<summary><span class="id">${esc(j.id)}</span> <span class="title">${esc(j.request.slice(0, 90))}</span>`
+    + ` <span class="pill s-${esc(j.state)}">${esc(j.state.replace('_', ' '))}</span>${money ? ` <span class="money">${esc(money)}</span>` : ''}</summary>`
+  const parts: string[] = []
+  const meta = [branch && `branch ${branch}`, j.pr && `PR ${j.pr.number}${j.merged ? ' (merged)' : ''}`, `opened ${clock(j.createdAt, tz)}`].filter(Boolean)
+  parts.push(`<div class="meta">${esc(meta.join(' · '))}</div>`)
+  const w = waitingFor(j)
+  if (w) parts.push(`<div class="wait">${esc(w)}</div>`)
+  if (b?.action && !ENDED.has(j.state)) parts.push(`<div class="now">▶ ${esc(b.action)} <span class="ago" data-at="${esc(b.actionAt ?? '')}"></span></div>`)
+  else if (j.note && !ENDED.has(j.state)) parts.push(`<div class="now">${esc(j.note)}</div>`)
+  if (b?.failure) {
+    parts.push(`<div class="fail"><div><b>Stopped at:</b> ${esc(b.failure.step)}</div><div><b>Error:</b> ${esc(b.failure.error)}</div>`
+      + (b.failure.log.length ? `<pre>${esc(b.failure.log.join('\n'))}</pre>` : '') + '</div>')
+  } else if (j.state === 'failed') {
+    parts.push(`<div class="fail"><div><b>Stopped:</b> ${esc(j.error ?? j.note)}</div></div>`)
+  }
+  if (b && b.todos.length) {
+    const done = b.todos.filter(t => t.status === 'completed').length
+    parts.push(`<h4>Checklist <span class="dim">${done} of ${b.todos.length} done</span></h4><ul class="todos">`
+      + b.todos.map(t => `<li class="t-${t.status}"><span class="mark">${MARK[t.status]}</span>${esc(t.content)}</li>`).join('') + '</ul>')
+  } else if (j.approved && !ENDED.has(j.state)) {
+    parts.push('<div class="dim">No checklist yet.</div>')
+  }
+  if (b && b.runs.length) {
+    const passed = b.runs.filter(r => r.pass).length
+    parts.push(`<h4>Test runs <span class="dim">${passed} passed, ${b.runs.length - passed} failed</span></h4><ol class="runs">`
+      + b.runs.map((r, i) => {
+        const last = i === b.runs.length - 1
+        const tail = r.tail?.length && (!r.pass || last) ? `<pre>${esc(r.tail.join('\n'))}</pre>` : ''
+        const by = r.by && r.by !== 'alfred' ? ` <span class="dim">(${esc(r.by)})</span>` : ''
+        return `<li class="${r.pass ? 'pass' : 'failrun'}"><span class="res">${r.pass ? 'PASS' : 'FAIL'}</span> <code>${esc(r.cmd)}</code>${by} <span class="dim">${esc(clock(r.at, tz))}</span>${tail}</li>`
+      }).join('') + '</ol>')
+  }
+  if (b?.lastError && !b.failure && !ENDED.has(j.state)) {
+    parts.push(`<details class="lasterr"><summary>Last tool error: ${esc(b.lastError.what)} <span class="dim">${esc(clock(b.lastError.at, tz))}</span></summary><pre>${esc(b.lastError.lines.join('\n'))}</pre></details>`)
+  }
+  if (j.receiptArtifact) parts.push(`<div class="dim">Receipt${j.receiptPartial ? ' (partial)' : ''}: ask Dan to show ${esc(j.receiptArtifact)}.</div>`)
+  return `<details class="job"${open ? ' open' : ''}>${head}<div class="body">${parts.join('')}</div></details>`
+}
+
+const CSS = `
+:root{color-scheme:dark}
+body{margin:0;padding:14px 16px;font:13px/1.45 system-ui,Segoe UI,sans-serif;background:#0d1424;color:#dfe6f3}
+h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#8ea2c4;margin:18px 0 6px}
+h4{margin:10px 0 4px;font-size:12px;color:#b9c6dc}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.top h1{font-size:16px;margin:0}
+.dim{color:#7f8ba3;font-weight:normal}
+.empty{color:#7f8ba3;padding:4px 2px}
+.job{background:#141d31;border:1px solid #24304a;border-radius:10px;margin:6px 0;padding:0 10px}
+.job>summary{cursor:pointer;padding:8px 0;list-style:none;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.job>summary::-webkit-details-marker{display:none}
+.id{font-weight:600;color:#9fc3ff}
+.title{flex:1;min-width:160px}
+.pill{font-size:11px;padding:1px 8px;border-radius:99px;background:#2a3550}
+.s-building,.s-testing,.s-pushing,.s-approved{background:#1f4a7a}
+.s-checking{background:#5a4a1a}.s-awaiting_review{background:#6a4a10}
+.s-done{background:#1f5a3a}.s-failed{background:#7a2330}.s-cancelled{background:#444}
+.money{font-size:12px;color:#b9c6dc}
+.body{padding:0 0 10px}
+.meta{color:#7f8ba3;font-size:12px}
+.wait{margin:6px 0;padding:6px 8px;border-radius:6px;background:#3b2f10;color:#ffd98a}
+.now{margin:6px 0;color:#9fe0ff}
+.fail{margin:6px 0;padding:6px 8px;border-radius:6px;background:#3a1620;color:#ffc2c8}
+pre{margin:4px 0 2px;padding:6px 8px;background:#0a0f1b;border-radius:6px;font:11.5px/1.35 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;color:#cfd7e6}
+ul.todos{list-style:none;margin:0;padding:0}
+ul.todos li{padding:1px 0}
+.mark{display:inline-block;width:18px}
+.t-completed{color:#8fd6a8}.t-in_progress{color:#9fe0ff;font-weight:600}.t-pending{color:#b0b8c8}
+ol.runs{margin:0;padding-left:20px}
+.res{font-size:11px;font-weight:700}
+.pass .res{color:#6fd49a}.failrun .res{color:#ff7d8a}
+code{font:12px ui-monospace,Consolas,monospace;color:#e5d7a8}
+.lasterr summary{cursor:pointer;color:#ffb3a0;font-size:12px}
+`
+
+const TICK = `<script>
+function tick(){var n=Date.now();document.querySelectorAll('[data-at]').forEach(function(e){var t=Date.parse(e.getAttribute('data-at'));if(!t){e.textContent='';return}var s=Math.max(0,Math.round((n-t)/1000));e.textContent=s<60?s+' s ago':Math.round(s/60)+' min ago'})}
+tick();setInterval(tick,1000);
+</script>`
+
+/** The whole dashboard page. */
+export function renderJobsBoard(all: BoardJob[], opts: { now: number; timeZone: string }): string {
+  const tz = opts.timeZone
+  const jobs = all.filter(j => !j.id.startsWith('q'))
+  const waiting = jobs.filter(j => sectionOf(j) === 'waiting')
+  const running = jobs.filter(j => sectionOf(j) === 'running')
+  const recent = jobs.filter(j => sectionOf(j) === 'recent').sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT)
+  const today = dayOf(opts.now, tz)
+  const todays = jobs.filter(j => dayOf(j.updatedAt, tz) === today)
+  const spent = todays.reduce((sum, j) => sum + (j.spentUsd ?? 0), 0)
+  const section = (title: string, list: BoardJob[], open: (j: BoardJob) => boolean, none: string) =>
+    `<h2>${esc(title)} <span class="dim">${list.length}</span></h2>` + (list.length ? list.map(j => jobCard(j, open(j), tz)).join('') : `<div class="empty">${esc(none)}</div>`)
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(BOARD_TITLE)}</title><style>${CSS}</style></head><body>`
+    + `<div class="top"><h1>${esc(BOARD_TITLE)}</h1><span class="dim">updated ${esc(clock(opts.now, tz))} · today $${spent.toFixed(2)} on ${todays.length} job${todays.length === 1 ? '' : 's'}</span></div>`
+    + section('Waiting for you', waiting, () => true, 'Nothing needs you.')
+    + section('Running', running, () => true, 'Alfred is not working on anything.')
+    + section('Recent', recent, j => j.state === 'failed' && opts.now - j.updatedAt < 3_600_000, 'No finished jobs yet.')
+    + `${TICK}</body></html>`
+}
