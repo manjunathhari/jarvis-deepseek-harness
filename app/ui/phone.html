@@ -34,6 +34,10 @@
     <section class="card approval" id="approval" hidden>
       <div class="card-title">Dan asks permission</div>
       <div class="card-reason" id="approval-reason"></div>
+      <div class="card-action" id="approval-action" hidden>
+        <div class="card-action-title" id="approval-action-title"></div>
+        <pre class="card-action-detail" id="approval-action-detail"></pre>
+      </div>
       <div class="card-buttons">
         <button id="approve" class="yes">Approve</button>
         <button id="reject" class="no">No</button>
@@ -96,6 +100,11 @@
           <input id="loc-town" maxlength="80" placeholder="e.g. Bengaluru" aria-label="Your town">
         </label>
         <div class="setup-note">Dan always gets your local time. Your position is rounded on the phone and turned into a town name on the server; no coordinates are kept.</div>
+
+        <div class="card-title sub">Dan's folder on this phone</div>
+        <div class="setup-note">A private folder inside the Dan app: Dan can read it, and every change waits for your yes here. Your photos, downloads and other apps stay out of reach.</div>
+        <label class="check"><input type="checkbox" id="files-paused"> Pause Dan's file access</label>
+        <div class="setup-note" id="files-note"></div>
 
         <fieldset class="brain" id="brain" disabled>
           <div class="card-title sub">Brain</div>

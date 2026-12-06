@@ -20,7 +20,9 @@
 //   memory lines          -> "remember that X" calls remember, "recall X" calls recall,
 //                            "forget memory <id>" calls forget (long-term memory, MemPalace)
 //   Dan's folder lines    -> "list my dan folder" calls fs_list, "save a shopping note" calls fs_write,
-//                            "bin the shopping note" calls fs_delete (they run on the PC)
+//                            "bin the shopping note" calls fs_delete (they run on the PC);
+//                            "make a folder called manjunath" calls fs_mkdir, on the phone's folder when
+//                            the line says "phone"
 //   artifacts             -> "make me a calculator" calls open_artifact (react); "make the calculator purple"
 //                            calls update_artifact on the last artifact id in the history (the next version)
 //   anything else         -> "Hello, sir. You said: ..."
@@ -158,6 +160,8 @@ createServer((req, res) => {
         streamToolCall(res, 'fs_list', {})
       } else if (lower.includes('save a shopping note')) {
         streamToolCall(res, 'fs_write', { path: 'notes/shopping.md', content: 'Milk\nEggs\n' })
+      } else if (lower.includes('make a folder called manjunath')) {
+        streamToolCall(res, 'fs_mkdir', { path: 'Manjunath', ...(lower.includes('phone') ? { target: 'phone' } : {}) })
       } else if (lower.includes('bin the shopping note')) {
         streamToolCall(res, 'fs_delete', { path: 'notes/shopping.md' })
       } else if (lower.includes('make me a calculator')) {

@@ -67,7 +67,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `window.ack` | `windowId`, `ok`, `error?` | The PC opened, updated or closed the window. |
 | `window.closed` | `windowId` | The user closed a window by hand. |
 | `desk.result` | `requestId`, `ok`, `error?`, `data?` | Answer to a `desk.command`. `data` is an object (see below). |
-| `fs.result` | `requestId`, `ok`, `error?`, `data?` | Answer to an `fs.command` (Dan's folder). Only accepted from the PC, never a phone. |
+| `fs.result` | `requestId`, `ok`, `error?`, `data?` | Answer to an `fs.command` (Dan's folder). Only accepted from the device the command went to. |
 | `ping` | `at` | Keep-alive. |
 
 ## Server → PC
@@ -78,12 +78,12 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `turn.start` | `requestId` | The brain accepted the request. |
 | `text` | `requestId`, `delta` | Streamed words of the reply, in order. |
 | `turn.end` | `requestId`, `status` (`completed` \| `cancelled` \| `failed`), `error?`, `timings` | The turn is over. |
-| `approval.request` | `approvalId`, `toolName`, `reason`, `expiresAt`, `action?` | Show the approval card. Only one at a time. `action` (`{ op, path, dst?, content? }`, op one of `write`, `append`, `move`, `copy`, `delete`, `mkdir`) marks a change in Dan's folder: it always goes to the PC, which keeps its own copy and shows its own summary on the card. |
+| `approval.request` | `approvalId`, `toolName`, `reason`, `expiresAt`, `action?` | Show the approval card. Only one at a time. `action` (`{ op, path, dst?, content? }`, op one of `write`, `append`, `move`, `copy`, `delete`, `mkdir`) marks a change in Dan's folder: it always goes to the device that holds the folder (the PC, or the phone for its own folder), which keeps its own copy and shows its own summary on the card. |
 | `approval.closed` | `approvalId`, `outcome` | The question was answered, expired or withdrawn. |
 | `window.open` | `windowId`, `kind`, `title`, `content`, `style?`, `url?`, `image?`, `artifact?` | Open a task window. `kind` is `note` (plain text), `artifact` (the artifact panel: `artifact` = `{ artifactId, type, version, language?, older? }`, see [artifacts.md](artifacts.md)) or `web` (a page from Dan's browser: `url` is an http(s) address shown as text, `image` a `data:image/jpeg` or `data:image/png` base64 screenshot of at most 1.5 MB). `style` = `{ fontSize?, monospace?, wrap? }`. The gate refuses other kinds, other image types and non-http addresses; frames from the brain may be up to 2 MB. |
 | `window.update` | `windowId`, `title?`, `content?`, `style?`, `artifact?` | Change an open window. For an artifact, `content` is a new version and `artifact` = `{ version }`. |
 | `desk.command` | `requestId`, `op`, `args` | Window manager: act on Jarvis's own windows (see below). |
-| `fs.command` | `requestId`, `op`, `args`, `approvalId?` | Dan's folder on the PC ([pc-folder.md](pc-folder.md)). `op`: `list`, `read`, `search`, `info` (no approval), or a change, which must carry the `approvalId` of the card the user approved on the PC for exactly that action. The gate drops other ops; the PC checks every path, approval and limit itself. Never sent to a phone. |
+| `fs.command` | `requestId`, `op`, `args`, `approvalId?` | Dan's folder on the PC ([pc-folder.md](pc-folder.md)). `op`: `list`, `read`, `search`, `info` (no approval), or a change, which must carry the `approvalId` of the card the user approved on the PC for exactly that action. The gate drops other ops; the PC checks every path, approval and limit itself. Goes to the PC, or to the phone when the tool's `target` is `phone` (the phone app's private Dan folder). |
 | `window.close` | `windowId` | Close a window. |
 | `busy` | `requestId` | A turn is already running; the request was refused. |
 | `error` | `code`, `message`, `requestId?` | Protocol or server problem. |
