@@ -1,14 +1,17 @@
 /* The Morning Room: a 12-column grid of free tiles, in the orb's dark blue look.
    Used by the PC window (morning.html) and the phone's card stack (phone.html). */
-html:has(> .mr-window) { background: transparent; }
-/* The PC window is frameless and see-through: a slightly transparent dark room with rounded corners. */
-.mr-window { margin: 0; color-scheme: dark; min-height: 100vh; color: #e0f2fe; box-sizing: border-box; overflow: hidden;
-  border: 1px solid rgba(125, 211, 252, .16); border-radius: 12px;
-  background: radial-gradient(ellipse at 40% 20%, rgba(11, 23, 48, .84) 0, rgba(5, 10, 22, .82) 60%, rgba(2, 4, 11, .82) 100%);
+/* The PC window is frameless and see-through: the page itself is clear, and the room inside it
+   is a slightly transparent dark panel with rounded corners (on #room, not body, because a body
+   background spreads to the whole window and ignores the rounding). */
+html:has(> .mr-window), .mr-window { background: transparent; }
+.mr-window { margin: 0; color-scheme: dark; height: 100vh; overflow: hidden; color: #e0f2fe;
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.mr-window #room { box-sizing: border-box; height: 100vh; overflow: hidden; border-radius: 14px;
+  border: 1px solid rgba(125, 211, 252, .18);
+  background: radial-gradient(ellipse at 40% 20%, rgba(11, 23, 48, .84) 0, rgba(5, 10, 22, .82) 60%, rgba(2, 4, 11, .82) 100%); }
 .mr-room { --row: 58px; --gap: 10px; --tile: rgba(14, 30, 58, .72); --line: rgba(125, 211, 252, .18);
   --accent: #7dd3fc; --muted: #93a8c4; display: flex; flex-direction: column; height: 100%; min-height: 0; color: #e0f2fe; }
-.mr-window .mr-room { height: calc(100vh - 2px); }
+.mr-window .mr-room { height: 100%; }
 .mr-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px 8px; flex: none; }
 .mr-window .mr-head { cursor: default; user-select: none; }
 .mr-winctl { display: flex; gap: 4px; margin-left: 2px; opacity: 0; transition: opacity .15s; }
