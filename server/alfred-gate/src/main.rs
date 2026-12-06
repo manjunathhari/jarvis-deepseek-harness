@@ -229,7 +229,7 @@ async fn checks(State(s): State<S>, Path(id): Path<String>, headers: HeaderMap) 
     relay_only!(s, headers);
     let Some(pr) = s.job(&id).and_then(|j| j.pr) else { return err(StatusCode::NOT_FOUND, "no pull request yet") };
     match s.github.checks(pr.number).await {
-        Ok((summary, sha)) => Json(json!({ "ok": true, "checks": summary, "sha": sha })).into_response(),
+        Ok((summary, sha, failed)) => Json(json!({ "ok": true, "checks": summary, "sha": sha, "failed": failed })).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, e.to_string()),
     }
 }

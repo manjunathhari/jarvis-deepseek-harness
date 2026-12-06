@@ -37,7 +37,7 @@ JS
   git add -A && git -c user.name=t -c user.email=t@t commit -q -m 'Sketch pad' && git push -q "$WORK/origin.git" main
 )
 
-node "$ROOT/server/test/fake-github.mjs" > "$WORK/github.log" 2>&1 &
+FAKE_GITHUB_ORIGIN="$WORK/origin.git" node "$ROOT/server/test/fake-github.mjs" > "$WORK/github.log" 2>&1 &
 node "$ROOT/server/test/mock-llm.mjs" > "$WORK/mock.log" 2>&1 &
 
 export GATE_DATA="$WORK/gate-data"
@@ -96,7 +96,7 @@ cp "$ROOT/server/profile/cordis.patch.yml" "$DSH_HOME_DAN/profiles/jarvis/"
 DSH_HOME="$DSH_HOME_DAN" MOCK_LLM_KEY=x JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" \
 JARVIS_MODEL_CHOICES="mock-george,mock-fast" JARVIS_BROWSER_URL= LOOKOUT_SEARXNG_URL= \
 ALFRED_URL=http://127.0.0.1:8800 ALFRED_GATE_URL=http://127.0.0.1:8795 ALFRED_SECRET=alfred-secret-0123456789abcdef \
-ALFRED_REPO=owner/repo ALFRED_SAY_WAIT_MS=30000 \
+ALFRED_REPO=owner/repo ALFRED_SAY_WAIT_MS=30000 ALFRED_CHECK_POLL_MS=1000 ALFRED_NO_CHECKS_MS=5000 \
   "$DSH" --profile jarvis --patch "$ROOT/server/test/mock-llm.patch.yml" --no-open --port 3080 > "$WORK/dsh.log" 2>&1 &
 JARVIS_SAYS_PER_MINUTE=60 JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \
   "$ROOT/server/gate/target/release/jarvis-gate" > "$WORK/gate.log" 2>&1 &

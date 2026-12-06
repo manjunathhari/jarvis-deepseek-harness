@@ -101,29 +101,63 @@ save button copies a plan or receipt into the Dan folder.
    and the gate has the same approval on record. So a plan edited by anyone after
    Alfred wrote it is never built. Later, the gate refuses to push a plan that does
    not match, and the relay refuses to merge if `plan.vN.md` changed after approval.
-6. **Build.** The worker checks out `alfred/<job>-<name>` and tells Alfred to build.
-   From then on he has full access inside his checkout: he edits files, runs the
-   shell, installs packages, builds, tests and commits. He can also use DSH's
-   `subagent` tool to start helpers (a coder, a tester, a reviewer). If the plan
-   must change beyond small fixes, he calls `request_amendment`. The build stops,
-   the amendment becomes the next plan version, and the user must approve again
-   (same card, same branch).
-7. **Receipt.** Alfred writes his part of the receipt (Steps: done, changed or
-   skipped against each plan step; Tests; Agents used). The worker adds what git
-   and the gate know: files changed, commits, uncommitted leftovers, time, cost,
-   branch, pull request and where the audit logs are.
-8. **Push.** The worker pushes through the gate and opens the pull request, with
-   the receipt and the approved plan in its description. Merging is a separate step:
-   `alfred_merge(jobId)` puts a card on the orb, and a no leaves the PR open. A job
-   marked trusted (by the user, at the start) merges by itself only when the server
-   allows it (`ALFRED_AUTO_MERGE=1`) and every GitHub check on the PR has passed.
-9. **Report.** Dan hears `[alfred update]` lines whenever a job changes state:
-   building, testing, done, failed, cancelled, an amendment, or something blocked.
-   He tells the user in one line, unasked ("Job done, PR 42 is open, all tests
-   pass") and shows the receipt.
+6. **Build: the developer loop.** The worker checks out `alfred/<job>-<name>` and
+   sets a **DSH goal** for the build ("build approved plan vN; done means the tests
+   pass after the last change, the change is reviewed and the receipt is written").
+   DSH's goal round driver keeps giving Alfred rounds until he marks the goal
+   complete, up to `ALFRED_GOAL_ROUNDS` (8). His prompt carries the playbook a
+   careful developer (or Claude orchestrating a coding task) follows:
+   1. break the plan into tasks (`todo_write`);
+   2. implement, handing independent pieces to **helpers** with DSH's `subagent`
+      tool (a coder, a tester, a reviewer) and checking their work;
+   3. run the plan's tests after every change; on a failure, read the output, fix,
+      re-run (at most `ALFRED_FIX_ROUNDS`, 3, failed runs; then he is stopped with a
+      partial receipt);
+   4. review the whole diff against the approved plan (a reviewer helper for
+      anything more than a small change), fix what it finds, test again;
+   5. commit, write the receipt, mark the goal complete.
+
+   The worker enforces the parts that matter, not just the prompt. It watches every
+   test run (Alfred's and his helpers'), and every change to the code (`write`,
+   `edit`, or a shell command that is not read-only). `write_receipt` is refused
+   until the plan's tests have passed after the last change, and so is completing the
+   goal. A change after the receipt throws the receipt away. If the plan must change
+   beyond small fixes, he calls `request_amendment`. The build stops, the amendment
+   becomes the next plan version, and the user must approve again (same card, same
+   branch).
+7. **Helpers.** Alfred's helpers run in his box, in his checkout, at most **3 at a
+   time** (`maxActiveSubagents` in his profile) and **one level deep** (a helper
+   cannot start helpers). Each helper gets the same guard as Alfred (no secrets, no
+   `git push`, nothing outside the checkout, every call in the job's audit log, tagged
+   with the helper's name) and a shorter tool list: `read`, `read_image`, `grep`,
+   `glob`, `write`, `edit`, `bash`, `todo_write`, `send_message`. Their model calls
+   count against the job's budget at the gate.
+8. **Receipt.** Alfred writes his part of the receipt (Steps: done, changed or
+   skipped against each plan step; Tests; Review; Agents used). The worker adds what
+   git, the gate and its own records know: the developer loop (every test run with
+   pass or fail and who ran it, fix rounds used, helpers), files changed, commits,
+   uncommitted leftovers, time, cost, branch, pull request and where the audit logs
+   are.
+9. **Push, then GitHub's checks.** The worker pushes through the gate and opens the
+   pull request, with the receipt and the approved plan in its description. The job
+   is now `checking`: the relay polls the PR's check runs through the gate. If one
+   fails, its name and report go back to Alfred, who fixes it on the same branch
+   (within the approved plan, through the same loop) and pushes again, up to
+   `ALFRED_CHECK_FIX_ROUNDS` (2) times. The job is **done** only when the checks are
+   green, when the repository runs none (after `ALFRED_NO_CHECKS_MS`), or, with a
+   warning, when they are still running after `ALFRED_CHECK_WAIT_MINUTES` (30).
+10. **Merge.** A separate step: `alfred_merge(jobId)` puts a card on the orb, and a
+   no leaves the PR open. A job marked trusted (by the user, at the start) merges by
+   itself only when the server allows it (`ALFRED_AUTO_MERGE=1`) and the checks are
+   green.
+11. **Report.** Dan hears `[alfred update]` lines whenever a job changes state:
+   building, testing, PR open and checks running, checks failed and being fixed,
+   done, failed, cancelled, an amendment, or something blocked. He tells the user in
+   one line, unasked ("Job done: PR 42 is ready, tests, review and checks green")
+   and shows the receipt.
 
 `alfred_status(jobId?)` reports the state (`discussing`, `awaiting_review`,
-`approved`, `building`, `testing`, `pushing`, `done`, `failed`, `cancelled`), a
+`approved`, `building`, `testing`, `pushing`, `checking`, `done`, `failed`, `cancelled`), a
 progress note and the spend so far. `alfred_receipt(jobId)` gives the receipt's
 path, its artifact, the PR link and the steps. `alfred_cancel(jobId)` tells the
 gate first (from that moment nothing more can be pushed or spent), then stops
@@ -208,6 +242,10 @@ merging", "Block force pushes"). Then even a leaked token cannot push to main.
 | `ALFRED_JOB_MAX_MINUTES` | both | 60 |
 | `ALFRED_MAX_ROUNDS` | jarvis | 6 |
 | `ALFRED_AUTO_MERGE` | jarvis | 0; 1 allows trusted jobs to merge once all checks pass |
+| `ALFRED_GOAL_ROUNDS` | alfred | 8 DSH goal rounds per build |
+| `ALFRED_FIX_ROUNDS` | alfred | 3 failed test runs per build before he is stopped |
+| `ALFRED_CHECK_FIX_ROUNDS` | jarvis | 2 rounds of fixing failed GitHub checks |
+| `ALFRED_CHECK_POLL_MS` / `ALFRED_NO_CHECKS_MS` / `ALFRED_CHECK_WAIT_MINUTES` | jarvis | 20000 / 180000 / 30 |
 | `ALFRED_PRICES` | alfred-gate | dollars per million tokens, `model=in:out,...`; defaults are in `rules.rs` |
 
 ## Relation to the helpers
@@ -228,7 +266,11 @@ never touches the user's devices.
   the checkout).
 - `server/relay/test/alfred.test.mjs`: job ids, plan versions, the approval record,
   catching a plan edited after approval, and settings.
-- `server/test/run-alfred-e2e.sh`: the eight acceptance tests end to end. It runs
+- `server/test/run-alfred-e2e.sh`: the eight acceptance tests end to end, plus a
+  ninth for the developer loop: four helpers asked for (the fourth refused by the
+  cap of 3), helpers refused `.env` and `git push`, a failing test fixed, a receipt
+  refused before the tests pass, the DSH goal completed, a failing GitHub check fixed
+  on the same branch, then done. It runs
   the mock model, Dan's DSH, relay and gate, Alfred's own DSH in full-access mode
   with the worker, alfred-gate, a bare repo standing in for GitHub and a fake GitHub
   API.

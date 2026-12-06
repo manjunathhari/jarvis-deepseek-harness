@@ -150,7 +150,8 @@ createServer((req, res) => {
     const lastCall = messages.findLast(m => m.role === 'assistant' && m.tool_calls?.length)?.tool_calls?.[0]?.function?.name ?? ''
     if (systemText(messages).includes('You are a helper working for Dan')) {
       await helperReply(res, request, messages)
-    } else if (systemText(messages).includes('You are Alfred, a senior software developer')) {
+    } else if (systemText(messages).includes('You are Alfred, a senior software developer')
+      || messages.some(m => m.role === 'user' && String(m.content ?? '').includes('Helper task from Alfred:'))) {
       await alfredReply(res, messages, { streamText, streamToolCall, lastUserText })
     } else if (last?.role === 'tool') {
       const text = String(last.content ?? '')
@@ -199,6 +200,7 @@ createServer((req, res) => {
         [/ask alfred to add dark mode to the sketch pad/, 'alfred_start', { request: 'add dark mode to the sketch pad', context: 'The sketch pad is sketch.js.' }],
         [/ask alfred for an expensive job/, 'alfred_start', { request: 'an expensive job' }],
         [/ask alfred for a slow job/, 'alfred_start', { request: 'a slow job' }],
+        [/ask alfred for a developer loop job/, 'alfred_start', { request: 'a developer loop job' }],
         [/^tell alfred (.+)/, 'alfred_say', m => ({ jobId, message: m[1] })],
         [/^show the alfred plan/, 'alfred_plan', { jobId }],
         [/^ask alfred to change the plan: (.+)/, 'alfred_revise', m => ({ jobId, comments: m[1] })],

@@ -23,14 +23,18 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHandle } from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
+import type {} from '@deepseek-ai/dsh-goal'
+import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-llm-pi-ai'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
-  ALFRED_PROMPT, BUILD_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, checkPlan, looksLikeTests, missingSections, refusal, sha256,
+  ALFRED_PROMPT, BUILD_TOOLS, HELPER_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, looksLikeTests, missingSections, refusal, sha256,
   type Mode,
 } from './rules.js'
 
@@ -39,7 +43,7 @@ export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'syst
 
 const run = promisify(execFile)
 
-export type JobState = 'discussing' | 'awaiting_review' | 'approved' | 'building' | 'testing' | 'pushing' | 'done' | 'failed' | 'cancelled'
+export type JobState = 'discussing' | 'awaiting_review' | 'approved' | 'building' | 'testing' | 'pushing' | 'checking' | 'done' | 'failed' | 'cancelled'
 
 export interface JobEvent {
   seq: number
@@ -73,9 +77,13 @@ interface Job {
   events: JobEvent[]
   seq: number
   maxMinutes: number
+  /** The developer loop: code changes and test runs, in order (by any agent of the job). */
+  loop?: { step: number; lastChange: number; lastPass: number; fails: number; runs: Array<{ cmd: string; pass: boolean; by: string }> }
+  ciRounds?: number
+  helpers?: string[]
 }
 
-interface Settings { host: string; port: number; gate: string; work: string; maxMinutes: number; gitName: string; gitEmail: string }
+interface Settings { host: string; port: number; gate: string; work: string; maxMinutes: number; gitName: string; gitEmail: string; fixRounds: number; goalRounds: number }
 
 function readSettings(): Settings {
   return {
@@ -86,6 +94,8 @@ function readSettings(): Settings {
     maxMinutes: Number(process.env.ALFRED_JOB_MAX_MINUTES ?? 60),
     gitName: process.env.ALFRED_GIT_NAME ?? 'Alfred (Dan\'s developer)',
     gitEmail: process.env.ALFRED_GIT_EMAIL ?? 'alfred@users.noreply.github.com',
+    fixRounds: Number(process.env.ALFRED_FIX_ROUNDS ?? 3),
+    goalRounds: Number(process.env.ALFRED_GOAL_ROUNDS ?? 8),
   }
 }
 
@@ -175,7 +185,8 @@ export function apply(ctx: Context): void {
     return [...jobs.values()].filter(j => j.state === 'discussing').sort((a, b) => b.createdAt - a.createdAt)[0]?.id
   }
   ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
-    const job = (request.sessionId && bySession.get(String(request.sessionId))?.job) ?? activeJob()
+    const sid = request.sessionId ? String(request.sessionId) : ''
+    const job = (sid && (bySession.get(sid)?.job ?? helperOf.get(sid))) || activeJob()
     if (job !== undefined) headers.set('x-alfred-job', job)
     return next()
   })
@@ -191,6 +202,91 @@ export function apply(ctx: Context): void {
       track.end = reason?.kind
       track.error = reason?.kind === 'error' ? errorText(reason.error) : undefined
     }
+  })
+
+
+  // ── the guard and the developer loop, for Alfred and each of his helpers ──
+  type Exec = { name: string; arguments: unknown }
+  const argsOf = (exec: Exec) => (typeof exec.arguments === 'object' && exec.arguments !== null ? exec.arguments : {}) as Record<string, unknown>
+  const loopOf = (j: Job) => (j.loop ??= { step: 0, lastChange: 0, lastPass: 0, fails: 0, runs: [] })
+  /** The plan's tests have passed since the last change to the code. */
+  const testedSinceChange = (j: Job) => { const l = loopOf(j); return l.lastPass > l.lastChange }
+
+  function guardCall(j: Job, who: string, exec: Exec): string | undefined {
+    const args = argsOf(exec)
+    const repo = repoOf(j.id)
+    let why = who !== 'alfred' && !HELPER_TOOLS.has(exec.name)
+      ? `${exec.name} is not available to Alfred's helpers (they read, edit, run commands and report back)`
+      : refusal(j.mode, exec.name, args, repo)
+    if (!why && exec.name === 'update_goal') {
+      const action = String(args.action ?? '')
+      if (action !== 'complete' && action !== 'blocked') why = 'the worker owns the goal: you may only mark it complete or blocked'
+      else if (action === 'complete' && j.receiptDraft === undefined) why = 'not done yet: write_receipt first (after the tests pass and the review is done)'
+      else if (action === 'complete' && !testedSinceChange(j)) why = 'not done yet: the code changed after the last passing test run; run the plan\'s tests again'
+    }
+    audit(j.id, { ...(who !== 'alfred' ? { by: who } : {}), tool: exec.name, args: auditArgs(args), ...(why ? { refused: why } : {}) })
+    if (why) {
+      emit(j, { kind: 'refused', text: `${who === 'alfred' ? '' : `${who}: `}${exec.name}: ${why}` })
+      return why
+    }
+    if (j.mode !== 'build') return undefined
+    if (changesCode(exec.name, args)) {
+      const l = loopOf(j)
+      l.lastChange = ++l.step
+      if (j.receiptDraft !== undefined) j.receiptDraft = undefined // the receipt must describe the final code
+      if (j.state === 'testing') setState(j, 'building', '')
+      if (exec.name !== 'bash') j.note = `editing ${String(args.file_path ?? '').replace(`${repo}/`, '').slice(0, 60)}`
+    }
+    if (exec.name === 'bash' && looksLikeTests(String(args.command ?? ''))) setState(j, 'testing', `running ${String(args.command).slice(0, 60)}`)
+    return undefined
+  }
+
+  function noteResult(j: Job, who: string, exec: Exec, result: { isError: boolean; content: unknown }): void {
+    if (j.mode !== 'build' || exec.name !== 'bash') return
+    const cmd = String(argsOf(exec).command ?? '')
+    if (!looksLikeTests(cmd)) return
+    const l = loopOf(j)
+    const pass = !failedRun(textOf(result.content), result.isError)
+    l.step += 1
+    if (pass) l.lastPass = l.step
+    else l.fails += 1
+    l.runs.push({ cmd: cmd.slice(0, 120), pass, by: who })
+    if (l.runs.length > 50) l.runs.splice(0, l.runs.length - 50)
+    audit(j.id, { event: 'tests', by: who, cmd: cmd.slice(0, 120), pass, fails: l.fails })
+    if (!pass && l.fails > s.fixRounds) {
+      j.error = `the tests still fail after ${s.fixRounds} fix rounds (last: ${cmd.slice(0, 60)})`
+      agents.get(j.id)?.agent.cancel({ kind: 'user' })
+    }
+  }
+
+  // Alfred's helpers: each one gets the same guard (and a shorter tool list), and its model
+  // calls are counted against the job. DSH caps them at one level and 3 at a time (profile).
+  const helperOf = new Map<string, string>()
+  ctx.on('agent/created', ({ agent }): undefined => {
+    // A helper's session names its parent session (Alfred's, or a helper's if DSH ever allows depth > 1).
+    const parent = String((agent.session.header as { parentSession?: unknown }).parentSession ?? '')
+    if (!parent) return undefined
+    const job = bySession.get(parent)?.job ?? helperOf.get(parent)
+    const j = job === undefined ? undefined : jobs.get(job)
+    if (j === undefined) return undefined
+    // Its name (reviewer, tester-1...) is known once the subagent tool publishes it.
+    const short = agent.id.slice(0, 8)
+    let named: string | undefined
+    const whoOf = () => {
+      if (named === undefined) {
+        try { named = ctx.get('subagents')?.namesOf(agent).self } catch { /* not published yet */ }
+        if (named !== undefined && j.helpers) j.helpers = j.helpers.map(h => (h === short ? named! : h))
+      }
+      return `helper ${named ?? short}`
+    }
+    helperOf.set(String(agent.session.id), j.id)
+    ;(j.helpers ??= []).push(short)
+    audit(j.id, { event: 'helper', who: `helper ${short}` })
+    try { agent.ctx.tools.restrict({ allow: [...HELPER_TOOLS] }) }
+    catch (error) { ctx.logger.warn(`alfred: helper tool restriction skipped: ${String(error)}`) }
+    agent.ctx.tools.guard(exec => guardCall(j, whoOf(), exec))
+    agent.ctx.on('tools/result', (exec, result) => { noteResult(j, whoOf(), exec, result); return undefined })
+    return undefined
   })
 
   // ── Alfred's agent ────────────────────────────────────────────────────────
@@ -220,25 +316,9 @@ export function apply(ctx: Context): void {
       try { agentCtx.tools.restrict({ allow: [...BUILD_TOOLS] }) }
       catch (error) { ctx.logger.warn(`alfred: tool restriction skipped: ${String(error)}`) }
       for (const tool of ownTools(j)) agentCtx.tools.register(tool)
-      // Every call is checked against the job's mode and the rules, and logged.
-      agentCtx.tools.guard((exec) => {
-        const args = (typeof exec.arguments === 'object' && exec.arguments !== null ? exec.arguments : {}) as Record<string, unknown>
-        const why = refusal(j.mode, exec.name, args, repo)
-        audit(j.id, { tool: exec.name, args: auditArgs(args), ...(why ? { refused: why } : {}) })
-        if (why) {
-          emit(j, { kind: 'refused', text: `${exec.name}: ${why}` })
-          return why
-        }
-        if (j.mode === 'build' && exec.name === 'bash') {
-          const cmd = String(args.command ?? '')
-          if (looksLikeTests(cmd)) setState(j, 'testing', `running ${cmd.slice(0, 60)}`)
-          else if (j.state === 'testing') setState(j, 'building', '')
-        } else if (j.mode === 'build' && (exec.name === 'write' || exec.name === 'edit')) {
-          if (j.state === 'testing') setState(j, 'building', '')
-          j.note = `editing ${String(args.file_path ?? '').replace(`${repo}/`, '').slice(0, 60)}`
-        }
-        return undefined
-      })
+      // Every call is checked against the job's mode and the rules, and logged; results feed the loop.
+      agentCtx.tools.guard(exec => guardCall(j, 'alfred', exec))
+      agentCtx.on('tools/result', (exec, result) => { noteResult(j, 'alfred', exec, result); return undefined })
     }
     const handle = await ctx.agents.create({
       sessionId: SessionId(sessionId),
@@ -343,27 +423,39 @@ export function apply(ctx: Context): void {
       }),
       defineTool({
         name: 'write_receipt',
-        description: `When the build is finished and tested: your part of the receipt, with ${RECEIPT_SECTIONS.map(x => `## ${x}`).join(', ')}. The worker adds commits, files, time, cost, branch and the pull request, then pushes.`,
-        parameters: { markdown: { type: 'string', required: true, description: 'Steps (done / changed / skipped per plan step, with reasons), Tests (commands and results), Agents used.' } },
+        description: `When the build is finished, tested and reviewed: your part of the receipt, with ${RECEIPT_SECTIONS.map(x => `## ${x}`).join(', ')}. The worker adds commits, files, time, cost, branch and the pull request, then pushes.`,
+        parameters: { markdown: { type: 'string', required: true, description: 'Steps (done / changed / skipped per plan step, with reasons), Tests (commands and results), Review (who reviewed, what was found and fixed), Agents used.' } },
         output: ok,
         async execute(args) {
           const missing = missingSections(args.markdown, RECEIPT_SECTIONS)
           if (missing.length > 0) return { ok: false, message: `Not saved: missing ${missing.map(m => `## ${m}`).join(', ')}.` }
+          if (!testedSinceChange(j)) {
+            return { ok: false, message: 'Not saved: the plan\'s tests have not passed since your last change to the code. Run them (and fix what fails) first.' }
+          }
           j.receiptDraft = args.markdown
           audit(j.id, { event: 'receipt.draft', chars: args.markdown.length })
-          return { ok: true, message: 'Receipt saved. You are done: stop here, the worker pushes and opens the pull request.' }
+          return { ok: true, message: 'Receipt saved. Now mark the goal complete (get_goal, then update_goal action complete) and stop: the worker pushes and opens the pull request.' }
         },
       }),
     ]
   }
 
   // ── the build ──────────────────────────────────────────────────────────
-  async function build(j: Job, amendment: boolean): Promise<void> {
+  /**
+   * The build, as a DSH goal: Alfred gets rounds (the goal round driver) until he marks the goal
+   * complete, which the guard allows only once his receipt is written after a passing test run,
+   * or until the round limit, the fix-round limit, the time or the money runs out.
+   */
+  async function build(j: Job, kind: 'plan' | 'amendment' | 'checks', report = ''): Promise<void> {
     const a = j.approval!
     const plan = j.plans.find(p => p.version === a.version)!.text
     j.mode = 'build'
+    j.error = undefined
+    j.receiptDraft = undefined
+    if (kind === 'plan') j.loop = undefined
+    if (kind === 'checks') loopOf(j).fails = 0
     j.buildStarted ??= Date.now()
-    setState(j, 'building', amendment ? `continuing with amendment v${a.version}` : 'starting')
+    setState(j, 'building', kind === 'amendment' ? `continuing with amendment v${a.version}` : kind === 'checks' ? `fixing GitHub's checks (round ${j.ciRounds ?? 1})` : 'starting')
     const left = Math.max(1, j.maxMinutes * 60_000 - (Date.now() - j.buildStarted))
     clearTimeout(timers.get(j.id))
     timers.set(j.id, setTimeout(() => {
@@ -372,20 +464,48 @@ export function apply(ctx: Context): void {
       agents.get(j.id)?.agent.cancel({ kind: 'user' })
     }, left))
     timers.get(j.id)!.unref()
-    const brief = amendment
-      ? `The user approved amendment v${a.version} (sha256 ${a.sha256}). Carry on building on ${a.branch} following it:\n\n${plan}`
-      : `The user approved plan v${a.version} (sha256 ${a.sha256}). You are on branch ${a.branch}. Build it now, commit as you go, run its tests, then call write_receipt.\n\n${plan}`
+    const done = 'Done means: the plan\'s tests pass after your last change, the change is reviewed, write_receipt is accepted, and you mark the goal complete.'
+    const brief = kind === 'amendment'
+      ? `The user approved amendment v${a.version} (sha256 ${a.sha256}). Carry on building on ${a.branch} following it. ${done}\n\n${plan}`
+      : kind === 'checks'
+        ? `GitHub's checks failed on pull request ${j.pr?.number} (branch ${a.branch}). Fix the cause on the same branch, within the approved plan v${a.version}. ${done}\n\nCheck report:\n${report.slice(0, 6000)}`
+        : `The user approved plan v${a.version} (sha256 ${a.sha256}). You are on branch ${a.branch}. Build it now with the developer loop: tasks, implement (helpers if useful), test, fix, review, commit. ${done}\n\n${plan}`
+    const handle = await agentFor(j)
+    const goals = ctx.get('goals')
+    if (goals !== undefined) {
+      try {
+        const current = goals.get(handle.agent)
+        if (current !== undefined && current.phase !== 'complete') goals.clear(handle.agent, { id: current.id, revision: current.revision })
+        goals.create(handle.agent, {
+          objective: kind === 'checks' ? `Make GitHub's checks pass on ${a.branch} (job ${j.id}), within the approved plan.` : `Build the approved plan v${a.version} for job ${j.id} on ${a.branch}. ${done}`,
+          maxGoalRounds: s.goalRounds,
+        })
+      } catch (e) { ctx.logger.warn(`alfred: goal for ${j.id}: ${errorText(e)}`) }
+    }
     let out = await tell(j, brief).catch(e => ({ text: '', end: 'error', error: errorText(e) }))
+    // The goal round driver keeps going while the goal is active; wait for it to settle.
+    let goalEnd: string | undefined
+    while (goals !== undefined && out.end !== 'error' && stateOf(j) !== 'cancelled' && modeOf(j) === 'build' && !j.error) {
+      const g = goals.get(handle.agent)
+      if (g === undefined || g.phase === 'complete') break
+      if (g.phase === 'blocked' || g.phase === 'paused') { goalEnd = g.blockedReason?.message ?? g.phase; break }
+      if (g.activation !== 'armed') { await handle.agent.whenIdle(); if (goals.get(handle.agent)?.activation !== 'armed') break }
+      await new Promise(r => setTimeout(r, 500))
+    }
+    await handle.agent.whenIdle().catch(() => undefined)
     if (stateOf(j) === 'cancelled') return
     if (modeOf(j) === 'waiting') { clearTimeout(timers.get(j.id)); return } // an amendment: wait for approval
     if (out.end === 'error' || j.error) {
       const why = j.error ?? (await overBudget(j)) ?? `Alfred's model call failed: ${out.error ?? 'unknown'}`
       return stopWithPartial(j, why)
     }
-    if (j.receiptDraft === undefined) {
-      out = await tell(j, 'Run the plan\'s tests if you have not, then call write_receipt now.').catch(e => ({ text: '', end: 'error', error: errorText(e) }))
+    if (j.receiptDraft === undefined || !testedSinceChange(j)) {
+      if (goals !== undefined) return stopWithPartial(j, goalEnd ? `the build did not finish: ${goalEnd}` : 'the build ended without a passing test run and a receipt')
+      out = await tell(j, 'Run the plan\'s tests if you have not, review the change, then call write_receipt now.').catch(e => ({ text: '', end: 'error', error: errorText(e) }))
       if (stateOf(j) === 'cancelled') return
-      if (out.end === 'error' || j.error) return stopWithPartial(j, j.error ?? (await overBudget(j)) ?? `Alfred's model call failed: ${out.error ?? 'unknown'}`)
+      if (out.end === 'error' || j.error || j.receiptDraft === undefined) {
+        return stopWithPartial(j, j.error ?? (await overBudget(j)) ?? (j.receiptDraft === undefined ? 'no receipt after a passing test run' : `Alfred's model call failed: ${out.error ?? 'unknown'}`))
+      }
     }
     clearTimeout(timers.get(j.id))
     j.mode = 'closed'
@@ -394,6 +514,12 @@ export function apply(ctx: Context): void {
     } catch (e) {
       await stopWithPartial(j, `push failed: ${errorText(e)}`)
     }
+  }
+
+  function loopText(j: Job): string {
+    const l = j.loop
+    const runs = l?.runs.length ? l.runs.map(r => `- ${r.pass ? 'pass' : 'FAIL'}: \`${r.cmd}\` (${r.by})`).join('\n') : '- no test runs recorded'
+    return `Test runs (recorded by the worker, not by Alfred):\n${runs}\n\nFix rounds used: ${l?.fails ?? 0} of ${s.fixRounds}. Checks fix rounds: ${j.ciRounds ?? 0}. Helpers: ${j.helpers?.length ? j.helpers.join(', ') : 'none'}.`
   }
 
   /** What git says was done on the branch: commits and files. */
@@ -417,7 +543,8 @@ export function apply(ctx: Context): void {
       `# Receipt: ${j.id}${partial ? ' (partial)' : ''}`,
       partial ? `**Stopped:** ${partial}. Nothing more was pushed.` : '',
       `Plan: v${a.version}, sha256 \`${a.sha256}\`, approved by ${a.approver} at ${a.at}.`,
-      j.receiptDraft ?? '## Steps\nAlfred did not report his steps.\n\n## Tests\nNot reported.\n\n## Agents used\nNot reported.',
+      j.receiptDraft ?? '## Steps\nAlfred did not report his steps.\n\n## Tests\nNot reported.\n\n## Review\nNot reported.\n\n## Agents used\nNot reported.',
+      `## Developer loop\n${loopText(j)}`,
       `## Files changed\n\`\`\`\n${f.files || '(none)'}\n\`\`\``,
       `## Commits\n${f.commits ? f.commits.split('\n').map(l => `- ${l}`).join('\n') : '(none)'}`,
       f.dirty ? `Uncommitted changes left in the checkout:\n\`\`\`\n${f.dirty.slice(0, 2000)}\n\`\`\`` : '',
@@ -475,7 +602,7 @@ export function apply(ctx: Context): void {
       body: JSON.stringify({ job: j.id, branch: a.branch, body: body(j.receipt), plan }),
     }).catch(() => undefined)
     emit(j, { kind: 'receipt', text: j.receipt })
-    setState(j, 'done', `PR ${j.pr.number} is open`)
+    setState(j, 'checking', `PR ${j.pr.number} is open; waiting for GitHub's checks`)
   }
 
   // ── HTTP for Dan's relay ─────────────────────────────────────────────────
@@ -572,7 +699,7 @@ export function apply(ctx: Context): void {
       await git(j.id, ['checkout', '--quiet', '-b', a.branch])
     }
     setState(j, 'approved', `plan v${a.version} approved`)
-    void build(j, amendment).catch(e => stopWithPartial(j, `build stopped: ${errorText(e)}`))
+    void build(j, amendment ? 'amendment' : 'plan').catch(e => stopWithPartial(j, `build stopped: ${errorText(e)}`))
     return undefined
   }
 
@@ -635,6 +762,20 @@ export function apply(ctx: Context): void {
         if (req.method === 'POST' && action === 'build') {
           const why = await approveAndBuild(j, await readJson(req))
           return why ? send(res, 409, { ok: false, error: why }) : send(res, 200, view(j))
+        }
+        if (req.method === 'POST' && action === 'fix') {
+          // GitHub's checks failed on the PR: one more build round on the same branch (the relay counts them).
+          if (j.state !== 'checking' || !j.approval) return send(res, 409, { ok: false, error: `job ${j.id} is ${j.state}, not waiting for checks` })
+          const body = await readJson(req)
+          j.ciRounds = Number(body.round ?? (j.ciRounds ?? 0) + 1)
+          void build(j, 'checks', String(body.report ?? '')).catch(e => stopWithPartial(j, `fix stopped: ${errorText(e)}`))
+          return send(res, 200, view(j))
+        }
+        if (req.method === 'POST' && action === 'close') {
+          // The relay saw the checks finish: the job is done (or failed, if they never passed).
+          const body = await readJson(req)
+          if (j.state === 'checking') setState(j, body.state === 'failed' ? 'failed' : 'done', String(body.note ?? ''))
+          return send(res, 200, view(j))
         }
         if (req.method === 'POST' && action === 'cancel') {
           cancelJob(j)

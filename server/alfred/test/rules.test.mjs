@@ -1,7 +1,7 @@
 // Unit tests for Alfred's rules: plans, receipts, branches and the tool guard.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { checkPlan, looksLikeTests, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
+import { changesCode, failedRun, checkPlan, looksLikeTests, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
 
 const plan = `# Dark mode for the sketch pad
 
@@ -58,8 +58,8 @@ test('sha256 changes with any edit', () => {
 })
 
 test('receipt sections', () => {
-  assert.deepEqual(missingSections('## Steps\n## Tests\n## Agents used\n', RECEIPT_SECTIONS), [])
-  assert.deepEqual(missingSections('## Steps\n', RECEIPT_SECTIONS), ['Tests', 'Agents used'])
+  assert.deepEqual(missingSections('## Steps\n## Tests\n## Review\n## Agents used\n', RECEIPT_SECTIONS), [])
+  assert.deepEqual(missingSections('## Steps\n', RECEIPT_SECTIONS), ['Tests', 'Review', 'Agents used'])
 })
 
 const repo = '/work/jobs/j3/repo'
@@ -112,4 +112,19 @@ test('helpers', () => {
   assert.equal(touchesSecret('server/compose.yaml'), false)
   assert.equal(looksLikeTests('cd server/gate && cargo test --locked'), true)
   assert.equal(looksLikeTests('npm run build'), false)
+})
+
+test('the developer loop: what counts as a change, and a failed run', () => {
+  assert.equal(changesCode('write', { file_path: 'a.js' }), true)
+  assert.equal(changesCode('edit', { file_path: 'a.js' }), true)
+  assert.equal(changesCode('read', { file_path: 'a.js' }), false)
+  assert.equal(changesCode('bash', { command: 'node --test' }), false)
+  assert.equal(changesCode('bash', { command: 'git diff main..HEAD' }), false)
+  assert.equal(changesCode('bash', { command: 'git add -A && git commit -q -m "Add it"' }), false)
+  assert.equal(changesCode('bash', { command: 'echo "// x" >> sketch.js && git commit -qam fix' }), true)
+  assert.equal(changesCode('bash', { command: 'npm install left-pad' }), true)
+  assert.equal(changesCode('bash', { command: "sed -i 's/a/b/' x.js" }), true)
+  assert.equal(failedRun('ok\n', false), false)
+  assert.equal(failedRun('not ok 1\n[exit code: 1]', false), true)
+  assert.equal(failedRun('boom', true), true)
 })

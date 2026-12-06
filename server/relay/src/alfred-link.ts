@@ -125,7 +125,8 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         const state = e.state ?? j.state
         const before = j.state
         // A plan's own event sets awaiting_review; a done comes with its receipt.
-        if (state === 'awaiting_review' || (state === 'done' && j.state !== 'done')) { j.note = e.text ?? j.note; store.save(j); break }
+        // ... and a "checking" (PR open, checks running) comes with its receipt too.
+        if (state === 'awaiting_review' || state === 'checking' || (state === 'done' && j.state !== 'done')) { j.note = e.text ?? j.note; store.save(j); break }
         setState(j, state, e.text ?? '')
         store.audit(j, { event: 'state', state, note: e.text })
         if (state !== before && (state === 'building' || state === 'failed' || state === 'cancelled')) {
@@ -147,10 +148,11 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
           const view = await worker(`/jobs/${j.id}`).catch(() => undefined)
           const pr = view?.body.pr as { number: number; url: string } | undefined
           if (pr) j.pr = pr
-          setState(j, 'done', pr ? `PR ${pr.number} is open` : 'finished')
+          setState(j, 'checking', pr ? `PR ${pr.number} is open; waiting for GitHub's checks` : 'waiting for checks')
           const tests = /##\s*Tests\s*\n([\s\S]*?)(\n##|$)/.exec(e.text ?? '')?.[1]?.trim().split('\n')[0]?.slice(0, 160) ?? ''
-          say(j, `Job done. ${pr ? `PR ${pr.number} is open: ${pr.url}.` : ''} Tests: ${tests || 'see the receipt'}. Receipt: artifact ${j.receiptArtifact}; show it (get_artifact show true). Merging needs the user's yes (alfred_merge).`)
-          if (j.trusted && s.autoMerge && j.pr) void autoMerge(j)
+          j.testsLine = tests
+          say(j, `${(j.ciRounds ?? 0) > 0 ? 'Alfred pushed a fix for the checks.' : `PR ${pr?.number} is open: ${pr?.url}.`} Tests: ${tests || 'see the receipt'}; review done. Waiting for GitHub's checks before calling it done. Receipt: artifact ${j.receiptArtifact}.`)
+          void checkLoop(j)
         }
         break
       }
@@ -197,28 +199,80 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
     }
   }
 
-  async function autoMerge(j: AlfredJob): Promise<void> {
-    if (!store.approvedPlanIntact(j)) { say(j, 'not auto-merged: the approved plan file changed after approval.'); return }
-    for (let i = 0; i < 60; i++) {
-      const r = await gate(`/jobs/${j.id}/checks`).catch(() => undefined)
-      const checks = String(r?.body.checks ?? '')
-      if (checks === 'failed') { say(j, `not auto-merged: checks failed on PR ${j.pr?.number}. It stays open.`); return }
-      if (checks === 'passed' || checks === 'none') {
-        if (checks === 'none') { say(j, `not auto-merged: PR ${j.pr?.number} has no checks to pass. It stays open; merging needs the user's yes.`); return }
-        const m = await gate(`/jobs/${j.id}/merge`, { method: 'POST', body: JSON.stringify({ number: j.pr!.number }) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
-        if (m.status === 200) {
-          j.merged = true
-          store.save(j)
-          store.audit(j, { event: 'merged', auto: true, pr: j.pr?.number })
-          say(j, `PR ${j.pr?.number} was merged automatically (trusted job, all checks passed).`)
-        } else say(j, `auto-merge of PR ${j.pr?.number} failed: ${String(m.body.error ?? m.status)}.`)
-        return
-      }
-      await sleep(30_000)
+  /** After the PR opens: wait for GitHub's checks; a failure goes back to Alfred, up to the fix-round limit. */
+  const checking = new Set<string>()
+  async function checkLoop(j: AlfredJob): Promise<void> {
+    if (checking.has(j.id)) return
+    checking.add(j.id)
+    const close = async (state: 'done' | 'failed', note: string, line: string) => {
+      setState(j, state, note)
+      store.audit(j, { event: 'checks', state, note })
+      await worker(`/jobs/${j.id}/close`, { method: 'POST', body: JSON.stringify({ state, note }) }).catch(() => undefined)
+      say(j, line)
     }
-    say(j, `not auto-merged: PR ${j.pr?.number}'s checks did not finish in 30 minutes.`)
+    try {
+      const started = Date.now()
+      let failedSha = ''
+      for (;;) {
+        if (j.state !== 'checking') return
+        const r = await gate(`/jobs/${j.id}/checks`).catch(() => undefined)
+        const checks = String(r?.body.checks ?? '')
+        const sha = String(r?.body.sha ?? '')
+        const ready = `Tests: ${j.testsLine || 'see the receipt'}; review done; `
+        const merge = 'Merging needs the user\'s yes (alfred_merge).'
+        if (checks === 'passed') {
+          await close('done', `PR ${j.pr?.number} is ready: checks green`, `Job done. PR ${j.pr?.number} is ready: ${j.pr?.url}. ${ready}GitHub's checks are green. Receipt: artifact ${j.receiptArtifact}; show it (get_artifact show true). ${merge}`)
+          if (j.trusted && s.autoMerge && j.pr) await autoMerge(j)
+          return
+        }
+        if (checks === 'none' && Date.now() - started > s.noChecksMs) {
+          await close('done', `PR ${j.pr?.number} is ready: no checks on this repository`, `Job done. PR ${j.pr?.number} is ready: ${j.pr?.url}. ${ready}the repository runs no GitHub checks, so there was nothing more to wait for. Receipt: artifact ${j.receiptArtifact}. ${merge}`)
+          return
+        }
+        if (checks === 'failed' && sha !== failedSha) {
+          failedSha = sha
+          const rounds = j.ciRounds ?? 0
+          if (rounds >= s.checkFixRounds) {
+            await close('failed', `GitHub's checks still fail after ${rounds} fix rounds`, `the job stopped: GitHub's checks on PR ${j.pr?.number} still fail after ${rounds} fix round${rounds === 1 ? '' : 's'}. The PR stays open for a look. Receipt: artifact ${j.receiptArtifact}.`)
+            return
+          }
+          const failed = (r?.body.failed as Array<{ name?: string; conclusion?: string; title?: string; summary?: string }> | undefined) ?? []
+          const report = failed.map(f => `- ${f.name} (${f.conclusion}): ${f.title ?? ''}\n${f.summary ?? ''}`).join('\n') || 'A check failed (no details given).'
+          j.ciRounds = rounds + 1
+          store.save(j)
+          store.audit(j, { event: 'checks.failed', round: j.ciRounds, failed: failed.map(f => f.name) })
+          const w = await worker(`/jobs/${j.id}/fix`, { method: 'POST', body: JSON.stringify({ round: j.ciRounds, report }) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+          if (w.status !== 200) {
+            await close('failed', 'could not hand the failed checks to Alfred', `the job stopped: GitHub's checks failed on PR ${j.pr?.number} and Alfred could not take the fix (${String(w.body.error ?? w.status)}).`)
+            return
+          }
+          say(j, `GitHub's checks failed on PR ${j.pr?.number} (${failed.map(f => f.name).join(', ') || 'a check'}); Alfred is fixing it (round ${j.ciRounds} of ${s.checkFixRounds}).`)
+          return // his next receipt starts a new check loop
+        }
+        if (Date.now() - started > s.checkWaitMs) {
+          await close('done', `PR ${j.pr?.number}: checks still running`, `PR ${j.pr?.number} is open (${j.pr?.url}), but GitHub's checks were still running after ${Math.round(s.checkWaitMs / 60_000)} minutes: look at them before merging. ${merge}`)
+          return
+        }
+        await sleep(s.checkPollMs)
+      }
+    } finally {
+      checking.delete(j.id)
+    }
   }
 
+  /** A trusted job after its checks passed: merge without asking (only if the server allows it). */
+  async function autoMerge(j: AlfredJob): Promise<void> {
+    if (!store.approvedPlanIntact(j)) { say(j, 'not auto-merged: the approved plan file changed after approval.'); return }
+    const m = await gate(`/jobs/${j.id}/merge`, { method: 'POST', body: JSON.stringify({ number: j.pr!.number }) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+    if (m.status === 200) {
+      j.merged = true
+      store.save(j)
+      store.audit(j, { event: 'merged', auto: true, pr: j.pr?.number })
+      say(j, `PR ${j.pr?.number} was merged automatically (trusted job, all checks passed).`)
+    } else say(j, `auto-merge of PR ${j.pr?.number} failed: ${String(m.body.error ?? m.status)}.`)
+  }
+
+  for (const j of store.open()) if (j.state === 'checking') void checkLoop(j)
   for (const j of store.open()) void watch(j)
 
   // ── Dan's tools ──────────────────────────────────────────────────────────

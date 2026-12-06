@@ -20,3 +20,9 @@
 # Session titles would be extra model calls that belong to no job.
 - id: session-title-llm
   disabled: true
+
+# Alfred's helpers (the subagent tool): at most 3 at a time, and only one level deep
+# (DSH's default maxDepth 1: helpers cannot start helpers).
+- id: subagent
+  config:
+    maxActiveSubagents: 3
