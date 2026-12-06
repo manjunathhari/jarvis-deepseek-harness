@@ -13,7 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import {
-  ENDED, JobStore, alfredOff, noticeLine, planBranch, planBudgetUsd, planTitle, readAlfredSettings, sha256, statusLine,
+  ENDED, JobStore, alfredOff, noticeLine, planBranch, planBudgetUsd, planModelName, planTitle, readAlfredSettings, sha256, statusLine,
   type AlfredJob, type AlfredSettings, type JobState,
 } from './alfred.js'
 import type { ArtifactStore } from './artifacts.js'
@@ -46,7 +46,7 @@ export interface AlfredRuntime {
 
 interface WorkerEvent {
   seq: number
-  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused'
+  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused' | 'question'
   text?: string
   version?: number
   amendment?: boolean
@@ -163,6 +163,12 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
           say(j, `${(j.ciRounds ?? 0) > 0 ? 'Alfred pushed a fix for the checks.' : `PR ${pr?.number} is open: ${pr?.url}.`} Tests: ${tests || 'see the receipt'}; review done. Waiting for GitHub's checks before calling it done. Receipt: artifact ${j.receiptArtifact}.`)
           void checkLoop(j)
         }
+        break
+      }
+      case 'question': {
+        j.question = (e.text ?? '').slice(0, 2000)
+        store.audit(j, { event: 'question', chars: j.question.length })
+        say(j, `Alfred has a question while building: "${j.question}" Answer it from what you know, or ask the user (in one plain line) and pass on their words; then send the answer with alfred_answer. He waits up to 20 minutes.`)
         break
       }
       case 'refused': {
@@ -392,6 +398,28 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   }))
 
   ctx.tools.register(defineTool({
+    name: 'alfred_answer',
+    description: 'Answer the question Alfred asked while building (from an "[alfred update]"). Use the user\'s own words when it was theirs to decide.',
+    parameters: {
+      jobId: { type: 'string', required: true, description: 'e.g. j3.' },
+      answer: { type: 'string', required: true, description: 'The answer.' },
+    },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      if (!j.question) return { ok: false, message: `Alfred has no open question on ${j.id}.` }
+      const r = await worker(`/jobs/${j.id}/answer`, { method: 'POST', body: JSON.stringify({ answer: args.answer }) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (r.status !== 200) return { ok: false, message: `Alfred did not take it: ${String(r.body.error ?? r.status)}.` }
+      store.audit(j, { event: 'answer', chars: args.answer.length })
+      j.question = undefined
+      store.save(j)
+      return { ok: true, message: `Answered; Alfred carries on with ${j.id}.` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
     name: 'alfred_plan',
     description: 'The latest plan of a job: its version, file path on the server and artifact id (show it with get_artifact show true).',
     parameters: { jobId: { type: 'string', required: true, description: 'e.g. j3.' } },
@@ -468,7 +496,7 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
       const outcome = await ask(exec, 'alfred_approve',
         `Approve Alfred's ${amendment ? 'amended ' : ''}plan v${args.version} for job ${j.id}: "${planTitle(text)}"? `
         + `He builds it on ${branch} and opens a pull request${j.trusted && s.autoMerge ? ', merged automatically when all checks pass' : '; merging needs another yes'}. `
-        + `Budget for the build $${buildUsd.toFixed(2)}${estimate === undefined ? '' : estimate < buildUsd ? ` (the plan estimates $${estimate.toFixed(2)}; the usual minimum applies)` : ' (the plan\'s estimate)'}. `
+        + `${planModelName(text) ? `Model: ${planModelName(text)}. ` : ''}Budget for the build $${buildUsd.toFixed(2)}${estimate === undefined ? '' : estimate < buildUsd ? ` (the plan estimates $${estimate.toFixed(2)}; the usual minimum applies)` : ' (the plan\'s estimate)'}. `
         + `Plan SHA-256 ${hash.slice(0, 12)}.`)
       if (outcome !== 'allowed-once') {
         store.audit(j, { event: 'approve.declined', version: args.version, outcome })

@@ -198,6 +198,25 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   (`/memory/recall`, `/memory/save`), which refuses anything that looks like a secret.
   The closest matches come with each brief, and every job (done or stopped) is filed
   in it with its outcome. Dan's memory is on a network neither Alfred nor his gate is on.
+- **Read-only GitHub.** `github_read` reads this repository through the gate: pull
+  requests and their comments, reviews, files and commits; issues; check runs and
+  their annotations; workflow runs, their jobs and the end of a job's log. The gate
+  allows only a fixed list of GET paths (`alfred-gate/src/github.rs`) and logs every
+  read. Job logs need the token's **Actions: Read-only** permission.
+- **A browser for screenshots.** Chromium (Playwright) is installed.
+  `alfred-screenshot <url> <file.png> [--width 1280 --height 800 --full]` takes a
+  picture of a page he serves inside his box and reports the page's errors, so UI
+  work gets before and after pictures. The firewall still applies: only the
+  internet, never the server's own services.
+- **Playbook skills.** `test-first`, `systematic-debugging`, `self-review` and
+  `ui-screenshots` (in `server/alfred/skills/`) are DSH skills he loads when they fit.
+- **Model per plan.** A plan may add `## Model` (haiku, sonnet or opus). The build runs
+  on it; the approval card shows it, so it is approved with the plan's hash. Without
+  it, `ALFRED_MODEL`.
+- **Asking mid-job.** `ask_dan` (build only) sends a question to Dan as an
+  "[alfred update]". Dan answers from what he knows or asks the user, then sends the
+  answer with `alfred_answer`. Alfred waits up to 20 minutes, and the wait does not
+  count against his build time.
 - **Tools.** Everything his DSH has (file tools, shell, helpers, web search and fetch,
   todo, goal, skills), except what runs the box rather than the work:
   `plugin_manager`, schedules, `ask_user_question` (he talks to Dan), DSH's own plan
@@ -263,6 +282,7 @@ settings → Fine-grained tokens:
   - Pull requests: Read and write
   - Checks: Read-only
   - Commit statuses: Read-only
+  - Actions: Read-only (lets him read CI job logs; optional)
   - Metadata: Read-only (added by GitHub automatically)
   - nothing else: no Administration, no Secrets, no Workflows, no Actions write.
 - **Expiration:** 90 days (renew it then).
@@ -298,6 +318,7 @@ redeploys keep it. To renew the token, run the command again and redeploy.
 | `ALFRED_REPO` | both | `manjunathhari/jarvis-deepseek-harness` |
 | `ALFRED_BASE_BRANCH` | alfred-gate | `main` |
 | `ALFRED_MODEL` | alfred | `claude-sonnet-5-5` |
+| `ALFRED_MODELS` | alfred | the models a plan's `## Model` may pick: `claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5` |
 | `ALFRED_JOB_BUDGET_USD` / `ALFRED_JOB_BUDGET_TOKENS` | both / gate | 5 / 4000000 (talking; the build's comes from the plan) |
 | `ALFRED_MAX_JOB_BUDGET_USD` | jarvis | 25: the most a plan's estimate may be |
 | `ALFRED_JOB_BUDGET_CEILING_USD` | alfred-gate | 40: no job's total above this |

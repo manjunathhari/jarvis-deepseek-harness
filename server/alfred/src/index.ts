@@ -34,7 +34,7 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
-  ALFRED_PROMPT, DENIED_TOOLS, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planTestCommands, missingSections, refusal, sha256,
+  ALFRED_PROMPT, DENIED_TOOLS, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planModel, planTestCommands, missingSections, refusal, sha256,
   type Mode,
 } from './rules.js'
 import { warm, type WarmResult } from './warm.js'
@@ -49,7 +49,7 @@ export type JobState = 'discussing' | 'awaiting_review' | 'approved' | 'building
 export interface JobEvent {
   seq: number
   at: string
-  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused'
+  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused' | 'question'
   text?: string
   version?: number
   amendment?: boolean
@@ -81,6 +81,10 @@ interface Job {
   /** The developer loop: code changes and test runs, in order (by any agent of the job). */
   loop?: { step: number; lastChange: number; lastPass: number; fails: number; runs: Array<{ cmd: string; pass: boolean; by: string }> }
   ciRounds?: number
+  /** Time spent waiting for answers to his questions (not counted against the build time). */
+  pausedMs?: number
+  /** The model the approved plan chose for the build, if any. */
+  model?: string
   /** How many times the user let a stopped build carry on (alfred_resume). */
   resumes?: number
   helpers?: string[]
@@ -99,7 +103,7 @@ const pluginBase = (process.env.ALFRED_PLUGIN_GIT_BASE ?? 'https://github.com').
 /** github:owner/repo#<40-hex commit>: the only form a plugin to look at may take. */
 const PINNED_PLUGIN = /^github:([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})#([0-9a-f]{40})$/
 
-interface Settings { host: string; port: number; gate: string; work: string; maxMinutes: number; gitName: string; gitEmail: string; goalRounds: number }
+interface Settings { host: string; port: number; gate: string; work: string; maxMinutes: number; gitName: string; gitEmail: string; goalRounds: number; models: string[] }
 
 function readSettings(): Settings {
   return {
@@ -111,6 +115,7 @@ function readSettings(): Settings {
     gitName: process.env.ALFRED_GIT_NAME ?? 'Alfred (Dan\'s developer)',
     gitEmail: process.env.ALFRED_GIT_EMAIL ?? 'alfred@jarvis.invalid',  // .invalid is reserved: no GitHub account can claim it, so commits show plain "Alfred"
     goalRounds: Number(process.env.ALFRED_GOAL_ROUNDS ?? 30),
+    models: (process.env.ALFRED_MODELS ?? 'claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5').split(',').map(m => m.trim()).filter(Boolean),
   }
 }
 
@@ -488,6 +493,53 @@ export function apply(ctx: Context): void {
         },
       }),
       defineTool({
+        name: 'github_read',
+        description: 'Read this repository on GitHub (read-only, through the gate): pull requests and their comments, reviews, files and commits; issues and comments; '
+          + 'check runs and their annotations; workflow runs, their jobs and job logs (the end of the log). Paths are relative to the repository, e.g. '
+          + '"pulls/42/comments", "commits/<sha>/check-runs", "check-runs/123/annotations", "actions/runs?branch=alfred/j4-x", "actions/runs/987/jobs", "actions/jobs/654/logs".',
+        parameters: { path: { type: 'string', required: true, description: 'e.g. pulls/42/reviews' } },
+        output: ok,
+        async execute(args) {
+          try {
+            const res = await fetch(`${s.gate}/github?job=${j.id}&path=${encodeURIComponent(args.path.replace(/^\/+/, ''))}`, { signal: AbortSignal.timeout(60_000) })
+            const v = await res.json() as { ok?: boolean; status?: number; text?: string; error?: string }
+            if (!res.ok) return { ok: false, message: v.error ?? `gate answered ${res.status}` }
+            return { ok: v.ok !== false, message: v.ok === false ? `GitHub answered ${v.status}: ${(v.text ?? '').slice(0, 500)}` : (v.text ?? '') }
+          } catch (e) { return { ok: false, message: `could not read GitHub: ${errorText(e)}` } }
+        },
+      }),
+      defineTool({
+        name: 'ask_dan',
+        description: 'While building: ask Dan (and through him the user) a question you cannot answer yourself, instead of guessing or stopping. '
+          + 'Waits for the answer (up to 20 minutes; the wait does not count against your build time). Ask one clear question with the options you see and the one you recommend.',
+        parameters: { question: { type: 'string', required: true, description: 'The question, with the options and your recommendation.' } },
+        output: ok,
+        async execute(args) {
+          if (j.mode !== 'build') return { ok: false, message: 'ask_dan is for questions while building; while discussing, just ask Dan in your reply.' }
+          const question = args.question.trim().slice(0, 2000)
+          if (!question) return { ok: false, message: 'Ask a question.' }
+          const asked = Date.now()
+          clearTimeout(timers.get(j.id))
+          audit(j.id, { event: 'question', chars: question.length })
+          emit(j, { kind: 'question', text: question })
+          const before = j.note
+          setState(j, j.state, `waiting for an answer: ${question.slice(0, 80)}`)
+          const answer = await new Promise<string | undefined>((resolve) => {
+            answers.set(j.id, text => resolve(text))
+            setTimeout(() => resolve(undefined), 20 * 60_000).unref()
+          })
+          answers.delete(j.id)
+          j.pausedMs = (j.pausedMs ?? 0) + (Date.now() - asked)
+          setState(j, j.state, before)
+          if (stateOf(j) === 'cancelled') return { ok: false, message: 'The job was cancelled.' }
+          armTimer(j)
+          audit(j.id, { event: 'answer', got: answer !== undefined })
+          return answer !== undefined
+            ? { ok: true, message: `Dan answers: ${answer}` }
+            : { ok: false, message: 'No answer within 20 minutes. Go with your recommendation if it is safe and within the plan, and say so in the receipt; if it is not, request_amendment or stop.' }
+        },
+      }),
+      defineTool({
         name: 'recall_work',
         description: 'Search your work memory: what you learned in earlier jobs on this repository (how things are built and tested, gotchas, decisions, past jobs).',
         parameters: { query: { type: 'string', required: true, description: 'A few keywords, e.g. "e2e ports alfred".' } },
@@ -526,6 +578,21 @@ export function apply(ctx: Context): void {
     ]
   }
 
+  /** The build's time limit, minus the time spent waiting for answers. */
+  function armTimer(j: Job): void {
+    const left = Math.max(1, j.maxMinutes * 60_000 - (Date.now() - (j.buildStarted ?? Date.now()) - (j.pausedMs ?? 0)))
+    clearTimeout(timers.get(j.id))
+    timers.set(j.id, setTimeout(() => {
+      if (j.mode !== 'build') return
+      j.error = `over the time budget (${j.maxMinutes} minutes)`
+      agents.get(j.id)?.agent.cancel({ kind: 'user' })
+    }, left))
+    timers.get(j.id)!.unref()
+  }
+
+  /** Questions Alfred asked while building, waiting for Dan's answer (alfred_answer). */
+  const answers = new Map<string, (text: string) => void>()
+
   // ── the build ──────────────────────────────────────────────────────────
   /**
    * The build, as a DSH goal: Alfred gets rounds (the goal round driver) until he marks the goal
@@ -550,14 +617,7 @@ export function apply(ctx: Context): void {
     }
     j.buildStarted ??= Date.now()
     setState(j, 'building', kind === 'amendment' ? `continuing with amendment v${a.version}` : kind === 'checks' ? `fixing GitHub's checks (round ${j.ciRounds ?? 1})` : kind === 'resume' ? 'carrying on where he stopped' : 'starting')
-    const left = Math.max(1, j.maxMinutes * 60_000 - (Date.now() - j.buildStarted))
-    clearTimeout(timers.get(j.id))
-    timers.set(j.id, setTimeout(() => {
-      if (j.mode !== 'build') return
-      j.error = `over the time budget (${j.maxMinutes} minutes)`
-      agents.get(j.id)?.agent.cancel({ kind: 'user' })
-    }, left))
-    timers.get(j.id)!.unref()
+    armTimer(j)
     const done = 'Done means: the plan\'s tests pass after your last change, the change is reviewed, write_receipt is accepted, and you mark the goal complete.'
     const brief = kind === 'resume'
       ? `Your build of plan v${a.version} on ${a.branch} stopped (${report}). The user has let you carry on. Your work so far is in this checkout: look at git log and git status, see what is left of the plan, and finish it. Do not redo finished work. ${done}${setupNote}\n\n${plan}`
@@ -567,6 +627,18 @@ export function apply(ctx: Context): void {
         ? `GitHub's checks failed on pull request ${j.pr?.number} (branch ${a.branch}). Fix the cause on the same branch, within the approved plan v${a.version}. ${done}\n\nCheck report:\n${report.slice(0, 6000)}`
         : `The user approved plan v${a.version} (sha256 ${a.sha256}). You are on branch ${a.branch}. Build it now with the developer loop: tasks, implement (helpers if useful), test, fix, review, commit. ${done}${setupNote}\n\n${plan}`
     const handle = await agentFor(j)
+    // The plan may choose the build's model (## Model): a hard job on the strongest, a small one on a cheap one.
+    const chosen = planModel(plan, s.models)
+    if (chosen !== undefined && (kind === 'plan' || kind === 'resume' || kind === 'amendment')) {
+      try {
+        const current = handle.agent.model.current()
+        if (current !== undefined && current.model !== chosen) {
+          handle.agent.model.select({ provider: current.provider, model: chosen })
+          j.model = chosen
+          audit(j.id, { event: 'model', model: chosen })
+        }
+      } catch (e) { ctx.logger.warn(`alfred: model for ${j.id}: ${errorText(e)}`) }
+    }
     const goals = ctx.get('goals')
     if (goals !== undefined) {
       try {
@@ -895,6 +967,13 @@ export function apply(ctx: Context): void {
             : `Dan: ${message}`
           void discuss(j, text)
           return send(res, 200, { ok: true, seq: j.seq })
+        }
+        if (req.method === 'POST' && action === 'answer') {
+          const body = await readJson(req)
+          const give = answers.get(j.id)
+          if (!give) return send(res, 409, { ok: false, error: `Alfred has no open question on ${j.id}` })
+          give(String(body.answer ?? '').slice(0, 8000))
+          return send(res, 200, { ok: true })
         }
         if (req.method === 'POST' && action === 'build') {
           const why = await approveAndBuild(j, await readJson(req))
