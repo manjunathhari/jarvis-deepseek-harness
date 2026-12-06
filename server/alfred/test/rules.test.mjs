@@ -1,7 +1,7 @@
 // Unit tests for Alfred's rules: plans, receipts, branches and the tool guard.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { changesCode, failedRun, checkPlan, looksLikeTests, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
+import { changesCode, failedRun, checkPlan, isTestRun, looksLikeTests, planTestCommands, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
 
 const plan = `# Dark mode for the sketch pad
 
@@ -19,7 +19,7 @@ A dark theme toggle.
 Low.
 
 ## Tests
-npm test
+\`npm test\`
 
 ## Rollback
 Revert the PR.
@@ -127,4 +127,22 @@ test('the developer loop: what counts as a change, and a failed run', () => {
   assert.equal(failedRun('ok\n', false), false)
   assert.equal(failedRun('not ok 1\n[exit code: 1]', false), true)
   assert.equal(failedRun('boom', true), true)
+})
+
+test('the plan\'s own checks count as test runs (a docs-only job, a repo with no test runner)', () => {
+  const docs = plan.replace('## Tests\n`npm test`\n', '## Tests\nNo suite covers docs. Checks:\n- `git diff --stat`\n- `grep -n "went live on 6 December" docs/alfred.md`\n\n```sh\n$ node --test server/alfred/test\n```\n')
+  assert.equal(checkPlan('j3', docs).ok, true)
+  assert.deepEqual(planTestCommands(docs), ['node --test server/alfred/test', 'git diff --stat', 'grep -n "went live on 6 December" docs/alfred.md'])
+  const checks = planTestCommands(docs)
+  assert.equal(isTestRun('grep -n "went live on 6 December" docs/alfred.md', checks), true)
+  assert.equal(isTestRun('cd /work/repo && git diff --stat', checks), true)
+  assert.equal(isTestRun('git diff  --stat | head -5', checks), true)
+  assert.equal(isTestRun('grep -n "something else" docs/alfred.md', checks), false)
+  assert.equal(isTestRun('git diff --stat', []), false)
+  assert.equal(isTestRun('cargo test -p dan-files', []), true)
+  // A plan whose Tests section names no command is sent back before approval.
+  const vague = plan.replace('## Tests\n`npm test`\n', '## Tests\nCheck the docs read well.\n')
+  const c = checkPlan('j3', vague)
+  assert.equal(c.ok, false)
+  assert.match(c.problems.join(' '), /## Tests must name the commands/)
 })

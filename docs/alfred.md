@@ -85,7 +85,10 @@ save button copies a plan or receipt into the Dan folder.
 3. **Plan.** Alfred calls `write_plan`. The plan must have a `# Title` and these
    sections: Goal, Files to change, Approach, Risks, Tests, Rollback, Estimate (time
    and cost), and Branch (`alfred/<job>-<short-name>`). A plan missing any of them
-   is refused, so he fixes it. The relay saves `plan.vN.md` and `plan.md`, updates
+   is refused, so he fixes it. Tests must name the commands that check the work, each
+   in `backticks`: the suites that cover the change, or for a change no suite covers
+   (docs, say) a check such as a `grep`. The worker counts those commands, along with
+   the usual test runners, as Alfred's test runs, since they were approved with the plan. The relay saves `plan.vN.md` and `plan.md`, updates
    the job's artifact, and tells Dan to show it.
 4. **Review.** The user can approve the plan, ask for changes or reject it. For
    changes, `alfred_revise(jobId, comments)` makes Alfred write the next version.

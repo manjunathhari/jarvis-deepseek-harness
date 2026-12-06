@@ -25,7 +25,7 @@ ${name}.
 Low: one file.
 
 ## Tests
-node --test
+\`node --test\`
 
 ## Rollback
 Revert the pull request.

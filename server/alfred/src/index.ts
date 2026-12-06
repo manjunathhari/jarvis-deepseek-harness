@@ -34,7 +34,7 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
-  ALFRED_PROMPT, BUILD_TOOLS, HELPER_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, looksLikeTests, missingSections, refusal, sha256,
+  ALFRED_PROMPT, BUILD_TOOLS, HELPER_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planTestCommands, missingSections, refusal, sha256,
   type Mode,
 } from './rules.js'
 
@@ -220,6 +220,12 @@ export function apply(ctx: Context): void {
   const argsOf = (exec: Exec) => (typeof exec.arguments === 'object' && exec.arguments !== null ? exec.arguments : {}) as Record<string, unknown>
   const loopOf = (j: Job) => (j.loop ??= { step: 0, lastChange: 0, lastPass: 0, fails: 0, runs: [] })
   /** The plan's tests have passed since the last change to the code. */
+  /** The approved plan's own check commands (its ## Tests section), counted as test runs. */
+  const planChecks = (j: Job): string[] => {
+    const v = j.approval?.version
+    const plan = v === undefined ? undefined : [...j.plans].reverse().find(p => p.version === v)
+    return plan === undefined ? [] : planTestCommands(plan.text)
+  }
   const testedSinceChange = (j: Job) => { const l = loopOf(j); return l.lastPass > l.lastChange }
 
   function guardCall(j: Job, who: string, exec: Exec): string | undefined {
@@ -247,14 +253,14 @@ export function apply(ctx: Context): void {
       if (j.state === 'testing') setState(j, 'building', '')
       if (exec.name !== 'bash') j.note = `editing ${String(args.file_path ?? '').replace(`${repo}/`, '').slice(0, 60)}`
     }
-    if (exec.name === 'bash' && looksLikeTests(String(args.command ?? ''))) setState(j, 'testing', `running ${String(args.command).slice(0, 60)}`)
+    if (exec.name === 'bash' && isTestRun(String(args.command ?? ''), planChecks(j))) setState(j, 'testing', `running ${String(args.command).slice(0, 60)}`)
     return undefined
   }
 
   function noteResult(j: Job, who: string, exec: Exec, result: { isError: boolean; content: unknown }): void {
     if (j.mode !== 'build' || exec.name !== 'bash') return
     const cmd = String(argsOf(exec).command ?? '')
-    if (!looksLikeTests(cmd)) return
+    if (!isTestRun(cmd, planChecks(j))) return
     const l = loopOf(j)
     const pass = !failedRun(textOf(result.content), result.isError)
     l.step += 1
