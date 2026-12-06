@@ -29,10 +29,16 @@ tauri-plugin-single-instance = "2"
 # Dan's folder (Stage A of PC access): path guard, approvals, audit log. Tested on its own.
 dan-files = { path = "../dan-files" }
 
+# The phone's location (approximate by default), when Location is on in its Settings.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-geolocation = "2"
+
 # Measures the invisible resize borders of a window so snapping is flush, and
 # tells when a drag of the orb has ended (mouse button up).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+# Windows location (Geolocator) for the user's town, when Location is on in the orb's Settings.
+windows = { version = "0.62", features = ["Devices_Geolocation", "Foundation"] }
 
 [profile.release]
 codegen-units = 1

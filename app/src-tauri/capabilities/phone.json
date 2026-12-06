@@ -28,6 +28,9 @@
     "allow-voice-start",
     "allow-voice-stop",
     "allow-voice-audio",
-    "allow-voice-control"
+    "allow-voice-control",
+    "geolocation:allow-check-permissions",
+    "geolocation:allow-request-permissions",
+    "geolocation:allow-get-current-position"
   ]
 }

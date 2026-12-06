@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-device-position"
+description = "Enables the device_position command without any pre-configured scope."
+commands.allow = ["device_position"]
+
+[[permission]]
+identifier = "deny-device-position"
+description = "Denies the device_position command without any pre-configured scope."
+commands.deny = ["device_position"]

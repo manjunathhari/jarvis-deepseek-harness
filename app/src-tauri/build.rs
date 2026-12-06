@@ -42,6 +42,7 @@ fn main() {
             "artifact_save",
             "artifact_dock",
             "artifact_fullscreen",
+            "device_position",
         ]),
     ))
     .expect("failed to run tauri build script");

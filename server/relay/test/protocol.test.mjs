@@ -1,7 +1,8 @@
 // Unit tests for the device line: Dan is told which device each request comes from.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deviceLine, parseClientFrame, parseScreen } from '../src/protocol.ts'
+import { parseClientFrame, parseScreen } from '../src/protocol.ts'
+import { deviceLine } from '../src/place.ts'
 
 test('a say frame keeps a valid screen and drops a bad one', () => {
   const ok = parseClientFrame(JSON.stringify({ v: 1, type: 'say', requestId: 'r1', text: 'hi', screen: { width: 412, height: 915, orientation: 'portrait' } }))
@@ -19,4 +20,23 @@ test('orientation is worked out from the size when missing or odd', () => {
 test('the device line names the device and, when known, the screen', () => {
   assert.equal(deviceLine(false), '[device: pc]')
   assert.equal(deviceLine(true, { width: 412, height: 915, orientation: 'portrait' }), '[device: phone, portrait 412x915]')
+})
+
+test('clock and place reach the device line; odd values are dropped', () => {
+  const f = parseClientFrame(JSON.stringify({
+    v: 1, type: 'say', requestId: 'r3', text: 'hi',
+    clock: { local: '2026-12-06 07:30', tz: 'Asia/Kolkata' },
+    where: { mode: 'city', lat: 12.97, lon: 77.59 },
+  }))
+  assert.deepEqual(f.clock, { local: '2026-12-06 07:30', tz: 'Asia/Kolkata' })
+  assert.equal(deviceLine(true, undefined, f.clock, f.where), '[device: phone, local: 2026-12-06 07:30, tz: Asia/Kolkata, loc: Bengaluru, IN (approx)]')
+  const bad = parseClientFrame(JSON.stringify({ v: 1, type: 'say', requestId: 'r4', text: 'hi', clock: { local: 'soon', tz: '../etc' }, where: { mode: 'city', lat: 99, lon: 0 } }))
+  assert.equal(bad.clock, undefined)
+  assert.equal(bad.where, undefined)
+})
+
+test('location off still sends the time, with loc: unknown', () => {
+  const clock = { local: '2026-12-06 21:05', tz: 'Europe/London' }
+  assert.equal(deviceLine(false, undefined, clock, { mode: 'off' }), '[device: pc, local: 2026-12-06 21:05, tz: Europe/London, loc: unknown]')
+  assert.equal(deviceLine(false, undefined, clock, { mode: 'set', city: 'Mysuru [x]' }), '[device: pc, local: 2026-12-06 21:05, tz: Europe/London, loc: Mysuru  x (set by the user)]')
 })

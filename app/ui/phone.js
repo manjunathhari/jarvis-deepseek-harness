@@ -119,7 +119,7 @@ async function send(text, { via = 'text' } = {}) {
   if (currentRequest) await invoke('cancel', { requestId: currentRequest });
   addMessage('me', text.trim());
   try {
-    currentRequest = await invoke('say', { text, via, screen: screenNow() });
+    currentRequest = await invoke('say', { text, via, screen: screenNow(), ...(await contextNow()) });
     textStreaming = false;
     addMessage('jarvis', '', { requestId: currentRequest, pending: true });
     refreshActivity();
@@ -591,6 +591,7 @@ $('notes-btn').addEventListener('click', () => openSheet());
 // ── Settings ─────────────────────────────────────────────────────────────
 function openSettings() {
   $('user-name').value = userName;
+  showPlaceSettings();
   $('setup').hidden = false;
 }
 $('gear').addEventListener('click', openSettings);
@@ -677,3 +678,30 @@ invoke('phone_notes').then((list) => { for (const n of list) upsertNote(n.window
 $('orb').addEventListener('click', stop);
 // Read by the emulator smoke test in CI (app/android/emulator-check.sh).
 console.info('dan: phone page ready');
+
+// ── local time and whereabouts (place.js), sent with every request ────────
+// The phone asks for location once (approximate unless Precise is chosen). If the answer
+// was no, it doesn't ask again: Dan falls back to the town typed in Settings.
+const geo = (cmd, args) => invoke(`plugin:geolocation|${cmd}`, args);
+danPlace.usePosition(async (precise) => {
+  const kind = precise ? 'location' : 'coarseLocation';
+  let state = (await geo('check_permissions'))?.[kind];
+  if (state !== 'granted') {
+    const asked = localStorage.getItem(`dan.asked.${kind}`);
+    if (state === 'denied' || asked) throw new Error('location permission not given');
+    localStorage.setItem(`dan.asked.${kind}`, '1');
+    state = (await geo('request_permissions', { permissions: [kind] }))?.[kind];
+    if (state !== 'granted') throw new Error('location permission not given');
+  }
+  const p = await geo('get_current_position', { options: { enableHighAccuracy: precise, timeout: 10000, maximumAge: 10 * 60 * 1000 } });
+  return { lat: p.coords.latitude, lon: p.coords.longitude };
+});
+danPlace.onShared((shared) => { $('loc-pin').hidden = !shared; });
+$('loc-mode').addEventListener('change', () => danPlace.setMode($('loc-mode').value));
+$('loc-town').addEventListener('change', () => { danPlace.setTown($('loc-town').value); $('loc-town').value = danPlace.town(); });
+function showPlaceSettings() { $('loc-mode').value = danPlace.mode(); $('loc-town').value = danPlace.town(); }
+async function contextNow() {
+  const place = await danPlace.placeNow();
+  return { clock: danPlace.clockNow(), place };
+}
+danPlace.refresh();

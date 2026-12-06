@@ -67,7 +67,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
     let kind = obj.get("type").and_then(Value::as_str).ok_or("missing type")?;
     match kind {
         "say" => {
-            only_keys(obj, &["v", "type", "requestId", "text", "sentAt", "via", "screen"])?;
+            only_keys(obj, &["v", "type", "requestId", "text", "sentAt", "via", "screen", "clock", "where"])?;
             id(obj, "requestId")?;
             match obj.get("text") {
                 Some(Value::String(t)) if !t.trim().is_empty() && t.chars().count() <= MAX_TEXT => {}
@@ -97,6 +97,47 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
                     if !matches!(o.as_str(), Some("portrait") | Some("landscape")) {
                         return Err("screen.orientation must be portrait or landscape".into());
                     }
+                }
+            }
+            // The device's clock (local time to the minute, IANA zone) and where it is.
+            if let Some(clock) = obj.get("clock") {
+                let c = clock.as_object().ok_or("clock must be an object")?;
+                only_keys(c, &["local", "tz"])?;
+                let local = c.get("local").and_then(Value::as_str).unwrap_or("");
+                let ok_local = local.len() == 16 && local.char_indices().all(|(i, ch)| match i {
+                    4 | 7 => ch == '-',
+                    10 => ch == ' ',
+                    13 => ch == ':',
+                    _ => ch.is_ascii_digit(),
+                });
+                if !ok_local {
+                    return Err("clock.local must be YYYY-MM-DD HH:MM".into());
+                }
+                let tz = c.get("tz").and_then(Value::as_str).unwrap_or("");
+                if tz.is_empty() || tz.len() > 64 || !tz.chars().all(|ch| ch.is_ascii_alphanumeric() || "/_+-".contains(ch)) {
+                    return Err("clock.tz must be an IANA time zone name".into());
+                }
+            }
+            if let Some(place) = obj.get("where") {
+                let w = place.as_object().ok_or("where must be an object")?;
+                match w.get("mode").and_then(Value::as_str) {
+                    Some("off") => only_keys(w, &["mode"])?,
+                    Some("set") => {
+                        only_keys(w, &["mode", "city"])?;
+                        match w.get("city").and_then(Value::as_str) {
+                            Some(c) if !c.trim().is_empty() && c.chars().count() <= 80 => {}
+                            _ => return Err("where.city must be 1 to 80 characters".into()),
+                        }
+                    }
+                    Some("city") | Some("precise") => {
+                        only_keys(w, &["mode", "lat", "lon"])?;
+                        let lat = w.get("lat").and_then(Value::as_f64).ok_or("where.lat must be a number")?;
+                        let lon = w.get("lon").and_then(Value::as_f64).ok_or("where.lon must be a number")?;
+                        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+                            return Err("where.lat/lon out of range".into());
+                        }
+                    }
+                    _ => return Err("where.mode must be off, set, city or precise".into()),
                 }
             }
             Ok(ClientFrame::Say)
@@ -468,6 +509,16 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","screen":{"width":0,"height":915}}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","screen":{"width":4,"height":9,"extra":1}}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","screen":"big"}"#).is_err());
+        assert_eq!(
+            check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","clock":{"local":"2026-12-06 07:30","tz":"Asia/Kolkata"},"where":{"mode":"city","lat":13.0,"lon":77.6}}"#),
+            Ok(ClientFrame::Say)
+        );
+        assert_eq!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","where":{"mode":"off"}}"#), Ok(ClientFrame::Say));
+        assert_eq!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","where":{"mode":"set","city":"Mysuru"}}"#), Ok(ClientFrame::Say));
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","clock":{"local":"07:30","tz":"Asia/Kolkata"}}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","clock":{"local":"2026-12-06 07:30","tz":"../etc/passwd x"}}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","where":{"mode":"city","lat":91,"lon":0}}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","where":{"mode":"gps","lat":1,"lon":0}}"#).is_err());
         assert_eq!(
             check_client(r#"{"v":1,"type":"settings.set","voiceModel":"claude-haiku-5-5","persona":"You are Dan."}"#),
             Ok(ClientFrame::SettingsSet)

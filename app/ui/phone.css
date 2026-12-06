@@ -122,3 +122,4 @@ html, body { background: var(--view); user-select: none; -webkit-tap-highlight-c
 .sheet.notes.art-full .sheet-head { display: none; }
 .sheet.notes.art-full .art-stage { padding: 0 6px 6px; }
 .sheet.notes.art-full .note-grid { inset: 0; }
+.phone .loc-pin { margin-left: 6px; font-size: 12px; opacity: .8; }

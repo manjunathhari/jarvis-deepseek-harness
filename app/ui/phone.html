@@ -12,7 +12,7 @@
        message box at the bottom. Notes and Settings open as full-screen sheets. -->
   <main class="app phone offline" id="app">
     <header class="topbar">
-      <div class="brand"><span class="dot"></span>Dan</div>
+      <div class="brand"><span class="dot"></span>Dan<span class="loc-pin" id="loc-pin" hidden title="Your town goes with each request" aria-label="Location shared">📍</span></div>
       <div class="link-state" id="link-state"></div>
       <button class="icon notes-btn" id="notes-btn" hidden aria-label="Windows Dan opened">Windows <span id="notes-count">0</span></button>
       <button class="icon gear-top" id="gear" title="Settings" aria-label="Settings">⚙</button>
@@ -83,6 +83,20 @@
           <input id="user-name" maxlength="32" aria-label="Your name">
         </label>
 
+
+        <div class="card-title sub">Location</div>
+        <label class="field">What Dan knows of where you are
+          <select id="loc-mode" aria-label="Location">
+            <option value="city">City only (approximate)</option>
+            <option value="precise">Precise</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+        <label class="field">Your town, if the phone can't tell
+          <input id="loc-town" maxlength="80" placeholder="e.g. Bengaluru" aria-label="Your town">
+        </label>
+        <div class="setup-note">Dan always gets your local time. Your position is rounded on the phone and turned into a town name on the server; no coordinates are kept.</div>
+
         <fieldset class="brain" id="brain" disabled>
           <div class="card-title sub">Brain</div>
           <label class="field">Spoken requests
@@ -104,6 +118,7 @@
   </main>
   <script src="nebula.js"></script>
   <script src="artifact/panel-core.js"></script>
+  <script src="place.js"></script>
   <script src="phone.js"></script>
   <script src="voice.js"></script>
 </body>
