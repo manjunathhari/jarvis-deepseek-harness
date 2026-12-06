@@ -89,8 +89,10 @@ impl AppState {
     fn audit(&self, job: &str, action: &str, ok: bool, detail: Value) {
         use std::io::Write;
         let line = json!({ "time": now(), "job": job, "action": action, "ok": ok, "detail": detail });
+        // One write per line: concurrent requests must never interleave inside a line.
+        let text = format!("{line}\n");
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.cfg.data.join("audit.log")) {
-            let _ = writeln!(f, "{line}");
+            let _ = f.write_all(text.as_bytes());
         }
         info!("{line}");
     }
