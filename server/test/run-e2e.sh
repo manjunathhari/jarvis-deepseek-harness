@@ -4,14 +4,24 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WORK="$(mktemp -d)"
+# Inside Alfred's own box (where his worker and DSH already use 8800 and 3081) the image sets
+# E2E_WORKER_PORT / E2E_ALFRED_DSH_PORT, E2E_DSH (the installed dsh) and E2E_LOCK (one suite at a time).
+if [ -n "${E2E_LOCK:-}" ]; then exec 9>"$E2E_LOCK"; flock 9; fi
+# npm ci, unless node_modules already matches the lockfile (Alfred's warm setup marks it).
+npm_ci() {
+  if [ -f node_modules/.lock-sha256 ] && [ "$(cat node_modules/.lock-sha256)" = "$(sha256sum package-lock.json | cut -d' ' -f1)" ]; then return 0; fi
+  npm ci --ignore-scripts "$@"
+}
 DSH_VERSION="${DSH_VERSION:-0.2.2-rc.5}"
 cleanup() { kill $(jobs -p) 2>/dev/null || true; [ -n "${KEEP_LOGS:-}" ] && cp "$WORK"/*.log "$KEEP_LOGS"/ 2>/dev/null; rm -rf "$WORK"; }
 trap cleanup EXIT
 
-(cd "$ROOT/server/relay" && npm ci --ignore-scripts && npm run typecheck && npm run build && npm pack --pack-destination "$WORK" >/dev/null)
+(cd "$ROOT/server/relay" && npm_ci && npm run typecheck && npm run build && npm pack --pack-destination "$WORK" >/dev/null)
 (cd "$ROOT/server/gate" && cargo build --release --locked)
 # dsh installs plugins with pnpm, which must be on PATH.
-(cd "$WORK" && npm init -y >/dev/null && npm install --ignore-scripts "@deepseek-ai/dsh@$DSH_VERSION" pnpm@10.28.0 >/dev/null)
+if [ -z "${E2E_DSH:-}" ]; then
+  (cd "$WORK" && npm init -y >/dev/null && npm install --ignore-scripts "@deepseek-ai/dsh@$DSH_VERSION" pnpm@10.28.0 >/dev/null)
+fi
 export PATH="$WORK/node_modules/.bin:$PATH"
 
 # Dan's browser: the pinned Playwright MCP server with Chromium, and a pretend site
@@ -61,7 +71,7 @@ if [ "${MORNING_E2E:-1}" = 1 ]; then
 fi
 
 export DSH_HOME="$WORK/home" MOCK_LLM_KEY=x
-DSH="$WORK/node_modules/.bin/dsh"
+DSH="${E2E_DSH:-$WORK/node_modules/.bin/dsh}"
 "$DSH" plugin --profile jarvis add "$WORK"/jarvis-dsh-relay-*.tgz >/dev/null
 node -e '
   const f = process.argv[1]; const fs = require("fs"); const p = JSON.parse(fs.readFileSync(f, "utf8"));
@@ -107,7 +117,8 @@ else
 fi
 
 # Lookout is the bundle's second row; it says it is ready (naming backends, never keys).
-if grep -q "jarvis-lookout: ready (search: searxng" "$WORK/dsh.log"; then
+# With the browser row off there is no pretend SearXNG, so only "ready" is checked.
+if grep -q "jarvis-lookout: ready (search: $([ "${BROWSER_E2E:-1}" = 1 ] && echo searxng)" "$WORK/dsh.log"; then
   echo "PASS lookout row loaded from the relay bundle"
 else
   echo "FAIL lookout row loaded from the relay bundle"; grep -i lookout "$WORK/dsh.log" | tail -5; exit 1

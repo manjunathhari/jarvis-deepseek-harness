@@ -1,0 +1,25 @@
+# Alfred's project notes
+
+Short notes Alfred keeps for his later jobs on this repository. He reads them at the start of
+every job and updates them in his own pull requests. Keep each line short and true; nothing secret.
+
+## Layout
+- `server/relay` (TypeScript, Dan's DSH plugin), `server/alfred` (Alfred's worker plugin), `server/gate`,
+  `server/alfred-gate`, `server/morning` (Rust services), `app/` (Tauri PC/phone app, `app/dan-files`,
+  `app/morning-wasm`, `app/artifact-lib`), `docs/` (one file per feature).
+
+## Running tests
+- Node 24 is required (the relay uses newer node:test features). Rust crates: `cargo test --locked` in each crate.
+- Relay unit tests: `cd server/relay && npm test` (also `npm run typecheck`).
+- Worker unit tests: `cd server/alfred && npm test`.
+- Dan end to end: `bash server/test/run-e2e.sh`. In Alfred's box the browser and memory rows are off
+  (BROWSER_E2E=0, MEMORY_E2E=0); GitHub's checks run them.
+- Alfred and Jeeves end to end: `bash server/test/run-alfred-e2e.sh` (`JEEVES_ONLY=1` for Jeeves only).
+  Only one end-to-end suite runs at a time in Alfred's box (E2E_LOCK); the first run builds the gates
+  in release mode and takes several minutes.
+- The tauri app does not build in Alfred's box (no webkit libraries); `cargo check` in `app/dan-files` does.
+
+## Gotchas
+- A stray service on a test port makes an end-to-end run talk to the wrong process: check `ss -ltnp` first.
+- The mock model (`server/test/mock-llm.mjs`) streams text word by word: match accumulated text.
+- `lookout-live` and `morning-live` on GitHub read live websites and may fail for reasons outside the code.

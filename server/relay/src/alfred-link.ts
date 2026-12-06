@@ -13,7 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import {
-  ENDED, JobStore, alfredOff, noticeLine, planBranch, planTitle, readAlfredSettings, sha256, statusLine,
+  ENDED, JobStore, alfredOff, noticeLine, planBranch, planBudgetUsd, planModelName, planTitle, readAlfredSettings, sha256, statusLine,
   type AlfredJob, type AlfredSettings, type JobState,
 } from './alfred.js'
 import type { ArtifactStore } from './artifacts.js'
@@ -46,7 +46,7 @@ export interface AlfredRuntime {
 
 interface WorkerEvent {
   seq: number
-  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused'
+  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused' | 'question'
   text?: string
   version?: number
   amendment?: boolean
@@ -163,6 +163,12 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
           say(j, `${(j.ciRounds ?? 0) > 0 ? 'Alfred pushed a fix for the checks.' : `PR ${pr?.number} is open: ${pr?.url}.`} Tests: ${tests || 'see the receipt'}; review done. Waiting for GitHub's checks before calling it done. Receipt: artifact ${j.receiptArtifact}.`)
           void checkLoop(j)
         }
+        break
+      }
+      case 'question': {
+        j.question = (e.text ?? '').slice(0, 2000)
+        store.audit(j, { event: 'question', chars: j.question.length })
+        say(j, `Alfred has a question while building: "${j.question}" Answer it from what you know, or ask the user (in one plain line) and pass on their words; then send the answer with alfred_answer. He waits up to 20 minutes.`)
         break
       }
       case 'refused': {
@@ -392,6 +398,28 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   }))
 
   ctx.tools.register(defineTool({
+    name: 'alfred_answer',
+    description: 'Answer the question Alfred asked while building (from an "[alfred update]"). Use the user\'s own words when it was theirs to decide.',
+    parameters: {
+      jobId: { type: 'string', required: true, description: 'e.g. j3.' },
+      answer: { type: 'string', required: true, description: 'The answer.' },
+    },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      if (!j.question) return { ok: false, message: `Alfred has no open question on ${j.id}.` }
+      const r = await worker(`/jobs/${j.id}/answer`, { method: 'POST', body: JSON.stringify({ answer: args.answer }) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (r.status !== 200) return { ok: false, message: `Alfred did not take it: ${String(r.body.error ?? r.status)}.` }
+      store.audit(j, { event: 'answer', chars: args.answer.length })
+      j.question = undefined
+      store.save(j)
+      return { ok: true, message: `Answered; Alfred carries on with ${j.id}.` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
     name: 'alfred_plan',
     description: 'The latest plan of a job: its version, file path on the server and artifact id (show it with get_artifact show true).',
     parameters: { jobId: { type: 'string', required: true, description: 'e.g. j3.' } },
@@ -455,9 +483,20 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
       if (!branch) return { ok: false, message: `Plan v${args.version} names no valid branch.` }
       const hash = sha256(text)
       const amendment = j.plans.find(p => p.version === args.version)?.amendment === true
+      // The plan's own estimate is the build's budget (never below the usual job budget), on top of
+      // what the job has spent so far. Over the ceiling, the plan is refused before any card.
+      const estimate = planBudgetUsd(text)
+      if (estimate !== undefined && estimate > s.maxBudgetUsd) {
+        return { ok: false, message: `Plan v${args.version} estimates $${estimate.toFixed(2)}, over the $${s.maxBudgetUsd} one plan may cost. Ask Alfred (alfred_revise) to split the work into smaller jobs.` }
+      }
+      const buildUsd = Math.max(estimate ?? 0, s.budgetUsd)
+      const before = await gate(`/jobs/${j.id}`).catch(() => undefined)
+      const spent = before?.status === 200 ? Number(before.body.spent_usd ?? 0) : 0
+      const budget = Math.round((spent + buildUsd) * 100) / 100
       const outcome = await ask(exec, 'alfred_approve',
         `Approve Alfred's ${amendment ? 'amended ' : ''}plan v${args.version} for job ${j.id}: "${planTitle(text)}"? `
         + `He builds it on ${branch} and opens a pull request${j.trusted && s.autoMerge ? ', merged automatically when all checks pass' : '; merging needs another yes'}. `
+        + `${planModelName(text) ? `Model: ${planModelName(text)}. ` : ''}Budget for the build $${buildUsd.toFixed(2)}${estimate === undefined ? '' : estimate < buildUsd ? ` (the plan estimates $${estimate.toFixed(2)}; the usual minimum applies)` : ' (the plan\'s estimate)'}. `
         + `Plan SHA-256 ${hash.slice(0, 12)}.`)
       if (outcome !== 'allowed-once') {
         store.audit(j, { event: 'approve.declined', version: args.version, outcome })
@@ -468,7 +507,10 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         approver: host.asker()?.device ?? 'the user', at: new Date().toISOString(),
       }
       store.saveApproval(j, record)
-      store.audit(j, { event: 'approved', ...record })
+      store.audit(j, { event: 'approved', ...record, budgetUsd: budget })
+      // The money budget first, so the gate never lets the build spend past what the user approved.
+      const b = await gate(`/jobs/${j.id}`, { method: 'POST', body: JSON.stringify({ budget_usd: budget, budget_tokens: Math.round(buildUsd * 800_000), extend_tokens: true }) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (b.status !== 200) return { ok: false, message: `Approved, but the gate did not take the budget (${String(b.body.error ?? b.status)}); nothing is built.` }
       const g = await gate(`/jobs/${j.id}/approval`, { method: 'POST', body: JSON.stringify(record) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
       if (g.status !== 200) return { ok: false, message: `Approved, but the gate did not take it (${String(g.body.error ?? g.status)}); nothing is built.` }
       const w = await worker(`/jobs/${j.id}/build`, { method: 'POST', body: JSON.stringify({ approval: record }) }, 60_000).catch(e => ({ status: 0, body: { error: errorText(e) } }))
@@ -479,7 +521,7 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
       }
       setState(j, 'approved', `plan v${args.version} approved`)
       void watch(j)
-      return { ok: true, message: `Approved plan v${args.version} (SHA-256 ${hash.slice(0, 12)}, saved as plan.approved.md). Alfred is building on ${branch}; updates will follow.` }
+      return { ok: true, message: `Approved plan v${args.version} (SHA-256 ${hash.slice(0, 12)}, saved as plan.approved.md). Alfred is building on ${branch} with a budget of $${buildUsd.toFixed(2)}; updates will follow.` }
     },
   }))
 
@@ -539,6 +581,38 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
       setState(j, 'cancelled', 'cancelled')
       store.audit(j, { event: 'cancelled', by: host.asker()?.device })
       return { ok: true, message: `Cancelled ${j.id}. ${j.approved ? `Branch ${j.approved.branch} is kept as it is.` : 'Nothing was built.'}` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_resume',
+    description: 'Let Alfred carry on a build that stopped (over budget, over time, or a restart) from where he left off: same approved plan, same branch. Only when the user asks; they confirm on the orb. The job keeps its original money budget.',
+    parameters: { jobId: { type: 'string', required: true, description: 'e.g. j5.' } },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      if (j.state !== 'failed' || !j.approved || j.pr) return { ok: false, message: `${j.id} is not a stopped build (${j.state}${j.pr ? `, PR ${j.pr.number}` : ''}).` }
+      const g: { status: number; body: Record<string, unknown> } = await gate(`/jobs/${j.id}`).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (g.status !== 200) return { ok: false, message: `Cannot reach Alfred's gate: ${String(g.body.error ?? g.status)}.` }
+      const spent = Number(g.body.spent_usd ?? 0)
+      const budget = Number(g.body.budget_usd ?? 0)
+      if (g.body.cancelled === true) return { ok: false, message: `${j.id} was cancelled; start a new job instead.` }
+      if (spent >= budget) return { ok: false, message: `${j.id} has spent its whole $${budget.toFixed(2)} budget, so it cannot carry on. Start a new job for what is left.` }
+      const outcome = await ask(exec, 'alfred_resume', `Let Alfred carry on ${j.id} (${j.approved.branch}) from where he stopped? It stopped: ${j.note}. $${(budget - spent).toFixed(2)} of its $${budget.toFixed(2)} budget is left.`)
+      if (outcome !== 'allowed-once') {
+        store.audit(j, { event: 'resume.declined', outcome })
+        return { ok: true, message: `Not resumed (${outcome}); ${j.id} stays stopped.` }
+      }
+      const b = await gate(`/jobs/${j.id}`, { method: 'POST', body: JSON.stringify({ budget_usd: budget, extend_tokens: true }) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (b.status !== 200) return { ok: false, message: `Alfred's gate refused: ${String(b.body.error ?? b.status)}.` }
+      const w = await worker(`/jobs/${j.id}/resume`, { method: 'POST' }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (w.status !== 200) return { ok: false, message: `Alfred cannot carry on: ${String(w.body.error ?? w.status)}.` }
+      setState(j, 'building', 'carrying on where he stopped')
+      store.audit(j, { event: 'resumed', by: host.asker()?.device })
+      void watch(j)
+      return { ok: true, message: `Alfred is carrying on with ${j.id} from his commits on ${j.approved.branch}. $${(budget - spent).toFixed(2)} of the budget is left. Updates come as [alfred update] lines.` }
     },
   }))
 

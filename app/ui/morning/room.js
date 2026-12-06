@@ -240,8 +240,14 @@
       this.data = clean(data ?? {});
       this.root = el('div', `mr-room mr-${this.device}`);
       this.head = el('div', 'mr-head');
+      // The spoken morning review's bar: what Dan is reading, and buttons to steer him.
+      this.reviewBar = el('div', 'mr-review');
+      this.reviewBar.hidden = true;
+      this.reviewBar.setAttribute('role', 'status');
+      this.review = null;           // { label, step, total, title } while a review runs
+      this.focus = null;            // { tile, item } the review is on
       this.grid = el('div', 'mr-grid');
-      this.root.append(this.head, this.grid);
+      this.root.append(this.head, this.reviewBar, this.grid);
       host.replaceChildren(this.root);
       this.player = new Player(this);
       this.tickTimer = setInterval(() => this.refreshTimes(), 30_000);
@@ -257,7 +263,53 @@
     }
 
     event(e) { Promise.resolve(this.opts.send(e)).catch(() => {}); }
-    command(cmd) { this.player.command(cmd); }
+    command(cmd) {
+      switch (cmd?.action) {
+        case 'focus': this.focus = { tile: String(cmd.tile ?? ''), item: Number.isInteger(cmd.item) ? cmd.item : null }; this.showFocus(true); return;
+        case 'review': this.review = { label: String(cmd.label ?? ''), step: cmd.step ?? 0, total: cmd.total ?? 0, title: String(cmd.title ?? '') }; this.drawReview(); return;
+        case 'review_end': this.review = null; this.focus = null; this.drawReview(); this.showFocus(false); return;
+        default: this.player.command(cmd);
+      }
+    }
+
+    /** The review bar: "Morning review · World 3 of 6", the line being read, and its buttons. */
+    drawReview() {
+      const r = this.review;
+      this.reviewBar.hidden = !r;
+      if (!r) { this.reviewBar.replaceChildren(); return; }
+      const waiting = r.step === 0 || /^Paused/.test(r.title);
+      const where = el('div', 'mr-review-where', r.step ? `Morning review · ${r.label} · ${r.step} of ${r.total}` : r.label);
+      const line = el('div', 'mr-review-line', r.title);
+      const send = (action) => this.event({ event: 'review', action });
+      const buttons = el('div', 'mr-review-buttons');
+      buttons.append(
+        button('mr-tool mr-review-btn', '⏮', 'Back', () => send('back')),
+        waiting
+          ? button('mr-btn mr-review-go', r.step === 0 ? 'Start' : 'Carry on', r.step === 0 ? 'Start the review' : 'Carry on', () => send(r.step === 0 ? 'start' : 'resume'))
+          : button('mr-tool mr-review-btn', '⏸', 'Pause', () => send('pause')),
+        button('mr-tool mr-review-btn', '⏭', 'Skip', () => send('next')),
+        button('mr-btn mr-ghost', 'More', 'More on this', () => send('more')),
+        button('mr-btn mr-ghost', 'Play', 'Play the live channel', () => send('play')),
+        button('mr-tool mr-review-btn', '⏹', 'Stop the review', () => send('stop')),
+      );
+      this.reviewBar.replaceChildren(el('div', 'mr-review-text'), buttons);
+      this.reviewBar.firstChild.append(where, line);
+    }
+
+    /** Light up the tile (and headline) the review is reading; scroll it into view. */
+    showFocus(scroll) {
+      for (const n of this.grid.querySelectorAll('.mr-focus, .mr-item-focus')) n.classList.remove('mr-focus', 'mr-item-focus');
+      const f = this.focus;
+      if (!f?.tile) return;
+      const node = this.grid.querySelector(`:scope > [data-id="${CSS.escape(f.tile)}"]`);
+      if (!node) return;
+      node.classList.add('mr-focus');
+      const item = f.item === null ? null : node.querySelectorAll('.mr-list > li')[f.item];
+      item?.classList.add('mr-item-focus');
+      if (scroll) {
+        try { (item ?? node).scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch { /* old web view */ }
+      }
+    }
 
     /** A hand change: worked out by the core, drawn at once, saved on the server. */
     change(op) {
@@ -314,6 +366,7 @@
         this.drawTile(node, t, expanded);
       }
       for (const node of [...this.grid.children]) if (!keep.has(node)) node.remove();
+      this.showFocus(false);
       if (!tiles.some(t => t.type === 'player') && this.player.cmd) this.player.stop();
     }
 

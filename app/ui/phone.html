@@ -140,6 +140,33 @@
           </div>
           <div class="setup-note" id="brain-note">Connect to change these.</div>
         </fieldset>
+        <fieldset class="brain" id="morning" disabled>
+          <div class="card-title sub">Morning review</div>
+          <div class="setup-note">Dan reads you the weather and the news from the Morning Room each morning. Say "skip", "back", "more on that" or "stop" while he reads.</div>
+          <label class="field">Time
+            <input type="time" id="morning-time" aria-label="Morning review time">
+          </label>
+          <div class="field">Days
+            <div id="morning-days" class="day-row"></div>
+          </div>
+          <label class="field">Length
+            <select id="morning-length" aria-label="Morning review length">
+              <option value="3">Short (3 min)</option><option value="5">Standard (5 min)</option><option value="10">Full (10 min)</option>
+            </select>
+          </label>
+          <label class="field">At that time
+            <select id="morning-mode" aria-label="What happens at that time">
+              <option value="speak">Dan asks, then begins after 10 s</option><option value="quiet">Open the room quietly, with a Start button</option><option value="off">Nothing (off)</option>
+            </select>
+          </label>
+          <label class="field">On
+            <select id="morning-device" aria-label="Which device">
+              <option value="auto">The PC, or the phone when the PC is off</option><option value="pc">The PC</option><option value="phone">The phone</option>
+            </select>
+          </label>
+          <div class="setup-note" id="morning-when"></div>
+          <div class="setup-note" id="morning-note">Connect to change these.</div>
+        </fieldset>
         <fieldset class="brain" id="jeeves" disabled>
           <div class="card-title sub">Jeeves (Dan's daily idea scout)</div>
           <div class="setup-note">Each day Jeeves looks at what went wrong or slowly and at what is new, then meets Dan. Nothing changes without your yes.</div>
@@ -174,6 +201,7 @@
   <script src="morning/room.js"></script>
   <script src="phone.js"></script>
   <script src="jeeves.js"></script>
+  <script src="morning-settings.js"></script>
   <script src="voice.js"></script>
 </body>
 </html>

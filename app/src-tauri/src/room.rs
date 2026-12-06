@@ -15,8 +15,11 @@ use crate::{send_frame, shared, valid_window_id};
 /// One window's data, whole, as JSON text (the gate allows 2 MB frames; a room is far smaller).
 const MAX_ROOM_BYTES: usize = 1_000_000;
 const ROOM_KEYS: &[&str] = &["layout", "view", "weather", "top", "feeds", "ticker", "channels", "youtube", "asOf"];
-const ROOM_ACTIONS: &[&str] = &["play", "pause", "resume", "stop", "mute", "unmute", "volume", "offer"];
-const ROOM_EVENTS: &[&str] = &["ready", "player", "layout"];
+/// Player commands, and the morning review's: focus (light up a tile), review (its bar), review_end.
+const ROOM_ACTIONS: &[&str] = &["play", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
+const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review"];
+/// The review bar's buttons.
+const REVIEW_ACTIONS: &[&str] = &["next", "back", "stop", "more", "play", "start", "pause", "resume"];
 const PLAYER_STATES: &[&str] = &["idle", "unstarted", "playing", "paused", "buffering", "cued", "ended", "error"];
 
 /// What a room window keeps: its data, and the last thing the player was told to show
@@ -104,6 +107,22 @@ fn checked_cmd(frame: &Value) -> Result<Value, String> {
     } else if action == "volume" {
         return Err("volume needs a volume".into());
     }
+    if let Some(t) = frame.get("tile").and_then(Value::as_str) {
+        if t.is_empty() || t.len() > 40 || !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err("not a tile id".into());
+        }
+        out["tile"] = json!(t);
+    } else if action == "focus" {
+        return Err("focus needs a tile".into());
+    }
+    if let Some(l) = frame.get("label").and_then(Value::as_str) {
+        out["label"] = json!(l.chars().take(60).collect::<String>());
+    }
+    for key in ["item", "step", "total"] {
+        if let Some(n) = frame.get(key).and_then(Value::as_u64).filter(|n| *n < 100) {
+            out[key] = json!(n);
+        }
+    }
     Ok(out)
 }
 
@@ -149,6 +168,11 @@ pub(crate) fn room_event(window: tauri::WebviewWindow, app: AppHandle, window_id
     let id = room_window(&window, &app, window_id)?;
     let kind = event.get("event").and_then(Value::as_str).filter(|e| ROOM_EVENTS.contains(e)).ok_or("unknown room event")?;
     let mut frame = json!({ "v": 1, "type": "room.event", "windowId": id, "event": kind });
+    if kind == "review" {
+        let action = event.get("action").and_then(Value::as_str).filter(|a| REVIEW_ACTIONS.contains(a)).ok_or("unknown review button")?;
+        frame["action"] = json!(action);
+        return if send_frame(&app, frame) { Ok(()) } else { Err("not connected".into()) };
+    }
     if let Some(s) = event.get("state").and_then(Value::as_str).filter(|s| PLAYER_STATES.contains(s)) {
         frame["state"] = json!(s);
     }
@@ -229,5 +253,16 @@ mod tests {
         assert!(checked_cmd(&json!({ "action": "play", "videoId": "javascript:" })).is_err());
         assert!(checked_cmd(&json!({ "action": "eval" })).is_err());
         assert_eq!(checked_cmd(&json!({ "action": "volume", "volume": 250 })).unwrap()["volume"], 100);
+
+        // The morning review: a tile to light up, the bar's text, nothing else.
+        let focus = checked_cmd(&json!({ "action": "focus", "tile": "t-world", "item": 2, "extra": 1 })).unwrap();
+        assert_eq!(focus, json!({ "action": "focus", "tile": "t-world", "item": 2 }));
+        assert!(checked_cmd(&json!({ "action": "focus" })).is_err());
+        assert!(checked_cmd(&json!({ "action": "focus", "tile": "<img src=x>" })).is_err());
+        let bar = checked_cmd(&json!({ "action": "review", "label": "World", "step": 3, "total": 6, "title": "Story A, from BBC." })).unwrap();
+        assert_eq!(bar["label"], "World");
+        assert_eq!(bar["title"], "Story A, from BBC.");
+        assert!(checked_cmd(&json!({ "action": "review", "step": 5000 })).unwrap().get("step").is_none());
+        assert!(checked_cmd(&json!({ "action": "review_end" })).is_ok());
     }
 }

@@ -15,3 +15,4 @@ app/ui/artifact/lib/
 server/morning/target/
 app/morning-wasm/target/
 app/ui/morning/morning.wasm
+server/alfred-gate/target/

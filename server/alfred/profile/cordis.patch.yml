@@ -21,8 +21,8 @@
 - id: session-title-llm
   disabled: true
 
-# Alfred's helpers (the subagent tool): at most 3 at a time, and only one level deep
+# Alfred's helpers (the subagent tool): at most 5 at a time (CPU and memory of his box), one level deep
 # (DSH's default maxDepth 1: helpers cannot start helpers).
 - id: subagent
   config:
-    maxActiveSubagents: 3
+    maxActiveSubagents: 5
