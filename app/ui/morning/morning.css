@@ -7,18 +7,17 @@ html:has(> .mr-window), .mr-window { background: transparent; }
 .mr-window { margin: 0; color-scheme: dark; height: 100vh; overflow: hidden; color: #e0f2fe;
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 /* On Windows the app blurs the desktop behind (Acrylic); the rules below tint and polish it. */
-/* Glossy glass: a bright top edge, a soft diagonal reflection across the pane and a wet
-   highlight on each tile, over the dark blue tint. */
+/* Dark glossy glass: a deep navy tint, crisp light edges and thin diagonal reflections. */
 .mr-window #room { position: relative; box-sizing: border-box; height: 100vh; overflow: hidden; border-radius: 10px;
-  border: 1px solid rgba(186, 230, 253, .30);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), inset 0 -1px 0 rgba(125, 211, 252, .10), inset 0 0 60px rgba(56, 189, 248, .07);
+  border: 1px solid rgba(186, 230, 253, .26);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .32), inset 0 0 0 1px rgba(2, 6, 18, .5), inset 0 -40px 80px rgba(0, 0, 0, .35);
   background:
-    linear-gradient(115deg, rgba(255, 255, 255, 0) 30%, rgba(255, 255, 255, .07) 42%, rgba(255, 255, 255, .02) 50%, rgba(255, 255, 255, 0) 58%),
-    linear-gradient(180deg, rgba(255, 255, 255, .13) 0, rgba(255, 255, 255, .03) 70px, rgba(255, 255, 255, 0) 160px),
-    radial-gradient(ellipse at 40% 20%, rgba(14, 30, 62, .62) 0, rgba(6, 13, 30, .60) 60%, rgba(3, 6, 16, .64) 100%); }
-.mr-window .mr-tile { --tile: rgba(16, 34, 66, .50); border-color: rgba(186, 230, 253, .22);
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, .10) 0, rgba(255, 255, 255, .02) 34px, rgba(255, 255, 255, 0) 60%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 8px 26px rgba(0, 0, 0, .32); }
+    linear-gradient(118deg, rgba(255, 255, 255, 0) 36%, rgba(255, 255, 255, .055) 40%, rgba(255, 255, 255, 0) 44%,
+      rgba(255, 255, 255, 0) 47%, rgba(255, 255, 255, .03) 49%, rgba(255, 255, 255, 0) 51%),
+    radial-gradient(ellipse at 40% 0%, rgba(4, 12, 30, .80) 0, rgba(2, 6, 17, .84) 55%, rgba(1, 3, 10, .88) 100%); }
+.mr-window .mr-tile { --tile: rgba(8, 20, 44, .62); border-color: rgba(186, 230, 253, .18);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .05) 0, rgba(255, 255, 255, 0) 3px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .20), inset 0 -1px 0 rgba(0, 0, 0, .4), 0 10px 28px rgba(0, 0, 0, .45); }
 .mr-room { --row: 58px; --gap: 10px; --tile: rgba(14, 30, 58, .72); --line: rgba(125, 211, 252, .18);
   --accent: #7dd3fc; --muted: #93a8c4; display: flex; flex-direction: column; height: 100%; min-height: 0; color: #e0f2fe; }
 .mr-window .mr-room { height: 100%; }
