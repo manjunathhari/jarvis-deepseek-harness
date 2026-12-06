@@ -138,3 +138,11 @@ More regions and topics, a queue and history for the player, channel picking in 
 saved views, Dan reading the room aloud on a schedule, and dashboard presets from the wish
 list. Tiles already use the wish list's block shape (`id`, `type`, `title`, size, payload),
 so they can join those dashboards later.
+
+## Gotcha: Tauri's freezePrototype breaks the player on Windows
+
+WebView2 runs Tauri's start-up scripts in every frame (wry: "on Windows scripts are always
+added to subframes"). With `freezePrototype: true`, `Object.freeze(Object.prototype)` also ran
+inside the YouTube embed and broke its scripts, so the player stayed black. The switch is off,
+and `ui/freeze.js` does the same freeze in Dan's own pages only. If the embed still never
+answers, the tile offers "Try again" and "Open on YouTube" after 15 s.
