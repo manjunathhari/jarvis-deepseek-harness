@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-room-open-link"
+description = "Enables the room_open_link command without any pre-configured scope."
+commands.allow = ["room_open_link"]
+
+[[permission]]
+identifier = "deny-room-open-link"
+description = "Denies the room_open_link command without any pre-configured scope."
+commands.deny = ["room_open_link"]
