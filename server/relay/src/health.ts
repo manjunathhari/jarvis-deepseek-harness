@@ -15,6 +15,8 @@ export interface CheckResult { status: HealthStatus; detail: string }
 export interface CheckContext {
   /** Aborted when the check times out: hand it to fetches. */
   signal: AbortSignal
+  /** This check's own time limit in ms (the run's timeout_s, or the check's override). */
+  timeoutMs: number
   now(): number
   /** Run a shared round trip once per run (e.g. a device's folder listing used by two checks). */
   memo<T>(key: string, fn: () => Promise<T>): Promise<T>
@@ -87,7 +89,7 @@ export async function runChecks(checks: HealthCheck[], opts: RunOptions = {}): P
     let result: CheckResult
     try {
       result = await Promise.race([
-        Promise.resolve().then(() => check.run({ signal: controller.signal, now, memo })),
+        Promise.resolve().then(() => check.run({ signal: controller.signal, timeoutMs: limit, now, memo })),
         timedOut,
       ])
     } catch (error) {
@@ -113,25 +115,29 @@ export function checklistText(outcomes: CheckOutcome[]): string {
 
 // ── what the standard checks need from the relay (every part optional: missing = skipped) ──
 
-export interface FolderAnswer { ok: boolean; error?: string }
+export interface FolderAnswer { ok: boolean; error?: string; /** How many entries the listing returned. */ entries?: number }
 export interface HealthDeps {
   now?: () => number
   files?: {
     connected(target: 'pc' | 'phone'): boolean
-    /** A read-only listing of the device's folder (the relay marks it as "Health check" in the device's audit log). */
-    list(target: 'pc' | 'phone'): Promise<FolderAnswer>
+    /**
+     * A read-only listing of the device's folder (the relay marks it as "Health check" in the device's audit log).
+     * Gives up after timeoutMs, and at once when the signal aborts.
+     */
+    list(target: 'pc' | 'phone', timeoutMs: number, signal: AbortSignal): Promise<FolderAnswer>
   }
   morning?: {
     configured: boolean
     health(): Promise<unknown>
-    digest(scope: string): Promise<{ stale: boolean; asOf: number }>
-    top(): Promise<{ gdeltOnly: boolean; stale: boolean; asOf: number }>
-    channels(): Promise<{ channels: unknown[]; youtube: boolean }>
+    digest(scope: string): Promise<{ stale: boolean; asOf: number; items: unknown[] }>
+    /** method is "gdelt+gnews", "gdelt" or "feeds" (server/morning/core/src/types.rs). */
+    top(): Promise<{ method: string; stale: boolean; asOf: number }>
+    channels(): Promise<{ channels: Array<{ name?: string; live?: boolean }>; youtube: boolean }>
   }
   room?: {
     /** Devices that have the room open now. */
     openOn(): string[]
-    player(): { state: string; at: number } | undefined
+    player(): { state: string; at: number; muted?: boolean; volume?: number; live?: boolean } | undefined
   }
   alfred?: {
     ping(which: 'worker' | 'gate', signal: AbortSignal): Promise<{ ok: boolean; error?: string }>
@@ -177,17 +183,27 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
   // devices and their folders
   for (const target of ['pc', 'phone'] as const) {
     const name = target === 'pc' ? 'the PC' : 'the phone'
-    add(`${target}.link`, `${name} connected`, () => {
-      if (deps.files === undefined) return skipped('not available')
-      if (deps.files.connected(target)) return ok('connected')
-      return target === 'pc' ? fail('the PC is not connected') : warn('the phone is not connected')
+    // One listing per device, shared by the link and the folder check: it also times the round trip.
+    const listing = (ctx: CheckContext, files: NonNullable<HealthDeps['files']>) => ctx.memo(`folder:${target}`, async () => {
+      const started = ctx.now()
+      // A little under the check's own limit, so a slow device is reported by the folder check, not cut off with the link.
+      const answer = await files.list(target, Math.max(300, ctx.timeoutMs - 300), ctx.signal)
+      return { answer, ms: Math.max(0, ctx.now() - started) }
+    })
+    add(`${target}.link`, `${name} connected`, async (ctx) => {
+      const files = deps.files
+      if (files === undefined) return skipped('not available')
+      if (!files.connected(target)) return target === 'pc' ? fail('the PC is not connected') : warn('the phone is not connected')
+      const { answer, ms } = await listing(ctx, files)
+      return ok(answer.ok ? `connected, round trip ${ms} ms` : 'connected')
     })
     add(`${target}.folder`, `${name}'s Dan folder`, async (ctx) => {
       const files = deps.files
       if (files === undefined) return skipped('not available')
       if (!files.connected(target)) return skipped(`${name} is not connected`)
-      const answer = await ctx.memo(`folder:${target}`, () => files.list(target))
-      return answer.ok ? ok('the folder answered a listing') : fail(`${name} refused: ${answer.error ?? 'unknown error'}`)
+      const { answer } = await listing(ctx, files)
+      if (!answer.ok) return fail(`${name} refused: ${answer.error ?? 'unknown error'}`)
+      return ok(answer.entries === undefined ? 'the folder answered a listing' : `the folder answered a listing (${answer.entries} ${answer.entries === 1 ? 'entry' : 'entries'})`)
     })
   }
 
@@ -195,27 +211,49 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
   const m = deps.morning
   add('room.service', 'Morning Room service', async () => {
     if (m === undefined || !m.configured) return MORNING_OFF
-    await m.health()
-    return ok('the service answered')
+    const h = (await m.health() ?? {}) as Record<string, unknown>
+    const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+    const feedsOk = num(h.feedsOk)
+    const feeds = num(h.feeds)
+    const used = num(h.youtubeUnits)
+    const cap = num(h.youtubeCap)
+    // Presence only: the key itself never leaves the service.
+    const parts = [
+      ...(feedsOk !== undefined && feeds !== undefined ? [`feeds ${feedsOk} of ${feeds} ok`] : []),
+      ...(typeof h.weather === 'boolean' ? [`weather ${h.weather ? 'present' : 'missing'}`] : []),
+      ...(typeof h.youtube === 'boolean' ? [`YouTube key ${h.youtube ? 'present' : 'missing'}`] : []),
+      ...(used !== undefined && cap !== undefined ? [`quota ${used} of ${cap}`] : []),
+    ]
+    const text = parts.length === 0 ? 'the service answered' : `the service answered; ${parts.join(', ')}`
+    const noFeeds = feedsOk === 0 && feeds !== undefined && feeds > 0
+    const quotaOut = used !== undefined && cap !== undefined && cap > 0 && used >= cap
+    return noFeeds || quotaOut ? warn(text) : ok(text)
   })
   add('room.headlines', 'Headlines fresh', async (ctx) => {
     if (m === undefined || !m.configured) return MORNING_OFF
     const scopes = ['world', 'india', 'local']
     const feeds = await Promise.all(scopes.map(s => m.digest(s)))
+    const counts = feeds.map(f => (Array.isArray(f.items) ? f.items.length : 0))
     const ages = feeds.map(f => (f.asOf > 0 ? ctx.now() - f.asOf * 1000 : Infinity))
-    const text = scopes.map((s, i) => `${s} ${Number.isFinite(ages[i]!) ? ago(ages[i]!) : 'never'}${feeds[i]!.stale ? ' (stale)' : ''}`).join(', ')
-    return ages.some(a => a > HEADLINE_FRESH_MS) || feeds.some(f => f.stale) ? warn(`ages: ${text}`) : ok(`ages: ${text}`)
+    const text = scopes.map((s, i) => `${s}: ${counts[i]} items, ${Number.isFinite(ages[i]!) ? ago(ages[i]!) : 'never'}${feeds[i]!.stale ? ' (stale)' : ''}`).join('; ')
+    if (counts.some(n => n === 0)) return fail(`empty feed: ${text}`)
+    return ages.some(a => a > HEADLINE_FRESH_MS) || feeds.some(f => f.stale) ? warn(text) : ok(text)
   })
   add('room.top', 'Top story', async () => {
     if (m === undefined || !m.configured) return MORNING_OFF
     const t = await m.top()
-    if (t.gdeltOnly) return warn('feeds only (GDELT is not answering)')
-    return t.stale ? warn('GDELT, but the cached story is stale') : ok('GDELT')
+    // method, not gdeltOnly: gdeltOnly is also true when Google News disagrees while GDELT is up.
+    if (t.method.includes('gdelt')) return t.stale ? warn('wider index reachable, but the cached story is stale') : ok('wider index reachable')
+    if (t.method === 'feeds') return warn("worked out from the room's own feeds")
+    return warn(`unknown method "${t.method}"`)
   })
   add('room.channels', 'YouTube channels', async () => {
     if (m === undefined || !m.configured) return MORNING_OFF
     const c = await m.channels()
-    return c.youtube ? ok(`${c.channels.length} channels, from the service's cache`) : warn(`${c.channels.length} channels, but YouTube is off in the service`)
+    const live = c.channels.filter(x => x.live === true)
+    const names = live.slice(0, 3).map(x => x.name ?? '?').join(', ')
+    const text = `${c.channels.length} channels, ${live.length} live${names === '' ? '' : ` (${names}${live.length > 3 ? ', …' : ''})`}, from the service's cache`
+    return c.youtube ? ok(text) : warn(`${text}; YouTube is off in the service`)
   })
   add('room.open', 'Room open', () => {
     if (deps.room === undefined) return skipped('not available')
@@ -229,7 +267,12 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
     const note = 'reported by the device, unverified'
     if (p === undefined) return ok(`nothing reported yet (${note})`)
     const age = ctx.now() - p.at
-    const text = `${p.state}, as of ${ago(age)} ago (${note})`
+    const flags = [
+      ...(p.muted === undefined ? [] : [p.muted ? 'muted' : 'sound on']),
+      ...(p.volume === undefined ? [] : [`volume ${p.volume}`]),
+      ...(p.live === undefined ? [] : [p.live ? 'live' : 'not live']),
+    ]
+    const text = `${[p.state, ...flags].join(', ')}, as of ${ago(age)} ago (${note})`
     return (p.state === 'buffering' || p.state === 'unstarted') && age > PLAYER_STUCK_MS ? warn(`stuck ${text}`) : ok(text)
   })
 
@@ -321,7 +364,8 @@ export const HEALTH_RULES = `Health: to see whether everything works (the PC and
 
 export interface HealthHost {
   isDan(agent: unknown): boolean
-  deps(): HealthDeps
+  /** Called once per run with the tool's own execution context, so the Lookout calls can be given the real one. */
+  deps(exec: unknown): HealthDeps
   /** Checks added by other features. */
   extra?: () => HealthCheck[]
 }
@@ -343,7 +387,7 @@ export function registerHealthTool(ctx: Context, host: HealthHost): void {
     },
     async execute(args, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
-      const deps = host.deps()
+      const deps = host.deps(exec)
       try {
         const outcomes = await runChecks([...buildChecks(deps), ...(host.extra?.() ?? [])], {
           scope: args.scope ?? 'all', timeoutS: args.timeout_s, ...(deps.now === undefined ? {} : { now: deps.now }),

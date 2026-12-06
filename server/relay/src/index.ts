@@ -259,16 +259,17 @@ export function apply(ctx: Context): void {
   const fileApprovals = new FileApprovals()
   const fileBridge: FileBridge = {
     connected: target => fileDevice(target) !== undefined,
-    async files(target, op, args, approvalId, timeoutMs = 20_000) {
+    async files(target, op, args, approvalId, timeoutMs = 20_000, signal) {
       const requestId = randomUUID()
       const device = fileDevice(target)
       const name = target === 'phone' ? 'the phone' : 'the PC'
       if (device === undefined) return { ok: false, error: `${name} is offline` }
       const answer = new Promise<DeskAnswer>((resolve) => {
         fsWaiters.set(requestId, { ws: device.ws, resolve })
-        setTimeout(() => {
-          if (fsWaiters.delete(requestId)) resolve({ ok: false, error: `${name} did not answer in time` })
-        }, timeoutMs).unref()
+        const giveUp = () => { if (fsWaiters.delete(requestId)) resolve({ ok: false, error: `${name} did not answer in time` }) }
+        setTimeout(giveUp, timeoutMs).unref()
+        if (signal?.aborted) giveUp()
+        else signal?.addEventListener('abort', giveUp, { once: true })
       })
       // A helper's file command names the helper, so the device's audit log says who did it.
       const actor = actorStore.getStore()
@@ -558,14 +559,18 @@ export function apply(ctx: Context): void {
       return { ok: false, error: `the ${which} is not answering` }
     }
   }
-  const healthDeps = (): HealthDeps => {
+  const healthDeps = (exec: unknown): HealthDeps => {
     const jeevesFrame = jeeves?.frame()
     const jeevesLast = jeeves?.scheduler.status('jeeves-daily')?.last
     return {
       files: {
         connected: target => fileBridge.connected(target),
         // Read-only listing, marked in the device's audit log as the Health check.
-        list: async target => await actorStore.run('Health check', () => fileBridge.files(target, 'list', { path: '.', depth: 1 }, undefined, 5_000)),
+        list: async (target, timeoutMs, signal) => {
+          const answer = await actorStore.run('Health check', () => fileBridge.files(target, 'list', { path: '.', depth: 1 }, undefined, timeoutMs, signal))
+          const entries = answer.data?.entries
+          return { ok: answer.ok, ...(answer.error === undefined ? {} : { error: answer.error }), ...(Array.isArray(entries) ? { entries: entries.length } : {}) }
+        },
       },
       morning: {
         configured: morning.configured,
@@ -600,9 +605,14 @@ export function apply(ctx: Context): void {
       web: {
         defaultPlace: (process.env.LOOKOUT_DEFAULT_PLACE ?? '').trim(),
         // Lookout is its own plugin: ask the tool registry, so a missing one is "not loaded", not an error.
+        // It gets health_check's own execution context, with the check's signal (aborted at its timeout) joined to the turn's.
         tool: (name, args, signal) => {
           const def = ctx.tools.get(name)
-          return def === undefined ? undefined : (def.execute as (a: unknown, e: unknown) => Promise<never>)(args, { signal })
+          if (def === undefined) return undefined
+          const turnSignal = (exec as { signal?: AbortSignal } | undefined)?.signal
+          const joined = turnSignal === undefined ? signal : AbortSignal.any([signal, turnSignal])
+          const real = typeof exec === 'object' && exec !== null ? Object.create(exec, { signal: { value: joined } }) : { signal: joined }
+          return (def.execute as (a: unknown, e: unknown) => Promise<never>)(args, real)
         },
       },
       devices: () => [...clients.values()].filter(c => isOpen(c)).map(c => c.device),
