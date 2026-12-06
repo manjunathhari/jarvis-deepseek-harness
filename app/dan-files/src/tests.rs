@@ -397,3 +397,22 @@ fn iso_time() {
     assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
     assert_eq!(iso_utc(1_796_499_499), "2026-12-05T19:38:19Z");
 }
+
+// ── helpers: a helper's commands are named in the audit log ─────────────
+#[test]
+fn a_helpers_commands_are_named_in_the_audit_log() {
+    let mut s = setup();
+    s.files.begin_as("list", &json!({}), None, Some("Helper h1 (files)")).unwrap().run().unwrap();
+    let write = json!({ "op": "write", "path": "notes/quiz.md", "content": "Q1" });
+    approve(&mut s, "h1-yes", write.clone(), true);
+    s.files.begin_as("write", &write, Some("h1-yes"), Some("Helper h1 (files)")).unwrap().run().unwrap();
+    // A label that is not short and plain is dropped rather than written.
+    s.files.begin_as("list", &json!({}), None, Some("Helper\n{\"x\":1}")).unwrap().run().unwrap();
+    s.files.command("list", &json!({}), None).unwrap();
+    let lines = audit_lines(&s);
+    assert_eq!(lines[0]["by"], "Helper h1 (files)");
+    assert_eq!(lines[1]["by"], "Helper h1 (files)");
+    assert_eq!(lines[1]["tool"], "fs_write");
+    assert!(lines[2].get("by").is_none());
+    assert!(lines[3].get("by").is_none());
+}

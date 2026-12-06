@@ -69,26 +69,28 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `desk.result` | `requestId`, `ok`, `error?`, `data?` | Answer to a `desk.command`. `data` is an object (see below). |
 | `fs.result` | `requestId`, `ok`, `error?`, `data?` | Answer to an `fs.command` (Dan's folder). Only accepted from the PC, never a phone. |
 | `ping` | `at` | Keep-alive. |
+| `helper.cancel` | `helperId` (`h1`, `h2`... or `all`) | Stop one of Dan's helpers from its badge ([helpers.md](helpers.md)). |
 
 ## Server → PC
 
 | type | fields | meaning |
 |---|---|---|
 | `ready` | `relayVersion`, `dshVersion`, `sessionId`, `model` | Sent once after connect. |
-| `turn.start` | `requestId` | The brain accepted the request. |
+| `turn.start` | `requestId`, `origin?` | The brain accepted the request. `origin: "helper"` marks a turn the device did not ask for: Dan speaking up because a helper finished ([helpers.md](helpers.md)); show and speak it like a reply. A `say` during such a turn stops it and is answered next. |
 | `text` | `requestId`, `delta` | Streamed words of the reply, in order. |
 | `turn.end` | `requestId`, `status` (`completed` \| `cancelled` \| `failed`), `error?`, `timings` | The turn is over. |
-| `approval.request` | `approvalId`, `toolName`, `reason`, `expiresAt`, `action?` | Show the approval card. Only one at a time. `action` (`{ op, path, dst?, content? }`, op one of `write`, `append`, `move`, `copy`, `delete`, `mkdir`) marks a change in Dan's folder: it always goes to the PC, which keeps its own copy and shows its own summary on the card. |
+| `approval.request` | `approvalId`, `toolName`, `reason`, `expiresAt`, `action?`, `helperId?` | Show the approval card. Only one at a time (a helper's card waits for the one before it). `helperId` marks a card a helper raised; its `reason` starts "Helper h1 (files) wants to...". `action` (`{ op, path, dst?, content? }`, op one of `write`, `append`, `move`, `copy`, `delete`, `mkdir`) marks a change in Dan's folder: it always goes to the PC, which keeps its own copy and shows its own summary on the card. |
 | `approval.closed` | `approvalId`, `outcome` | The question was answered, expired or withdrawn. |
 | `window.open` | `windowId`, `kind`, `title`, `content`, `style?`, `url?`, `image?`, `artifact?` | Open a task window. `kind` is `note` (plain text), `artifact` (the artifact panel: `artifact` = `{ artifactId, type, version, language?, older? }`, see [artifacts.md](artifacts.md)) or `web` (a page from Dan's browser: `url` is an http(s) address shown as text, `image` a `data:image/jpeg` or `data:image/png` base64 screenshot of at most 1.5 MB). `style` = `{ fontSize?, monospace?, wrap? }`. The gate refuses other kinds, other image types and non-http addresses; frames from the brain may be up to 2 MB. |
 | `window.update` | `windowId`, `title?`, `content?`, `style?`, `artifact?` | Change an open window. For an artifact, `content` is a new version and `artifact` = `{ version }`. |
 | `desk.command` | `requestId`, `op`, `args` | Window manager: act on Jarvis's own windows (see below). |
-| `fs.command` | `requestId`, `op`, `args`, `approvalId?` | Dan's folder on the PC ([pc-folder.md](pc-folder.md)). `op`: `list`, `read`, `search`, `info` (no approval), or a change, which must carry the `approvalId` of the card the user approved on the PC for exactly that action. The gate drops other ops; the PC checks every path, approval and limit itself. Never sent to a phone. |
+| `fs.command` | `requestId`, `op`, `args`, `approvalId?`, `actor?` | Dan's folder on the PC ([pc-folder.md](pc-folder.md)). `actor` ("Helper h1 (files)") is set when a helper sent it; the PC writes it as `by` in `.dan-audit.log`. `op`: `list`, `read`, `search`, `info` (no approval), or a change, which must carry the `approvalId` of the card the user approved on the PC for exactly that action. The gate drops other ops; the PC checks every path, approval and limit itself. Never sent to a phone. |
 | `window.close` | `windowId` | Close a window. |
 | `busy` | `requestId` | A turn is already running; the request was refused. |
 | `error` | `code`, `message`, `requestId?` | Protocol or server problem. |
 | `pong` | `at` | Reply to `ping`. |
 | `settings` | `voiceModel`, `textModel`, `persona`, `personaIsDefault`, `models` (`[{ id, label }]`) | The brain settings. Sent after `ready` and after every change (from Settings or by voice). |
+| `helpers` | `helpers` (`[{ id, role, task, state, note, elapsedS }]`) | Dan's helpers for the orb's badges: those queued or running, and those that ended in the last minute. Sent after `ready`, on every change (at most 4 a second) and every 5 s while one runs. |
 
 ### Brain settings
 

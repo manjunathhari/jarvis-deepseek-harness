@@ -199,7 +199,18 @@ listen('jarvis-frame', ({ payload: f }) => {
       showBrain(f);
       break;
     case 'turn.start':
+      // Dan speaking up on his own (a helper finished): show it like a reply, unless the
+      // user is already waiting on one of their own.
+      if (f.origin === 'helper' && !currentRequest) {
+        currentRequest = f.requestId;
+        textStreaming = false;
+        reply.textContent = '';
+        addMessage('jarvis', '', { requestId: f.requestId, pending: true });
+      }
       if (f.requestId === currentRequest) refreshActivity();
+      break;
+    case 'helpers':
+      showHelpers(f.helpers ?? []);
       break;
     case 'text':
       if (m) appendToMessage(m, f.delta);
@@ -254,6 +265,48 @@ listen('jarvis-frame', ({ payload: f }) => {
       if (f.requestId && f.requestId === currentRequest) { currentRequest = null; textStreaming = false; refreshActivity(); }
       break;
   }
+});
+
+// ── Dan's helpers: badges under the orb, a card with Stop ─────────────────
+const ROLE_ICON = { researcher: '🔎', writer: '✎', builder: '▣', files: '🗀' };
+const STATE_TEXT = { queued: 'waiting for a free slot', running: 'working', done: 'done', failed: 'failed', cancelled: 'stopped' };
+let helperRows = [];
+let helperShown = null;     // id of the helper whose card is open
+
+function showHelpers(rows) {
+  helperRows = rows;
+  $('helpers').replaceChildren(...rows.map((h) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = h.state;
+    b.title = `Helper ${h.id} (${h.role}): ${h.task} — ${STATE_TEXT[h.state] ?? h.state}`;
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    const label = document.createElement('span');
+    label.textContent = `${ROLE_ICON[h.role] ?? ''} ${h.task}`;
+    b.append(dot, label);
+    b.addEventListener('click', () => openHelper(h.id));
+    return b;
+  }));
+  if (helperShown) openHelper(helperShown, true);
+}
+
+function openHelper(id, refreshOnly = false) {
+  const h = helperRows.find((r) => r.id === id);
+  if (!h) { if (refreshOnly) { helperShown = null; $('helper-card').hidden = true; } return; }
+  if (!refreshOnly && mode === 'mini') goMode('normal');
+  helperShown = id;
+  $('helper-card-title').textContent = `Helper ${h.id} · ${h.role}`;
+  $('helper-card-task').textContent = h.task;
+  const doing = h.state === 'running' ? `: ${h.note}` : '';
+  $('helper-card-state').textContent = `${STATE_TEXT[h.state] ?? h.state}${doing} · ${h.elapsedS} s`;
+  $('helper-stop').hidden = !(h.state === 'running' || h.state === 'queued');
+  $('helper-card').hidden = false;
+}
+
+$('helper-card-x').addEventListener('click', () => { helperShown = null; $('helper-card').hidden = true; });
+$('helper-stop').addEventListener('click', () => {
+  if (helperShown) invoke('cancel_helper', { helperId: helperShown }).catch((e) => note(String(e), true));
 });
 
 // ── the three states ─────────────────────────────────────────────────────

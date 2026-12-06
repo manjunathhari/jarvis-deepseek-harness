@@ -40,3 +40,10 @@ test('location off still sends the time, with loc: unknown', () => {
   assert.equal(deviceLine(false, undefined, clock, { mode: 'off' }), '[device: pc, local: 2026-12-06 21:05, tz: Europe/London, loc: unknown]')
   assert.equal(deviceLine(false, undefined, clock, { mode: 'set', city: 'Mysuru [x]' }), '[device: pc, local: 2026-12-06 21:05, tz: Europe/London, loc: Mysuru  x (set by the user)]')
 })
+
+test('helper.cancel takes a helper id or all, nothing else', () => {
+  assert.deepEqual(parseClientFrame('{"v":1,"type":"helper.cancel","helperId":"h3"}'), { v: 1, type: 'helper.cancel', helperId: 'h3' })
+  assert.deepEqual(parseClientFrame('{"v":1,"type":"helper.cancel","helperId":"all"}'), { v: 1, type: 'helper.cancel', helperId: 'all' })
+  assert.throws(() => parseClientFrame('{"v":1,"type":"helper.cancel","helperId":"../x"}'), /invalid helper.cancel/)
+  assert.throws(() => parseClientFrame('{"v":1,"type":"helper.cancel"}'), /invalid helper.cancel/)
+})

@@ -164,6 +164,33 @@ $('reject').addEventListener('click', () => answer(false));
 
 listen('jarvis-status', (event) => showStatus(event.payload));
 
+// Dan's helpers: one chip each; a tap on a working one asks to stop it.
+const HELPER_ICON = { researcher: '🔎', writer: '✎', builder: '▣', files: '🗀' };
+let helperArmed = null;
+let helperList = [];
+function showHelpers(rows) {
+  helperList = rows;
+  if (helperArmed && !rows.some((h) => h.id === helperArmed && (h.state === 'running' || h.state === 'queued'))) helperArmed = null;
+  $('helpers').replaceChildren(...rows.map((h) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = h.state;
+    const working = h.state === 'running' || h.state === 'queued';
+    b.textContent = helperArmed === h.id ? `Tap again to stop ${h.id}`
+      : `${HELPER_ICON[h.role] ?? ''} ${h.task}${working ? ` · ${h.elapsedS}s` : h.state === 'done' ? ' ✓' : ' ✕'}`;
+    b.title = `Helper ${h.id} (${h.role}): ${h.state}${h.state === 'running' ? `, ${h.note}` : ''}`;
+    // Tap once to arm ("tap again to stop"), again within 3 s to stop: no pop-up dialogs in the app.
+    b.addEventListener('click', () => {
+      if (!working) return;
+      if (helperArmed === h.id) { helperArmed = null; invoke('cancel_helper', { helperId: h.id }); return; }
+      helperArmed = h.id;
+      b.textContent = `Tap again to stop ${h.id}`;
+      setTimeout(() => { if (helperArmed === h.id) { helperArmed = null; showHelpers(helperList); } }, 3000);
+    });
+    return b;
+  }));
+}
+
 listen('jarvis-frame', ({ payload: f }) => {
   const m = f.requestId ? byRequest.get(f.requestId) : null;
   switch (f.type) {
@@ -171,7 +198,16 @@ listen('jarvis-frame', ({ payload: f }) => {
       showBrain(f);
       break;
     case 'turn.start':
+      // Dan speaking up on his own because a helper finished.
+      if (f.origin === 'helper' && !currentRequest) {
+        currentRequest = f.requestId;
+        textStreaming = false;
+        addMessage('jarvis', '', { requestId: f.requestId, pending: true });
+      }
       if (f.requestId === currentRequest) refreshActivity();
+      break;
+    case 'helpers':
+      showHelpers(f.helpers ?? []);
       break;
     case 'text':
       if (m) appendToMessage(m, f.delta);

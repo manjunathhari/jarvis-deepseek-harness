@@ -16,6 +16,7 @@ export type ClientFrame =
   | { v: 1; type: 'desk.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'fs.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'ping'; at?: number }
+  | { v: 1; type: 'helper.cancel'; helperId: string }
 
 /** The asking device's screen, in CSS px (the phone sends it with every request). */
 export interface Screen { width: number; height: number; orientation: 'portrait' | 'landscape' }
@@ -96,16 +97,22 @@ export type FsOp = typeof FS_READ_OPS[number] | typeof FS_CHANGE_OPS[number]
  */
 export interface FileAction { op: typeof FS_CHANGE_OPS[number]; path: string; dst?: string; content?: string }
 
+export interface HelperBadge {
+  id: string; role: 'researcher' | 'writer' | 'builder' | 'files'; task: string
+  state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled'; note: string; elapsedS: number
+}
+
 export type ServerFrame =
   | { v: 1; type: 'ready'; relayVersion: string; dshVersion: string; sessionId: string; model: string }
-  | { v: 1; type: 'turn.start'; requestId: string }
+  /** origin helper: Dan speaks up unasked because a helper finished (the device did not send a say). */
+  | { v: 1; type: 'turn.start'; requestId: string; origin?: 'helper' }
   | { v: 1; type: 'text'; requestId: string; delta: string }
   | {
     v: 1; type: 'turn.end'; requestId: string; status: TurnStatus
     error?: { code: string; message: string }
     timings: { received: number; firstText: number | null; total: number }
   }
-  | { v: 1; type: 'approval.request'; approvalId: string; toolName: string; reason: string; expiresAt: number; action?: FileAction }
+  | { v: 1; type: 'approval.request'; approvalId: string; toolName: string; reason: string; expiresAt: number; action?: FileAction; helperId?: string }
   | { v: 1; type: 'approval.closed'; approvalId: string; outcome: string }
   | {
     v: 1; type: 'window.open'; windowId: string; kind: WindowKind; title: string; content: string; style?: NoteStyle
@@ -120,7 +127,10 @@ export type ServerFrame =
     artifact?: { version: number }
   }
   | { v: 1; type: 'desk.command'; requestId: string; op: DeskOp; args: Record<string, unknown> }
-  | { v: 1; type: 'fs.command'; requestId: string; op: FsOp; args: Record<string, unknown>; approvalId?: string }
+  /** actor: set when a helper sent it ("Helper h1 (files)"), for the PC's audit log. */
+  | { v: 1; type: 'fs.command'; requestId: string; op: FsOp; args: Record<string, unknown>; approvalId?: string; actor?: string }
+  /** Dan's helpers for the orb's badges: the ones working, and those that finished in the last minute. */
+  | { v: 1; type: 'helpers'; helpers: HelperBadge[] }
   | { v: 1; type: 'window.close'; windowId: string }
   | { v: 1; type: 'busy'; requestId: string }
   | { v: 1; type: 'error'; code: string; message: string; requestId?: string }
@@ -211,6 +221,9 @@ export function parseClientFrame(raw: string): ClientFrame {
     }
     case 'ping':
       return { v: 1, type: 'ping', ...(typeof f.at === 'number' ? { at: f.at } : {}) }
+    case 'helper.cancel':
+      if (typeof f.helperId !== 'string' || !/^(h\d{1,6}|all)$/.test(f.helperId)) throw new Error('invalid helper.cancel')
+      return { v: 1, type: 'helper.cancel', helperId: f.helperId }
     default:
       throw new Error('unknown frame type')
   }

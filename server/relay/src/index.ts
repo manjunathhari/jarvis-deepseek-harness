@@ -38,6 +38,8 @@ import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge } from './files.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, registerArtifactTools } from './artifacts.js'
+import { actorStore, startHelpers } from './helper-agents.js'
+import { HELPER_RULES, type Helper } from './helpers.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -84,6 +86,8 @@ interface Client {
 
 interface ActiveTurn {
   requestId: string
+  /** user: the device asked; helper: Dan speaks up because a helper finished. */
+  origin: 'user' | 'helper'
   /** The device that asked: the reply, approvals and windows go to it. */
   client: Client
   received: number
@@ -126,6 +130,7 @@ export function apply(ctx: Context): void {
   const clients = new Map<WebSocket, Client>()
   let turn: ActiveTurn | undefined
   let approval: PendingApproval | undefined
+  const approvalFreed: Array<() => void> = []
   let dshVersion = 'unknown'
   let model = 'unknown'
 
@@ -226,7 +231,12 @@ export function apply(ctx: Context): void {
           if (fsWaiters.delete(requestId)) resolve({ ok: false, error: 'the PC did not answer in time' })
         }, timeoutMs).unref()
       })
-      if (!sendTo(pcClient(), { v: 1, type: 'fs.command', requestId, op, args, ...(approvalId === undefined ? {} : { approvalId }) })) {
+      // A helper's file command names the helper, so the PC's audit log says who did it.
+      const actor = actorStore.getStore()
+      if (!sendTo(pcClient(), {
+        v: 1, type: 'fs.command', requestId, op, args,
+        ...(approvalId === undefined ? {} : { approvalId }), ...(actor === undefined ? {} : { actor }),
+      })) {
         fsWaiters.delete(requestId)
         return { ok: false, error: 'the PC is offline' }
       }
@@ -336,6 +346,74 @@ export function apply(ctx: Context): void {
     },
   }))
 
+  // ── helpers: background agents Dan starts (docs/helpers.md) ─────────────
+  const helperModel = (name: 'haiku' | 'sonnet' | 'opus'): string => {
+    const env = process.env[`JARVIS_HELPER_MODEL_${name.toUpperCase()}`]?.trim()
+    if (env) return env
+    return matchModel(name, brain.choices) ?? brain.modelFor('text')
+  }
+  const helpers = startHelpers({
+    ctx, workspace: settings.workspace, provider: fallback.provider, modelFor: helperModel,
+    danSession: () => sessionName,
+    isDan: agent => ownsAgent(agent),
+    asker: () => turn?.client,
+    artifacts,
+    auditFile: process.env.JARVIS_HELPER_AUDIT ?? join(settings.dshHome, 'jarvis-helpers', 'audit.log'),
+  })
+  /** The orb's badges: one row per helper still working, and the last few that finished. */
+  const helperRows = () => helpers.manager.all()
+    .filter(h => h.state === 'running' || h.state === 'queued' || Date.now() - (h.endedAt ?? 0) < 60_000)
+    .map(h => helpers.manager.row(h))
+  let helperFrameTimer: NodeJS.Timeout | undefined
+  const sendHelpers = (to?: Client) => {
+    const frame: ServerFrame = { v: 1, type: 'helpers', helpers: helperRows() }
+    if (to !== undefined) { sendTo(to, frame); return }
+    if (helperFrameTimer !== undefined) return
+    // At most a few frames a second, however busy the helpers are.
+    helperFrameTimer = setTimeout(() => { helperFrameTimer = undefined; broadcast({ v: 1, type: 'helpers', helpers: helperRows() }) }, 250)
+    helperFrameTimer.unref()
+  }
+  helpers.manager.onChange(() => sendHelpers())
+  // Running badges tick their seconds; finished rows drop off after a minute.
+  setInterval(() => {
+    if (helpers.manager.all().some(h => h.state === 'running' || (h.endedAt !== undefined && Date.now() - h.endedAt < 70_000))) sendHelpers()
+  }, 5_000).unref()
+
+  // When a helper finishes, Dan hears about it: in his next turn, or (when nothing is
+  // running) in a short turn of his own, so he tells the user without being asked.
+  const notices: Helper[] = []
+  let announceTimer: NodeJS.Timeout | undefined
+  helpers.manager.onSettled((h) => {
+    // Dan stopped it himself, or already read its result: nothing to announce.
+    if (h.delivered) return
+    notices.push(h)
+    scheduleAnnounce(400)
+  })
+  const takeNotices = (): string => {
+    const fresh = notices.splice(0).filter(h => !h.delivered)
+    for (const h of fresh) h.delivered = true
+    if (fresh.length === 0) return ''
+    return `[helper update]\n${fresh.map(h => helpers.manager.noticeLine(h)).join('\n')}\n[/helper update]`
+  }
+  function scheduleAnnounce(delayMs: number): void {
+    if (announceTimer !== undefined) return
+    announceTimer = setTimeout(() => {
+      announceTimer = undefined
+      if (!notices.some(h => !h.delivered)) return
+      // Busy (a turn, a card on the orb, or no device): try again shortly; a user turn takes them first.
+      if (turn !== undefined || approval !== undefined || rotating !== undefined) { scheduleAnnounce(1_500); return }
+      const owner = notices.map(h => h.owner as Client | undefined).find(c => isOpen(c))
+      const target = owner ?? deskTarget()
+      if (target === undefined) { scheduleAnnounce(5_000); return }
+      const text = takeNotices()
+      if (text === '') return
+      void runTurn(target, `helper-${randomUUID()}`, text, 'voice', {}, 'helper').catch((error) => {
+        ctx.logger.warn(`jarvis-relay: helper announcement failed: ${errorText(error)}`)
+      })
+    }, delayMs)
+    announceTimer.unref()
+  }
+
   // ── the Jarvis session ──────────────────────────────────────────────────
   // Each persona gets its own conversation: jarvis-main-1, then -2, -3... (jarvis-main was George's).
   const currentSessionName = () => {
@@ -382,6 +460,13 @@ export function apply(ctx: Context): void {
         name: 'deployment:artifacts',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 3,
         text: ARTIFACT_RULES,
+        interpolate: false,
+      })
+      // Helpers: their own section too.
+      agentCtx.systemPrompt.section({
+        name: 'deployment:helpers',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
+        text: HELPER_RULES,
         interpolate: false,
       })
       if (memoryEnabled(memorySettings)) {
@@ -432,12 +517,24 @@ export function apply(ctx: Context): void {
   // phone: the PC carries out only changes approved on its own orb. With no PC there is no card.
   ctx.on('approval/request', async (req, next) => {
     const fileAction = fileApprovals.actionFor(req.callId === undefined ? undefined : String(req.callId))
-    if (fileAction !== undefined && ownsAgent(req.agent) && pcClient() === undefined) return 'cancelled'
+    // A helper's request (only its files role ever asks): the PC's orb, named after the helper.
+    const helper = helpers.helperOf(req.agent)
+    const ours = ownsAgent(req.agent) || helper !== undefined
+    if (helper !== undefined && fileAction === undefined) return 'rejected'
+    if (fileAction !== undefined && ours && pcClient() === undefined) return 'cancelled'
     const asker = fileAction !== undefined ? pcClient() : turn?.client
-    if (!ownsAgent(req.agent) || !isOpen(asker)) return next()
-    if (approval !== undefined) return 'rejected' // one card at a time
+    if (!ours || !isOpen(asker)) return next()
+    if (approval !== undefined) {
+      // One card at a time. Dan's own second card is refused as before; a helper's waits its turn.
+      if (helper === undefined) return 'rejected'
+      while (approval !== undefined) {
+        if (req.signal?.aborted || helper.state !== 'running') return 'cancelled'
+        await new Promise<void>(resolve => approvalFreed.push(resolve))
+      }
+    }
     const approvalId = randomUUID()
     if (fileAction !== undefined) fileApprovals.shown(String(req.callId), approvalId)
+    const reason = req.reason ?? `Dan wants to run ${req.toolName}.`
     const outcome = await new Promise<'allowed-once' | 'rejected' | 'cancelled'>((resolve) => {
       approval = { approvalId, client: asker, resolve }
       const timer = setTimeout(() => resolve('cancelled'), settings.approvalTimeoutMs)
@@ -445,19 +542,33 @@ export function apply(ctx: Context): void {
       req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
       sendTo(asker, {
         v: 1, type: 'approval.request', approvalId, toolName: req.toolName,
-        reason: req.reason ?? `Dan wants to run ${req.toolName}.`,
+        reason: helper === undefined ? reason : reason.replace(/^Dan wants/, `${helpers.label(helper)} wants`),
         expiresAt: Date.now() + settings.approvalTimeoutMs,
         ...(fileAction === undefined ? {} : { action: fileAction }),
+        ...(helper === undefined ? {} : { helperId: helper.id }),
       })
     })
     approval = undefined
+    for (const resolve of approvalFreed.splice(0)) resolve()
     sendTo(asker, { v: 1, type: 'approval.closed', approvalId, outcome })
+    // A no on a helper's card stops that helper only; Dan and the other helpers carry on.
+    if (helper !== undefined && outcome === 'rejected') helpers.manager.cancel(helper.id, 'the user said no to its file change')
     return outcome
     // Ahead of the web UI's answerer, which would otherwise hold the question
     // for a browser tab; non-Jarvis requests still reach it through next().
   }, { prepend: true })
 
-  async function runTurn(client: Client, requestId: string, text: string, via: Via, context: TurnContext = {}): Promise<void> {
+  let turnDone: Promise<void> | undefined
+  let userWaiting = false
+  function runTurn(client: Client, requestId: string, text: string, via: Via, context: TurnContext = {}, origin: 'user' | 'helper' = 'user'): Promise<void> {
+    const done = runTurnInner(client, requestId, text, via, context, origin)
+    const settled = done.catch(() => undefined)
+    turnDone = settled
+    void settled.finally(() => { if (turnDone === settled) turnDone = undefined })
+    return done
+  }
+
+  async function runTurnInner(client: Client, requestId: string, text: string, via: Via, context: TurnContext, origin: 'user' | 'helper'): Promise<void> {
     rotateIfNeeded()
     if (rotating !== undefined) await rotating
     if (handle === undefined) handle = await openSession()
@@ -467,12 +578,14 @@ export function apply(ctx: Context): void {
     const chosen = brain.modelFor(via)
     agent.model.select({ provider: fallback.provider, model: chosen })
     model = `${fallback.provider}/${chosen}`
-    turn = { requestId, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined }
+    turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined }
     const active = turn
-    sendTo(client, { v: 1, type: 'turn.start', requestId })
+    sendTo(client, { v: 1, type: 'turn.start', requestId, ...(origin === 'helper' ? { origin } : {}) })
     try {
-      // Dan sees which device each request comes from, so he can fit replies and windows to it.
-      const said = `${deviceLine(client.phone, context.screen, context.clock, context.where)}\n${text}`
+      // Dan sees which device each request comes from, so he can fit replies and windows to it,
+      // and hears about helpers that finished since his last turn.
+      const update = origin === 'user' ? takeNotices() : ''
+      const said = `${deviceLine(client.phone, context.screen, context.clock, context.where)}\n${update ? `${update}\n` : ''}${text}`
       agent.followup(createUserMessage({ content: [{ type: 'text', text: said }], source: { kind: 'user' } }))
       await agent.whenIdle()
       await ctx.sessions.flush(agent.session)
@@ -496,7 +609,7 @@ export function apply(ctx: Context): void {
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}) ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms`)
     if (turn === active) turn = undefined
     // After the reply is out: file the exchange in long-term memory, in the background.
-    if (status === 'completed') memory.fileExchange(text, active.reply, via)
+    if (status === 'completed' && origin === 'user') memory.fileExchange(text, active.reply, via)
     rotateIfNeeded()
   }
 
@@ -567,6 +680,9 @@ export function apply(ctx: Context): void {
       if (handle === undefined) handle = await openSession()
       send({ v: 1, type: 'ready', relayVersion: RELAY_VERSION, dshVersion, sessionId: sessionName, model })
       sendBrain(client)
+      sendHelpers(client)
+      // Helpers that finished while no device was connected.
+      if (notices.length > 0) scheduleAnnounce(1_500)
     })().catch((error) => {
       send({ v: 1, type: 'error', code: 'SESSION_UNAVAILABLE', message: errorText(error) })
     })
@@ -586,16 +702,33 @@ export function apply(ctx: Context): void {
           send({ v: 1, type: 'pong', at: Date.now() })
           return
         case 'say': {
-          if (turn !== undefined) {
-            send({ v: 1, type: 'busy', requestId: frame.requestId })
-            return
-          }
           const requestId = frame.requestId
-          void runTurn(client, requestId, frame.text, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where }).catch((error) => {
+          const start = () => runTurn(client, requestId, frame.text, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where }).catch((error) => {
             send({ v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
           })
+          if (turn?.origin === 'helper' && !userWaiting) {
+            // The user speaks while Dan is announcing a helper: the user wins. Stop the
+            // announcement (it is already in the conversation) and answer them.
+            userWaiting = true
+            handle?.agent.cancel({ kind: 'user' })
+            void (turnDone ?? Promise.resolve()).then(() => { userWaiting = false; return start() })
+            return
+          }
+          if (turn !== undefined || userWaiting) {
+            send({ v: 1, type: 'busy', requestId })
+            return
+          }
+          void start()
           return
         }
+        case 'helper.cancel':
+          try {
+            const stopped = helpers.manager.cancel(frame.helperId, 'the user stopped it from the orb')
+            ctx.logger.info(`jarvis-relay: ${client.device} stopped ${stopped.join(', ') || 'nothing'}`)
+          } catch (error) {
+            send({ v: 1, type: 'error', code: 'BAD_HELPER', message: errorText(error) })
+          }
+          return
         case 'settings.set':
           try {
             brain.update(frame)

@@ -201,16 +201,30 @@ fn secs_of(t: std::io::Result<SystemTime>) -> Value {
 
 /// One line in the audit log: time, tool, path, whether it was approved, and the result.
 pub fn audit(root: &Root, tool: &str, path: &str, approved: &str, result: &str) {
-    let line = json!({
+    audit_by(root, None, tool, path, approved, result);
+}
+
+/// The same, naming who acted when it was one of Dan's helpers ("by": "Helper h1 (files)").
+pub fn audit_by(root: &Root, actor: Option<&str>, tool: &str, path: &str, approved: &str, result: &str) {
+    let mut line = json!({
         "time": iso_utc(now_secs()),
         "tool": format!("fs_{tool}"),
         "path": path,
         "approved": approved,
         "result": result.chars().take(300).collect::<String>(),
     });
+    if let Some(actor) = actor.and_then(clean_actor) {
+        line["by"] = json!(actor);
+    }
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(root.real.join(AUDIT_LOG)) {
         let _ = writeln!(file, "{line}");
     }
+}
+
+/// A helper label as the brain sent it, if it is short and plain; anything else is dropped.
+fn clean_actor(actor: &str) -> Option<String> {
+    let ok = !actor.is_empty() && actor.len() <= 40 && actor.chars().all(|c| c.is_ascii_alphanumeric() || " ()-".contains(c));
+    ok.then(|| actor.to_string())
 }
 
 /// The Dan folder and its switches, as the app keeps them.
@@ -226,6 +240,7 @@ pub struct Job {
     op: String,
     args: Value,
     approved: &'static str,
+    actor: Option<String>,
 }
 
 /// The path an audit line names for a command.
@@ -293,6 +308,11 @@ impl Files {
 
     /// Check a command: switch, folder, approval. Refusals are logged here.
     pub fn begin(&mut self, op: &str, args: &Value, approval_id: Option<&str>) -> Result<Job, String> {
+        self.begin_as(op, args, approval_id, None)
+    }
+
+    /// The same, for a command one of Dan's helpers sent: its audit lines name the helper.
+    pub fn begin_as(&mut self, op: &str, args: &Value, approval_id: Option<&str>, actor: Option<&str>) -> Result<Job, String> {
         if !READ_OPS.contains(&op) && !CHANGE_OPS.contains(&op) {
             return Err(format!("unknown file tool {op}"));
         }
@@ -301,7 +321,7 @@ impl Files {
             Err(e) => return Err(format!("the Dan folder is not available: {e}")),
         };
         let refuse = |why: String, approved: &str| {
-            audit(&root, op, &audit_path(op, args), approved, &format!("refused: {why}"));
+            audit_by(&root, actor, op, &audit_path(op, args), approved, &format!("refused: {why}"));
             Err(why)
         };
         if self.paused {
@@ -320,7 +340,7 @@ impl Files {
         } else {
             "not needed"
         };
-        Ok(Job { root, op: op.to_string(), args: args.clone(), approved })
+        Ok(Job { root, op: op.to_string(), args: args.clone(), approved, actor: actor.and_then(clean_actor) })
     }
 
     /// Check and run in one go (tests, and callers that do not mind the lock).
@@ -337,7 +357,7 @@ impl Job {
             Ok(v) => v.get("summary").and_then(Value::as_str).unwrap_or("ok").to_string(),
             Err(e) => format!("failed: {e}"),
         };
-        audit(&self.root, &self.op, &audit_path(&self.op, &self.args), self.approved, &outcome);
+        audit_by(&self.root, self.actor.as_deref(), &self.op, &audit_path(&self.op, &self.args), self.approved, &outcome);
         result
     }
 }
