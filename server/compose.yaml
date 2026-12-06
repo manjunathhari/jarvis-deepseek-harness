@@ -238,6 +238,7 @@ services:
     cpus: 0.5
     mem_limit: 256m
     pids_limit: 128
+    restart: unless-stopped
 
   # The Morning Room's data: news feeds, weather, the most-covered story and YouTube live
   # streams, fetched on timers into a warm cache so Dan answers without waiting on the web.
