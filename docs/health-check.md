@@ -15,10 +15,13 @@ The reply starts with a summary (`Health: 1 fail, 2 warn, 14 ok, 3 skipped.`), t
 
 | id | what |
 |---|---|
-| `pc.link`, `phone.link` | device connected (PC missing = fail, phone missing = warn) |
-| `pc.folder`, `phone.folder` | a read-only listing of the Dan folder; the device's own refusal is passed on. Waits at most 5 s; each device writes one "Health check" line per run in its `.dan-audit.log` (the only trace the tool leaves, besides flushing the activity log's buffer when reading reply speeds) |
-| `room.service`, `room.headlines`, `room.top`, `room.channels` | Morning Room service, headline age (warn over 30 min or stale), top story (feeds only = warn), channels from the cache (no quota) |
-| `room.open`, `room.player` | is the room open; the player's last state, *reported by the device, unverified* (warn if buffering or unstarted for over 15 s) |
+| `pc.link`, `phone.link` | device connected (PC missing = fail, phone missing = warn), with the round-trip time of the folder listing below |
+| `pc.folder`, `phone.folder` | a read-only listing of the Dan folder, with the entry count; the device's own refusal is passed on. Waits at most `timeout_s` (a little less, so the folder check reports the slow device); the listing is given the check's abort signal and stops at once on a timeout. Each device writes one "Health check" line per run in its `.dan-audit.log` (the only trace the tool leaves, besides flushing the activity log's buffer when reading reply speeds) |
+| `room.service` | the service's `/health`: feeds ok of total, weather present, YouTube key present (presence only, never the key), YouTube quota used of cap. Warn when no feed is ok or the quota is used up |
+| `room.headlines` | per scope (world, india, local): item count and age. An empty feed = fail; over 30 min or stale = warn |
+| `room.top` | by the top story's `method`: `gdelt` or `gdelt+gnews` = ok (wider index reachable; warn if the cached story is stale); `feeds` = warn (worked out from the room's own feeds). `gdeltOnly` is not used: it is also true when GDELT is up and Google News disagrees |
+| `room.channels` | channels from the service's cache (no quota): how many, which are live; warn if YouTube is off in the service |
+| `room.open`, `room.player` | is the room open; the player's last state with muted, volume and live, *reported by the device, unverified* (warn if buffering or unstarted for over 15 s) |
 | `alfred.worker`, `alfred.gate`, `alfred.jobs` | Alfred's `/health` endpoints and job counts; skipped when Alfred is off |
 | `jeeves.state`, `jeeves.next` | paused = warn; a failed last run = warn; skipped when Jeeves is off or his schedule is off |
 | `memory.recall` | one read-only memory search; skipped when memory is off |
@@ -26,8 +29,19 @@ The reply starts with a summary (`Health: 1 fail, 2 warn, 14 ok, 3 skipped.`), t
 | `web.search`, `web.weather` | one search result (may be answered from Lookout's cache, so it proves the tool, not always the network); weather for the default place (skipped without one, warn if only a stale cache) |
 | `relay.devices`, `relay.replies` | connected device names; first-word p50/p95 and failed turns over 24 h (warn when p95 is over 2 s) |
 
+## Dropped on purpose
+
+Plan v1 had a deep mode (a real YouTube lookup, a real web fetch) and a `helpers.roundtrip` check (start and stop a real helper). Both were cut at the user's request: the tool stays read-only, cheap and free of side effects.
+
+## Not done yet
+
+- **Live YouTube proof**: `room.channels` reads the service's cache, so it cannot tell that a live lookup would work right now. That needs a Morning endpoint that makes one (cheap, quota-counted) call; there is none.
+- **Player state, verified**: `room.player` is what the device last reported. Asking the device to report now needs a new relay-to-room frame and a room-side answer.
+- **Per-feed names**: `room.service` gives feeds ok of total only; the service's `/health` does not say which feeds failed.
+- **Link latency of an idle link**: the round trip shown is the folder listing's, not a ping; there is no ping frame to the devices.
+
 ## Adding a check
 
-Checks are `{id, scope, title, timeoutMs?, run(ctx) -> {status, detail}}` (`server/relay/src/health.ts`). `ctx` has `signal` (aborted on timeout), `now()` and `memo(key, fn)` for a round trip several checks share. Add standard ones in `buildChecks`, or pass `extra: () => HealthCheck[]` to `registerHealthTool` from `index.ts`. The id's first part (`room.` in `room.top`) is its scope; a new scope must also be added to `SCOPES` (the tool's `scope` list).
+Checks are `{id, scope, title, timeoutMs?, run(ctx) -> {status, detail}}` (`server/relay/src/health.ts`). `ctx` has `signal` (aborted on timeout), `timeoutMs` (this check's limit), `now()` and `memo(key, fn)` for a round trip several checks share. Add standard ones in `buildChecks`, or pass `extra: () => HealthCheck[]` to `registerHealthTool` from `index.ts`. The id's first part (`room.` in `room.top`) is its scope; a new scope must also be added to `SCOPES` (the tool's `scope` list).
 
 Tests: `server/relay/test/health.test.mjs`.

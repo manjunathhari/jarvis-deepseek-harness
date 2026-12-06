@@ -34,6 +34,7 @@
 //                            "move the player to the top left", "make the player bigger", "play al jazeera", "play ndtv",
 //                            "turn the volume to 30", "pause the news", "what is playing", "stop the news",
 //                            "close the morning room" call the morning tools; the reply repeats the tool's result
+//   health                -> "run a health check" calls health_check; the reply repeats the checklist's summary line
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -229,6 +230,7 @@ createServer((req, res) => {
       const text = String(last.content ?? '')
       if (lastCall.startsWith('alfred_')) await streamText(res, `Alfred tool said: ${text}`)
       else if (lastCall.startsWith('jeeves_')) await streamText(res, `Jeeves tool said: ${text}`)
+      else if (lastCall === 'health_check') await streamText(res, `Health check: ${text.split('\n')[0]}`)
       else if (/Morning Room|headlines \(|Most covered story|^Done \(|^Done: |^Playing |^Player |cannot be played inside the room|^Nothing is playing/.test(text)) await streamText(res, `Morning: ${text}`)
       else if (/^(Moved|Resized|Snapped|Arranged|Brought|Could not|w-|Monitor|No windows)/.test(text) || /is now/.test(text)) await streamText(res, `Done. ${text}`)
       else if (/Approved/.test(text)) await streamText(res, 'Approved and done, sir.')
@@ -265,6 +267,7 @@ createServer((req, res) => {
         ['move window w-nope', 'move_window', { windowId: 'w-nope', x: 10, y: 10 }],
       ].find(([phrase]) => lower.includes(phrase))
       const morning = [
+        ['run a health check', 'health_check', {}],
         ['open the morning room', 'morning_open', {}],
         ['close the morning room', 'morning_close', {}],
         ['india headlines', 'news_digest', { scope: 'india', count: 3 }],
