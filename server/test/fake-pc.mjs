@@ -142,10 +142,10 @@ function makeClient(ws) {
   }
 }
 
-async function turn(c, text, { cancelAfterMs, via, screen } = {}) {
+async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) {
   const requestId = randomUUID()
   const sentAt = Date.now()
-  c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}), ...(screen ? { screen } : {}) })
+  c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}), ...(screen ? { screen } : {}), ...(clock ? { clock } : {}), ...(where ? { where } : {}) })
   if (cancelAfterMs !== undefined) setTimeout(() => c.send({ type: 'cancel', requestId }), cancelAfterMs)
   let reply = ''
   let firstWordAt = null
@@ -560,6 +560,17 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(onPhone.reply, /You are on: phone, portrait 412x915/)
     const onPc = await turn(c, 'Which device am I on?')
     assert.match(onPc.reply, /You are on: pc\./)
+  })
+
+  await check('Dan gets the local time, the zone and the town, never the coordinates', async () => {
+    const clock = { local: '2026-12-06 07:30', tz: 'Asia/Kolkata' }
+    const near = await turn(phone, 'Which device am I on?', { screen: { width: 412, height: 915, orientation: 'portrait' }, clock, where: { mode: 'city', lat: 12.97, lon: 77.59 } })
+    assert.match(near.reply, /local: 2026-12-06 07:30, tz: Asia\/Kolkata, loc: Bengaluru, IN \(approx\)/)
+    assert.doesNotMatch(near.reply, /12\.9|77\.5/, 'city only: no coordinates for Dan')
+    const off = await turn(c, 'Which device am I on?', { clock, where: { mode: 'off' } })
+    assert.match(off.reply, /You are on: pc, local: 2026-12-06 07:30, tz: Asia\/Kolkata, loc: unknown\./)
+    const typed = await turn(c, 'Which device am I on?', { clock, where: { mode: 'set', city: 'Mysuru' } })
+    assert.match(typed.reply, /loc: Mysuru \(set by the user\)/)
   })
 
   await check('the approval card goes to the phone that asked', async () => {

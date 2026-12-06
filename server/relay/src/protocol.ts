@@ -1,11 +1,13 @@
 /** Jarvis relay wire protocol v1. See docs/relay-protocol.md. */
 
+import type { Where } from './place.ts'
+
 export const PROTOCOL_VERSION = 1 as const
 
 export type ApprovalAnswer = 'allowed-once' | 'rejected'
 
 export type ClientFrame =
-  | { v: 1; type: 'say'; requestId: string; text: string; sentAt?: number; via?: 'voice' | 'text'; screen?: Screen }
+  | { v: 1; type: 'say'; requestId: string; text: string; sentAt?: number; via?: 'voice' | 'text'; screen?: Screen; clock?: Clock; where?: Where }
   | { v: 1; type: 'settings.set'; voiceModel?: string; textModel?: string; persona?: string }
   | { v: 1; type: 'cancel'; requestId: string }
   | { v: 1; type: 'approval.answer'; approvalId: string; outcome: ApprovalAnswer }
@@ -30,11 +32,36 @@ export function parseScreen(value: unknown): Screen | undefined {
   return { width: s.width as number, height: s.height as number, orientation }
 }
 
-/** The line put in front of each request so Dan knows where the user is. */
-export function deviceLine(phone: boolean, screen?: Screen): string {
-  const where = phone ? 'phone' : 'pc'
-  return screen === undefined ? `[device: ${where}]` : `[device: ${where}, ${screen.orientation} ${screen.width}x${screen.height}]`
+/** The device's own clock: local time to the minute and its IANA time zone. */
+export interface Clock { local: string; tz: string }
+
+export function parseClock(value: unknown): Clock | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const c = value as Record<string, unknown>
+  if (typeof c.local !== 'string' || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(c.local)) return undefined
+  if (typeof c.tz !== 'string' || c.tz.length > 64 || !/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/.test(c.tz)) return undefined
+  return { local: c.local, tz: c.tz }
 }
+
+/** Where the device is: off, rounded coordinates (city or precise), or a town the user typed. */
+export function parseWhere(value: unknown): Where | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const w = value as Record<string, unknown>
+  if (w.mode === 'off') return { mode: 'off' }
+  if (w.mode === 'set') {
+    if (typeof w.city !== 'string') return undefined
+    const city = w.city.replace(/[\[\]\r\n\t]/g, ' ').trim().slice(0, 80)
+    return city ? { mode: 'set', city } : undefined
+  }
+  if (w.mode === 'city' || w.mode === 'precise') {
+    const lat = w.lat, lon = w.lon
+    if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon)) return undefined
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return undefined
+    return { mode: w.mode, lat, lon }
+  }
+  return undefined
+}
+
 
 export type TurnStatus = 'completed' | 'cancelled' | 'failed'
 
@@ -120,6 +147,8 @@ export function parseClientFrame(raw: string): ClientFrame {
         ...(typeof f.sentAt === 'number' ? { sentAt: f.sentAt } : {}),
         ...(f.via === 'voice' || f.via === 'text' ? { via: f.via } : {}),
         ...(parseScreen(f.screen) === undefined ? {} : { screen: parseScreen(f.screen) }),
+        ...(parseClock(f.clock) === undefined ? {} : { clock: parseClock(f.clock) }),
+        ...(parseWhere(f.where) === undefined ? {} : { where: parseWhere(f.where) }),
       }
     case 'settings.set': {
       const out: { v: 1; type: 'settings.set'; voiceModel?: string; textModel?: string; persona?: string } = { v: 1, type: 'settings.set' }

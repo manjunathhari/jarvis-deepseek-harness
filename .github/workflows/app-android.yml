@@ -59,6 +59,22 @@ jobs:
         run: npx tauri android init --ci
       - name: Add the microphone permission
         run: python3 app/android/patch.py app/src-tauri/gen/android
+      - name: Use Dan's own signing key, so updates install over the old app
+        # Without it every run signs with a fresh throwaway debug key, and Android refuses to
+        # install the new app over the old one ("conflicts with an existing package").
+        # DAN_ANDROID_KEYSTORE is a base64 debug keystore (alias androiddebugkey, password android).
+        env:
+          DAN_ANDROID_KEYSTORE: ${{ secrets.DAN_ANDROID_KEYSTORE }}
+        run: |
+          if [ -z "$DAN_ANDROID_KEYSTORE" ]; then
+            echo "::warning::DAN_ANDROID_KEYSTORE is not set: this build uses a throwaway key and will not install over an earlier one"
+            exit 0
+          fi
+          for dir in "$HOME/.android" ${ANDROID_USER_HOME:+"$ANDROID_USER_HOME"}; do
+            mkdir -p "$dir"
+            printf '%s' "$DAN_ANDROID_KEYSTORE" | base64 -d > "$dir/debug.keystore"
+          done
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -i fingerprint
       - name: Build the app
         working-directory: app/src-tauri
         env:
@@ -72,6 +88,8 @@ jobs:
           apk=$(find app/src-tauri/gen/android -name '*.apk' | head -1)
           ls -l "$apk"
           sha256sum "$apk"
+          # The signing certificate: the same on every build once DAN_ANDROID_KEYSTORE is set.
+          "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs "$apk" 2>/dev/null | grep -i 'SHA-256' | head -1 || true
           unzip -l "$apk" | grep -E '\.so$|AndroidManifest|phone\.html' || true
           unzip -l "$apk" | grep -q "lib/${{ matrix.abi }}/libjarvis_lib.so" || { echo "missing libjarvis_lib.so"; exit 1; }
       - name: Let the emulator use hardware acceleration

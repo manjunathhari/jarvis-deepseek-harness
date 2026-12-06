@@ -103,3 +103,4 @@ html, body { background: var(--view); user-select: none; -webkit-tap-highlight-c
 .sheet.notes .card-x:hover { background: transparent; color: var(--muted); }
 .sheet.notes .card-x.pos:hover { color: var(--jarvis); }
 .sheet.notes #note-close:active { background: #dc2626; color: #fff; }
+.phone .loc-pin { margin-left: 6px; font-size: 12px; opacity: .8; }

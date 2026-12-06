@@ -29,6 +29,7 @@ fn main() {
             "voice_control",
             "note_closed",
             "phone_notes",
+            "device_position",
         ]),
     ))
     .expect("failed to run tauri build script");

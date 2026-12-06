@@ -15,6 +15,7 @@
   "files": [
     "dist/*.js",
     "cordis.patch.yml",
+    "data/places.tsv.gz",
     "README.md"
   ],
   "dsh": {

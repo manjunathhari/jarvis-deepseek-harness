@@ -37,7 +37,7 @@
           <canvas id="wave"></canvas>
           <button type="button" class="mic" id="mic" aria-label="Talk to Jarvis" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg></button>
         </div>
-        <div class="status" id="status">Starting…</div>
+        <div class="status"><span id="status">Starting…</span><span class="loc-pin" id="loc-pin" hidden title="Your town goes with each request" aria-label="Location shared"> 📍</span></div>
         <div class="heard" id="heard" aria-live="polite"></div>
 
         <section class="reply" id="reply" aria-live="polite"></section>
@@ -91,6 +91,20 @@
             </div>
             <label class="check"><input type="checkbox" id="files-paused"> Pause Dan's file access</label>
             <div class="setup-note" id="files-note"></div>
+          </fieldset>
+          <fieldset class="brain" id="location">
+            <div class="card-title sub">Location</div>
+            <label class="field">What Dan knows of where you are
+              <select id="loc-mode" aria-label="Location">
+                <option value="city">City only (approximate)</option>
+                <option value="precise">Precise</option>
+                <option value="off">Off</option>
+              </select>
+            </label>
+            <label class="field">Your town, if Windows location is off
+              <input id="loc-town" maxlength="80" placeholder="e.g. Bengaluru" aria-label="Your town">
+            </label>
+            <div class="setup-note">Dan always gets your local time. Windows location must allow desktop apps (Settings &gt; Privacy &gt; Location). No coordinates are kept.</div>
           </fieldset>
           <div class="card-title sub">Connect to your Jarvis server</div>
           <input id="server-url" placeholder="ws://jarvis-brain:8790/v1" aria-label="Server address">
@@ -158,6 +172,7 @@
     </div>
   </main>
   <script src="nebula.js"></script>
+  <script src="place.js"></script>
   <script src="orb.js"></script>
   <script src="voice.js"></script>
 </body>

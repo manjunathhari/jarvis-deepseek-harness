@@ -43,6 +43,15 @@ PC: Jarvis app ──WebSocket (Tailscale)──▶ jarvis-gate :8790 (Rust)
   `[device: phone, portrait 412x915]` or `[device: pc]`. The phone adds an optional
   `screen: { width, height, orientation }` (CSS px, 1 to 20000; orientation `portrait` or
   `landscape`) to its `say` frames; the gate checks it and the relay drops odd values. With no request running, window tools use the PC.
+- Both apps add `clock: { local: "2026-12-06 07:30", tz: "Asia/Kolkata" }` (local time to the
+  minute, IANA zone) and `where` to each `say`. `where` is `{ mode: "off" }`,
+  `{ mode: "set", city }` (a town typed in Settings, 1 to 80 characters), or
+  `{ mode: "city" | "precise", lat, lon }` (rounded on the device to 0.1° or 0.001°). The relay
+  names the town from its own offline list (`server/relay/data/places.tsv.gz`, GeoNames CC BY 4.0)
+  and puts only that in the device line, e.g.
+  `[device: phone, portrait 412x915, local: 2026-12-06 07:30, tz: Asia/Kolkata, loc: Bengaluru, IN (approx)]`.
+  Coordinates are never logged, stored or shown to Dan: "precise" only names the nearest place
+  ("near Indiranagar, IN") instead of the nearest big town. No `where` or `off` gives `loc: unknown`.
 - Both sides send `ping` every 15 s; the server drops a socket silent for 45 s.
 
 Every frame is one JSON object with `"v": 1` and a `"type"`.
@@ -51,7 +60,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 
 | type | fields | meaning |
 |---|---|---|
-| `say` | `requestId`, `text`, `sentAt`, `via?` (`voice` \| `text`), `screen?` | A typed or spoken request. Starts a turn. `via` picks the brain model (see Brain settings); missing means `text`. `screen` is the phone's screen (see above). |
+| `say` | `requestId`, `text`, `sentAt`, `via?` (`voice` \| `text`), `screen?`, `clock?`, `where?` | A typed or spoken request. Starts a turn. `via` picks the brain model (see Brain settings); missing means `text`. `screen` is the phone's screen (see above). |
 | `settings.set` | `voiceModel?`, `textModel?`, `persona?` | Change the brain settings. An empty `persona` means back to the default. Answered with `settings` (and `error` code `BAD_SETTINGS` if refused). |
 | `cancel` | `requestId` | Stop the turn now (talk-over, Esc, "stop"). |
 | `approval.answer` | `approvalId`, `outcome` (`allowed-once` \| `rejected`) | The user's answer on the orb's approval card. |

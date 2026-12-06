@@ -15,6 +15,7 @@ mod files;
 mod orb;
 #[cfg(mobile)]
 mod phone;
+mod place;
 mod settings;
 mod voice;
 #[cfg(desktop)]
@@ -179,7 +180,7 @@ fn screen_json(screen: Option<Screen>) -> Option<serde_json::Value> {
 }
 
 #[tauri::command]
-fn say(app: AppHandle, text: String, via: Option<String>, screen: Option<Screen>) -> Result<String, String> {
+fn say(app: AppHandle, text: String, via: Option<String>, screen: Option<Screen>, clock: Option<place::Clock>, place: Option<place::Place>) -> Result<String, String> {
     let text = text.trim().to_string();
     if text.is_empty() || text.chars().count() > 8_000 {
         return Err("Say something between 1 and 8,000 characters.".into());
@@ -190,6 +191,8 @@ fn say(app: AppHandle, text: String, via: Option<String>, screen: Option<Screen>
     let via = if via.as_deref() == Some("voice") { "voice" } else { "text" };
     let mut frame = json!({ "v": 1, "type": "say", "requestId": request_id, "text": text, "sentAt": sent_at, "via": via });
     if let Some(screen) = screen_json(screen) { frame["screen"] = screen; }
+    if let Some(clock) = place::clock_json(clock) { frame["clock"] = clock; }
+    if let Some(place) = place::place_json(place) { frame["where"] = place; }
     if !send_frame(&app, frame) {
         return Err("I can't reach the server right now.".into());
     }
@@ -655,6 +658,7 @@ pub fn run() {
 #[cfg(mobile)]
 fn run_phone() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_geolocation::init())
         .manage(Shared::default())
         .manage(voice::Voice::default())
         .setup(|app| {
@@ -779,6 +783,7 @@ fn run_desktop() {
             orb::orb_focus_window,
             files::files_settings,
             files::files_set,
+            place::device_position,
             voice::voice_start,
             voice::voice_stop,
             voice::voice_audio,
