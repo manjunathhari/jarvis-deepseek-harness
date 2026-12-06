@@ -1,0 +1,313 @@
+/**
+ * Dan's artifacts: rich content (an app, a chart, a formatted document, a
+ * diagram, code) shown in the artifact panel on the PC (docked beside the orb's
+ * chat) or as a full-screen card on the phone. Every update_artifact adds a
+ * version; the user flips between them on the panel.
+ *
+ * The record (all versions) lives here on the server, in $DSH_HOME/jarvis-artifacts,
+ * so Dan can read one back and revise it, and a closed panel reopens with its
+ * history. The device renders the content in a sandboxed frame (see the app's
+ * artifact.rs): no network unless the user allows it, no access to Dan's folder,
+ * memory or keys.
+ */
+
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { ArtifactType, ServerFrame } from './protocol.js'
+import type { WindowBridge } from './tools.js'
+
+/** The same list as protocol.ts (kept here as a value so the tests run straight from the source). */
+export const ARTIFACT_TYPES = ['html', 'react', 'markdown', 'svg', 'mermaid', 'code'] as const satisfies readonly ArtifactType[]
+
+/** Most characters in one version (the app refuses more too). */
+export const MAX_ARTIFACT_CHARS = 300_000
+/** Versions kept per artifact. */
+export const MAX_VERSIONS = 100
+/** A window frame must fit through the gate (2 MB from the brain), with room to spare. */
+export const MAX_FRAME_BYTES = 1_900_000
+const MAX_TITLE = 60
+
+export interface ArtifactVersion { version: number; content: string; at: number }
+
+export interface ArtifactRecord {
+  artifactId: string
+  type: ArtifactType
+  title: string
+  language?: string
+  versions: ArtifactVersion[]
+  /** The window showing it now, if any. */
+  windowId?: string
+  updated: number
+}
+
+export const ARTIFACT_RULES = `Artifacts: for anything the user will look at, use or keep (an app or tool such as a calculator, a game, a chart or dashboard, a formatted document or report, a diagram, an SVG picture, or more than a few lines of code), call open_artifact rather than open_window. It opens a panel beside the chat on the PC and a full-screen card on the phone. Types:
+- react: one component with a default export (export default function App() {...}). Style with Tailwind classes. It may import only react, recharts, lucide-react and lodash; there are no other packages, no network (fetch fails) and no localStorage or sessionStorage, so keep state in React.
+- html: a whole page with its CSS and JavaScript inline; no external scripts, fonts or images from the internet.
+- markdown: a formatted document (headings, tables, lists, code blocks; a \`\`\`mermaid block draws a diagram).
+- svg: one <svg> picture. mermaid: diagram source only. code: one file, with language set.
+To revise, call update_artifact with the whole new content: it becomes v2, v3 and so on, and the user can flip back to earlier versions. If the current content is not in front of you, read it with get_artifact first. list_artifacts finds earlier ones; get_artifact with show true reopens one. Say in one sentence what you made or changed; never paste the artifact's content into the chat or a note.`
+
+function isType(t: unknown): t is ArtifactType {
+  return typeof t === 'string' && (ARTIFACT_TYPES as readonly string[]).includes(t)
+}
+
+export function cleanLanguage(l: unknown): string | undefined {
+  if (typeof l !== 'string') return undefined
+  const s = l.trim().toLowerCase()
+  return /^[a-z0-9+#._-]{1,32}$/.test(s) ? s : undefined
+}
+
+export function latest(r: ArtifactRecord): ArtifactVersion {
+  return r.versions[r.versions.length - 1]!
+}
+
+/**
+ * The window.open frame for an artifact: the latest version as `content`, and as many
+ * earlier versions as fit in one frame (newest first), so the panel can flip back.
+ */
+export function openFrame(r: ArtifactRecord, windowId: string): Extract<ServerFrame, { type: 'window.open' }> {
+  const top = latest(r)
+  const frame: Extract<ServerFrame, { type: 'window.open' }> = {
+    v: 1, type: 'window.open', windowId, kind: 'artifact', title: r.title, content: top.content,
+    artifact: { artifactId: r.artifactId, type: r.type, version: top.version, ...(r.language ? { language: r.language } : {}) },
+  }
+  const older: Array<{ version: number; content: string }> = []
+  let size = Buffer.byteLength(JSON.stringify(frame))
+  for (let i = r.versions.length - 2; i >= 0; i--) {
+    const v = r.versions[i]!
+    const add = Buffer.byteLength(JSON.stringify({ version: v.version, content: v.content })) + 1
+    if (size + add > MAX_FRAME_BYTES) break
+    older.unshift({ version: v.version, content: v.content })
+    size += add
+  }
+  if (older.length > 0) frame.artifact!.older = older
+  return frame
+}
+
+export function updateFrame(r: ArtifactRecord, windowId: string): Extract<ServerFrame, { type: 'window.update' }> {
+  const top = latest(r)
+  return { v: 1, type: 'window.update', windowId, title: r.title, content: top.content, artifact: { version: top.version } }
+}
+
+/** Check content before it becomes a version. Returns a reason to refuse, or undefined. */
+export function refuse(content: string): string | undefined {
+  if (content.trim() === '') return 'The artifact is empty.'
+  if (content.length > MAX_ARTIFACT_CHARS) return `That is more than ${MAX_ARTIFACT_CHARS.toLocaleString('en')} characters; make it smaller.`
+  if (Buffer.byteLength(JSON.stringify(content)) > MAX_FRAME_BYTES - 4_096) return 'That is too large to send to the screen; make it smaller.'
+  return undefined
+}
+
+/** Artifacts on disk, one JSON file each. */
+export class ArtifactStore {
+  private readonly cache = new Map<string, ArtifactRecord>()
+  private readonly dir: string
+  private readonly warn: (m: string) => void
+  constructor(dir: string, warn: (m: string) => void = () => {}) {
+    this.dir = dir
+    this.warn = warn
+    mkdirSync(dir, { recursive: true })
+  }
+
+  private file(id: string): string { return join(this.dir, `${id}.json`) }
+
+  create(type: ArtifactType, title: string, content: string, language?: string): ArtifactRecord {
+    const now = Date.now()
+    const r: ArtifactRecord = {
+      artifactId: `art-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+      type, title: title.trim().slice(0, MAX_TITLE) || 'Artifact',
+      ...(type === 'code' && cleanLanguage(language) ? { language: cleanLanguage(language) } : {}),
+      versions: [{ version: 1, content, at: now }], updated: now,
+    }
+    this.save(r)
+    return r
+  }
+
+  get(id: string): ArtifactRecord | undefined {
+    if (!/^art-[a-z0-9]{1,40}$/.test(id)) return undefined
+    const hit = this.cache.get(id)
+    if (hit) return hit
+    try {
+      const r = JSON.parse(readFileSync(this.file(id), 'utf8')) as ArtifactRecord
+      if (r.artifactId !== id || !isType(r.type) || !Array.isArray(r.versions) || r.versions.length === 0) return undefined
+      this.cache.set(id, r)
+      return r
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Add a version (the whole new content). */
+  update(id: string, content: string, title?: string): ArtifactRecord | undefined {
+    const r = this.get(id)
+    if (!r) return undefined
+    const now = Date.now()
+    r.versions.push({ version: latest(r).version + 1, content, at: now })
+    if (r.versions.length > MAX_VERSIONS) r.versions.splice(0, r.versions.length - MAX_VERSIONS)
+    if (title?.trim()) r.title = title.trim().slice(0, MAX_TITLE)
+    r.updated = now
+    this.save(r)
+    return r
+  }
+
+  setWindow(id: string, windowId: string | undefined): void {
+    const r = this.get(id)
+    if (!r || r.windowId === windowId) return
+    if (windowId === undefined) delete r.windowId
+    else r.windowId = windowId
+    this.save(r)
+  }
+
+  /** Most recently changed first. */
+  list(limit = 20): ArtifactRecord[] {
+    let names: string[] = []
+    try { names = readdirSync(this.dir).filter(n => /^art-[a-z0-9]+\.json$/.test(n)) } catch { /* empty */ }
+    return names
+      .map(n => ({ n, t: (() => { try { return statSync(join(this.dir, n)).mtimeMs } catch { return 0 } })() }))
+      .sort((a, b) => b.t - a.t)
+      .slice(0, limit)
+      .map(({ n }) => this.get(n.slice(0, -5)))
+      .filter((r): r is ArtifactRecord => r !== undefined)
+  }
+
+  private save(r: ArtifactRecord): void {
+    this.cache.set(r.artifactId, r)
+    const tmp = `${this.file(r.artifactId)}.tmp`
+    try {
+      writeFileSync(tmp, JSON.stringify(r))
+      renameSync(tmp, this.file(r.artifactId))
+    } catch (error) {
+      this.warn(`could not save artifact ${r.artifactId}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+}
+
+const artifactResult = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    ok: { type: 'boolean', required: true },
+    artifactId: { type: 'string' },
+    version: { type: 'integer' },
+    windowId: { type: 'string' },
+    message: { type: 'string', required: true },
+  },
+} as const
+
+const output = {
+  schema: artifactResult,
+  render: (_args: unknown, value: { message: string }) => [{ type: 'text' as const, text: value.message }],
+}
+
+function ago(ms: number): string {
+  const m = Math.round((Date.now() - ms) / 60_000)
+  if (m < 1) return 'just now'
+  if (m < 60) return `${m} min ago`
+  const h = Math.round(m / 60)
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`
+}
+
+export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store: ArtifactStore): void {
+  const isOpen = (r: ArtifactRecord) => r.windowId !== undefined && bridge.openWindows().some(w => w.windowId === r.windowId)
+
+  /** Show the record: update its open window, or open a new one with its history. */
+  async function show(r: ArtifactRecord): Promise<{ ok: boolean; windowId?: string; error?: string }> {
+    if (isOpen(r)) {
+      const windowId = r.windowId!
+      const result = await bridge.command(updateFrame(r, windowId), 8_000)
+      if (result.ok) return { ok: true, windowId }
+      // The window went away without telling us: open a fresh one.
+    }
+    const windowId = `w-${randomUUID().slice(0, 8)}`
+    const result = await bridge.command(openFrame(r, windowId), 10_000)
+    store.setWindow(r.artifactId, result.ok ? windowId : undefined)
+    return result.ok ? { ok: true, windowId } : { ok: false, ...(result.error ? { error: result.error } : {}) }
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'open_artifact',
+    description: 'Make a new artifact and show it in the artifact panel (beside the chat on the PC, a full-screen card on the phone): '
+      + 'an app or tool, a chart, a formatted document, a diagram, an SVG or a file of code. Returns its artifactId for update_artifact.',
+    parameters: {
+      type: { type: 'string', required: true, enum: [...ARTIFACT_TYPES], description: 'react (one component, default export, Tailwind), html (a whole page), markdown, svg, mermaid or code.' },
+      title: { type: 'string', required: true, description: 'Short title, at most 60 characters.' },
+      content: { type: 'string', required: true, description: 'The whole artifact: the component, page, document, SVG, diagram source or code.' },
+      language: { type: 'string', description: 'For type code: the language, e.g. python, rust, typescript, sql.' },
+    },
+    output,
+    async execute(args) {
+      const why = refuse(args.content)
+      if (why) return { ok: false, message: why }
+      const r = store.create(args.type, args.title, args.content, args.language)
+      const shown = await show(r)
+      ctx.logger.info(`jarvis-relay: open_artifact ${r.artifactId} (${r.type}, ${args.content.length} chars) ${shown.ok ? `in ${shown.windowId}` : `not shown: ${shown.error}`}`)
+      return shown.ok
+        ? { ok: true, artifactId: r.artifactId, version: 1, windowId: shown.windowId!, message: `Opened artifact ${r.artifactId} "${r.title}" (v1).` }
+        : { ok: false, artifactId: r.artifactId, version: 1, message: `Saved artifact ${r.artifactId} (v1), but could not show it: ${shown.error ?? 'no device is connected'}.` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'update_artifact',
+    description: 'Revise an artifact: the whole new content replaces the shown one as the next version (v2, v3...). '
+      + 'Earlier versions are kept and the user can flip back to them. Reopens the panel if it was closed.',
+    parameters: {
+      artifactId: { type: 'string', required: true, description: 'Id from open_artifact or list_artifacts.' },
+      content: { type: 'string', required: true, description: 'The whole new content (not a diff).' },
+      title: { type: 'string', description: 'New title, if it should change.' },
+    },
+    output,
+    async execute(args) {
+      if (!store.get(args.artifactId)) return { ok: false, message: `No artifact ${args.artifactId}. Use list_artifacts to find it.` }
+      const why = refuse(args.content)
+      if (why) return { ok: false, message: why }
+      const r = store.update(args.artifactId, args.content, args.title)!
+      const version = latest(r).version
+      const shown = await show(r)
+      return shown.ok
+        ? { ok: true, artifactId: r.artifactId, version, windowId: shown.windowId!, message: `Updated ${r.artifactId} "${r.title}" to v${version}.` }
+        : { ok: false, artifactId: r.artifactId, version, message: `Saved v${version} of ${r.artifactId}, but could not show it: ${shown.error ?? 'no device is connected'}.` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'get_artifact',
+    description: 'Read an artifact\'s content (the latest version, or the one given), to revise it. With show true, also reopen it on the user\'s screen.',
+    parameters: {
+      artifactId: { type: 'string', required: true, description: 'Id from open_artifact or list_artifacts.' },
+      version: { type: 'integer', description: 'Version number; default the latest.' },
+      show: { type: 'boolean', description: 'Also open it in the artifact panel.' },
+    },
+    output,
+    async execute(args) {
+      const r = store.get(args.artifactId)
+      if (!r) return { ok: false, message: `No artifact ${args.artifactId}. Use list_artifacts to find it.` }
+      const v = args.version === undefined ? latest(r) : r.versions.find(x => x.version === args.version)
+      if (!v) return { ok: false, message: `${r.artifactId} has versions ${r.versions[0]!.version} to ${latest(r).version}.` }
+      let note = ''
+      if (args.show) {
+        const shown = await show(r)
+        note = shown.ok ? ' It is open on the screen.' : ` Could not show it: ${shown.error ?? 'no device is connected'}.`
+      }
+      const head = `${r.artifactId} "${r.title}" (${r.type}${r.language ? `, ${r.language}` : ''}), v${v.version} of ${latest(r).version}.${note}`
+      return { ok: true, artifactId: r.artifactId, version: v.version, message: `${head}\n\n${v.content}` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'list_artifacts',
+    description: 'List your recent artifacts (newest first): id, title, type, versions and when last changed.',
+    parameters: {},
+    output,
+    async execute() {
+      const all = store.list(20)
+      if (all.length === 0) return { ok: true, message: 'No artifacts yet.' }
+      return {
+        ok: true,
+        message: all.map(r => `${r.artifactId}: "${r.title}" (${r.type}, v${latest(r).version}, ${ago(r.updated)}${isOpen(r) ? ', open' : ''})`).join('\n'),
+      }
+    },
+  }))
+}

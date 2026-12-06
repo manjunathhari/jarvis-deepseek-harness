@@ -65,8 +65,18 @@ export function parseWhere(value: unknown): Where | undefined {
 
 export type TurnStatus = 'completed' | 'cancelled' | 'failed'
 
-/** note = plain text; web = a page from Dan's browser (screenshot, address, text). */
-export type WindowKind = 'note' | 'web'
+/** note = plain text; web = a page from Dan's browser (screenshot, address, text); artifact = the artifact panel. */
+export type WindowKind = 'note' | 'web' | 'artifact'
+
+/** What an artifact can be (artifacts.ts; the app renders each in a sandboxed frame). */
+export const ARTIFACT_TYPES = ['html', 'react', 'markdown', 'svg', 'mermaid', 'code'] as const
+export type ArtifactType = typeof ARTIFACT_TYPES[number]
+
+/** An artifact window's details: `content` carries the latest version, `older` earlier ones. */
+export interface ArtifactOpen {
+  artifactId: string; type: ArtifactType; version: number; language?: string
+  older?: Array<{ version: number; content: string }>
+}
 
 /** Text styling for a note window. */
 export interface NoteStyle { fontSize?: number; monospace?: boolean; wrap?: boolean }
@@ -101,8 +111,14 @@ export type ServerFrame =
     v: 1; type: 'window.open'; windowId: string; kind: WindowKind; title: string; content: string; style?: NoteStyle
     /** Web windows: the page's address and a screenshot as a data:image/jpeg or image/png URL. */
     url?: string; image?: string
+    /** Artifact windows (kind artifact). */
+    artifact?: ArtifactOpen
   }
-  | { v: 1; type: 'window.update'; windowId: string; title?: string; content?: string; style?: NoteStyle; url?: string; image?: string }
+  | {
+    v: 1; type: 'window.update'; windowId: string; title?: string; content?: string; style?: NoteStyle; url?: string; image?: string
+    /** Artifact windows: `content` is this new version. */
+    artifact?: { version: number }
+  }
   | { v: 1; type: 'desk.command'; requestId: string; op: DeskOp; args: Record<string, unknown> }
   | { v: 1; type: 'fs.command'; requestId: string; op: FsOp; args: Record<string, unknown>; approvalId?: string }
   | { v: 1; type: 'window.close'; windowId: string }

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Artifact</title>
+  <!-- The sandboxed artifact frame. The app fills in the data below and serves this page
+       with its own Content-Security-Policy: no network, no Tauri, an opaque origin. -->
+  <link rel="stylesheet" href="/frame.css">
+  <script id="artifact-data" type="application/json">__DAN_ARTIFACT_DATA__</script>
+  <script src="/guard.js"></script>
+  <script src="/frame.js"></script>
+</head>
+<body>
+  <div id="root"></div>
+</body>
+</html>

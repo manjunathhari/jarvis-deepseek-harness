@@ -21,6 +21,8 @@
 //                            "forget memory <id>" calls forget (long-term memory, MemPalace)
 //   Dan's folder lines    -> "list my dan folder" calls fs_list, "save a shopping note" calls fs_write,
 //                            "bin the shopping note" calls fs_delete (they run on the PC)
+//   artifacts             -> "make me a calculator" calls open_artifact (react); "make the calculator purple"
+//                            calls update_artifact on the last artifact id in the history (the next version)
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -98,6 +100,7 @@ createServer((req, res) => {
       else if (/Approved/.test(text)) await streamText(res, 'Approved and done, sir.')
       else if (/Not approved/.test(text)) await streamText(res, 'Very good, sir. I left it alone.')
       else if (/Opened window/.test(text)) await streamText(res, 'I have opened a window for you, sir.')
+      else if (/^(Opened artifact|Updated art-)/.test(text)) await streamText(res, `Done, sir. ${text}`)
       else if (/Closed/.test(text)) await streamText(res, 'Screen cleared, sir.')
       else if (/^Switched to/.test(text)) await streamText(res, `Very good. ${text}`)
       else if (/^Opened web window/.test(text)) await streamText(res, `On your screen now, sir. ${text}`)
@@ -157,6 +160,11 @@ createServer((req, res) => {
         streamToolCall(res, 'fs_write', { path: 'notes/shopping.md', content: 'Milk\nEggs\n' })
       } else if (lower.includes('bin the shopping note')) {
         streamToolCall(res, 'fs_delete', { path: 'notes/shopping.md' })
+      } else if (lower.includes('make me a calculator')) {
+        streamToolCall(res, 'open_artifact', { type: 'react', title: 'Calculator', content: 'export default function App() { return <div className="p-4">calculator v1</div> }' })
+      } else if (lower.includes('make the calculator purple')) {
+        const id = refFor(messages, /\b(art-[a-z0-9]+)\b/)
+        streamToolCall(res, 'update_artifact', { artifactId: id, content: 'export default function App() { return <div className="p-4 bg-violet-500">calculator, purple</div> }' })
       } else if (lower.includes('open a test window')) {
         streamToolCall(res, 'open_window', { kind: 'note', title: 'Test window', content: 'Hello from the brain on the server.\nThis window was opened by a tool call.' })
       } else if (lower.includes('close it') || lower.includes('clear')) {

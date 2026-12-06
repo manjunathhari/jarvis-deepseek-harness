@@ -1,4 +1,10 @@
 fn main() {
+    // The artifact panel's libraries are built by app/artifact-lib (npm ci && npm run build).
+    // Without them React, Markdown, Mermaid and code artifacts cannot render.
+    println!("cargo:rerun-if-changed=../ui/artifact/lib");
+    if !std::path::Path::new("../ui/artifact/lib/react-runtime.js").exists() {
+        println!("cargo:warning=app/ui/artifact/lib is missing: run `npm ci && npm run build` in app/artifact-lib before building the app");
+    }
     // Declare the app's own commands so each window gets only the ones its
     // capability file lists: the orb can talk to the brain, task windows can
     // only read their own content.
@@ -29,6 +35,13 @@ fn main() {
             "voice_control",
             "note_closed",
             "phone_notes",
+            "artifact_info",
+            "artifact_source",
+            "artifact_network",
+            "artifact_download",
+            "artifact_save",
+            "artifact_dock",
+            "artifact_fullscreen",
             "device_position",
         ]),
     ))

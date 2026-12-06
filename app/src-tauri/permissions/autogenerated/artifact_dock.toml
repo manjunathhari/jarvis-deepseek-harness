@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-dock"
+description = "Enables the artifact_dock command without any pre-configured scope."
+commands.allow = ["artifact_dock"]
+
+[[permission]]
+identifier = "deny-artifact-dock"
+description = "Denies the artifact_dock command without any pre-configured scope."
+commands.deny = ["artifact_dock"]

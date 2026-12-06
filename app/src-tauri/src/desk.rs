@@ -34,7 +34,7 @@ impl Rect {
         let h = (self.bottom().min(other.bottom()) - self.y.max(other.y)).max(0) as i64;
         w * h
     }
-    fn center(&self) -> (i32, i32) {
+    pub fn center(&self) -> (i32, i32) {
         (self.x + self.w / 2, self.y + self.h / 2)
     }
 }
@@ -374,6 +374,39 @@ pub fn settle_orb(r: Rect, layout: &OrbLayout, s: &Screen) -> Rect {
     fit(snap_edges(sized, s, s.px(ORB_SNAP)), s)
 }
 
+/// Size of an artifact panel when it opens, logical px.
+pub const DOCK_SIZE: (f64, f64) = (720.0, 640.0);
+const DOCK_GAP: f64 = 8.0;
+
+/// Where an artifact panel opens: docked beside the orb's window (its chat), on the
+/// right if it fits, else on the left, else on the wider side, shrunk to fit. With
+/// the orb maximized (chat filling the screen) it takes the right 45% of the screen.
+pub fn dock_beside(orb: Rect, maximized: bool, s: &Screen) -> Rect {
+    let work = s.work;
+    if maximized {
+        let w = ((work.w as f64 * 0.45) as i32).max(s.px(480.0)).min(work.w);
+        return Rect::new(work.x + work.w - w, work.y, w, work.h);
+    }
+    let gap = s.px(DOCK_GAP);
+    let want_w = s.px(DOCK_SIZE.0);
+    let h = orb.h.max(s.px(DOCK_SIZE.1)).min(work.h);
+    let right_room = work.x + work.w - (orb.x + orb.w + gap);
+    let left_room = orb.x - gap - work.x;
+    let (x, w) = if right_room >= want_w {
+        (orb.x + orb.w + gap, want_w)
+    } else if left_room >= want_w {
+        (orb.x - gap - want_w, want_w)
+    } else if right_room >= left_room {
+        let w = right_room.max(s.px(MIN_W));
+        (orb.x + orb.w + gap, w)
+    } else {
+        let w = left_room.max(s.px(MIN_W));
+        (orb.x - gap - w, w)
+    };
+    // Top aligned with the orb's window, kept on screen.
+    clamp(Rect::new(x, orb.y, w, h), s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,5 +603,36 @@ mod tests {
         let screens = [screen100(), screen150()];
         assert_eq!(screen_at((2500, 300), &screens), 1);
         assert_eq!(screen_at((-50, 300), &screens), 0);
+    }
+
+    #[test]
+    fn artifact_panel_docks_beside_the_orb() {
+        let s = screen100();
+        // Orb (with its chat) on the left: panel to its right, top aligned, 720 wide.
+        let orb = Rect::new(100, 200, 300, 440);
+        let r = dock_beside(orb, false, &s);
+        assert_eq!((r.x, r.y, r.w), (408, 200, 720));
+        assert!(r.h >= 640 && r.y + r.h <= 1032);
+        // Orb at the bottom right (the default): no room on the right, so on the left.
+        let orb = Rect::new(1596, 568, 300, 440);
+        let r = dock_beside(orb, false, &s);
+        assert_eq!(r.x + r.w, 1596 - 8);
+        assert!(r.y >= 0 && r.y + r.h <= 1032, "kept on screen: {r:?}");
+        // Orb in the middle of a small screen: the wider side (left here), shrunk.
+        let small = Screen { work: Rect::new(0, 0, 1280, 680), bounds: Rect::new(0, 0, 1280, 720), ..screen100() };
+        let r = dock_beside(Rect::new(500, 100, 300, 440), false, &small);
+        assert_eq!((r.x, r.x + r.w), (0, 492));
+        let r = dock_beside(Rect::new(460, 100, 300, 440), false, &small);
+        assert_eq!((r.x, r.x + r.w), (768, 1280));
+        assert_eq!(r.h, 640);
+        // Chat maximized: the right 45% of the screen.
+        let r = dock_beside(s.work, true, &s);
+        assert_eq!((r.x + r.w, r.y, r.h), (1920, 0, 1032));
+        assert_eq!(r.w, 864);
+        // 150% scaling: logical sizes scale.
+        let b = screen150();
+        let r = dock_beside(Rect::new(1920 + 100, 100, 450, 660), false, &b);
+        assert_eq!(r.w, 1080);
+        assert_eq!(r.x, 1920 + 100 + 450 + 12);
     }
 }

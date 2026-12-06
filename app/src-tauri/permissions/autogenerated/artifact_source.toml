@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-source"
+description = "Enables the artifact_source command without any pre-configured scope."
+commands.allow = ["artifact_source"]
+
+[[permission]]
+identifier = "deny-artifact-source"
+description = "Denies the artifact_source command without any pre-configured scope."
+commands.deny = ["artifact_source"]

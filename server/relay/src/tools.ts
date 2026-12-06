@@ -121,7 +121,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
       + 'Kind "note" shows plain text (line breaks kept). Put anything the user may want to copy (a prompt, code, a command, an address) in its own ``` block: the phone shows a copy button on each block. '
       + 'Returns the windowId to update or close it later.',
     parameters: {
-      kind: { type: 'string', required: true, enum: ['note'], description: 'Window type. Only "note" exists in the spike.' },
+      kind: { type: 'string', required: true, enum: ['note'], description: 'Window type: "note". For an app, chart, formatted document, diagram or code, use open_artifact instead.' },
       title: { type: 'string', required: true, description: 'Short window title, at most 60 characters.' },
       content: { type: 'string', required: true, description: 'Text to show in the window.' },
       ...styleParams,
@@ -158,6 +158,9 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
       render: (_args, value) => [{ type: 'text', text: value.ok ? `Updated ${value.windowId}.` : `Could not update: ${value.error ?? 'unknown error'}` }],
     },
     async execute(args) {
+      if (bridge.openWindows().some(w => w.windowId === args.windowId && w.kind === 'artifact')) {
+        return { windowId: args.windowId, ok: false, error: 'that window is an artifact: revise it with update_artifact' }
+      }
       const result = await bridge.command({
         v: 1, type: 'window.update', windowId: args.windowId,
         ...(args.title === undefined ? {} : { title: args.title.slice(0, 60) }),

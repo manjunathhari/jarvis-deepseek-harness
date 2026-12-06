@@ -1,0 +1,26 @@
+{
+  "name": "dan-artifact-lib",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Builds the libraries Dan's artifact panel renders with (React, Recharts, Lucide, Tailwind, Markdown, highlighting, Mermaid) into app/ui/artifact/lib. Everything is served from inside the app: an artifact never loads code from the internet.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/render.test.mjs"
+  },
+  "devDependencies": {
+    "@highlightjs/cdn-assets": "11.12.0",
+    "@tailwindcss/browser": "4.3.5",
+    "esbuild": "0.25.12",
+    "lodash": "4.17.21",
+    "lucide-react": "1.88.0",
+    "marked": "18.4.0",
+    "mermaid": "12.4.1",
+    "playwright": "1.63.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "recharts": "2.15.4",
+    "sucrase": "3.35.1"
+  }
+}

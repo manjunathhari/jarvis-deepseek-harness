@@ -37,6 +37,7 @@ import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge } from './files.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
+import { ARTIFACT_RULES, ArtifactStore, registerArtifactTools } from './artifacts.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -204,6 +205,12 @@ export function apply(ctx: Context): void {
   }
   registerWindowTools(ctx, bridge)
   registerBrowseTools(ctx, bridge, readBrowseSettings())
+  // Dan's artifacts (apps, charts, documents, diagrams, code) with their versions.
+  const artifacts = new ArtifactStore(
+    process.env.JARVIS_ARTIFACTS_DIR ?? join(settings.dshHome, 'jarvis-artifacts'),
+    message => ctx.logger.warn(`jarvis-relay: ${message}`),
+  )
+  registerArtifactTools(ctx, bridge, artifacts)
 
   // ── Dan's folder on the PC: fs.command / fs.result, never to a phone ─────
   const pcClient = (): Client | undefined => [...clients.values()].find(c => isOpen(c) && !c.phone)
@@ -368,6 +375,13 @@ export function apply(ctx: Context): void {
         name: 'deployment:files',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 2,
         text: FILE_RULES,
+        interpolate: false,
+      })
+      // Artifacts: their own section too, so adding them does not start a fresh conversation.
+      agentCtx.systemPrompt.section({
+        name: 'deployment:artifacts',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 3,
+        text: ARTIFACT_RULES,
         interpolate: false,
       })
       if (memoryEnabled(memorySettings)) {

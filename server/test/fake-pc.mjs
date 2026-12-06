@@ -313,6 +313,44 @@ await check('Dan\'s folder: yes on the orb sends the change with that card\'s id
   assert.match(t.reply, /Created notes\/shopping\.md/)
 })
 
+let artifactWindow
+await check('artifact: Dan makes a calculator in an artifact panel', async () => {
+  c.drain()
+  const t = await turn(c, 'make me a calculator')
+  const open = [...c.windows.values()].find(w => w.kind === 'artifact')
+  assert.ok(open, 'an artifact window opened')
+  assert.equal(open.artifact.type, 'react')
+  assert.equal(open.artifact.version, 1)
+  assert.match(open.artifact.artifactId, /^art-[a-z0-9]+$/)
+  assert.match(open.content, /calculator v1/)
+  assert.match(t.reply, /Opened artifact art-/)
+  artifactWindow = open
+  return `${open.artifact.artifactId} in ${open.windowId}`
+})
+
+await check('artifact: a revision is v2 in the same panel', async () => {
+  c.drain()
+  const t = await turn(c, 'make the calculator purple')
+  const update = await c.next(f => f.type === 'window.update' && f.windowId === artifactWindow.windowId, 1_000)
+  assert.deepEqual(update.artifact, { version: 2 })
+  assert.match(update.content, /purple/)
+  assert.match(t.reply, /to v2/)
+})
+
+await check('artifact: a panel closed by hand reopens with its earlier versions', async () => {
+  c.send({ type: 'window.closed', windowId: artifactWindow.windowId })
+  c.windows.delete(artifactWindow.windowId)
+  c.drain()
+  const t = await turn(c, 'make the calculator purple')
+  const open = [...c.windows.values()].find(w => w.kind === 'artifact')
+  assert.ok(open && open.windowId !== artifactWindow.windowId, 'a new panel')
+  assert.equal(open.artifact.version, 3)
+  assert.deepEqual(open.artifact.older.map(v => v.version), [1, 2])
+  assert.match(open.artifact.older[0].content, /calculator v1/)
+  assert.match(t.reply, /to v3/)
+  await turn(c, 'clear the screen')
+})
+
 if (process.env.EXPECT_MEMORY === '1') {
   const sleep = ms => new Promise(r => setTimeout(r, ms))
   await check('memory: remember saves a fact', async () => {
