@@ -49,6 +49,7 @@
   let spokenRecently = [];      // words George said lately (own-voice guard)
   let heardEl = null;
   let aecOn = true;             // the web view's echo cancellation is working on the mic
+  let roomAt = 0;               // when the morning review last read a line here
 
   // ── small helpers ────────────────────────────────────────────────────────
   const words = (t) => t.split(/\s+/).filter(Boolean);
@@ -140,6 +141,7 @@
       }
       case 'audio.none':
         pending.delete(f.id);
+        if (turn && f.id.startsWith(turn.prefix)) { turn.got++; roomDone(); }
         break;
       case 'error':
         if (f.code === 'VOICE_OFFLINE') showHeard('My voice is offline on the server. Retrying…', 'error');
@@ -173,6 +175,9 @@
     const cleaned = norm(text).join(' ');
     if (STOP_WORDS.test(cleaned)) {
       hush(); orb.stop(); showHeard('Stopped.');
+      // During the morning review, "stop" or "wait" also goes to the server, which stops
+      // or pauses the review (otherwise it would read the next line).
+      if (Date.now() - roomAt < 60_000) orb.say(text, { via: 'voice' });
       return;
     }
     if (isSpeaking() && isOwnVoice(text)) { showHeard(''); return; }   // George heard himself
@@ -310,6 +315,8 @@
     clearTimeout(fillerTimer);
     awaitingReply = false;
     schedule(buf);
+    turn.got++;
+    roomDone();
   }
   function prepareFillers() {
     FILLERS.forEach((text, k) => { if (!fillerBufs[k]) control({ type: 'speak', id: `filler-${k}`, text }); });
@@ -412,12 +419,31 @@
     turn.sentChars += end;
   }
 
+  // ── the morning review: say when a line has been read out ───────────────
+  // The server reads the review a line at a time (turns of origin "room") and moves on
+  // when this device says the line is finished: every piece made and played.
+  let roomTimer = null;
+  function roomDone() {
+    if (!turn?.room || turn.reported || !turn.ended || turn.got < turn.pieces) return;
+    clearTimeout(roomTimer);
+    // The last piece is scheduled: report once it has played.
+    const wait = Math.max(0, (playEnd - (outCtx?.currentTime ?? 0)) * 1000);
+    const t = turn;
+    roomTimer = setTimeout(() => {
+      if (t !== turn || t.reported) return;
+      if ([...playing].some((src) => !src.filler)) { roomDone(); return; }
+      t.reported = true;
+      invoke('review_spoken', { requestId: t.requestId }).catch(() => {});
+    }, wait + 60);
+  }
+
   orb.onFrame((f) => {
     if (!enabled) return;
     if (f.type === 'turn.start') {
       // A new reply: stop the last one, but let a filler finish (the answer queues behind it).
       if ([...playing].some((src) => !src.filler)) hush();
-      turn = { requestId: f.requestId, text: '', sentChars: 0, pieces: 0, carry: [], ended: false, prefix: `t${pieceSeq++}-` };
+      turn = { requestId: f.requestId, text: '', sentChars: 0, pieces: 0, got: 0, carry: [], ended: false, prefix: `t${pieceSeq++}-`, room: f.origin === 'room' };
+      if (turn.room) roomAt = Date.now();
       refreshState();
     } else if (f.type === 'text' && turn && f.requestId === turn.requestId) {
       turn.text += f.delta;
@@ -426,6 +452,7 @@
       if (f.type === 'turn.end' && f.status === 'completed') flushPieces(true);
       turn.ended = true;
       if (!turn.pieces) { clearTimeout(fillerTimer); awaitingReply = false; }
+      roomDone();
       refreshState();
     }
   });
@@ -537,7 +564,7 @@
       if (!linked) return false;
     }
     hush();
-    turn = { requestId: `read-${++readSeq}`, text: String(text).slice(0, 12000), sentChars: 0, pieces: 0, carry: [], ended: false, prefix: `r${pieceSeq++}-` };
+    turn = { requestId: `read-${++readSeq}`, text: String(text).slice(0, 12000), sentChars: 0, pieces: 0, got: 0, carry: [], ended: false, prefix: `r${pieceSeq++}-` };
     flushPieces(true);
     turn.ended = true;
     refreshState();

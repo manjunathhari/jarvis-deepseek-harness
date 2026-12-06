@@ -6,6 +6,7 @@
 //! - [`cluster`]: grouping headlines about the same story ("covered by N outlets").
 //! - [`layout`]: the free tile board: add, remove, move, resize, expand, collapse,
 //!   restore, reset, with other tiles moving out of the way.
+//! - [`review`]: the spoken morning review, built by code from a snapshot.
 //! - [`time`]: short relative times ("5 min ago") and country flags.
 //!
 //! jarvis-morning uses it natively; app/morning-wasm builds it as WebAssembly so the
@@ -13,9 +14,11 @@
 
 pub mod cluster;
 pub mod layout;
+pub mod review;
 pub mod text;
 pub mod time;
 pub mod types;
 
 pub use layout::{apply, default_layout, validate_layout, Device, LayoutOp};
+pub use review::{build_review, Review, ReviewLine, ReviewSegment};
 pub use types::*;

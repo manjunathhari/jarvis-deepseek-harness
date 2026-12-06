@@ -278,6 +278,7 @@ createServer((req, res) => {
         ['pause the news', 'yt_control', { action: 'pause' }],
         ['stop the news', 'yt_control', { action: 'stop' }],
         ['what is playing', 'yt_status', {}],
+        ['start the morning review', 'morning_review', { action: 'start', length: 3 }],
       ].find(([phrase]) => lower.includes(phrase))
       const slow = (n, extra = {}) => Array.from({ length: n }, (_, i) => ['spawn_helper', { task: `slow job ${i + 1}`, role: 'writer', ...extra }])
       // Alfred lines: the job id is the one named, or the last one in the conversation.
@@ -317,6 +318,10 @@ createServer((req, res) => {
         streamToolCall(res, ...alfredLine)
       } else if (jeevesLine) {
         streamToolCall(res, ...jeevesLine)
+      } else if (said.includes('[morning review: the user asked for more')) {
+        // "More on that" during the review: Dan's short summary of the headline.
+        const title = /Headline: "([^"]*)"/.exec(said)?.[1] ?? ''
+        await streamText(res, `More on ${title}: a short summary.`)
       } else if (said.includes('[jeeves update]')) {
         const lines = said.split('\n').filter(l => /^jeeves /.test(l))
         await streamText(res, `Jeeves update: ${lines.join(' / ')} // You said: ${said.replace(/\[jeeves update\][\s\S]*?\[\/jeeves update\]\n?/, '').trim()}`)

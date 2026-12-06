@@ -656,6 +656,71 @@ if (process.env.EXPECT_MORNING) {
     assert.match(t.reply, /cannot be played inside the room[\s\S]*Open on YouTube/)
   })
 
+  await check('morning: the review schedule shows in Settings and can be changed', async () => {
+    c.send({ type: 'morning.set', time: '06:45', days: [1, 2, 3], length: 5, mode: 'quiet', device: 'pc' })
+    const f = await c.next(x => x.type === 'morning' && x.time === '06:45', 3_000)
+    assert.deepEqual(f.days, [1, 2, 3])
+    assert.equal(f.mode, 'quiet')
+    assert.match(f.next ?? '', /06:45/)
+    c.send({ type: 'morning.set', time: '07:30', days: [1, 2, 3, 4, 5], length: 10, mode: 'speak', device: 'auto' })
+    await c.next(x => x.type === 'morning' && x.time === '07:30', 3_000)
+    return `next ${f.next} (${f.zone})`
+  })
+
+  await check('morning: the spoken review reads line by line; skip, back and stop act without Dan', async () => {
+    c.drain()
+    const step = async (what, p) => { try { return await p } catch (e) { throw new Error(`${what}: ${e.message}`) } }
+    let n = 0
+    const line = async () => {
+      n++
+      const start = await step(`line ${n} start`, c.next(f => f.type === 'turn.start' && f.origin === 'room', 5_000))
+      const text = await step(`line ${n} text`, c.next(f => f.type === 'text' && f.requestId === start.requestId, 1_000))
+      await step(`line ${n} end`, c.next(f => f.type === 'turn.end' && f.requestId === start.requestId, 1_000))
+      return { id: start.requestId, text: text.delta }
+    }
+    const t = await step('start', turn(c, 'start the morning review'))
+    assert.match(t.reply, /starts as soon as you finish this reply \(about \d+ minutes?, Weather, Most covered, World, India, Bengaluru, Live TV\)/)
+    const l1 = await line()
+    assert.match(l1.text, /^Good morning\. In Bengaluru it is 24 degrees/)
+    assert.equal((await step('focus', c.next(f => f.type === 'room.cmd' && f.action === 'focus', 1_000))).tile, 't-weather')
+    const bar = await step('bar', c.next(f => f.type === 'room.cmd' && f.action === 'review', 1_000))
+    assert.equal(bar.label, 'Weather')
+    assert.equal(bar.windowId, room.windowId)
+    // The PC says it has read the line: the next comes.
+    c.send({ type: 'spoken', requestId: l1.id })
+    const l2 = await line()
+    assert.match(l2.text, /^The story most outlets are covering: Magnitude 7\.1 earthquake/)
+    // "Skip" by voice: handled at once, no model turn; the World part starts.
+    const t0 = Date.now()
+    const k = await turn(c, 'skip', { via: 'voice' })
+    assert.equal(k.reply, '✓')
+    const l3 = await line()
+    const skipMs = Date.now() - t0
+    assert.equal(l3.text, 'From around the world.')
+    assert.ok(skipMs < 300, `skip took ${skipMs} ms`)
+    // The review bar's Back button: to the start of the part before.
+    c.send({ type: 'room.event', windowId: room.windowId, event: 'review', action: 'back' })
+    assert.match((await line()).text, /^The story most outlets are covering/)
+    // "More on that": Dan reads up on the headline, then the review carries on by itself.
+    const m = await turn(c, 'more on that', { via: 'voice' })
+    assert.equal(m.reply, '✓')
+    // Dan's answer streams word by word under its own request id.
+    const ms = await step('more on that', c.next(f => f.type === 'turn.start' && /^more-/.test(f.requestId) && f.origin === 'helper', 20_000))
+    let said = ''
+    for (;;) {
+      const f = await step('more on that', c.next(x => x.requestId === ms.requestId && (x.type === 'text' || x.type === 'turn.end'), 20_000))
+      if (f.type === 'turn.end') break
+      said += f.delta
+    }
+    assert.match(said, /^More on Magnitude 7\.1 earthquake/)
+    assert.match((await line()).text, /outlets carry it/)
+    // A headline that gives orders is read as words, never acted on.
+    // "Stop": the review ends and its bar goes.
+    await turn(c, 'stop', { via: 'voice' })
+    await step('review_end', c.next(f => f.type === 'room.cmd' && f.action === 'review_end', 2_000))
+    return `skip to the next part in ${skipMs} ms`
+  })
+
   await check('morning: stop and close', async () => {
     c.drain()
     await turn(c, 'stop the news')

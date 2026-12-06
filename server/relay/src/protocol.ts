@@ -18,6 +18,9 @@ export type ClientFrame =
   | { v: 1; type: 'ping'; at?: number }
   | { v: 1; type: 'helper.cancel'; helperId: string }
   | ({ v: 1; type: 'jeeves.set' } & JeevesChange)
+  | ({ v: 1; type: 'morning.set' } & MorningChange)
+  /** The device finished saying a line of the morning review (its voice queue ran dry). */
+  | { v: 1; type: 'spoken'; requestId: string }
   | RoomEventFrame
 
 /** A change to Jeeves's settings from the orb's or phone's Settings panel. */
@@ -31,17 +34,39 @@ export interface JeevesChange {
   timeZone?: string
 }
 
+/** A change to the morning review's schedule from the Settings panel. */
+export interface MorningChange {
+  /** "HH:MM", local time. */
+  time?: string
+  /** 0 = Sunday ... 6 = Saturday. */
+  days?: number[]
+  length?: number
+  /** speak: Dan asks and starts after 10 s; quiet: the room opens with a Start button; off: nothing. */
+  mode?: 'speak' | 'quiet' | 'off'
+  device?: 'auto' | 'pc' | 'phone'
+}
+
+export const MORNING_MODES = ['speak', 'quiet', 'off'] as const
+export const REVIEW_ACTIONS = ['next', 'back', 'stop', 'more', 'play', 'start', 'pause', 'resume'] as const
+export type ReviewAction = typeof REVIEW_ACTIONS[number]
+
 export const JEEVES_TOPICS = ['models', 'harness', 'voice', 'memory', 'safety'] as const
 
 /** The Morning Room window reports: it is ready, the player changed, or the user rearranged its tiles. */
 export interface RoomEventFrame {
-  v: 1; type: 'room.event'; windowId: string; event: 'ready' | 'player' | 'layout'
+  v: 1; type: 'room.event'; windowId: string; event: 'ready' | 'player' | 'layout' | 'review'
+  /** For event review: a button on the review bar. */
+  action?: ReviewAction
   state?: string; videoId?: string; title?: string; channel?: string
   volume?: number; muted?: boolean; live?: boolean; error?: number
   layout?: { tiles: Array<{ id: string; type: string; title: string; scope: string; x: number; y: number; w: number; h: number; state: string }> }
 }
 
-export const ROOM_ACTIONS = ['play', 'pause', 'resume', 'stop', 'mute', 'unmute', 'volume', 'offer'] as const
+/**
+ * Player commands, plus the morning review's: focus lights up a tile (and one headline in it),
+ * review shows the review bar with the line being read, review_end hides it.
+ */
+export const ROOM_ACTIONS = ['play', 'pause', 'resume', 'stop', 'mute', 'unmute', 'volume', 'offer', 'focus', 'review', 'review_end'] as const
 export type RoomAction = typeof ROOM_ACTIONS[number]
 
 /** The asking device's screen, in CSS px (the phone sends it with every request). */
@@ -130,8 +155,12 @@ export interface HelperBadge {
 
 export type ServerFrame =
   | { v: 1; type: 'ready'; relayVersion: string; dshVersion: string; sessionId: string; model: string }
-  /** origin helper: Dan speaks up unasked because a helper finished (the device did not send a say). */
-  | { v: 1; type: 'turn.start'; requestId: string; origin?: 'helper' }
+  /**
+   * origin helper: Dan speaks up unasked because a helper finished (the device did not send a say).
+   * origin room: a line of the morning review, read out by the device's voice and shown on the
+   * room's review bar rather than in the chat.
+   */
+  | { v: 1; type: 'turn.start'; requestId: string; origin?: 'helper' | 'room' }
   | { v: 1; type: 'text'; requestId: string; delta: string }
   | {
     v: 1; type: 'turn.end'; requestId: string; status: TurnStatus
@@ -160,6 +189,8 @@ export type ServerFrame =
   | {
     v: 1; type: 'room.cmd'; windowId: string; action: RoomAction
     videoId?: string; title?: string; channel?: string; live?: boolean; volume?: number; muted?: boolean
+    /** focus: the tile id and the headline's place in it. review: the bar's label and step. */
+    tile?: string; item?: number; label?: string; step?: number; total?: number
   }
   | { v: 1; type: 'desk.command'; requestId: string; op: DeskOp; args: Record<string, unknown> }
   /** actor: set when a helper sent it ("Helper h1 (files)"), for the PC's audit log. */
@@ -180,6 +211,12 @@ export type ServerFrame =
   | {
     v: 1; type: 'jeeves'; meetingTime: string; budgetMinutes: number; budgetUsd: number; topics: Record<string, boolean>
     scorecardDay: number; paused: boolean; timeZone: string; zone: string; next?: string; last?: string
+  }
+
+  /** The morning review's schedule, and when it runs next (local time). */
+  | {
+    v: 1; type: 'morning'; time: string; days: number[]; length: number; mode: 'speak' | 'quiet' | 'off'
+    device: 'auto' | 'pc' | 'phone'; zone: string; next?: string; active: boolean
   }
 
 const MAX_TEXT = 8_000
@@ -286,6 +323,23 @@ export function parseClientFrame(raw: string): ClientFrame {
       }
       return out
     }
+    case 'morning.set': {
+      const out: { v: 1; type: 'morning.set' } & MorningChange = { v: 1, type: 'morning.set' }
+      const bad = () => { throw new Error('invalid morning.set') }
+      for (const k of Object.keys(f)) if (!['v', 'type', 'time', 'days', 'length', 'mode', 'device'].includes(k)) bad()
+      if (f.time !== undefined) { if (typeof f.time !== 'string' || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(f.time)) bad(); out.time = f.time as string }
+      if (f.days !== undefined) {
+        if (!Array.isArray(f.days) || f.days.length > 7 || !f.days.every(d => Number.isInteger(d) && d >= 0 && d <= 6)) bad()
+        out.days = [...new Set(f.days as number[])].sort()
+      }
+      if (f.length !== undefined) { if (![3, 5, 10].includes(f.length as number)) bad(); out.length = f.length as number }
+      if (f.mode !== undefined) { if (!(MORNING_MODES as readonly unknown[]).includes(f.mode)) bad(); out.mode = f.mode as MorningChange['mode'] }
+      if (f.device !== undefined) { if (!['auto', 'pc', 'phone'].includes(f.device as string)) bad(); out.device = f.device as MorningChange['device'] }
+      return out
+    }
+    case 'spoken':
+      if (!str(f.requestId)) throw new Error('invalid spoken')
+      return { v: 1, type: 'spoken', requestId: f.requestId }
     case 'room.event':
       return parseRoomEvent(f)
     default:
@@ -298,8 +352,12 @@ const TILE_TYPES = ['weather', 'top-story', 'headlines', 'ticker', 'player']
 
 function parseRoomEvent(f: Record<string, unknown>): RoomEventFrame {
   const bad = () => new Error('invalid room.event')
-  if (!str(f.windowId) || (f.event !== 'ready' && f.event !== 'player' && f.event !== 'layout')) throw bad()
+  if (!str(f.windowId) || (f.event !== 'ready' && f.event !== 'player' && f.event !== 'layout' && f.event !== 'review')) throw bad()
   const out: RoomEventFrame = { v: 1, type: 'room.event', windowId: f.windowId, event: f.event }
+  if (f.event === 'review') {
+    if (!(REVIEW_ACTIONS as readonly unknown[]).includes(f.action)) throw bad()
+    out.action = f.action as ReviewAction
+  } else if (f.action !== undefined) throw bad()
   if (f.state !== undefined) {
     if (typeof f.state !== 'string' || !PLAYER_STATES.includes(f.state)) throw bad()
     out.state = f.state

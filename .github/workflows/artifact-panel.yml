@@ -4,14 +4,15 @@ name: Artifact panel (renderer and sandbox)
 # calculator, chart and document, the version arrows and buttons on the PC panel and the
 # phone card, and that an artifact cannot reach the network, storage, its parent or Tauri.
 # Also draws the Morning Room (app/ui/morning) with its WebAssembly core: tiles, hand
-# changes, the player protocol against a stub YouTube embed, and the phone column.
+# changes, the player protocol against a stub YouTube embed, the phone column, and the
+# morning review (its bar, the tile it lights up, and the voice saying a line was read).
 
 on:
   push:
     branches: [main, "claude/**"]
-    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", ".github/workflows/artifact-panel.yml"]
+    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", "app/ui/voice.js", ".github/workflows/artifact-panel.yml"]
   pull_request:
-    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", ".github/workflows/artifact-panel.yml"]
+    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", "app/ui/voice.js", ".github/workflows/artifact-panel.yml"]
   workflow_dispatch:
 
 permissions:

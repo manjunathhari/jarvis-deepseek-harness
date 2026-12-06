@@ -316,3 +316,6 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .confirm { width: 272px; margin: 0; }
 .confirm .card-title { color: var(--text); }
 .loc-pin { font-size: 10px; opacity: .8; }
+/* Settings > Morning review: the days as a row of small checkboxes. */
+.day-row { display: flex; flex-wrap: wrap; gap: 2px 10px; color: inherit; }
+.day-row .day { font-size: 12px; }

@@ -75,6 +75,19 @@ async fn digest(State(api): State<Api>, headers: HeaderMap, Query(q): Query<Dige
     Json(api.app.feed(&scope, q.count.unwrap_or(5))).into_response()
 }
 
+#[derive(Deserialize)]
+struct ReviewQ {
+    device: Option<String>,
+    length: Option<u32>,
+}
+
+/// The spoken morning review, built from what this device's room shows (instant, no model).
+async fn review(State(api): State<Api>, headers: HeaderMap, Query(q): Query<ReviewQ>) -> Response {
+    guard!(api, headers);
+    let snap = api.app.snapshot(device(q.device.as_deref()), "home");
+    Json(morning_core::build_review(&snap, q.length.unwrap_or(10))).into_response()
+}
+
 async fn top(State(api): State<Api>, headers: HeaderMap) -> Response {
     guard!(api, headers);
     match api.app.data.read().unwrap().top.clone() {
@@ -175,6 +188,7 @@ pub fn router(api: Api) -> Router {
         .route("/v1/snapshot", get(snapshot))
         .route("/v1/digest", get(digest))
         .route("/v1/top", get(top))
+        .route("/v1/review", get(review))
         .route("/v1/channels", get(channels))
         .route("/v1/yt/live", get(live))
         .route("/v1/yt/video", get(video))
