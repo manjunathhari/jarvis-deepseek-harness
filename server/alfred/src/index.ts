@@ -80,6 +80,8 @@ interface Job {
   /** The developer loop: code changes and test runs, in order (by any agent of the job). */
   loop?: { step: number; lastChange: number; lastPass: number; fails: number; runs: Array<{ cmd: string; pass: boolean; by: string }> }
   ciRounds?: number
+  /** How many times the user let a stopped build carry on (alfred_resume). */
+  resumes?: number
   helpers?: string[]
   /** A read-only question (alfred_ask, for Jeeves): one answer, never a plan, a build or a push. */
   ask?: boolean
@@ -394,9 +396,10 @@ export function apply(ctx: Context): void {
     try {
       const r = await gate(`/jobs/${j.id}`)
       const v = await r.json() as { spent_usd?: number; budget_usd?: number; tokens?: number; budget_tokens?: number }
-      if ((v.spent_usd ?? 0) >= (v.budget_usd ?? Infinity) || (v.tokens ?? 0) >= (v.budget_tokens ?? Infinity)) {
-        return `over budget: used $${(v.spent_usd ?? 0).toFixed(2)} of $${(v.budget_usd ?? 0).toFixed(2)} (${v.tokens} tokens)`
-      }
+      const money = `$${(v.spent_usd ?? 0).toFixed(2)} of $${(v.budget_usd ?? 0).toFixed(2)}`
+      const tokens = `${(v.tokens ?? 0).toLocaleString('en')} of ${(v.budget_tokens ?? 0).toLocaleString('en')} tokens`
+      if ((v.spent_usd ?? 0) >= (v.budget_usd ?? Infinity)) return `over budget: used ${money} (${tokens})`
+      if ((v.tokens ?? 0) >= (v.budget_tokens ?? Infinity)) return `over the token budget: used ${tokens} (${money})`
     } catch { /* gate unreachable: report the original error */ }
     return undefined
   }
@@ -470,7 +473,7 @@ export function apply(ctx: Context): void {
    * complete, which the guard allows only once his receipt is written after a passing test run,
    * or until the round limit, the fix-round limit, the time or the money runs out.
    */
-  async function build(j: Job, kind: 'plan' | 'amendment' | 'checks', report = ''): Promise<void> {
+  async function build(j: Job, kind: 'plan' | 'amendment' | 'checks' | 'resume', report = ''): Promise<void> {
     const a = j.approval!
     const plan = j.plans.find(p => p.version === a.version)!.text
     j.mode = 'build'
@@ -479,7 +482,7 @@ export function apply(ctx: Context): void {
     if (kind === 'plan') j.loop = undefined
     if (kind === 'checks') loopOf(j).fails = 0
     j.buildStarted ??= Date.now()
-    setState(j, 'building', kind === 'amendment' ? `continuing with amendment v${a.version}` : kind === 'checks' ? `fixing GitHub's checks (round ${j.ciRounds ?? 1})` : 'starting')
+    setState(j, 'building', kind === 'amendment' ? `continuing with amendment v${a.version}` : kind === 'checks' ? `fixing GitHub's checks (round ${j.ciRounds ?? 1})` : kind === 'resume' ? 'carrying on where he stopped' : 'starting')
     const left = Math.max(1, j.maxMinutes * 60_000 - (Date.now() - j.buildStarted))
     clearTimeout(timers.get(j.id))
     timers.set(j.id, setTimeout(() => {
@@ -489,7 +492,9 @@ export function apply(ctx: Context): void {
     }, left))
     timers.get(j.id)!.unref()
     const done = 'Done means: the plan\'s tests pass after your last change, the change is reviewed, write_receipt is accepted, and you mark the goal complete.'
-    const brief = kind === 'amendment'
+    const brief = kind === 'resume'
+      ? `Your build of plan v${a.version} on ${a.branch} stopped (${report}). The user has let you carry on. Your work so far is in this checkout: look at git log and git status, see what is left of the plan, and finish it. Do not redo finished work. ${done}\n\n${plan}`
+      : kind === 'amendment'
       ? `The user approved amendment v${a.version} (sha256 ${a.sha256}). Carry on building on ${a.branch} following it. ${done}\n\n${plan}`
       : kind === 'checks'
         ? `GitHub's checks failed on pull request ${j.pr?.number} (branch ${a.branch}). Fix the cause on the same branch, within the approved plan v${a.version}. ${done}\n\nCheck report:\n${report.slice(0, 6000)}`
@@ -827,6 +832,20 @@ export function apply(ctx: Context): void {
           // The relay saw the checks finish: the job is done (or failed, if they never passed).
           const body = await readJson(req)
           if (j.state === 'checking') setState(j, body.state === 'failed' ? 'failed' : 'done', String(body.note ?? ''))
+          return send(res, 200, view(j))
+        }
+        if (req.method === 'POST' && action === 'resume') {
+          // The user said Alfred may carry on a build that stopped (over budget or time, or a
+          // restart): same approved plan, same checkout and branch, a fresh time window. Money is
+          // the gate's: the job keeps its original budget, so nothing is paid for twice.
+          if (j.state !== 'failed' || j.approval === undefined || j.pr !== undefined || j.ask) return send(res, 409, { ok: false, error: `only a stopped build can carry on (${j.id} is ${j.state})` })
+          if (!existsSync(repoOf(j.id))) return send(res, 409, { ok: false, error: 'his checkout is gone, so there is nothing to carry on from' })
+          if ((j.resumes ?? 0) >= 2) return send(res, 409, { ok: false, error: 'this job has already been resumed twice; start a new job instead' })
+          const why = j.error ?? j.note
+          j.resumes = (j.resumes ?? 0) + 1
+          j.buildStarted = Date.now()
+          audit(j.id, { event: 'resume', after: why, resumes: j.resumes })
+          void build(j, 'resume', why)
           return send(res, 200, view(j))
         }
         if (req.method === 'POST' && action === 'cancel') {

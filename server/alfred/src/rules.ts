@@ -116,16 +116,65 @@ export const BUILD_TOOLS = new Set(['read', 'read_image', 'grep', 'glob', 'write
 /** What Alfred's own helpers (subagents) may use: no helpers of their own, no goal, no receipt or plan. */
 export const HELPER_TOOLS = new Set(['read', 'read_image', 'grep', 'glob', 'write', 'edit', 'bash', 'todo_write', 'send_message'])
 
-/** Shell commands that only look, or only record work, and so do not count as a change to the code. */
+/**
+ * A shell command's parts, in order, split on && || ; and new lines, with here-document bodies
+ * dropped: the text of a `python3 - <<EOF ... EOF` script is data for that command, so a test
+ * runner's name inside it is not a test run.
+ */
+export function shellParts(cmd: string): string[] {
+  let out = ''
+  let rest = cmd
+  for (;;) {
+    const m = /<<-?\s*(['"]?)([A-Za-z_]\w*)\1/.exec(rest)
+    if (!m) { out += rest; break }
+    out += rest.slice(0, m.index) + '<<DOC'
+    const after = rest.slice(m.index + m[0].length)
+    const eol = after.indexOf('\n')
+    if (eol < 0) { out += after; break }
+    out += after.slice(0, eol)
+    const body = after.slice(eol + 1)
+    const end = new RegExp(`(^|\\n)[\\t ]*${m[2]}[\\t ]*(\\n|$)`).exec(body)
+    if (!end) break // an unterminated here-document swallows the rest
+    rest = '\n' + body.slice(end.index + end[0].length)
+  }
+  return out.split(/&&|\|\||;|\n/).map(squash).filter(p => p.length > 0)
+}
+
+/** A test runner at the start of a command part (after any NAME=value settings). */
+const RUNNER = /^(\w+=\S*\s+)*(npx\s+)?(cargo\s+(test|nextest)|npm\s+(run\s+)?test|pnpm\s+(run\s+)?test|yarn\s+(run\s+)?test|node\b[^|]*\s--test\b|pytest|python3?\s+-m\s+pytest|vitest|jest|go\s+test|(bash\s+|sh\s+)?\S*run-[\w-]*e2e\S*)/
+/** Commands that only look, move around or record work: they never change the code. */
+const QUIET = /^(cd|pwd|ls|cat|head|tail|wc|tree|find|rg|grep|egrep|file|du|diff|cmp|stat|echo|printf|true|sleep|which|type|env|date|sort|uniq|cut|tr|jq|test|\[|git\s+(add|commit|status|log|diff|show|rev-parse|branch|ls-files|blame|grep)|sed(?![^|]*\s-i\b)|node\s+(--version|-v)\b|npm\s+(ls|--version)|cargo\s+(--version|metadata))(\s|$)/
+
+function writesFiles(part: string): boolean {
+  const p = part.replace(/\d?>&\d/g, '').replace(/\d?>\s*\/dev\/null/g, '')
+  return /[>`]|\$\(|\btee\b/.test(p)
+}
+
+export interface ShellRun { test: number; change: number; pipedTest: boolean }
+
+/** Where in a command the tests run and the code changes (part indexes, -1 for none). */
+export function classifyShell(cmd: string, planChecks: readonly string[] = []): ShellRun {
+  const run: ShellRun = { test: -1, change: -1, pipedTest: false }
+  shellParts(cmd).forEach((part, i) => {
+    const check = planChecks.some(p => part === p || part.startsWith(`${p} |`))
+    const segs = part.split(/\|/).map(squash).filter(Boolean)
+    const runner = RUNNER.test(segs[0] ?? '')
+    if (check || runner) {
+      run.test = i
+      if (runner && !check && segs.length > 1) run.pipedTest = true
+      if (segs.slice(1).some(x => !QUIET.test(x)) || writesFiles(part)) run.change = i
+    } else if (writesFiles(part) || !segs.every(x => QUIET.test(x))) {
+      run.change = i
+    }
+  })
+  return run
+}
+
+/** Whether a tool call changes the code: write, edit, or a shell command that is not only looking. */
 export function changesCode(tool: string, args: Record<string, unknown>): boolean {
   if (tool === 'write' || tool === 'edit') return true
   if (tool !== 'bash') return false
-  const cmd = String(args.command ?? '')
-  if (looksLikeTests(cmd) || DISCUSS_SHELL.test(cmd)) return false
-  if (/[>`$]/.test(cmd)) return true
-  // "git add -A && git commit -m ..." records work; it does not change the code.
-  const quiet = /^\s*(git\s+(add|commit|status|log|diff|show|rev-parse)|sleep|echo|pwd|which|ls|cat)\b/
-  return !cmd.split(/&&|;|\|\|/).every(part => quiet.test(part) || looksLikeTests(part))
+  return classifyShell(String(args.command ?? '')).change >= 0
 }
 
 /** Whether a shell result says the command failed (DSH appends "[exit code: N]" for non-zero exits). */
@@ -161,6 +210,7 @@ export function refusal(mode: Mode, tool: string, args: Record<string, unknown>,
   if (tool === 'bash') {
     const cmd = String(args.command ?? '')
     for (const [re, why] of FORBIDDEN_SHELL) if (re.test(cmd)) return why
+    if (mode === 'build' && classifyShell(cmd).pipedTest && !/pipefail/.test(cmd)) return 'run the tests without a pipe (| head, | grep, | tail): a pipe hides their exit code, so the run cannot count. Long output is shortened for you anyway.'
   }
   for (const key of PATH_KEYS) {
     const v = args[key]
@@ -169,10 +219,6 @@ export function refusal(mode: Mode, tool: string, args: Record<string, unknown>,
   return undefined
 }
 
-/** True when a shell command runs tests (for the "testing" state). */
-export function looksLikeTests(cmd: string): boolean {
-  return /\b(cargo\s+test|npm\s+(run\s+)?test|pnpm\s+(run\s+)?test|yarn\s+test|node\s+--test|pytest|vitest|jest|go\s+test|run-e2e)\b/.test(cmd)
-}
 
 const squash = (cmd: string) => cmd.replace(/\s+/g, ' ').trim()
 
@@ -193,11 +239,14 @@ export function planTestCommands(markdown: string): string[] {
   return [...new Set(out)].slice(0, 20)
 }
 
-/** Whether a shell command runs the tests: a known test runner, or one of the approved plan's checks. */
+/**
+ * Whether a shell command is a test run that counts: a known test runner, or one of the approved
+ * plan's checks, run after anything in the same command that changes the code, and not piped
+ * (a pipe hides the runner's exit code).
+ */
 export function isTestRun(cmd: string, planChecks: readonly string[] = []): boolean {
-  if (looksLikeTests(cmd)) return true
-  // "cd x && <check>", "<check> | head", "<a> && <b>": any part that is (or starts with) a check.
-  return cmd.split(/&&|;|\|\|/).map(squash).some(part => planChecks.some(p => part === p || part.startsWith(`${p} |`)))
+  const r = classifyShell(cmd, planChecks)
+  return r.test >= 0 && r.test > r.change && !r.pipedTest
 }
 
 /** Arguments for the audit log: paths and commands, never file contents. */
@@ -222,7 +271,7 @@ How a job goes:
    c. Test. Run the plan's tests after every change. If they fail, read the output, fix the cause and run them again. You get at most 3 fix rounds (failed test runs) in a build; after that you are stopped with a partial receipt, so think before re-running.
    d. Review. When the tests pass, review the whole change (git diff against where you started) against the approved plan: correct, complete, edge cases handled, tests cover it, nothing unrelated, no secrets. For anything more than a small change, give the review to a reviewer helper. Fix what the review finds, then test again.
    e. Commit as you go with clear messages. Do only what the approved plan says. Small fixes are fine; if the plan must change beyond that, call request_amendment with the amended plan and stop.
-4. Receipt. Call write_receipt with: ## Steps (each plan step: done, changed or skipped, and why), ## Tests (the commands you ran and their results), ## Review (who reviewed, what was found and fixed), ## Agents used. It is refused until the plan's tests have passed after your last change. Then mark the goal complete (get_goal, then update_goal with action complete). The worker adds commits, files, time, cost, the branch and the pull request, and pushes for you: never push yourself.
+4. Receipt. Call write_receipt with: ## Steps (each plan step: done, changed or skipped, and why), ## Tests (the commands you ran and their results), ## Review (who reviewed, what was found and fixed), ## Agents used. It is refused until the plan's tests have passed after your last change. A test run counts only when it is its own command (or comes after the edits in it), runs the test runner or a plan check directly, and is not piped into head, grep or tail; edit files with write or edit, not with scripts that also run tests. Then mark the goal complete (get_goal, then update_goal with action complete). The worker adds commits, files, time, cost, the branch and the pull request, and pushes for you: never push yourself.
 5. Checks. After the pull request opens, GitHub's checks run. If one fails, you get its report: fix it on the same branch within the approved plan, then test, review, write_receipt and complete the goal again. The job is only done when the tests, the review and GitHub's checks are all green.
 
 Rules:
