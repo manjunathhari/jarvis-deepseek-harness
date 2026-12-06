@@ -1,7 +1,7 @@
 // Unit tests for health_check: the runner, the checklist and the standard checks (fake dependencies).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildChecks, checklistText, cleanDetail, runChecks } from '../src/health.ts'
+import { buildChecks, checklistText, clampTimeoutS, cleanDetail, registerHealthTool, runChecks } from '../src/health.ts'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const NOW = 1_800_000_000_000
@@ -181,4 +181,27 @@ test('details: secrets withheld, control characters stripped, capped', async () 
   assert.ok(cleanDetail('x'.repeat(500)).length <= 160)
   const out = await runChecks([mk('a.s', 'a', () => ({ status: 'fail', detail: 'password is hunter2 and sk-abcdefghijklmnopqrstu' }))])
   assert.equal(out[0].detail, '(detail withheld)')
+})
+
+test('timeout_s is clamped to 1..10 and a token split by a control character is still withheld', () => {
+  assert.deepEqual([undefined, 0, 3.4, 99, NaN].map(clampTimeoutS), [5, 1, 3, 10, 5])
+  assert.equal(cleanDetail('key sk-ant-abcdefgh\u0000ijklmnop1234'), '(detail withheld)')
+})
+
+test('the tool: Dan only, always ok, honours scope and extra checks', async () => {
+  let def
+  registerHealthTool({ tools: { register: d => { def = d } } }, {
+    isDan: agent => agent === 'dan',
+    deps: () => ({ devices: () => ['pc'] }),
+    extra: () => [mk('later.thing', 'later', () => ({ status: 'warn', detail: 'added by another feature' }))],
+  })
+  assert.equal(def.name, 'health_check')
+  assert.deepEqual(await def.execute({}, { agent: 'helper' }), { ok: false, message: 'Only Dan can use this.' })
+  const all = await def.execute({}, { agent: 'dan' })
+  assert.equal(all.ok, true)
+  assert.match(all.message, /^Health: .*\n\[warn\] later\.thing: added by another feature/s)
+  const one = await def.execute({ scope: 'relay' }, { agent: 'dan' })
+  assert.match(one.message, /\[ok\] relay\.devices: pc/)
+  assert.ok(!one.message.includes('later.thing'))
+  await assert.rejects(def.execute({ scope: 'nope' }, { agent: 'dan' }), /scope/)
 })

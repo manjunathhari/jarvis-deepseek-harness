@@ -515,7 +515,8 @@ export function apply(ctx: Context): void {
           jobs: () => ({ open: alfred.store.open().length, recent: alfred.store.all().slice(0, 3).map(j => ({ id: j.id, state: j.state })) }),
         },
       }),
-      ...(jeeves === undefined || jeevesFrame === undefined ? {} : {
+      // JARVIS_JEEVES=off keeps Jeeves's tools but never starts his schedule: nothing to check.
+      ...(jeeves === undefined || jeevesFrame === undefined || process.env.JARVIS_JEEVES === 'off' ? {} : {
         jeeves: {
           paused: jeevesFrame.paused,
           ...(jeevesFrame.next === undefined ? {} : { next: jeevesFrame.next }),
@@ -536,7 +537,7 @@ export function apply(ctx: Context): void {
         },
       },
       devices: () => [...clients.values()].filter(c => isOpen(c)).map(c => c.device),
-      turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
+      turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
     }
   }
   registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })

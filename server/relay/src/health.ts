@@ -34,11 +34,14 @@ export interface CheckOutcome extends CheckResult { id: string; scope: string; t
 export const SCOPES = ['all', 'pc', 'phone', 'room', 'alfred', 'jeeves', 'memory', 'helpers', 'web', 'relay'] as const
 export const DEFAULT_TIMEOUT_S = 5
 export const DETAIL_MAX = 160
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]+/g
 
 /** A check's detail as the model sees it: one line, no control characters, never a secret. */
 export function cleanDetail(raw: unknown): string {
-  const text = String(raw ?? '').replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s{2,}/g, ' ').trim()
-  if (looksSecret(text)) return '(detail withheld)'
+  const value = String(raw ?? '')
+  // Test for secrets with the invisible characters removed, so one inside a token cannot hide it.
+  if (looksSecret(value.replace(INVISIBLE, ''))) return '(detail withheld)'
+  const text = value.replace(INVISIBLE, ' ').replace(/\s{2,}/g, ' ').trim()
   return text.length > DETAIL_MAX ? `${text.slice(0, DETAIL_MAX - 1).trimEnd()}…` : text
 }
 
@@ -72,11 +75,11 @@ export async function runChecks(checks: HealthCheck[], opts: RunOptions = {}): P
   return await Promise.all(selected.map(async (check): Promise<CheckOutcome> => {
     const started = now()
     const controller = new AbortController()
-    const limit = check.timeoutMs ?? defaultMs
+    const limit = check.timeoutMs !== undefined && check.timeoutMs > 0 ? check.timeoutMs : defaultMs
     let timer: NodeJS.Timeout | undefined
     const timedOut = new Promise<CheckResult>((resolve) => {
       timer = setTimeout(() => {
-        controller.abort()
+        try { controller.abort() } catch { /* a check's abort listener threw: the timeout still counts */ }
         resolve({ status: 'fail', detail: `no answer in ${limit >= 1000 ? `${Math.round(limit / 100) / 10} s` : `${limit} ms`}` })
       }, limit)
       timer.unref()
@@ -143,7 +146,7 @@ export interface HealthDeps {
     defaultPlace: string
   }
   devices?: () => string[]
-  /** Dan's turns of the last 24 hours. */
+  /** The user's turns (not helper announcements) of the last 24 hours. */
   turns?: () => Array<{ firstTextMs: number | null; status: string }>
 }
 
