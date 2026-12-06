@@ -510,11 +510,19 @@ fn open_window(app: &AppHandle, window_id: &str, content: WindowContent) -> Resu
     };
     // Built hidden, then placed (remembered spot for this title, or
     // near the center) and shown, so it never flashes elsewhere.
-    WebviewWindowBuilder::new(app, window_id, WebviewUrl::App(page.into()))
+    let is_room = content.room.is_some();
+    let builder = WebviewWindowBuilder::new(app, window_id, WebviewUrl::App(page.into()))
         .title(format!("Jarvis · {title}"))
         .inner_size(size.0, size.1)
         .min_inner_size(desk::MIN_W, desk::MIN_H)
-        .visible(false)
+        .visible(false);
+    // The Morning Room draws its own header (it moves the window and holds the
+    // minimise / maximise / close buttons) over a slightly see-through background.
+    #[cfg(not(target_os = "macos"))]
+    let builder = if is_room { builder.decorations(false).transparent(true).shadow(false) } else { builder };
+    #[cfg(target_os = "macos")]
+    let builder = if is_room { builder.decorations(false) } else { builder };
+    builder
         .build()
         .map(|win| {
             if is_artifact {

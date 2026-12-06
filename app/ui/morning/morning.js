@@ -15,7 +15,43 @@ function toast(text) {
   toast.timer = setTimeout(() => { t.hidden = true; }, 3500);
 }
 
+// The window has no Windows title bar: the room's own header moves it, and small
+// minimise / maximise / close buttons show at its right end on hover.
+const appWindow = window.__TAURI__.window?.getCurrentWindow?.();
+let winTools = null;
+function headTools() {
+  if (!appWindow) return null;
+  if (winTools) return winTools;
+  winTools = document.createElement('div');
+  winTools.className = 'mr-winctl';
+  const add = (cls, glyph, label, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `mr-winbtn ${cls}`;
+    b.textContent = glyph;
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.addEventListener('click', () => { fn().catch(() => {}); });
+    winTools.append(b);
+  };
+  add('', '\u2014', 'Minimise', () => appWindow.minimize());
+  add('', '\u2610', 'Maximise', () => appWindow.toggleMaximize());
+  add('mr-winclose', '\u2715', 'Close', () => appWindow.close());
+  return winTools;
+}
+
+/** Dragging the header (not its buttons) moves the window; a double click maximises. */
+function makeHeadMove(head) {
+  const onControl = (t) => t.closest('button, select, input, a, .mr-winctl');
+  head.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || onControl(e.target) || !appWindow) return;
+    if (e.detail === 2) { appWindow.toggleMaximize().catch(() => {}); return; }
+    appWindow.startDragging().catch(() => {});
+  });
+}
+
 const opts = {
+  headTools,
   device: 'pc',
   send: (event) => invoke('room_event', { event }),
   openLink: (url) => invoke('room_open_link', { url }).catch((e) => toast(String(e))),
@@ -28,7 +64,7 @@ async function load() {
   try { w = await invoke('window_content'); } catch { toast('This window has no content.'); return; }
   const data = w.room?.data ?? {};
   if (room) room.update(data);
-  else room = window.MorningRoom.mount(document.getElementById('room'), data, opts);
+  else { room = window.MorningRoom.mount(document.getElementById('room'), data, opts); makeHeadMove(room.head); }
   // A play command that came while this window was still loading.
   const player = w.room?.player;
   if (player && JSON.stringify(player) !== lastPlayer) {

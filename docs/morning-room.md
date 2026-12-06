@@ -146,3 +146,10 @@ added to subframes"). With `freezePrototype: true`, `Object.freeze(Object.protot
 inside the YouTube embed and broke its scripts, so the player stayed black. The switch is off,
 and `ui/freeze.js` does the same freeze in Dan's own pages only. If the embed still never
 answers, the tile offers "Try again" and "Open on YouTube" after 15 s.
+
+## The PC window has no title bar
+
+The Morning Room window is frameless and slightly see-through (background about 82% opaque,
+rounded corners). Its own header moves the window (double click maximises), and small
+minimise / maximise / close buttons appear at the header's right end on hover. The task-window
+capability allows `start-dragging`, `minimize`, `toggle-maximize` and `close` for this.
