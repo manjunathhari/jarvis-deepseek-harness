@@ -103,7 +103,7 @@ function readSettings(): Settings {
     work: process.env.ALFRED_WORK ?? '/work',
     maxMinutes: Number(process.env.ALFRED_JOB_MAX_MINUTES ?? 60),
     gitName: process.env.ALFRED_GIT_NAME ?? 'Alfred (Dan\'s developer)',
-    gitEmail: process.env.ALFRED_GIT_EMAIL ?? 'alfred@users.noreply.github.com',
+    gitEmail: process.env.ALFRED_GIT_EMAIL ?? 'alfred@jarvis.invalid',  // .invalid is reserved: no GitHub account can claim it, so commits show plain "Alfred"
     fixRounds: Number(process.env.ALFRED_FIX_ROUNDS ?? 3),
     goalRounds: Number(process.env.ALFRED_GOAL_ROUNDS ?? 8),
   }
