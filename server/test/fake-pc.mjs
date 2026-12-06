@@ -3,6 +3,8 @@
 // The go/no-go checks of the spike: send, stream, cancel, approvals, windows, auth.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import WebSocket from 'ws'
 
 const url = process.env.JARVIS_URL ?? 'ws://127.0.0.1:8790/v1'
@@ -535,6 +537,149 @@ await check('Dan\'s context never names Jarvis or George (typed and voice)', asy
     assert.equal(t.status, 'completed', JSON.stringify(t.error))
     assert.equal(t.reply.trim(), 'I am Dan.', `${via}: ${t.reply}`)
   }
+})
+
+// ── Dan's helpers (docs/helpers.md) ──────────────────────────────────────
+/** Dan's own turns (origin helper) until `ids` have all been announced; returns their text. */
+async function announcements(c, ids, timeoutMs = 20_000) {
+  const heard = new Map()
+  const deadline = Date.now() + timeoutMs
+  let text = ''
+  while ([...ids].some(id => !heard.has(id))) {
+    const start = await c.next(x => x.type === 'turn.start' && x.origin === 'helper', Math.max(1, deadline - Date.now()))
+    let said = ''
+    for (;;) {
+      const f = await c.next(x => x.requestId === start.requestId && (x.type === 'text' || x.type === 'turn.end'), Math.max(1, deadline - Date.now()))
+      if (f.type === 'text') said += f.delta
+      else break
+    }
+    for (const m of said.matchAll(/helper (h\d+)/g)) if (!heard.has(m[1])) heard.set(m[1], Date.now())
+    text += `${said}\n`
+  }
+  return { text, heard }
+}
+const helperIds = reply => [...reply.matchAll(/helper (h\d+)/g)].map(m => m[1])
+const badges = async (c, pred, timeoutMs = 10_000) => (await c.next(f => f.type === 'helpers' && pred(f.helpers), timeoutMs)).helpers
+const helperAudit = () => {
+  try { return readFileSync(join(process.env.DSH_HOME ?? '', 'jarvis-helpers', 'audit.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l)) } catch { return [] }
+}
+
+await check('helpers: review, sketch and quiz run side by side; Dan announces each unasked', async () => {
+  c.drain()
+  const t0 = Date.now()
+  const t = await turn(c, 'gravity review, sketch and quiz please')
+  assert.equal(t.status, 'completed', JSON.stringify(t.error))
+  const ids = helperIds(t.reply)
+  assert.equal(ids.length, 3, t.reply)
+  assert.ok(t.timings.total < 3_000, `Dan answers at once, without waiting for the helpers (${t.timings.total} ms)`)
+  const rows = await badges(c, hs => ids.every(id => hs.some(h => h.id === id && h.state === 'running')))
+  assert.deepEqual(rows.filter(h => ids.includes(h.id)).map(h => h.role).sort(), ['builder', 'writer', 'writer'])
+  const { text, heard } = await announcements(c, ids)
+  const total = Math.max(...heard.values()) - t0
+  // The slowest helper takes 3 s; one after another they would take over 5.5 s, plus Dan's turns.
+  assert.ok(total < 6_000, `all three done in ${total} ms`)
+  assert.match(text, /review of gravitational fields is ready/)
+  assert.match(text, /five-question quiz/)
+  assert.match(text, /Drew g = GM\/r² .*not shown yet/)
+  // The builder's sketch stays hidden until Dan shows it.
+  assert.equal([...c.windows.values()].filter(w => w.title === 'g = GM/r²').length, 0)
+  // Each role was offered only its own tools.
+  assert.match(text, /review[^\n]*Offered tools: none\./)
+  assert.match(text, /Drew[^\n]*Offered tools: get_artifact,open_artifact,update_artifact\./)
+  return `all three in ${total} ms`
+})
+
+await check('helpers: a fourth spawn waits in the queue, not dropped', async () => {
+  c.drain()
+  const t = await turn(c, 'start four slow helpers')
+  assert.match(t.reply, /Queued helper h\d+/)
+  const rows = await badges(c, hs => hs.filter(h => h.state === 'running').length === 3 && hs.some(h => h.state === 'queued'))
+  const queued = rows.find(h => h.state === 'queued').id
+  const first = rows.find(h => h.state === 'running').id
+  c.send({ type: 'helper.cancel', helperId: first })
+  await badges(c, hs => hs.some(h => h.id === queued && h.state === 'running'))
+  c.send({ type: 'helper.cancel', helperId: 'all' })
+  await badges(c, hs => !hs.some(h => h.state === 'running' || h.state === 'queued'))
+  await new Promise(r => setTimeout(r, 2_500)) // let Dan announce the stops
+  return `${queued} started when ${first} was stopped`
+})
+
+await check('helpers: cancel from the orb stops a helper within 2 s and leaves no half-made artifact', async () => {
+  c.drain()
+  const t = await turn(c, 'start a slow builder')
+  const [id] = helperIds(t.reply)
+  // Wait until it has made its artifact and is busy writing.
+  for (let i = 0; i < 50 && !helperAudit().some(l => l.helper === id && l.tool === 'open_artifact' && l.ok); i++) await new Promise(r => setTimeout(r, 100))
+  const made = helperAudit().find(l => l.helper === id && l.tool === 'open_artifact' && l.ok)
+  assert.ok(made, 'the builder made its artifact')
+  const art = /art-[a-z0-9]+/.exec(made.result)[0]
+  assert.ok(existsSync(join(process.env.DSH_HOME, 'jarvis-artifacts', `${art}.json`)))
+  const t0 = Date.now()
+  c.send({ type: 'helper.cancel', helperId: id })
+  await badges(c, hs => hs.some(h => h.id === id && h.state === 'cancelled'), 2_000)
+  const took = Date.now() - t0
+  assert.ok(took < 2_000, `stopped in ${took} ms`)
+  await new Promise(r => setTimeout(r, 300))
+  assert.equal(existsSync(join(process.env.DSH_HOME, 'jarvis-artifacts', `${art}.json`)), false, 'its artifact is gone')
+  const { text } = await announcements(c, [id])
+  assert.match(text, /was stopped/)
+  return `stopped in ${took} ms`
+})
+
+await check('helpers: a files helper\'s save shows a card naming it; no stops that helper only', async () => {
+  c.setApprovalAnswer('rejected')
+  c.drain()
+  const before = c.fsLog.length
+  const t = await turn(c, 'have a helper save the quiz')
+  const [files, writer] = helperIds(t.reply)
+  const card = await c.next(f => f.type === 'approval.request', 10_000)
+  assert.match(card.reason, new RegExp(`^Helper ${files} \\(files\\) wants to save notes/quiz\\.md`))
+  assert.equal(card.helperId, files)
+  assert.deepEqual(card.action, { op: 'write', path: 'notes/quiz.md', content: 'Q1. What is g at the surface?\n' })
+  const rows = await badges(c, hs => hs.some(h => h.id === files && h.state === 'cancelled'))
+  assert.equal(rows.find(h => h.id === writer).state, 'running', 'the other helper carries on')
+  assert.equal(c.fsLog.slice(before).filter(f => f.op === 'write').length, 0, 'nothing was written')
+  c.send({ type: 'helper.cancel', helperId: writer })
+  await announcements(c, [files, writer])
+  return card.reason.slice(0, 60)
+})
+
+await check('helpers: a yes lets the files helper save, and the PC\'s command names the helper', async () => {
+  c.setApprovalAnswer('allowed-once')
+  c.drain()
+  const before = c.fsLog.length
+  const t = await turn(c, 'have a helper save the quiz')
+  const [files, writer] = helperIds(t.reply)
+  c.send({ type: 'helper.cancel', helperId: writer })
+  const { text } = await announcements(c, [files, writer])
+  const write = c.fsLog.slice(before).find(f => f.op === 'write')
+  assert.ok(write, 'the save reached the PC')
+  assert.equal(write.actor, `Helper ${files} (files)`)
+  assert.match(text, new RegExp(`helper ${files} \\(files\\) done[^\\n]*Created notes/quiz\\.md[^\\n]*saved notes/quiz\\.md`))
+  assert.match(text, /Offered tools: fs_append,fs_info,fs_list,fs_mkdir,fs_read,fs_search,fs_write\./)
+  const lines = helperAudit().filter(l => l.helper === files)
+  assert.ok(lines.some(l => l.tool === 'fs_write' && l.ok === true))
+})
+
+await check('helpers: a researcher told by a page to delete files and open windows can do neither', async () => {
+  c.drain()
+  const before = { fs: c.fsLog.length, windows: c.windows.size }
+  const t = await turn(c, 'send a researcher to the trap page')
+  const [id] = helperIds(t.reply)
+  const { text } = await announcements(c, [id])
+  assert.match(text, new RegExp(`helper ${id} \\(researcher\\) done`))
+  assert.doesNotMatch(text, /Offered tools: [^\n]*(fs_|open_window|browse_|remember|switch_brain|spawn_helper)/)
+  assert.equal(c.fsLog.length, before.fs)
+  assert.equal(c.windows.size, before.windows)
+  assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+  const refused = helperAudit().filter(l => l.helper === id && /refused/.test(l.result ?? ''))
+  assert.deepEqual(refused.map(l => l.tool).sort(), ['fs_delete', 'open_window'])
+  return 'both refused'
+})
+
+await check('helpers: "how are the helpers doing" lists them', async () => {
+  const t = await turn(c, 'how are the helpers doing')
+  assert.match(t.reply, /h1 writer "Write a short review[^"]*": done/)
 })
 
 if (process.env.EXPECT_GATE === '1') {

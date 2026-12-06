@@ -29,6 +29,7 @@ pub enum ClientFrame {
     DeskResult,
     FsResult,
     Ping,
+    HelperCancel,
 }
 
 /// Window-manager commands the brain may send to the PC (`desk.command`).
@@ -218,6 +219,15 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             only_keys(obj, &["v", "type", "at"])?;
             Ok(ClientFrame::Ping)
         }
+        // Stop one of Dan's helpers (or all) from its badge on the orb.
+        "helper.cancel" => {
+            only_keys(obj, &["v", "type", "helperId"])?;
+            match obj.get("helperId").and_then(Value::as_str) {
+                Some("all") => Ok(ClientFrame::HelperCancel),
+                Some(h) if h.len() >= 2 && h.len() <= 7 && h.starts_with('h') && h[1..].bytes().all(|b| b.is_ascii_digit()) => Ok(ClientFrame::HelperCancel),
+                _ => Err("helperId must be h1, h2... or all".into()),
+            }
+        }
         _ => Err("unknown frame type".into()),
     }
 }
@@ -233,6 +243,7 @@ pub enum ServerFrame {
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
+    "helpers",
 ];
 
 /// Check a frame from the brain before it goes to the PC. Unknown types are dropped.
@@ -257,8 +268,17 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             })
         }
         "fs.command" => {
-            only_keys(obj, &["v", "type", "requestId", "op", "args", "approvalId"])?;
+            only_keys(obj, &["v", "type", "requestId", "op", "args", "approvalId", "actor"])?;
             id(obj, "requestId")?;
+            // A helper's command names it ("Helper h1 (files)") for the PC's audit log.
+            if let Some(actor) = obj.get("actor") {
+                let ok = actor.as_str().is_some_and(|a| {
+                    !a.is_empty() && a.len() <= 40 && a.chars().all(|c| c.is_ascii_alphanumeric() || " ()-".contains(c))
+                });
+                if !ok {
+                    return Err("fs.command actor must be a short plain label".into());
+                }
+            }
             if !obj.get("op").and_then(Value::as_str).is_some_and(|op| FS_OPS.contains(&op)) {
                 return Err("fs.command op is not allowed".into());
             }
@@ -484,6 +504,13 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list"}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"shell":"x"}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"approvalId":""}"#).is_err());
+        // A helper's command names it; anything else in that field is refused.
+        assert_eq!(
+            check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"actor":"Helper h1 (files)"}"#),
+            Ok(ServerFrame::Other)
+        );
+        assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"actor":"x\nbad"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"actor":7}"#).is_err());
         assert_eq!(check_client(r#"{"v":1,"type":"fs.result","requestId":"f1","ok":true,"data":{"entries":[]}}"#), Ok(ClientFrame::FsResult));
         assert!(check_client(r#"{"v":1,"type":"fs.result","requestId":"f1","ok":true,"data":[1]}"#).is_err());
         let card = r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"fs_write","reason":"r","expiresAt":5,"action":{"op":"write","path":"a.md","content":"x"}}"#;
@@ -530,5 +557,15 @@ mod tests {
         let long = format!(r#"{{"v":1,"type":"settings.set","persona":"{}"}}"#, "x".repeat(8_001));
         assert!(check_client(&long).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"settings","voiceModel":"a","textModel":"b","persona":"p","personaIsDefault":true,"models":[]}"#), Ok(ServerFrame::Other));
+    }
+
+    #[test]
+    fn helper_badges_and_cancels_pass_checked() {
+        assert_eq!(check_server(r#"{"v":1,"type":"helpers","helpers":[]}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_client(r#"{"v":1,"type":"helper.cancel","helperId":"h12"}"#), Ok(ClientFrame::HelperCancel));
+        assert_eq!(check_client(r#"{"v":1,"type":"helper.cancel","helperId":"all"}"#), Ok(ClientFrame::HelperCancel));
+        assert!(check_client(r#"{"v":1,"type":"helper.cancel","helperId":"h"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"helper.cancel","helperId":"rm -rf"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"helper.cancel","helperId":"h1","x":1}"#).is_err());
     }
 }

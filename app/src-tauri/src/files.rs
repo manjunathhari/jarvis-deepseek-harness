@@ -288,9 +288,11 @@ pub fn on_command(app: &AppHandle, frame: Value) {
         let op = frame["op"].as_str().unwrap_or_default();
         let args = frame.get("args").cloned().unwrap_or_else(|| json!({}));
         let approval_id = frame["approvalId"].as_str();
+        // Set when one of Dan's helpers sent it: the audit log names the helper.
+        let actor = frame["actor"].as_str();
         // Check under the lock (switch, folder, approval); do the file work outside it.
         let job = match state(&app).files.lock().unwrap().as_mut() {
-            Some(files) => files.begin(op, &args, approval_id),
+            Some(files) => files.begin_as(op, &args, approval_id, actor),
             None => Err("the Dan folder is not ready".into()),
         };
         let result = job.and_then(|job| job.run());

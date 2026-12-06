@@ -208,6 +208,26 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 /* With the chat open, type there; the stage box shows when the chat is away. */
 .mode-max.chat-open .box { display: none; }
 .mode-max.chat-open .reply { display: none; }
+/* Dan's helpers: one small badge each (role and short task); a click opens its card with Stop. */
+.helpers { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 10px; max-width: 92%; }
+.helpers:empty { display: none; }
+.helpers button { border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 11px; cursor: pointer;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+.helpers button:hover { border-color: var(--jarvis); }
+.helpers .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
+.helpers .running .dot { background: var(--jarvis); animation: helper-pulse 1.4s ease-in-out infinite; }
+.helpers .done .dot { background: #34d399; }
+.helpers .failed .dot, .helpers .cancelled .dot { background: #f87171; }
+.helpers .queued { opacity: .7; }
+.helpers .done, .helpers .failed, .helpers .cancelled { opacity: .75; }
+@keyframes helper-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .helpers .running .dot { animation: none; } }
+.mode-mini .helpers, .mode-mini .helper-card { display: none; }
+.helper-card { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); width: min(320px, 92%); font-size: 12px; }
+.helper-card[hidden] { display: none; }
+.helper-card-task { margin: 4px 0; color: var(--text); overflow-wrap: anywhere; }
+.helper-card-state { color: var(--muted); }
+
 .tasks { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; max-width: 90%; }
 .tasks:empty { display: none; }
 .tasks button { border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: 12px; cursor: pointer; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

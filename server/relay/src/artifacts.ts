@@ -12,10 +12,10 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ArtifactType, ServerFrame } from './protocol.js'
 import type { WindowBridge } from './tools.js'
 
@@ -158,6 +158,13 @@ export class ArtifactStore {
     if (windowId === undefined) delete r.windowId
     else r.windowId = windowId
     this.save(r)
+  }
+
+  /** Throw away an artifact (one a stopped helper half made). */
+  remove(id: string): void {
+    if (!/^art-[a-z0-9]{1,40}$/.test(id)) return
+    this.cache.delete(id)
+    try { rmSync(this.file(id), { force: true }) } catch { /* already gone */ }
   }
 
   /** Most recently changed first. */
@@ -310,4 +317,69 @@ export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store:
       }
     },
   }))
+}
+
+/**
+ * The builder helper's artifact tools (docs/helpers.md). Same names as Dan's, but
+ * nothing is shown: the helper makes and revises, and Dan shows the result with
+ * get_artifact(show: true). A helper may revise only artifacts it made itself, so
+ * it cannot change what is on the user's screen.
+ */
+export function helperArtifactTools(store: ArtifactStore, made: Set<string>, note: (text: string) => void): ToolDefinition[] {
+  return [
+    defineTool({
+      name: 'open_artifact',
+      description: 'Make a new artifact (kept hidden until Dan shows it): an app or tool, a chart, a formatted document, a diagram, '
+        + 'an SVG or a file of code. Returns its artifactId for update_artifact.',
+      parameters: {
+        type: { type: 'string', required: true, enum: [...ARTIFACT_TYPES], description: 'react (one component, default export, Tailwind), html (a whole page), markdown, svg, mermaid or code.' },
+        title: { type: 'string', required: true, description: 'Short title, at most 60 characters.' },
+        content: { type: 'string', required: true, description: 'The whole artifact.' },
+        language: { type: 'string', description: 'For type code: the language.' },
+      },
+      output,
+      async execute(args) {
+        const why = refuse(args.content)
+        if (why) return { ok: false, message: why }
+        const r = store.create(args.type, args.title, args.content, args.language)
+        made.add(r.artifactId)
+        note(`made ${r.artifactId}`)
+        return { ok: true, artifactId: r.artifactId, version: 1, message: `Saved artifact ${r.artifactId} "${r.title}" (v1). It stays hidden until Dan shows it.` }
+      },
+    }),
+    defineTool({
+      name: 'update_artifact',
+      description: 'Revise an artifact you made: the whole new content becomes the next version (v2, v3...).',
+      parameters: {
+        artifactId: { type: 'string', required: true, description: 'Id from your open_artifact.' },
+        content: { type: 'string', required: true, description: 'The whole new content (not a diff).' },
+        title: { type: 'string', description: 'New title, if it should change.' },
+      },
+      output,
+      async execute(args) {
+        if (!made.has(args.artifactId) || !store.get(args.artifactId)) return { ok: false, message: `You can only revise artifacts you made (${[...made].join(', ') || 'none yet'}).` }
+        const why = refuse(args.content)
+        if (why) return { ok: false, message: why }
+        const r = store.update(args.artifactId, args.content, args.title)!
+        note(`revised ${r.artifactId}`)
+        return { ok: true, artifactId: r.artifactId, version: latest(r).version, message: `Saved v${latest(r).version} of ${r.artifactId}.` }
+      },
+    }),
+    defineTool({
+      name: 'get_artifact',
+      description: 'Read an artifact\'s content (the latest version, or the one given).',
+      parameters: {
+        artifactId: { type: 'string', required: true, description: 'Id from open_artifact.' },
+        version: { type: 'integer', description: 'Version number; default the latest.' },
+      },
+      output,
+      async execute(args) {
+        const r = store.get(args.artifactId)
+        if (!r) return { ok: false, message: `No artifact ${args.artifactId}.` }
+        const v = args.version === undefined ? latest(r) : r.versions.find(x => x.version === args.version)
+        if (!v) return { ok: false, message: `${r.artifactId} has versions ${r.versions[0]!.version} to ${latest(r).version}.` }
+        return { ok: true, artifactId: r.artifactId, version: v.version, message: `${r.artifactId} "${r.title}" (${r.type}), v${v.version} of ${latest(r).version}.\n\n${v.content}` }
+      },
+    }),
+  ]
 }

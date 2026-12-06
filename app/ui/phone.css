@@ -152,3 +152,12 @@ html, body { background: var(--view); user-select: none; -webkit-tap-highlight-c
 
 /* Push-to-talk: the mic glows while it is held. */
 body.ptt .phone .mic { opacity: 1; box-shadow: 0 0 0 6px color-mix(in srgb, var(--jarvis) 35%, transparent); }
+
+/* Dan's helpers: a row of small chips under the orb; tap one to stop it. */
+.helpers { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 6px; padding: 0 12px; }
+.helpers:empty { display: none; }
+.helpers button { border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 999px; padding: 5px 10px; font-size: 12px;
+  max-width: 46vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.helpers .queued { opacity: .7; }
+.helpers .done { border-color: #34d399; }
+.helpers .failed, .helpers .cancelled { border-color: #f87171; opacity: .8; }

@@ -463,3 +463,22 @@ fn phone_audit_lines_are_marked_phone() {
     assert_eq!(lines.len(), 2);
     assert!(lines.iter().all(|l| l["device"] == "phone"), "{log}");
 }
+
+// ── helpers: a helper's commands are named in the audit log ─────────────
+#[test]
+fn a_helpers_commands_are_named_in_the_audit_log() {
+    let mut s = setup();
+    s.files.begin_as("list", &json!({}), None, Some("Helper h1 (files)")).unwrap().run().unwrap();
+    let write = json!({ "op": "write", "path": "notes/quiz.md", "content": "Q1" });
+    approve(&mut s, "h1-yes", write.clone(), true);
+    s.files.begin_as("write", &write, Some("h1-yes"), Some("Helper h1 (files)")).unwrap().run().unwrap();
+    // A label that is not short and plain is dropped rather than written.
+    s.files.begin_as("list", &json!({}), None, Some("Helper\n{\"x\":1}")).unwrap().run().unwrap();
+    s.files.command("list", &json!({}), None).unwrap();
+    let lines = audit_lines(&s);
+    assert_eq!(lines[0]["by"], "Helper h1 (files)");
+    assert_eq!(lines[1]["by"], "Helper h1 (files)");
+    assert_eq!(lines[1]["tool"], "fs_write");
+    assert!(lines[2].get("by").is_none());
+    assert!(lines[3].get("by").is_none());
+}

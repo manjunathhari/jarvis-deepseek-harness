@@ -291,6 +291,18 @@ fn cancel(app: AppHandle, request_id: String) {
     send_frame(&app, json!({ "v": 1, "type": "cancel", "requestId": request_id }));
 }
 
+/// Stop one of Dan's helpers ("h2") or all of them, from its badge on the orb.
+#[tauri::command]
+fn cancel_helper(app: AppHandle, helper_id: String) -> Result<(), String> {
+    let ok = helper_id == "all"
+        || (helper_id.len() >= 2 && helper_id.len() <= 7 && helper_id.starts_with('h') && helper_id[1..].bytes().all(|b| b.is_ascii_digit()));
+    if !ok {
+        return Err("not a helper id".into());
+    }
+    send_frame(&app, json!({ "v": 1, "type": "helper.cancel", "helperId": helper_id }));
+    Ok(())
+}
+
 #[tauri::command]
 fn answer_approval(app: AppHandle, approval_id: String, approve: bool) {
     let outcome = if approve { "allowed-once" } else { "rejected" };
@@ -526,7 +538,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -704,6 +716,7 @@ fn run_phone() {
         .invoke_handler(tauri::generate_handler![
             say,
             cancel,
+            cancel_helper,
             answer_approval,
             link_status,
             save_settings,
@@ -809,6 +822,7 @@ fn run_desktop() {
         .invoke_handler(tauri::generate_handler![
             say,
             cancel,
+            cancel_helper,
             answer_approval,
             link_status,
             save_settings,
