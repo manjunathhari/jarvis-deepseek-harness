@@ -25,7 +25,7 @@ before(async () => {
 after(async () => { await browser?.close() })
 
 /** The room window with a stand-in for Tauri; returns the page and what it asked the app for. */
-async function openRoom({ device = 'pc', viewport = { width: 1180, height: 780 } } = {}) {
+async function openRoom({ device = 'pc', viewport = { width: 1180, height: 780 }, silentPlayer = false } = {}) {
   const page = await browser.newPage({ viewport })
   const errors = []
   const requests = []
@@ -33,6 +33,10 @@ async function openRoom({ device = 'pc', viewport = { width: 1180, height: 780 }
   page.on('request', r => requests.push(r.url()))
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url())
+    if (url.origin === 'https://www.youtube-nocookie.com' && silentPlayer) {
+      // A player that loads but never answers (as when its own scripts fail).
+      return route.fulfill({ status: 200, contentType: 'text/html', body: '<body style="background:#000"></body>' })
+    }
     if (url.origin === 'https://www.youtube-nocookie.com') {
       // A stub player that answers the postMessage protocol like YouTube's embed.
       return route.fulfill({ status: 200, contentType: 'text/html', body: `<body style="background:#000"><script>
@@ -50,6 +54,7 @@ async function openRoom({ device = 'pc', viewport = { width: 1180, height: 780 }
     return route.fulfill({ status: 200, contentType: TYPES[extname(file)] ?? 'text/plain', body: readFileSync(file) })
   })
   await page.addInitScript(({ snapshot, device }) => {
+    window.MORNING_STALL_MS = 1500
     window.__calls = []
     const listeners = {}
     window.__TAURI__ = {
@@ -168,6 +173,31 @@ test('a video that cannot be embedded offers YouTube instead', async () => {
   await page.click('text=Open on YouTube')
   const call = await page.evaluate(() => window.__calls.find(c => c.cmd === 'room_open_link'))
   assert.deepEqual(call.args, { videoId: 'NDTVnoembed' })
+  await page.close()
+})
+
+test('a player that never answers turns into Try again and Open on YouTube', async () => {
+  const { page } = await openRoom({ silentPlayer: true })
+  await page.evaluate(() => window.__emit('room-cmd', { windowId: 'w-1', cmd: { action: 'play', videoId: 'DWlive00001', title: 'DW News live', channel: 'DW News', live: true, muted: true } }))
+  await page.waitForSelector('text=The player did not start here.')
+  assert.equal(await page.locator('[data-id="t-player"] iframe').count(), 0)
+  await page.waitForFunction(() => window.__calls.some(c => c.args?.event?.state === 'error'))
+  await page.click('text=Try again')
+  assert.equal(await page.locator('[data-id="t-player"] iframe').count(), 1)
+  await page.waitForSelector('text=Open on YouTube')
+  await page.click('text=Open on YouTube')
+  const call = await page.evaluate(() => window.__calls.find(c => c.cmd === 'room_open_link'))
+  assert.deepEqual(call.args, { videoId: 'DWlive00001' })
+  await page.close()
+})
+
+test('the room freezes its own prototype, not the player frame', async () => {
+  const { page } = await openRoom()
+  assert.ok(await page.evaluate(() => Object.isFrozen(Object.prototype)))
+  await page.evaluate(() => window.__emit('room-cmd', { windowId: 'w-1', cmd: { action: 'play', videoId: 'AJElive0001', title: 'Live', channel: 'Al Jazeera English', live: true, muted: true } }))
+  await page.waitForFunction(() => window.__calls.some(c => c.args?.event?.state === 'playing'))
+  const frame = page.frames().find(f => f.url().startsWith('https://www.youtube-nocookie.com'))
+  assert.equal(await frame.evaluate(() => Object.isFrozen(Object.prototype)), false)
   await page.close()
 })
 

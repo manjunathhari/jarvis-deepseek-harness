@@ -26,7 +26,7 @@
     ],
     "security": {
       "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src artifact: http://artifact.localhost https://artifact.localhost https://www.youtube-nocookie.com; object-src 'none'",
-      "freezePrototype": true
+      "freezePrototype": false
     }
   },
   "bundle": {

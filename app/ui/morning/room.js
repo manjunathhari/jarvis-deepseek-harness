@@ -11,6 +11,8 @@
 //   No YouTube script ever runs in this page; the embed is a separate, cross-origin frame.
 (function () {
   const YT = 'https://www.youtube-nocookie.com';
+  // How long the embed has to answer before the room offers YouTube itself.
+  const STALL_MS = window.MORNING_STALL_MS || 15000;
   const COLS = 12;
   const ROW_PX = 58;
   const GAP_PX = 10;
@@ -109,6 +111,9 @@
       // YouTube refuses an embed that does not say which site it is on (errors 152/153).
       f.referrerPolicy = 'strict-origin-when-cross-origin';
       f.addEventListener('load', () => this.listen());
+      // If the player never answers, say so instead of leaving a black box.
+      clearTimeout(this.stallTimer);
+      this.stallTimer = setTimeout(() => { if (this.frame === f && !this.ready) this.stalled(cmd); }, STALL_MS);
       this.frame = f;
       const bar = el('div', 'mr-player-bar');
       const name = el('span', 'mr-player-name', `${cmd.live ? '● LIVE · ' : ''}${cmd.channel || ''}`);
@@ -129,7 +134,23 @@
       this.box.replaceChildren(box);
     }
 
+    /** The embed loaded nothing we can talk to: offer YouTube itself, or another try. */
+    stalled(cmd) {
+      this.info = { ...this.info, state: 'error', error: 5 };
+      this.report();
+      this.frame = null;
+      const box = el('div', 'mr-player-idle');
+      box.append(el('div', 'mr-big', '▶'), el('div', 'mr-strong', cmd.title || cmd.channel || 'This video'),
+        el('div', 'mr-muted', 'The player did not start here.'));
+      const row = el('div', 'mr-player-actions');
+      row.append(button('mr-btn', 'Try again', 'Try again', () => this.play(cmd)),
+        button('mr-btn', 'Open on YouTube', 'Open on YouTube', () => this.room.opts.openVideo(cmd.videoId)));
+      box.append(row);
+      this.box.replaceChildren(box);
+    }
+
     stop(report = true) {
+      clearTimeout(this.stallTimer);
       this.cmd = null;
       this.info = { state: 'idle' };
       this.drawIdle();
