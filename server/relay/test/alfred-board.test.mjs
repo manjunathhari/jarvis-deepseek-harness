@@ -1,0 +1,63 @@
+// Unit tests for the Jobs dashboard page (relay/src/alfred-board.ts).
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { cleanBoard, dayOf, renderJobsBoard, sectionOf } from '../src/alfred-board.ts'
+
+const NOW = Date.parse('2026-12-06T17:00:00Z')
+const job = (over) => ({ id: 'j1', request: 'add dark mode', trusted: false, state: 'building', note: '', rounds: 1, plans: [{ version: 1 }], seq: 0, createdAt: NOW - 600_000, updatedAt: NOW - 60_000, ...over })
+
+test('cleanBoard keeps known fields and drops the rest', () => {
+  const b = cleanBoard({
+    todos: [{ content: 'Dark palette', status: 'in_progress' }, { content: '', status: 'pending' }, { content: 'Review', status: 'weird' }],
+    runs: [{ cmd: 'node --test', pass: false, by: 'alfred', at: '2026-12-06T16:59:00Z', tail: ['not ok 1 - dark', 'x'.repeat(900)] }],
+    action: 'Run the tests: node --test', actionAt: '2026-12-06T16:59:30Z', extra: 'ignored',
+  })
+  assert.deepEqual(b.todos, [{ content: 'Dark palette', status: 'in_progress' }, { content: 'Review', status: 'pending' }])
+  assert.equal(b.runs[0].tail[1].length, 400)
+  assert.equal(b.action, 'Run the tests: node --test')
+  assert.equal(cleanBoard('nope'), undefined)
+})
+
+test('sections: waiting for you, running, recent', () => {
+  assert.equal(sectionOf(job({ state: 'awaiting_review' })), 'waiting')
+  assert.equal(sectionOf(job({ question: 'navy or black?' })), 'waiting')
+  assert.equal(sectionOf(job({ state: 'done', pr: { number: 4, url: 'u' } })), 'waiting')
+  assert.equal(sectionOf(job({ state: 'done', pr: { number: 4, url: 'u' }, merged: true })), 'recent')
+  assert.equal(sectionOf(job({ state: 'testing' })), 'running')
+  assert.equal(sectionOf(job({ state: 'failed' })), 'recent')
+})
+
+test('the page shows the checklist, the current step, test runs and where a job stopped', () => {
+  const running = job({
+    id: 'j4', state: 'testing', approved: { version: 1, sha256: 'x', branch: 'alfred/j4-dark', trusted: false, approver: 'pc', at: '' }, spentUsd: 1.234, budgetUsd: 5,
+    board: { todos: [{ content: 'Dark palette', status: 'completed' }, { content: 'Test and <review>', status: 'in_progress' }, { content: 'Receipt', status: 'pending' }],
+      action: 'Run the tests: node --test', actionAt: '2026-12-06T16:59:50Z',
+      runs: [{ cmd: 'node --test', pass: false, by: 'alfred', at: '2026-12-06T16:58:00Z', tail: ['not ok 1 - dark palette'] }, { cmd: 'node --test', pass: true, by: 'helper tester-1', at: '2026-12-06T16:59:00Z', tail: ['# pass 3'] }] },
+  })
+  const failed = job({
+    id: 'j5', state: 'failed', error: 'over the time budget (180 minutes)', updatedAt: NOW - 120_000, spentUsd: 2,
+    board: { todos: [{ content: 'Wire the tool', status: 'in_progress' }], runs: [], failure: { step: 'Wire the tool', error: 'over the time budget (180 minutes)', log: ['$ npm test', 'Error: boom'] } },
+  })
+  const html = renderJobsBoard([running, failed, job({ id: 'q1', state: 'done' })], { now: NOW, timeZone: 'Asia/Kolkata' })
+  assert.match(html, /^<!DOCTYPE html>/)
+  assert.match(html, /Running <span class="dim">1<\/span>/)
+  assert.match(html, /✓<\/span>Dark palette/)
+  assert.match(html, /●<\/span>Test and &lt;review&gt;/)
+  assert.match(html, /1 of 3 done/)
+  assert.match(html, /▶ Run the tests: node --test/)
+  assert.match(html, /FAIL<\/span> <code>node --test<\/code>/)
+  assert.match(html, /not ok 1 - dark palette/)
+  assert.match(html, /\(helper tester-1\)/)
+  assert.match(html, /\$1\.23 of \$5\.00/)
+  assert.match(html, /Stopped at:<\/b> Wire the tool/)
+  assert.match(html, /Error:<\/b> over the time budget/)
+  assert.match(html, /\$ npm test\nError: boom/)
+  assert.match(html, /today \$3\.23 on 2 jobs/)
+  assert.doesNotMatch(html, /q1/, 'read-only questions are not jobs')
+  assert.doesNotMatch(html, /<review>/, 'text is escaped')
+})
+
+test('dayOf uses the user\'s time zone', () => {
+  assert.equal(dayOf(Date.parse('2026-12-06T20:00:00Z'), 'Asia/Kolkata'), '2026-12-07')
+  assert.equal(dayOf(Date.parse('2026-12-06T20:00:00Z'), 'UTC'), '2026-12-06')
+})

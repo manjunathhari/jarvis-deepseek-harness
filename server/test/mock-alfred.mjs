@@ -154,6 +154,7 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
         helper('tester-3', 'run the tests'),
         ['wait_agent', { timeout_ms: 10000 }],
         ['wait_agent', { timeout_ms: 10000 }],
+        ['todo_write', { todos: [{ content: 'Dark palette', status: 'completed' }, { content: 'Test and review', status: 'completed' }] }],
         ['bash', { command: 'git add -A && git commit -q -m "Dark palette, with a test"', description: 'Commit' }],
         ['write_receipt', { markdown: RECEIPT('reviewer, tester-1, tester-2 (helpers)') }],
         ...finishGoal,

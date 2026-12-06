@@ -1,0 +1,93 @@
+/**
+ * What the Jobs dashboard shows for one job, kept by the worker as Alfred works:
+ * his own checklist (todo_write), what he is doing now, every test run with its
+ * result, and, when the job stops, the step it stopped at, the error and the last
+ * log lines. The relay turns it into the dashboard (relay/src/alfred-board.ts).
+ */
+
+export type TodoStatus = 'pending' | 'in_progress' | 'completed'
+export interface BoardTodo { content: string; status: TodoStatus }
+export interface BoardRun { cmd: string; pass: boolean; by: string; at: string; tail?: string[] }
+export interface Board {
+  todos: BoardTodo[]
+  action?: string
+  actionAt?: string
+  runs: BoardRun[]
+  /** The last tool that failed: which, when, and the end of what it said. */
+  lastError?: { what: string; at: string; lines: string[] }
+  failure?: { step: string; error: string; log: string[] }
+}
+
+export const MAX_RUNS = 30
+const MAX_LINE = 300
+
+export function emptyBoard(): Board { return { todos: [], runs: [] } }
+
+/** The checklist from todo_write's arguments (DSH: todos[] of content/status). */
+export function todosFrom(args: Record<string, unknown>): BoardTodo[] | undefined {
+  if (!Array.isArray(args.todos)) return undefined
+  const out: BoardTodo[] = []
+  for (const t of args.todos.slice(0, 40)) {
+    if (typeof t !== 'object' || t === null) continue
+    const o = t as Record<string, unknown>
+    const content = String(o.content ?? o.title ?? o.text ?? o.activeForm ?? '').trim().slice(0, 200)
+    if (!content) continue
+    const raw = String(o.status ?? 'pending')
+    const status: TodoStatus = raw === 'completed' || raw === 'done' ? 'completed' : raw === 'in_progress' || raw === 'active' ? 'in_progress' : 'pending'
+    out.push({ content, status })
+  }
+  return out
+}
+
+const rel = (p: unknown, repo: string) => String(p ?? '').replace(`${repo}/`, '').slice(0, 80)
+
+/** One line for "now": what a tool call is doing, in plain words. */
+export function describeCall(name: string, args: Record<string, unknown>, repo: string): string {
+  const cut = (s: string, n = 100) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
+  switch (name) {
+    case 'bash': {
+      const d = String(args.description ?? '').trim()
+      const c = (String(args.command ?? '').split('\n')[0] ?? '').trim()
+      return d ? `${cut(d, 60)}: ${cut(c, 70)}` : `running ${cut(c, 90)}`
+    }
+    case 'read': return `reading ${rel(args.file_path ?? args.path, repo)}`
+    case 'write': return `writing ${rel(args.file_path ?? args.path, repo)}`
+    case 'edit': case 'multi_edit': return `editing ${rel(args.file_path ?? args.path, repo)}`
+    case 'grep': case 'glob': return `searching for ${cut(String(args.pattern ?? ''), 60)}`
+    case 'subagent': return `starting helper ${cut(String(args.name ?? args.description ?? ''), 60)}`
+    case 'wait_agent': return 'waiting for helpers'
+    case 'todo_write': return 'updating the checklist'
+    case 'github_read': return `reading GitHub ${cut(String(args.path ?? ''), 60)}`
+    case 'ask_dan': return 'waiting for an answer from Dan'
+    case 'write_receipt': return 'writing the receipt'
+    case 'web_search': return `searching the web for ${cut(String(args.query ?? ''), 60)}`
+    case 'web_fetch': return `reading ${cut(String(args.url ?? ''), 80)}`
+    default: return name.replace(/_/g, ' ')
+  }
+}
+
+/** The last n non-empty lines of a tool's output, colour codes removed. */
+export function tailLines(text: string, n = 20): string[] {
+  // eslint-disable-next-line no-control-regex
+  const clean = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r(?!\n)/g, '\n')
+  return clean.split('\n').map(l => l.trimEnd()).filter(l => l.trim() !== '').slice(-n).map(l => (l.length > MAX_LINE ? `${l.slice(0, MAX_LINE - 1)}…` : l))
+}
+
+export function addRun(b: Board, run: BoardRun): void {
+  b.runs.push(run)
+  if (b.runs.length > MAX_RUNS) b.runs.splice(0, b.runs.length - MAX_RUNS)
+  // Only the failing runs and the latest keep their output.
+  for (const r of b.runs.slice(0, -1)) if (r.pass) delete r.tail
+}
+
+/** Where the job stopped: the step in progress (else the last action), the error, and the log lines. */
+export function failureOf(b: Board, error: string): NonNullable<Board['failure']> {
+  const doing = b.todos.find(t => t.status === 'in_progress')?.content
+    ?? b.todos.find(t => t.status === 'pending')?.content
+  const step = doing ?? b.action ?? 'before any step started'
+  const lastRun = b.runs.at(-1)
+  const log = lastRun !== undefined && !lastRun.pass && lastRun.tail?.length
+    ? [`$ ${lastRun.cmd}`, ...lastRun.tail]
+    : b.lastError !== undefined ? [`${b.lastError.what}:`, ...b.lastError.lines] : []
+  return { step: step.slice(0, 200), error: error.slice(0, 500), log }
+}
