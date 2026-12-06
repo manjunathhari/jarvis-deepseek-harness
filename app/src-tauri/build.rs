@@ -17,6 +17,8 @@ fn main() {
             "save_settings",
             "brain_settings",
             "jeeves_settings",
+            "morning_settings",
+            "review_spoken",
             "open_admin",
             "open_window_url",
             "window_content",

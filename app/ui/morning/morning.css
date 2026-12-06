@@ -87,6 +87,20 @@
   background: #0b1730; border: 1px solid rgba(125, 211, 252, .3); color: #e0f2fe; font-size: 13px; z-index: 50; }
 [hidden] { display: none !important; }
 
+/* The spoken morning review: its bar under the header, and the tile and headline being read. */
+.mr-review { display: flex; align-items: center; gap: 12px; margin: 0 16px 8px; padding: 8px 10px 8px 14px; flex: none;
+  border: 1px solid rgba(125, 211, 252, .35); border-radius: 12px; background: rgba(125, 211, 252, .10); }
+.mr-review-text { flex: 1; min-width: 0; }
+.mr-review-where { color: var(--accent); font-size: 11.5px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; }
+.mr-review-line { margin-top: 2px; font-size: 14.5px; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.mr-review-buttons { display: flex; align-items: center; gap: 4px; flex: none; }
+.mr-review-btn { font-size: 15px; }
+.mr-review-go { background: #7dd3fc; color: #04111f; font-weight: 650; border: 0; }
+.mr-tile.mr-focus { border-color: rgba(125, 211, 252, .85); box-shadow: 0 0 0 1px rgba(125, 211, 252, .55), 0 0 26px rgba(125, 211, 252, .28), 0 10px 28px rgba(0, 0, 0, .45); }
+.mr-window .mr-tile.mr-focus { border-color: rgba(125, 211, 252, .85); box-shadow: 0 0 0 1px rgba(125, 211, 252, .55), 0 0 26px rgba(125, 211, 252, .28), 0 10px 28px rgba(0, 0, 0, .45); }
+.mr-list > li.mr-item-focus { margin-left: -8px; padding: 4px 8px; border-radius: 8px; background: rgba(125, 211, 252, .14); }
+@media (prefers-reduced-motion: no-preference) { .mr-tile { transition: border-color .25s, box-shadow .25s; } }
+
 /* The phone: one column of tiles, bigger touch targets; rows are a little shorter. */
 .mr-phone { --row: 50px; }
 .mr-phone .mr-head { padding: 8px 10px 6px; flex-wrap: wrap; }
@@ -94,6 +108,9 @@
 .mr-phone .mr-tool { min-width: 36px; height: 34px; font-size: 16px; }
 .mr-phone .mr-add, .mr-phone .mr-btn { padding: 8px 12px; font-size: 14px; }
 .mr-phone .mr-headline { font-size: 15px; }
+.mr-phone .mr-review { margin: 0 10px 6px; flex-wrap: wrap; }
+.mr-phone .mr-review-buttons { width: 100%; justify-content: space-between; }
+.mr-phone .mr-review-btn { min-width: 40px; height: 36px; }
 /* No hover on a phone: the ticker keeps its buttons in view. */
 .mr-phone .mr-ticker .mr-tile-bar { display: flex; position: absolute; right: 0; top: 0; z-index: 2; padding: 2px; background: var(--tile); border-radius: 0 0 0 10px; }
 .mr-phone .mr-ticker .mr-tile-name { display: none; }

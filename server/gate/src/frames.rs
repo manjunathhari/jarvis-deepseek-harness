@@ -14,8 +14,11 @@ const MAX_IMAGE_BYTES: usize = 1_500_000;
 const MAX_URL: usize = 2_048;
 const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning"];
 /// Player commands for a Morning Room window (`room.cmd`).
-pub const ROOM_ACTIONS: &[&str] = &["play", "pause", "resume", "stop", "mute", "unmute", "volume", "offer"];
-const ROOM_EVENTS: &[&str] = &["ready", "player", "layout"];
+/// focus lights up a tile, review shows the morning review's bar, review_end hides it.
+pub const ROOM_ACTIONS: &[&str] = &["play", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
+const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review"];
+/// Buttons on the morning review's bar (`room.event` review).
+const REVIEW_ACTIONS: &[&str] = &["next", "back", "stop", "more", "play", "start", "pause", "resume"];
 const PLAYER_STATES: &[&str] = &["idle", "unstarted", "playing", "paused", "buffering", "cued", "ended", "error"];
 const TILE_TYPES: &[&str] = &["weather", "top-story", "headlines", "ticker", "player"];
 /// What an artifact can be; the app renders each in a sandboxed frame.
@@ -36,6 +39,8 @@ pub enum ClientFrame {
     Ping,
     HelperCancel,
     JeevesSet,
+    MorningSet,
+    Spoken,
     RoomEvent,
 }
 
@@ -233,6 +238,49 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             }
             Ok(ClientFrame::JeevesSet)
         }
+        // The morning review's schedule from the Settings panel; the relay checks it again.
+        "morning.set" => {
+            only_keys(obj, &["v", "type", "time", "days", "length", "mode", "device"])?;
+            if let Some(t) = obj.get("time") {
+                let ok = t.as_str().is_some_and(|s| {
+                    let mut parts = s.split(':');
+                    let h = parts.next().and_then(|h| (1..=2).contains(&h.len()).then(|| h.parse::<u8>().ok()).flatten());
+                    let m = parts.next().and_then(|m| (m.len() == 2).then(|| m.parse::<u8>().ok()).flatten());
+                    parts.next().is_none() && h.is_some_and(|h| h < 24) && m.is_some_and(|m| m < 60)
+                });
+                if !ok {
+                    return Err("time must be HH:MM".into());
+                }
+            }
+            if let Some(d) = obj.get("days") {
+                let ok = d.as_array().is_some_and(|a| a.len() <= 7 && a.iter().all(|n| n.as_u64().is_some_and(|n| n <= 6)));
+                if !ok {
+                    return Err("days must be a list of 0 to 6".into());
+                }
+            }
+            if let Some(n) = obj.get("length") {
+                if !n.as_u64().is_some_and(|n| matches!(n, 3 | 5 | 10)) {
+                    return Err("length must be 3, 5 or 10".into());
+                }
+            }
+            if let Some(m) = obj.get("mode") {
+                if !m.as_str().is_some_and(|m| matches!(m, "speak" | "quiet" | "off")) {
+                    return Err("mode must be speak, quiet or off".into());
+                }
+            }
+            if let Some(m) = obj.get("device") {
+                if !m.as_str().is_some_and(|m| matches!(m, "auto" | "pc" | "phone")) {
+                    return Err("device must be auto, pc or phone".into());
+                }
+            }
+            Ok(ClientFrame::MorningSet)
+        }
+        // The device finished reading a line of the morning review aloud.
+        "spoken" => {
+            only_keys(obj, &["v", "type", "requestId"])?;
+            id(obj, "requestId")?;
+            Ok(ClientFrame::Spoken)
+        }
         "cancel" => {
             only_keys(obj, &["v", "type", "requestId"])?;
             id(obj, "requestId")?;
@@ -297,10 +345,14 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         }
         // The Morning Room window: it is ready, the player changed, or the user rearranged tiles.
         "room.event" => {
-            only_keys(obj, &["v", "type", "windowId", "event", "state", "videoId", "title", "channel", "volume", "muted", "live", "error", "layout"])?;
+            only_keys(obj, &["v", "type", "windowId", "event", "state", "videoId", "title", "channel", "volume", "muted", "live", "error", "layout", "action"])?;
             id(obj, "windowId")?;
-            if !obj.get("event").and_then(Value::as_str).is_some_and(|e| ROOM_EVENTS.contains(&e)) {
-                return Err("room.event event must be ready, player or layout".into());
+            let event = obj.get("event").and_then(Value::as_str).filter(|e| ROOM_EVENTS.contains(e)).ok_or("room.event event must be ready, player, layout or review")?;
+            match (event, obj.get("action")) {
+                ("review", Some(a)) if a.as_str().is_some_and(|a| REVIEW_ACTIONS.contains(&a)) => {}
+                ("review", _) => return Err("room.event review needs a known action".into()),
+                (_, Some(_)) => return Err("only a review event carries an action".into()),
+                _ => {}
             }
             if let Some(st) = obj.get("state") {
                 if !st.as_str().is_some_and(|s| PLAYER_STATES.contains(&s)) {
@@ -444,7 +496,7 @@ pub enum ServerFrame {
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
-    "helpers", "jeeves", "room.cmd",
+    "helpers", "jeeves", "room.cmd", "morning",
 ];
 
 /// Check a frame from the brain before it goes to the PC. Unknown types are dropped.
@@ -533,10 +585,28 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         // Player commands for a Morning Room window.
         "room.cmd" => {
-            only_keys(obj, &["v", "type", "windowId", "action", "videoId", "title", "channel", "live", "volume", "muted"])?;
+            only_keys(obj, &["v", "type", "windowId", "action", "videoId", "title", "channel", "live", "volume", "muted", "tile", "item", "label", "step", "total"])?;
             id(obj, "windowId")?;
             let action = obj.get("action").and_then(Value::as_str).filter(|a| ROOM_ACTIONS.contains(a)).ok_or("room.cmd action is not allowed")?;
             check_player_fields(obj)?;
+            if let Some(t) = obj.get("tile") {
+                if !t.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+                    return Err("room.cmd tile must be a tile id".into());
+                }
+            }
+            if let Some(l) = obj.get("label") {
+                if !l.as_str().is_some_and(|s| s.chars().count() <= 60) {
+                    return Err("room.cmd label must be short text".into());
+                }
+            }
+            for key in ["item", "step", "total"] {
+                if obj.get(key).is_some_and(|n| !n.as_u64().is_some_and(|n| n < 100)) {
+                    return Err(format!("room.cmd {key} must be a small number"));
+                }
+            }
+            if action == "focus" && !obj.contains_key("tile") {
+                return Err("room.cmd focus needs a tile".into());
+            }
             if (action == "play" || action == "offer") && !obj.contains_key("videoId") {
                 return Err(format!("room.cmd {action} needs a videoId"));
             }
@@ -783,6 +853,32 @@ mod tests {
     fn drops_unknown_server_frames() {
         assert!(check_server(r#"{"v":1,"type":"exec","cmd":"x"}"#).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"text","requestId":"r","delta":"hi"}"#), Ok(ServerFrame::Other));
+    }
+
+    #[test]
+    fn morning_review_frames() {
+        assert_eq!(check_client(r#"{"v":1,"type":"spoken","requestId":"room-1"}"#), Ok(ClientFrame::Spoken));
+        assert!(check_client(r#"{"v":1,"type":"spoken","requestId":"room-1","text":"x"}"#).is_err());
+        assert_eq!(
+            check_client(r#"{"v":1,"type":"morning.set","time":"07:30","days":[1,2,3,4,5],"length":10,"mode":"speak","device":"auto"}"#),
+            Ok(ClientFrame::MorningSet)
+        );
+        assert!(check_client(r#"{"v":1,"type":"morning.set","time":"7:3"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"morning.set","days":[7]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"morning.set","length":4}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"morning.set","mode":"loud"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"morning.set","script":"x"}"#).is_err());
+        assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"review","action":"more"}"#), Ok(ClientFrame::RoomEvent));
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"review"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"review","action":"delete"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"player","action":"next"}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"focus","tile":"t-world","item":2}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"review","label":"World","step":3,"total":6,"title":"Story A, from BBC."}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"review_end"}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"focus"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"focus","tile":"<b>"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"review","step":1000}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"morning","time":"07:30","days":[1],"length":10,"mode":"speak","device":"auto","zone":"Asia/Kolkata","active":false}"#), Ok(ServerFrame::Other));
     }
 
     #[test]

@@ -19,6 +19,8 @@
     "allow-save-settings",
     "allow-brain-settings",
     "allow-jeeves-settings",
+    "allow-morning-settings",
+    "allow-review-spoken",
     "allow-open-admin",
     "allow-note-closed",
     "allow-phone-notes",
