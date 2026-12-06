@@ -295,3 +295,4 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .mode-max .scrim { border-radius: 0; }
 .confirm { width: 272px; margin: 0; }
 .confirm .card-title { color: var(--text); }
+.loc-pin { font-size: 10px; opacity: .8; }

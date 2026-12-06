@@ -23,6 +23,10 @@ Settings (server, token, brain models, Dan's prompt) is a sheet.
    `Dan-android.apk` and install it (allow installs from the browser when Android asks).
 4. **Connect:** in Settings enter `ws://jarvis-brain.<tailnet>.ts.net:8790/v1` and the phone's
    token, then tap Connect. Allow the microphone the first time you tap the mic.
+5. **Location:** the app asks once for approximate location. Settings > Location picks City
+   only (default), Precise or Off, and takes a town to use when the phone can't tell. Dan always
+   gets the local time and zone; a 📍 next to "Dan" shows when the town goes with requests.
+   The position is kept in memory for 30 minutes and refreshed when the app comes back.
 
 ## Build
 

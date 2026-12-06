@@ -26,6 +26,7 @@
     "allow-orb-focus-window",
     "allow-files-settings",
     "allow-files-set",
+    "allow-device-position",
     "allow-voice-start",
     "allow-voice-stop",
     "allow-voice-audio",

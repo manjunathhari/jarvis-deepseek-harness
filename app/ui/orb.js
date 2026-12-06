@@ -136,7 +136,7 @@ async function send(text, { via = 'text' } = {}) {
   reply.textContent = '';
   addMessage('me', text.trim());
   try {
-    currentRequest = await invoke('say', { text, via });
+    currentRequest = await invoke('say', { text, via, ...(await contextNow()) });
     textStreaming = false;
     addMessage('jarvis', '', { requestId: currentRequest, pending: true });
     refreshActivity();
@@ -308,6 +308,7 @@ function openSettings() {
   if (mode === 'mini') goMode('normal');
   $('user-name').value = prefs.userName;
   $('on-top').checked = prefs.alwaysOnTop;
+  showPlaceSettings();
   $('setup').hidden = false;
 }
 for (const id of ['setup-close', 'setup-x']) $(id).addEventListener('click', () => { $('setup').hidden = true; });
@@ -638,3 +639,16 @@ window.jarvisOrb = Object.freeze({
 // ── start ────────────────────────────────────────────────────────────────
 invoke('orb_state').then(applyState).catch(console.error).finally(() => invoke('orb_ready'));
 invoke('link_status').then(showStatus);
+
+// ── local time and whereabouts (place.js), sent with every request ────────
+// Windows location (Settings > Privacy > Location). Off or refused: the town typed below.
+danPlace.usePosition((precise) => invoke('device_position', { precise }));
+danPlace.onShared((shared) => { $('loc-pin').hidden = !shared; });
+$('loc-mode').addEventListener('change', () => danPlace.setMode($('loc-mode').value));
+$('loc-town').addEventListener('change', () => { danPlace.setTown($('loc-town').value); $('loc-town').value = danPlace.town(); });
+function showPlaceSettings() { $('loc-mode').value = danPlace.mode(); $('loc-town').value = danPlace.town(); }
+async function contextNow() {
+  const place = await danPlace.placeNow();
+  return { clock: danPlace.clockNow(), place };
+}
+danPlace.refresh();

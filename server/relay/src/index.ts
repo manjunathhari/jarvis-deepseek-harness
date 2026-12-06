@@ -28,7 +28,10 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
 import { reportOldIdentity } from './diagnose.js'
 import { BrainStore, HOUSE_RULES, matchModel, parseChoices, type Via } from './brain.js'
-import { deviceLine, parseClientFrame, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
+import { parseClientFrame, type Clock, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
+import { deviceLine, placesStatus, type Where } from './place.js'
+
+interface TurnContext { screen?: Screen; clock?: Clock; where?: Where }
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
@@ -440,7 +443,7 @@ export function apply(ctx: Context): void {
     // for a browser tab; non-Jarvis requests still reach it through next().
   }, { prepend: true })
 
-  async function runTurn(client: Client, requestId: string, text: string, via: Via, screen?: Screen): Promise<void> {
+  async function runTurn(client: Client, requestId: string, text: string, via: Via, context: TurnContext = {}): Promise<void> {
     rotateIfNeeded()
     if (rotating !== undefined) await rotating
     if (handle === undefined) handle = await openSession()
@@ -455,7 +458,7 @@ export function apply(ctx: Context): void {
     sendTo(client, { v: 1, type: 'turn.start', requestId })
     try {
       // Dan sees which device each request comes from, so he can fit replies and windows to it.
-      const said = `${deviceLine(client.phone, screen)}\n${text}`
+      const said = `${deviceLine(client.phone, context.screen, context.clock, context.where)}\n${text}`
       agent.followup(createUserMessage({ content: [{ type: 'text', text: said }], source: { kind: 'user' } }))
       await agent.whenIdle()
       await ctx.sessions.flush(agent.session)
@@ -574,7 +577,7 @@ export function apply(ctx: Context): void {
             return
           }
           const requestId = frame.requestId
-          void runTurn(client, requestId, frame.text, frame.via ?? 'text', frame.screen).catch((error) => {
+          void runTurn(client, requestId, frame.text, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where }).catch((error) => {
             send({ v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
           })
           return
@@ -641,7 +644,7 @@ export function apply(ctx: Context): void {
       ctx.logger.info(`jarvis-relay: listening on ws://${settings.host}:${settings.port}/v1 (session ${sessionName}, ${model})`)
       // Also on stdout, so the container log shows which conversation Dan is in.
       process.stdout.write(`jarvis-relay: listening (session ${sessionName}, voice ${brain.modelFor('voice')}, typed ${brain.modelFor('text')}, `
-        + `prompt ${brain.personaIsDefault() ? 'default' : 'custom'})\n`)
+        + `prompt ${brain.personaIsDefault() ? 'default' : 'custom'}, ${placesStatus()})\n`)
       try { reportOldIdentity(settings.dshHome, settings.workspace) } catch { /* informational only */ }
     })
   }).catch((error: unknown) => {
