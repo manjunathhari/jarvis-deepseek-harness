@@ -45,6 +45,7 @@ import { ALFRED_RULES } from './alfred.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, isCorrection } from './activity.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
+import { HEALTH_RULES, registerHealthTool, type HealthDeps } from './health.js'
 import { MORNING_RULES, MorningClient, handleRoomEvent, registerMorningTools, type Device, type Room, type RoomBridge } from './morning.js'
 
 export const name = 'jarvis-relay'
@@ -477,6 +478,69 @@ export function apply(ctx: Context): void {
     return result
   }, { global: true })
 
+  // ── health_check: one read-only checklist for the whole setup (docs/health-check.md) ─
+  const alfredPing = async (which: 'worker' | 'gate', signal: AbortSignal): Promise<{ ok: boolean; error?: string }> => {
+    if (alfred === undefined) return { ok: false, error: 'Alfred is off' }
+    const url = which === 'worker' ? alfred.settings.workerUrl : alfred.settings.gateUrl
+    try {
+      const res = await fetch(`${url}/health`, { signal })
+      return res.ok ? { ok: true } : { ok: false, error: `HTTP ${res.status}` }
+    } catch {
+      return { ok: false, error: `the ${which} is not answering` }
+    }
+  }
+  const healthDeps = (): HealthDeps => {
+    const jeevesFrame = jeeves?.frame()
+    const jeevesLast = jeeves?.scheduler.status('jeeves-daily')?.last
+    return {
+      files: {
+        connected: target => fileBridge.connected(target),
+        // Read-only listing, marked in the device's audit log as the Health check.
+        list: async target => await actorStore.run('Health check', () => fileBridge.files(target, 'list', { path: '.', depth: 1 }, undefined, 5_000)),
+      },
+      morning: {
+        configured: morning.configured,
+        health: () => morning.call('GET', '/health'),
+        digest: scope => morning.digest(scope, 1),
+        top: () => morning.top(),
+        channels: () => morning.channels(),
+      },
+      room: {
+        openOn: () => [...room.windows].filter(([, id]) => openWindows.get(id)?.kind === 'morning').map(([device]) => device),
+        player: () => room.player,
+      },
+      ...(alfred === undefined ? {} : {
+        alfred: {
+          ping: alfredPing,
+          jobs: () => ({ open: alfred.store.open().length, recent: alfred.store.all().slice(0, 3).map(j => ({ id: j.id, state: j.state })) }),
+        },
+      }),
+      ...(jeeves === undefined || jeevesFrame === undefined ? {} : {
+        jeeves: {
+          paused: jeevesFrame.paused,
+          ...(jeevesFrame.next === undefined ? {} : { next: jeevesFrame.next }),
+          ...(jeevesLast === undefined ? {} : { last: { outcome: jeevesLast.outcome, at: jeevesLast.at } }),
+        },
+      }),
+      ...(memory.probe === undefined ? {} : { memory: { probe: signal => memory.probe!(signal) } }),
+      helpers: {
+        running: helpers.manager.running().length, queued: helpers.manager.queued().length,
+        maxRunning: helpers.manager.limits.maxRunning, maxQueued: helpers.manager.limits.maxQueued,
+      },
+      web: {
+        defaultPlace: (process.env.LOOKOUT_DEFAULT_PLACE ?? '').trim(),
+        // Lookout is its own plugin: ask the tool registry, so a missing one is "not loaded", not an error.
+        tool: (name, args, signal) => {
+          const def = ctx.tools.get(name)
+          return def === undefined ? undefined : (def.execute as (a: unknown, e: unknown) => Promise<never>)(args, { signal })
+        },
+      },
+      devices: () => [...clients.values()].filter(c => isOpen(c)).map(c => c.device),
+      turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
+    }
+  }
+  registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })
+
   // Running badges tick their seconds; finished rows drop off after a minute.
   setInterval(() => {
     if (helpers.manager.all().some(h => h.state === 'running' || (h.endedAt !== undefined && Date.now() - h.endedAt < 70_000))) sendHelpers()
@@ -603,6 +667,13 @@ export function apply(ctx: Context): void {
           interpolate: false,
         })
       }
+      // Health check: its own section too.
+      agentCtx.systemPrompt.section({
+        name: 'deployment:health',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+        text: HEALTH_RULES,
+        interpolate: false,
+      })
       if (memoryEnabled(memorySettings)) {
         agentCtx.systemPrompt.section({
           name: 'deployment:memory',

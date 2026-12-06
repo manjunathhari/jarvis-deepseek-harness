@@ -49,6 +49,7 @@ The spike proves the go/no-go points of the design:
 - [x] The orb moves and remembers where it was left; orb only, normal and maximized views with a dockable chat panel ([docs/orb-ui.md](docs/orb-ui.md))
 - [x] Timings logged on both ends (`timings.log` in the app's log folder)
 - [x] Dan's folder on the PC: read freely, every change approved on the orb and checked by the PC ([docs/pc-folder.md](docs/pc-folder.md))
+- [x] Dan can check the whole setup at once with `health_check`: one read-only checklist ([docs/health-check.md](docs/health-check.md))
 - [ ] Run against the real server with Claude and Tailscale (needs the deploy below)
 
 ## Run the tests
