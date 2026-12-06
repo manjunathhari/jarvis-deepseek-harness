@@ -387,6 +387,7 @@ fn check5_the_audit_log_records_reads_refusals_declines_and_changes() {
     assert!(has("fs_pause", "user", "paused"), "{lines:#?}");
     assert!(has("fs_list", "paused", "refused"), "{lines:#?}");
     for l in &lines {
+        assert_eq!(l["device"], "pc");
         assert!(l["time"].as_str().unwrap().ends_with('Z'));
         assert!(l["path"].is_string());
     }
@@ -396,4 +397,69 @@ fn check5_the_audit_log_records_reads_refusals_declines_and_changes() {
 fn iso_time() {
     assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
     assert_eq!(iso_utc(1_796_499_499), "2026-12-05T19:38:19Z");
+}
+
+// ── the phone's Dan folder: same rules, its own bin, audit lines marked "phone" ──
+
+fn phone_setup() -> (tempfile::TempDir, PathBuf, PathBuf, Files) {
+    let dir = scratch();
+    // As on Android: the app's private data folder holds the Dan folder and, beside it, the bin.
+    let data = dir.path().join("app-data");
+    let root = data.join("Dan");
+    let bin = data.join("dan-bin");
+    std::fs::create_dir_all(dir.path().join("photos")).unwrap();
+    std::fs::write(dir.path().join("photos").join("me.jpg"), "photo").unwrap();
+    let files = Files::with_options(&root, None, false, Options { device: "phone", bin: Some(bin.clone()) });
+    assert!(files.root().is_ok());
+    (dir, root, bin, files)
+}
+
+#[test]
+fn phone_check1_make_a_folder_called_manjunath_after_approval() {
+    let (_dir, root, _bin, mut files) = phone_setup();
+    let args = json!({ "path": "Manjunath" });
+    assert!(files.command("mkdir", &args, None).is_err(), "no folder without a yes");
+    assert!(!root.join("Manjunath").exists());
+    assert!(files.approval_shown("p1", &json!({ "op": "mkdir", "path": "Manjunath" })).unwrap().title.contains("Manjunath"));
+    files.approval_answered("p1", true);
+    let made = files.command("mkdir", &args, Some("p1")).unwrap();
+    assert_eq!(made["created"], true);
+    assert!(root.join("Manjunath").is_dir());
+    let listed = files.command("list", &json!({}), None).unwrap();
+    assert!(listed.to_string().contains("\"Manjunath\""), "{listed}");
+}
+
+#[test]
+fn phone_check2_nothing_outside_the_folder() {
+    let (dir, root, bin, mut files) = phone_setup();
+    let photo = dir.path().join("photos").join("me.jpg").to_string_lossy().into_owned();
+    for path in [photo.as_str(), "../photos/me.jpg", "../dan-bin", "/sdcard/DCIM", "/storage/emulated/0/Download", "content:media"] {
+        assert!(files.command("read", &json!({ "path": path }), None).is_err(), "{path} should be refused");
+        assert!(files.command("list", &json!({ "path": path }), None).is_err(), "{path} should be refused");
+    }
+    // Nothing above the root shows up in a listing or a search.
+    let listed = files.command("list", &json!({ "depth": 3 }), None).unwrap().to_string();
+    assert!(!listed.contains("photos") && !listed.contains("dan-bin"), "{listed}");
+    let found = files.command("search", &json!({ "query": "photo" }), None).unwrap();
+    assert_eq!(found["results"].as_array().unwrap().len(), 0, "{found}");
+    // A delete goes to the bin beside the root, which Dan cannot see.
+    std::fs::write(root.join("old.txt"), "old").unwrap();
+    files.approval_shown("d", &json!({ "op": "delete", "path": "old.txt" }));
+    files.approval_answered("d", true);
+    let gone = files.command("delete", &json!({ "path": "old.txt" }), Some("d")).unwrap();
+    assert!(gone["summary"].as_str().unwrap().contains("bin"), "{gone}");
+    assert!(!root.join("old.txt").exists());
+    let binned: Vec<_> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(binned.iter().any(|n| n.ends_with("old.txt")), "{binned:?}");
+}
+
+#[test]
+fn phone_audit_lines_are_marked_phone() {
+    let (_dir, root, _bin, mut files) = phone_setup();
+    files.command("list", &json!({}), None).unwrap();
+    let _ = files.command("mkdir", &json!({ "path": "x" }), None);
+    let log = std::fs::read_to_string(root.join(AUDIT_LOG)).unwrap();
+    let lines: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|l| l["device"] == "phone"), "{log}");
 }

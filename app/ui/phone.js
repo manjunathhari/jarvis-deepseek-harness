@@ -150,6 +150,19 @@ $('chat-box').addEventListener('submit', (event) => {
   send(text);
 });
 
+// ── Dan's folder on this phone (kept in the app's private storage) ───────
+function showFiles(s) {
+  $('files-paused').checked = s.paused;
+  $('files-note').textContent = s.error ? `Not available: ${s.error}` : s.paused ? 'Paused: Dan cannot see or change any files here.' : '';
+  $('files-note').style.color = s.error ? '#f87171' : '';
+}
+$('files-paused').addEventListener('change', async () => {
+  try { showFiles(await invoke('files_set', { paused: $('files-paused').checked })); }
+  catch (error) { $('files-note').textContent = String(error); }
+});
+listen('files-changed', ({ payload }) => showFiles(payload));
+invoke('files_settings').then(showFiles).catch(() => {});
+
 function stop() { if (currentRequest) invoke('cancel', { requestId: currentRequest }); }
 
 function answer(approve) {
@@ -194,6 +207,11 @@ listen('jarvis-frame', ({ payload: f }) => {
     case 'approval.request':
       pendingApproval = f.approvalId;
       $('approval-reason').textContent = f.reason;
+      // A change in the phone's Dan folder: what the phone itself read from the action it will carry out.
+      $('approval-action').hidden = !f.card;
+      $('approval-action-title').textContent = f.card?.title ?? '';
+      $('approval-action-detail').textContent = f.card?.detail ?? '';
+      $('approval-action-detail').hidden = !f.card?.detail;
       $('approval').hidden = false;
       navigator.vibrate?.(60);
       refreshActivity();

@@ -35,7 +35,7 @@ interface TurnContext { screen?: Screen; clock?: Clock; where?: Where }
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
-import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge } from './files.js'
+import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, registerArtifactTools } from './artifacts.js'
 
@@ -212,23 +212,34 @@ export function apply(ctx: Context): void {
   )
   registerArtifactTools(ctx, bridge, artifacts)
 
-  // ── Dan's folder on the PC: fs.command / fs.result, never to a phone ─────
+  // ── Dan's folders: the PC's, and the phone app's own. fs.command / fs.result ─
   const pcClient = (): Client | undefined => [...clients.values()].find(c => isOpen(c) && !c.phone)
-  const fsWaiters = new Map<string, (answer: DeskAnswer) => void>()
+  /** The phone that asked, if this request came from one; otherwise any connected phone. */
+  const phoneClient = (): Client | undefined => {
+    const asker = turn?.client
+    if (isOpen(asker) && asker.phone) return asker
+    return [...clients.values()].find(c => isOpen(c) && c.phone)
+  }
+  const fileDevice = (target: FsTarget) => (target === 'phone' ? phoneClient() : pcClient())
+  // Each answer is taken only from the device the command went to.
+  const fsWaiters = new Map<string, { ws: WebSocket; resolve: (answer: DeskAnswer) => void }>()
   const fileApprovals = new FileApprovals()
   const fileBridge: FileBridge = {
-    pcConnected: () => pcClient() !== undefined,
-    async files(op, args, approvalId, timeoutMs = 20_000) {
+    connected: target => fileDevice(target) !== undefined,
+    async files(target, op, args, approvalId, timeoutMs = 20_000) {
       const requestId = randomUUID()
+      const device = fileDevice(target)
+      const name = target === 'phone' ? 'the phone' : 'the PC'
+      if (device === undefined) return { ok: false, error: `${name} is offline` }
       const answer = new Promise<DeskAnswer>((resolve) => {
-        fsWaiters.set(requestId, resolve)
+        fsWaiters.set(requestId, { ws: device.ws, resolve })
         setTimeout(() => {
-          if (fsWaiters.delete(requestId)) resolve({ ok: false, error: 'the PC did not answer in time' })
+          if (fsWaiters.delete(requestId)) resolve({ ok: false, error: `${name} did not answer in time` })
         }, timeoutMs).unref()
       })
-      if (!sendTo(pcClient(), { v: 1, type: 'fs.command', requestId, op, args, ...(approvalId === undefined ? {} : { approvalId }) })) {
+      if (!sendTo(device, { v: 1, type: 'fs.command', requestId, op, args, ...(approvalId === undefined ? {} : { approvalId }) })) {
         fsWaiters.delete(requestId)
-        return { ok: false, error: 'the PC is offline' }
+        return { ok: false, error: `${name} is offline` }
       }
       return await answer
     },
@@ -428,12 +439,15 @@ export function apply(ctx: Context): void {
 
   // Approvals for the Jarvis session go to the device that asked (orb or phone) while it is connected.
   // Anything else (web UI sessions, or no device) falls through to the next answerer.
-  // A file change on the PC is always asked on the PC's orb, even when the request came from the
-  // phone: the PC carries out only changes approved on its own orb. With no PC there is no card.
+  // A file change is always asked on the device that holds the folder (the PC's orb, or the phone
+  // app), whoever asked: each device carries out only changes approved on its own screen.
+  // With that device gone there is no card.
   ctx.on('approval/request', async (req, next) => {
-    const fileAction = fileApprovals.actionFor(req.callId === undefined ? undefined : String(req.callId))
-    if (fileAction !== undefined && ownsAgent(req.agent) && pcClient() === undefined) return 'cancelled'
-    const asker = fileAction !== undefined ? pcClient() : turn?.client
+    const callId = req.callId === undefined ? undefined : String(req.callId)
+    const fileAction = fileApprovals.actionFor(callId)
+    const fileTarget = fileApprovals.targetFor(callId) ?? 'pc'
+    if (fileAction !== undefined && ownsAgent(req.agent) && fileDevice(fileTarget) === undefined) return 'cancelled'
+    const asker = fileAction !== undefined ? fileDevice(fileTarget) : turn?.client
     if (!ownsAgent(req.agent) || !isOpen(asker)) return next()
     if (approval !== undefined) return 'rejected' // one card at a time
     const approvalId = randomUUID()
@@ -623,10 +637,16 @@ export function apply(ctx: Context): void {
           return
         case 'desk.result':
         case 'fs.result': {
-          if (frame.type === 'fs.result' && client.phone) return // only the PC runs file tools
-          const waiters = frame.type === 'fs.result' ? fsWaiters : deskWaiters
-          const resolve = waiters.get(frame.requestId)
-          waiters.delete(frame.requestId)
+          let resolve: ((answer: DeskAnswer) => void) | undefined
+          if (frame.type === 'fs.result') {
+            const waiter = fsWaiters.get(frame.requestId)
+            if (waiter === undefined || waiter.ws !== ws) return // only from the device that was asked
+            fsWaiters.delete(frame.requestId)
+            resolve = waiter.resolve
+          } else {
+            resolve = deskWaiters.get(frame.requestId)
+            deskWaiters.delete(frame.requestId)
+          }
           resolve?.({
             ok: frame.ok,
             ...(frame.error === undefined ? {} : { error: frame.error }),

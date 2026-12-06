@@ -9,9 +9,12 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-trash = "5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 pdf-extract = "0.10"
+
+# The PC's Recycle Bin. The phone has none: deletes there go to a bin folder beside the root.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+trash = "5"
 
 [dev-dependencies]
 tempfile = "3"

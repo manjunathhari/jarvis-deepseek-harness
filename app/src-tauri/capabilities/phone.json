@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "phone",
-  "description": "The phone page: talks to the brain, shows replies, approval cards, notes, artifact cards and Settings, and carries microphone audio and Dan's speech on the voice link.",
+  "description": "The phone page: talks to the brain, shows replies, approval cards, notes, artifact cards, Dan's folder and Settings, and carries microphone audio and Dan's speech on the voice link.",
   "platforms": [
     "android",
     "iOS"
@@ -25,6 +25,8 @@
     "allow-artifact-source",
     "allow-artifact-network",
     "allow-artifact-download",
+    "allow-files-settings",
+    "allow-files-set",
     "allow-voice-start",
     "allow-voice-stop",
     "allow-voice-audio",

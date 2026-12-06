@@ -119,16 +119,18 @@ fn first_lines(content: &str) -> String {
     out
 }
 
-pub fn card_for(action: &Action, args: &Value) -> Card {
+pub fn card_for(action: &Action, args: &Value, device: &str) -> Card {
     let content = str_arg(args, "content").unwrap_or("");
+    let folder = if device == "phone" { "the phone's Dan folder" } else { "your Dan folder" };
     let dst = action.dst.clone().unwrap_or_default();
     let title = match action.op.as_str() {
-        "write" => format!("Save {} in your Dan folder ({})", action.path, size_text(content.len())),
-        "append" => format!("Add to {} in your Dan folder ({})", action.path, size_text(content.len())),
+        "write" => format!("Save {} in {folder} ({})", action.path, size_text(content.len())),
+        "append" => format!("Add to {} in {folder} ({})", action.path, size_text(content.len())),
         "move" => format!("Move {} to {}", action.path, dst),
         "copy" => format!("Copy {} to {}", action.path, dst),
+        "delete" if device == "phone" => format!("Move {} to Dan's bin on the phone", action.path),
         "delete" => format!("Send {} to the Recycle Bin", action.path),
-        "mkdir" => format!("Make the folder {}", action.path),
+        "mkdir" => format!("Make the folder {} in {folder}", action.path),
         other => format!("{other} {}", action.path),
     };
     let detail = if content.is_empty() { String::new() } else { first_lines(content) };
@@ -199,10 +201,27 @@ fn secs_of(t: std::io::Result<SystemTime>) -> Value {
     t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(Value::Null, |d| json!(d.as_secs()))
 }
 
-/// One line in the audit log: time, tool, path, whether it was approved, and the result.
-pub fn audit(root: &Root, tool: &str, path: &str, approved: &str, result: &str) {
+/// Where the folder lives, and how deletes are kept.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// "pc" or "phone": marked on every audit line.
+    pub device: &'static str,
+    /// Where deletes go when there is no Recycle Bin (the phone): a folder outside the root.
+    /// None uses the system's Recycle Bin.
+    pub bin: Option<PathBuf>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { device: "pc", bin: None }
+    }
+}
+
+/// One line in the audit log: time, device, tool, path, whether it was approved, and the result.
+pub fn audit(root: &Root, device: &str, tool: &str, path: &str, approved: &str, result: &str) {
     let line = json!({
         "time": iso_utc(now_secs()),
+        "device": device,
         "tool": format!("fs_{tool}"),
         "path": path,
         "approved": approved,
@@ -217,12 +236,14 @@ pub fn audit(root: &Root, tool: &str, path: &str, approved: &str, result: &str) 
 pub struct Files {
     root: Result<Root, String>,
     paused: bool,
+    options: Options,
     pub approvals: Approvals,
 }
 
 /// A checked command, ready to run without holding the app's lock.
 pub struct Job {
     root: Root,
+    options: Options,
     op: String,
     args: Value,
     approved: &'static str,
@@ -242,7 +263,11 @@ fn audit_path(op: &str, args: &Value) -> String {
 
 impl Files {
     pub fn new(chosen: &Path, home: Option<&Path>, paused: bool) -> Files {
-        Files { root: Root::open(chosen, home), paused, approvals: Approvals::default() }
+        Files::with_options(chosen, home, paused, Options::default())
+    }
+
+    pub fn with_options(chosen: &Path, home: Option<&Path>, paused: bool, options: Options) -> Files {
+        Files { root: Root::open(chosen, home), paused, options, approvals: Approvals::default() }
     }
 
     pub fn set_root(&mut self, chosen: &Path, home: Option<&Path>) -> Result<(), String> {
@@ -254,7 +279,7 @@ impl Files {
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         if let Ok(root) = &self.root {
-            audit(root, "pause", ".", "user", if paused { "file access paused" } else { "file access resumed" });
+            audit(root, self.options.device, "pause", ".", "user", if paused { "file access paused" } else { "file access resumed" });
         }
     }
 
@@ -271,7 +296,7 @@ impl Files {
     pub fn approval_shown(&mut self, approval_id: &str, action: &Value) -> Option<Card> {
         let op = str_arg(action, "op")?;
         let parsed = Action::of(op, action).ok()??;
-        let card = card_for(&parsed, action);
+        let card = card_for(&parsed, action, self.options.device);
         self.approvals.shown(approval_id, parsed);
         Some(card)
     }
@@ -285,7 +310,7 @@ impl Files {
                         Some(dst) => format!("{} -> {dst}", action.path),
                         None => action.path.clone(),
                     };
-                    audit(root, &action.op, &path, "no", "declined on the orb; nothing changed");
+                    audit(root, self.options.device, &action.op, &path, "no", "declined on the orb; nothing changed");
                 }
             }
         }
@@ -300,8 +325,9 @@ impl Files {
             Ok(root) => root.clone(),
             Err(e) => return Err(format!("the Dan folder is not available: {e}")),
         };
+        let device = self.options.device;
         let refuse = |why: String, approved: &str| {
-            audit(&root, op, &audit_path(op, args), approved, &format!("refused: {why}"));
+            audit(&root, device, op, &audit_path(op, args), approved, &format!("refused: {why}"));
             Err(why)
         };
         if self.paused {
@@ -320,7 +346,7 @@ impl Files {
         } else {
             "not needed"
         };
-        Ok(Job { root, op: op.to_string(), args: args.clone(), approved })
+        Ok(Job { root, options: self.options.clone(), op: op.to_string(), args: args.clone(), approved })
     }
 
     /// Check and run in one go (tests, and callers that do not mind the lock).
@@ -332,17 +358,17 @@ impl Files {
 impl Job {
     /// Do the file work and log the result.
     pub fn run(self) -> Result<Value, String> {
-        let result = run_op(&self.root, &self.op, &self.args);
+        let result = run_op(&self.root, &self.options, &self.op, &self.args);
         let outcome = match &result {
             Ok(v) => v.get("summary").and_then(Value::as_str).unwrap_or("ok").to_string(),
             Err(e) => format!("failed: {e}"),
         };
-        audit(&self.root, &self.op, &audit_path(&self.op, &self.args), self.approved, &outcome);
+        audit(&self.root, self.options.device, &self.op, &audit_path(&self.op, &self.args), self.approved, &outcome);
         result
     }
 }
 
-fn run_op(root: &Root, op: &str, args: &Value) -> Result<Value, String> {
+fn run_op(root: &Root, options: &Options, op: &str, args: &Value) -> Result<Value, String> {
     match op {
         "list" => list(root, str_arg(args, "path").unwrap_or("."), args.get("depth").and_then(Value::as_u64).unwrap_or(1)),
         "read" => read(root, need_str(args, "path")?, args.get("max_chars").and_then(Value::as_u64)),
@@ -352,7 +378,7 @@ fn run_op(root: &Root, op: &str, args: &Value) -> Result<Value, String> {
         "append" => write(root, need_str(args, "path")?, need_str(args, "content")?, true),
         "move" => move_or_copy(root, need_str(args, "path")?, need_str(args, "dst")?, false),
         "copy" => move_or_copy(root, need_str(args, "path")?, need_str(args, "dst")?, true),
-        "delete" => delete(root, need_str(args, "path")?),
+        "delete" => delete(root, options, need_str(args, "path")?),
         "mkdir" => mkdir(root, need_str(args, "path")?),
         _ => Err(format!("unknown file tool {op}")),
     }
@@ -597,6 +623,7 @@ fn move_or_copy(root: &Root, src: &str, dst: &str, copy: bool) -> Result<Value, 
     Ok(json!({ "path": from.shown, "dst": to.shown, "summary": format!("{verb} {} to {}", from.shown, to.shown) }))
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 /// Windows' Recycle Bin wants an ordinary path, not the \\?\ form links resolve to.
 fn plain(path: &Path) -> PathBuf {
     let s = path.to_string_lossy();
@@ -611,11 +638,38 @@ fn plain(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn delete(root: &Root, path: &str) -> Result<Value, String> {
+fn delete(root: &Root, options: &Options, path: &str) -> Result<Value, String> {
     let item = root.existing(path)?;
     refuse_special(&item, "delete")?;
-    trash::delete(plain(&item.path)).map_err(|e| format!("could not send it to the Recycle Bin: {e}"))?;
+    if let Some(bin) = &options.bin {
+        return to_bin(bin, &item);
+    }
+    recycle(&item.path)?;
     Ok(json!({ "path": item.shown, "summary": format!("sent {} to the Recycle Bin", item.shown) }))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn recycle(path: &Path) -> Result<(), String> {
+    trash::delete(plain(path)).map_err(|e| format!("could not send it to the Recycle Bin: {e}"))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn recycle(_path: &Path) -> Result<(), String> {
+    Err("this device has no Recycle Bin".into())
+}
+
+/// The phone's bin: a folder beside the root (Dan cannot see it), each item under a time stamp.
+fn to_bin(bin: &Path, item: &Resolved) -> Result<Value, String> {
+    let name = item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "item".into());
+    let stamp = iso_utc(now_secs()).replace(':', "-");
+    let dest = bin.join(format!("{stamp} {name}"));
+    std::fs::create_dir_all(bin).map_err(|e| format!("could not make the bin folder: {e}"))?;
+    let dest = (1..)
+        .map(|n| if n == 1 { dest.clone() } else { bin.join(format!("{stamp} ({n}) {name}")) })
+        .find(|p| !p.exists())
+        .unwrap_or(dest);
+    std::fs::rename(&item.path, &dest).map_err(|e| format!("could not move it to the bin: {e}"))?;
+    Ok(json!({ "path": item.shown, "summary": format!("moved {} to Dan's bin on the phone", item.shown) }))
 }
 
 fn mkdir(root: &Root, path: &str) -> Result<Value, String> {
