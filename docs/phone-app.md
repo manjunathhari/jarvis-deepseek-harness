@@ -43,6 +43,17 @@ Settings (server, token, brain models, Dan's prompt) is a sheet.
   web view running in the background, so Dan's voice is not cut off. It uses more battery
   while on. The microphone does not listen in the background.
 
+## The chat stays when the app closes
+
+Swiping the app away, Android killing it, a reboot or an app update no longer empties the
+chat. The phone keeps its last 200 messages in the app's own storage and shows them at once
+on open; on every connect it asks the server for anything newer and merges by message id, so
+nothing shows twice. Offline, the saved chat shows with an "Offline" note. Alfred questions
+and plans waiting for you show in a "Waiting for you" strip, and an approval card that was up
+when the app closed comes back while it is still open. Settings > "Clear chat on this phone"
+clears only the phone's copy; Dan's memory and the server keep the conversation. The phone
+shows only its own chat, not the PC's. Details: [relay-protocol.md](relay-protocol.md#chat-history).
+
 ## Build
 
 `.github/workflows/app-android.yml` builds a debug-signed APK for arm64 (the phone) and x86_64

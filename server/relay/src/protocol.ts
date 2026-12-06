@@ -21,6 +21,8 @@ export type ClientFrame =
   | ({ v: 1; type: 'morning.set' } & MorningChange)
   /** The device finished saying a line of the morning review (its voice queue ran dry). */
   | { v: 1; type: 'spoken'; requestId: string }
+  /** The chat lines after `afterSeq` (or the newest `limit`), and what is waiting for the user. */
+  | { v: 1; type: 'history.get'; afterSeq?: number; limit?: number }
   | RoomEventFrame
 
 /** A change to Jeeves's settings from the orb's or phone's Settings panel. */
@@ -117,6 +119,20 @@ export function parseWhere(value: unknown): Where | undefined {
 
 export type TurnStatus = 'completed' | 'cancelled' | 'failed'
 
+/** One line of the chat as the devices show it (chat-log.ts). */
+export interface HistoryLine {
+  seq: number; id: string; who: 'me' | 'dan'; text: string; at: number; device: string
+  status?: 'cancelled' | 'failed'; origin?: 'helper'
+}
+
+/**
+ * Something still waiting when the device (re)connects: Dan's reply that is still being
+ * written for this device, or an Alfred job that needs the user (a question, or a plan to approve).
+ */
+export type PendingItem =
+  | { kind: 'reply'; requestId: string; text: string }
+  | { kind: 'alfred'; id: string; text: string }
+
 /** note = plain text; web = a page from Dan's browser (screenshot, address, text); artifact = the artifact panel. */
 export type WindowKind = 'note' | 'web' | 'artifact' | 'morning'
 
@@ -199,6 +215,8 @@ export type ServerFrame =
   | { v: 1; type: 'fs.command'; requestId: string; op: FsOp; args: Record<string, unknown>; approvalId?: string; actor?: string }
   /** Dan's helpers for the orb's badges: the ones working, and those that finished in the last minute. */
   | { v: 1; type: 'helpers'; helpers: HelperBadge[] }
+  /** Answer to history.get: lines in order; reset when the device's afterSeq was unknown here. */
+  | { v: 1; type: 'history'; lines: HistoryLine[]; latestSeq: number; reset: boolean; pending: PendingItem[] }
   | { v: 1; type: 'window.close'; windowId: string }
   | { v: 1; type: 'busy'; requestId: string }
   | { v: 1; type: 'error'; code: string; message: string; requestId?: string }
@@ -342,6 +360,16 @@ export function parseClientFrame(raw: string): ClientFrame {
     case 'spoken':
       if (!str(f.requestId)) throw new Error('invalid spoken')
       return { v: 1, type: 'spoken', requestId: f.requestId }
+    case 'history.get': {
+      const count = (n: unknown, max: number) => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= max
+      if (f.afterSeq !== undefined && !count(f.afterSeq, Number.MAX_SAFE_INTEGER)) throw new Error('invalid history.get')
+      if (f.limit !== undefined && (!count(f.limit, 300) || f.limit === 0)) throw new Error('invalid history.get')
+      return {
+        v: 1, type: 'history.get',
+        ...(f.afterSeq === undefined ? {} : { afterSeq: f.afterSeq as number }),
+        ...(f.limit === undefined ? {} : { limit: f.limit as number }),
+      }
+    }
     case 'room.event':
       return parseRoomEvent(f)
     default:

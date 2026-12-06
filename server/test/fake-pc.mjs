@@ -106,7 +106,8 @@ function makeClient(ws) {
     if (frame.type === 'approval.request') {
       if (frame.action) fileCards.set(frame.approvalId, frame.action)
       const outcome = approvalAnswer
-      setTimeout(() => {
+      // 'none': leave the card open (the user closed the app before answering).
+      if (outcome !== 'none') setTimeout(() => {
         if (outcome === 'allowed-once' && fileCards.has(frame.approvalId)) approvedFiles.set(frame.approvalId, fileCards.get(frame.approvalId))
         ws.send(JSON.stringify({ v: 1, type: 'approval.answer', approvalId: frame.approvalId, outcome }))
       }, 200)
@@ -1043,6 +1044,82 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(t.reply, /PC is offline[\s\S]*target "phone"/)
     assert.equal(phone.fsLog.length, before, 'nothing changes until the user agrees to the phone')
     assert.equal(await phone.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+  })
+
+  // The phone app is closed and opened again (or its link drops, which happens every minute
+  // or so): it asks for its own chat after the last line it has, and gets back what is open.
+  const history = async (client, ask = {}) => {
+    client.drain()
+    client.send({ type: 'history.get', ...ask })
+    return client.next(f => f.type === 'history', 5_000)
+  }
+
+  await check('history: a reopened phone gets its own chat back, in order, and none of the PC\'s', async () => {
+    const reopened = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await reopened.next(x => x.type === 'ready')
+    const said = []
+    for (let i = 1; i <= 5; i++) {
+      const requestId = randomUUID()
+      reopened.send({ type: 'say', requestId, text: `Good evening number ${i}`, sentAt: Date.now() })
+      const end = await reopened.next(f => f.type === 'turn.end' && f.requestId === requestId)
+      assert.equal(end.status, 'completed')
+      said.push(requestId)
+    }
+    const h = await history(reopened)
+    assert.equal(h.reset, false)
+    assert.ok(h.lines.every(l => l.device === 'phone-test'), 'only the phone\'s own lines')
+    const seqs = h.lines.map(l => l.seq)
+    assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), 'in order')
+    const last10 = h.lines.slice(-10).map(l => l.id)
+    assert.deepEqual(last10, said.flatMap(id => [`${id}:me`, `${id}:dan`]), 'the 5 exchanges, each once, ids as the app shows them')
+    assert.match(h.lines.at(-1).text, /Hello, sir/)
+    assert.equal(h.latestSeq, h.lines.at(-1).seq)
+    // A reconnect asks only for what is newer: nothing, and nothing twice.
+    const again = await history(reopened, { afterSeq: h.latestSeq })
+    assert.deepEqual(again.lines, [])
+    const partial = await history(reopened, { afterSeq: h.lines.at(-3).seq })
+    assert.deepEqual(partial.lines.map(l => l.id), h.lines.slice(-2).map(l => l.id))
+    // A cursor the server never reached (its log was removed): the newest lines, flagged reset.
+    const reset = await history(reopened, { afterSeq: h.latestSeq + 1000, limit: 4 })
+    assert.equal(reset.reset, true)
+    assert.equal(reset.lines.length, 4)
+    // The gate refuses odd asks.
+    reopened.send({ type: 'history.get', limit: 5000 })
+    const refused = await reopened.next(f => f.type === 'error', 5_000)
+    assert.match(refused.message, /limit/)
+    return `${h.lines.length} lines, latest ${h.latestSeq}`
+  })
+
+  await check('history: secrets are redacted in the chat log', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await p.next(x => x.type === 'ready')
+    const requestId = randomUUID()
+    p.send({ type: 'say', requestId, text: 'Good evening, my password=hunter2-sekrit and key sk-ant-abcdefghijklmnop0123', sentAt: Date.now() })
+    await p.next(f => f.type === 'turn.end' && f.requestId === requestId)
+    const h = await history(p, { limit: 4 })
+    const mine = h.lines.find(l => l.id === `${requestId}:me`)
+    assert.ok(mine, 'the line is there')
+    assert.doesNotMatch(mine.text, /hunter2|sk-ant/)
+  })
+
+  await check('history: a card left open when the phone closed is shown again on reopen, and answering it works', async () => {
+    const before = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await before.next(x => x.type === 'ready')
+    before.setApprovalAnswer('none')
+    const requestId = randomUUID()
+    before.send({ type: 'say', requestId, text: 'test approval please', sentAt: Date.now() })
+    const card = await before.next(f => f.type === 'approval.request', 10_000)
+    // The app is swiped away with the card up, then opened again.
+    const after = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    after.setApprovalAnswer('allowed-once')
+    await after.next(x => x.type === 'ready')
+    const again = await after.next(f => f.type === 'approval.request', 5_000)
+    assert.equal(again.approvalId, card.approvalId, 'the same card, shown again')
+    // Dan's reply follows the phone to its new link.
+    const end = await after.next(f => f.type === 'turn.end' && f.requestId === requestId, 20_000)
+    assert.equal(end.status, 'completed')
+    const h = await history(after, { limit: 2 })
+    assert.match(h.lines.find(l => l.id === `${requestId}:dan`)?.text ?? '', /Approved/)
   })
 }
 

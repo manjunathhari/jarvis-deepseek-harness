@@ -69,6 +69,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `desk.result` | `requestId`, `ok`, `error?`, `data?` | Answer to a `desk.command`. `data` is an object (see below). |
 | `fs.result` | `requestId`, `ok`, `error?`, `data?` | Answer to an `fs.command` (Dan's folder). Only accepted from the device the command went to. |
 | `ping` | `at` | Keep-alive. |
+| `history.get` | `afterSeq?`, `limit?` (1–300, default 200) | This device's chat lines after `afterSeq` (the last line it has), or its newest `limit` lines. Answered with `history`. The apps send it after every `ready` (see [Chat history](#chat-history)). |
 | `helper.cancel` | `helperId` (`h1`, `h2`... or `all`) | Stop one of Dan's helpers from its badge ([helpers.md](helpers.md)). |
 | `jeeves.set` | `meetingTime?` (`HH:MM`), `budgetMinutes?` (2–60), `budgetUsd?` (0.05–20), `topics?` (`{models, harness, voice, memory, safety}` booleans), `scorecardDay?` (0 Sunday – 6), `paused?`, `timeZone?` (`auto` or an IANA name) | Change Jeeves's settings from the orb ([jeeves.md](jeeves.md)). Answered with `jeeves`; refused with `error` code `BAD_SETTINGS`. The gate checks every field. |
 | `morning.set` | `time?` (`HH:MM`), `days?` (0 Sunday – 6), `length?` (3, 5, 10), `mode?` (`speak` \| `quiet` \| `off`), `device?` (`auto` \| `pc` \| `phone`) | Change when the morning review runs on its own ([morning-room.md](morning-room.md)). Answered with `morning`; refused with `error` code `BAD_SETTINGS`. The gate checks every field. |
@@ -97,7 +98,31 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `settings` | `voiceModel`, `textModel`, `persona`, `personaIsDefault`, `models` (`[{ id, label }]`) | The brain settings. Sent after `ready` and after every change (from Settings or by voice). |
 | `jeeves` | `meetingTime`, `budgetMinutes`, `budgetUsd`, `topics`, `scorecardDay`, `paused`, `timeZone`, `zone` (the zone in use), `next?`, `last?` | Jeeves's settings and schedule for the orb's Settings panel. Sent after `ready` and on every change. |
 | `morning` | `time`, `days`, `length`, `mode`, `device`, `zone`, `next?`, `active` | The morning review's schedule for the Settings panel, and whether a review is running. Sent after `ready` and on every change. |
+| `history` | `lines` (`[{ seq, id, who, text, at, device, status?, origin? }]`), `latestSeq`, `reset`, `pending` (`[{ kind: "reply", requestId, text }` or `{ kind: "alfred", id, text }]`) | Answer to `history.get`: the device's own chat lines in order, the newest number on the server, `reset` when the device's `afterSeq` was beyond it, and what is still waiting (Dan's reply still being written for this device; Alfred questions and plans waiting for the user). |
 | `helpers` | `helpers` (`[{ id, role, task, state, note, elapsedS }]`) | Dan's helpers for the orb's badges: those queued or running, and those that ended in the last minute. Sent after `ready`, on every change (at most 4 a second) and every 5 s while one runs. |
+
+### Chat history
+
+The apps keep the chat between runs, so closing the app (or Android killing it, a reboot,
+an update) does not empty it ([app/ui/chat-store.js](../app/ui/chat-store.js)):
+
+- The relay writes each exchange it shows to `$DSH_HOME/jarvis-chat/chat.jsonl`
+  (`JARVIS_CHAT_LOG`): the user's words when the turn starts, Dan's reply after `turn.end`,
+  each with a rising `seq`, the device, the time, and `status` when the reply did not complete.
+  Text is redacted with the activity log's patterns. The last 500 lines are kept. This is a
+  display log only; Dan's memory is MemPalace and the DSH session.
+- Each device sees only its own lines (a phone gets the phone's chat, the PC the PC's).
+- Line ids are `<requestId>:me` and `<requestId>:dan`, the ids the apps give the messages
+  they show live, so merging never shows anything twice.
+- After every `ready` the app sends `history.get` with the `seq` of the last line it has, so the
+  phone's frequent reconnects cost one small frame. A `history` frame stays under 1.2 MB.
+- The device keeps its last 200 messages in the webview's own storage (app-private on Android),
+  redacted, no tokens or settings, and shows them before the server answers. Settings has
+  "Clear chat on this phone" / "on this PC": it clears only that copy.
+- A device that comes back on a new link takes over what was open for it: Dan's reply still
+  being written (the rest streams to the new link, and `pending` carries the text so far),
+  and an open approval card, which is sent again. A dropped link no longer withdraws the
+  card; it stays until answered or until it expires (`JARVIS_APPROVAL_TIMEOUT_MS`).
 
 ### Brain settings
 
@@ -163,7 +188,8 @@ The app adds its own `sentAt` → first word on screen and writes both to its lo
 - **Approvals** are answered only from the orb, and only for the exact pending
   `approvalId`; the gate refuses any other answer before it reaches the brain. An answer is single-use; an unanswered question expires after
   `JARVIS_APPROVAL_TIMEOUT_MS` (default 60 s) and counts as `cancelled`.
-  No PC connected means the relay passes the question on to the DSH web UI.
+  No PC connected means the relay passes the question on to the DSH web UI. A card whose
+  device drops stays open until it expires and is shown again when that device reconnects.
 - **Windows**: a window tool fails with "the PC is offline" when no PC is
   connected, so the brain can say so instead of pretending.
 - **Window content** is plain data. The app renders it in a sandboxed window

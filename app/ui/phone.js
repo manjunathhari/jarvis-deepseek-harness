@@ -44,21 +44,38 @@ function showStatus(status) {
   if (status === 'needs-setup' || status === 'refused') { openSettings(); settingsForLink = true; }
   else if (status === 'online' && settingsForLink) { $('setup').hidden = true; settingsForLink = false; }
   if (status !== 'online') { $('brain').disabled = true; note('Connect to change these.'); }
+  showOffline();
   refreshActivity();
 }
 
 // ── the conversation ─────────────────────────────────────────────────────
-const messages = [];
+// Kept on the phone between runs (chat-store.js) and synced from the server on every connect,
+// so closing the app, Android killing it, a reboot or an update never empties the chat.
+const chat = DanChat.load();
+const messages = [];            // on screen: { id, who: 'me'|'jarvis', text, at, status, origin, requestId, keep, el }
 const byRequest = new Map();
-const MAX_MESSAGES = 300;
+const MAX_MESSAGES = DanChat.MAX;
 const timeText = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 48;
 function scrollToLatest() { log.scrollTop = log.scrollHeight; $('jump').hidden = true; }
 function afterChange(wasNear) { if (wasNear) scrollToLatest(); else $('jump').hidden = false; }
 
-function addMessage(who, text, { requestId = null, pending = false } = {}) {
+let saveTimer = null;
+function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(() => DanChat.save(chat), 400); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) { clearTimeout(saveTimer); DanChat.save(chat); } });
+/** Keep a message in the phone's copy of the chat (only messages with an id; never notices). */
+function remember(m) {
+  if (!m.keep || !m.id || (m.who === 'jarvis' && !m.text && !m.status)) return;
+  const kept = { id: m.id, who: m.who === 'me' ? 'me' : 'dan', text: m.text, at: m.at, ...(m.status ? { status: m.status } : {}), ...(m.origin ? { origin: m.origin } : {}) };
+  const had = chat.messages.find((x) => x.id === m.id);
+  if (had) Object.assign(had, kept);
+  else chat.messages = DanChat.merge(chat.messages, [kept]);
+  saveSoon();
+}
+
+function addMessage(who, text, { requestId = null, pending = false, id = null, at = Date.now(), keep = true, status, origin } = {}) {
   const wasNear = nearBottom();
-  const m = { who, text, requestId };
+  const m = { id, who, text, at, requestId, keep: keep && !!id, ...(status ? { status } : {}), ...(origin ? { origin } : {}) };
   const li = document.createElement('li');
   li.className = `msg ${who}` + (pending ? ' pending' : '');
   const meta = document.createElement('div');
@@ -66,7 +83,7 @@ function addMessage(who, text, { requestId = null, pending = false } = {}) {
   const name = document.createElement('b');
   name.textContent = who === 'me' ? userName : 'Dan';
   const time = document.createElement('time');
-  time.textContent = timeText(Date.now());
+  time.textContent = timeText(at);
   meta.append(name, time);
   const bubble = document.createElement('div');
   bubble.className = 'bubble';
@@ -83,6 +100,7 @@ function addMessage(who, text, { requestId = null, pending = false } = {}) {
   }
   app.classList.add('talked');
   afterChange(wasNear);
+  remember(m);
   return m;
 }
 function appendToMessage(m, delta) {
@@ -91,8 +109,9 @@ function appendToMessage(m, delta) {
   m.el.querySelector('.bubble').textContent = m.text;
   m.el.classList.remove('pending');
   afterChange(wasNear);
+  remember(m);
 }
-function finishMessage(m, noteText, isError = false) {
+function finishMessage(m, noteText, isError = false, status) {
   m.el.classList.remove('pending');
   if (isError) m.el.classList.add('error');
   if (noteText) {
@@ -101,7 +120,96 @@ function finishMessage(m, noteText, isError = false) {
     n.textContent = noteText;
     m.el.append(n);
   }
+  if (status) { m.status = status; remember(m); }
 }
+const STATUS_NOTE = { failed: 'Something went wrong', cancelled: 'Stopped' };
+
+/** Draw the whole chat again from the phone's copy (on open, and after a sync brought news). */
+function renderChat() {
+  const live = currentRequest;
+  log.replaceChildren();
+  messages.length = 0;
+  byRequest.clear();
+  for (const s of chat.messages) {
+    const requestId = s.who === 'dan' && s.id.endsWith(':dan') ? s.id.slice(0, -4) : null;
+    const streaming = requestId !== null && requestId === live;
+    const m = addMessage(s.who === 'me' ? 'me' : 'jarvis', s.text, {
+      id: s.id, at: s.at, status: s.status, origin: s.origin, pending: streaming && !s.text,
+      requestId: streaming ? requestId : null,
+    });
+    if (s.status) finishMessage(m, STATUS_NOTE[s.status], s.status === 'failed');
+  }
+  if (messages.length === 0) app.classList.remove('talked');
+  requestAnimationFrame(scrollToLatest);
+  showOffline();
+}
+
+// Things still waiting for the user when the app (re)connects: an Alfred question, a plan to OK.
+function showWaiting(items) {
+  const box = $('waiting');
+  box.replaceChildren(...items.map((p) => {
+    const row = document.createElement('div');
+    row.className = 'wait';
+    const t = document.createElement('span');
+    t.textContent = p.text;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Reply';
+    b.addEventListener('click', () => {
+      chatInput.value = `About Alfred's ${p.id}: `;
+      growInput();
+      chatInput.focus();
+    });
+    row.append(t, b);
+    return row;
+  }));
+  box.hidden = items.length === 0;
+}
+
+function showOffline() {
+  $('chat-offline').hidden = !(linkStatus === 'offline' || linkStatus === 'refused') || chat.messages.length === 0;
+}
+
+// Ask the server for this phone's chat after the last line we have (cheap on every reconnect).
+let syncingWith = undefined;
+function syncChat() {
+  syncingWith = currentRequest;
+  invoke('chat_history', chat.lastSeq > 0 ? { afterSeq: chat.lastSeq } : {}).catch(() => {});
+}
+function onHistory(f) {
+  const changed = DanChat.applyHistory(chat, f);
+  const reply = (f.pending ?? []).find((p) => p.kind === 'reply');
+  let redraw = changed.length > 0;
+  if (reply) {
+    // Dan is still writing a reply for this phone: show what he has so far; the rest streams in.
+    const id = `${reply.requestId}:dan`;
+    const had = chat.messages.find((x) => x.id === id);
+    if (!had || had.text !== reply.text) {
+      chat.messages = DanChat.merge(chat.messages, [{ id, who: 'dan', text: reply.text, at: had?.at ?? Date.now() }]);
+      redraw = true;
+    }
+    if (currentRequest !== reply.requestId) { currentRequest = reply.requestId; redraw = true; }
+    textStreaming = reply.text !== '';
+  } else if (currentRequest && currentRequest === syncingWith) {
+    // The reply this page was waiting for finished while the link was down.
+    currentRequest = null;
+    textStreaming = false;
+    redraw = true;
+  }
+  syncingWith = undefined;
+  if (redraw) renderChat();
+  showWaiting((f.pending ?? []).filter((p) => p.kind === 'alfred'));
+  DanChat.save(chat);
+  refreshActivity();
+}
+
+$('chat-clear').addEventListener('click', () => {
+  DanChat.clear(chat);
+  DanChat.save(chat);
+  renderChat();
+  $('chat-clear-note').textContent = 'Cleared on this phone. Dan still remembers the conversation.';
+});
+
 log.addEventListener('scroll', () => { if (nearBottom()) $('jump').hidden = true; });
 $('jump').addEventListener('click', scrollToLatest);
 
@@ -117,11 +225,12 @@ function screenNow() {
 async function send(text, { via = 'text' } = {}) {
   if (!text.trim()) return null;
   if (currentRequest) await invoke('cancel', { requestId: currentRequest });
-  addMessage('me', text.trim());
+  const mine = addMessage('me', text.trim());
   try {
     currentRequest = await invoke('say', { text, via, screen: screenNow(), ...(await contextNow()) });
+    mine.id = `${currentRequest}:me`; mine.keep = true; remember(mine);
     textStreaming = false;
-    addMessage('jarvis', '', { requestId: currentRequest, pending: true });
+    addMessage('jarvis', '', { requestId: currentRequest, id: `${currentRequest}:dan`, pending: true });
     refreshActivity();
     return currentRequest;
   } catch (error) {
@@ -214,6 +323,12 @@ function showHelpers(rows) {
 listen('jarvis-frame', ({ payload: f }) => {
   const m = f.requestId ? byRequest.get(f.requestId) : null;
   switch (f.type) {
+    case 'ready':
+      syncChat();
+      break;
+    case 'history':
+      onHistory(f);
+      break;
     case 'settings':
       showBrain(f);
       break;
@@ -222,7 +337,7 @@ listen('jarvis-frame', ({ payload: f }) => {
       if (f.origin === 'helper' && !currentRequest) {
         currentRequest = f.requestId;
         textStreaming = false;
-        addMessage('jarvis', '', { requestId: f.requestId, pending: true });
+        addMessage('jarvis', '', { requestId: f.requestId, id: `${f.requestId}:dan`, origin: 'helper', pending: true });
       }
       if (f.requestId === currentRequest) refreshActivity();
       break;
@@ -237,9 +352,9 @@ listen('jarvis-frame', ({ payload: f }) => {
       break;
     case 'turn.end':
       if (m) {
-        if (f.status === 'failed') finishMessage(m, `Something went wrong: ${f.error?.message ?? 'unknown error'}`, true);
-        else if (f.status === 'cancelled') finishMessage(m, 'Stopped');
-        else finishMessage(m);
+        if (f.status === 'failed') finishMessage(m, `Something went wrong: ${f.error?.message ?? 'unknown error'}`, true, 'failed');
+        else if (f.status === 'cancelled') finishMessage(m, 'Stopped', false, 'cancelled');
+        else { finishMessage(m); remember(m); }
         byRequest.delete(f.requestId);
       }
       if (f.requestId !== currentRequest) break;
@@ -256,6 +371,11 @@ listen('jarvis-frame', ({ payload: f }) => {
       $('approval-action-detail').textContent = f.card?.detail ?? '';
       $('approval-action-detail').hidden = !f.card?.detail;
       $('approval').hidden = false;
+      // Shown again after a reconnect while it is still open; gone when it expires.
+      clearTimeout(answer.expiry);
+      answer.expiry = setTimeout(() => {
+        if (pendingApproval === f.approvalId) { pendingApproval = null; $('approval').hidden = true; refreshActivity(); }
+      }, Math.min(Math.max((f.expiresAt ?? 0) - Date.now(), 5_000), 10 * 60_000));
       navigator.vibrate?.(60);
       refreshActivity();
       break;
@@ -924,7 +1044,9 @@ window.jarvisOrb = Object.freeze({
 });
 
 // ── start ────────────────────────────────────────────────────────────────
-invoke('link_status').then(showStatus);
+// The chat saved on this phone first, at once; the server's copy follows when the link is up.
+renderChat();
+invoke('link_status').then((status) => { showStatus(status); if (status === 'online') syncChat(); });
 invoke('phone_notes').then((list) => { for (const n of list) upsertNote(n.windowId, { title: n.title, content: n.content, style: n.style, kind: n.kind, url: n.url, image: n.image, room: n.room }); }).catch(() => {});
 // Tapping the orb stops Dan: voice.js silences his voice, this cancels the reply in flight.
 $('orb').addEventListener('click', stop);

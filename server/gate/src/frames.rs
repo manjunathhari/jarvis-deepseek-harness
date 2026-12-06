@@ -42,6 +42,7 @@ pub enum ClientFrame {
     MorningSet,
     Spoken,
     RoomEvent,
+    HistoryGet,
 }
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
@@ -281,6 +282,17 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             id(obj, "requestId")?;
             Ok(ClientFrame::Spoken)
         }
+        // The device's chat after the last line it has (it shows them again after being closed).
+        "history.get" => {
+            only_keys(obj, &["v", "type", "afterSeq", "limit"])?;
+            if obj.get("afterSeq").is_some_and(|n| n.as_u64().is_none_or(|n| n > MAX_SAFE_INTEGER)) {
+                return Err("afterSeq must be a whole number".into());
+            }
+            if obj.get("limit").is_some_and(|n| !n.as_u64().is_some_and(|n| (1..=MAX_HISTORY_LINES).contains(&n))) {
+                return Err(format!("limit must be 1 to {MAX_HISTORY_LINES}"));
+            }
+            Ok(ClientFrame::HistoryGet)
+        }
         "cancel" => {
             only_keys(obj, &["v", "type", "requestId"])?;
             id(obj, "requestId")?;
@@ -496,8 +508,66 @@ pub enum ServerFrame {
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
-    "helpers", "jeeves", "room.cmd", "morning",
+    "helpers", "jeeves", "room.cmd", "morning", "history",
 ];
+
+const MAX_HISTORY_LINES: u64 = 300;
+const MAX_PENDING_ITEMS: usize = 20;
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+/// The chat lines a device shows again (`history`): plain text with ids, nothing else.
+fn check_history(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "lines", "latestSeq", "reset", "pending"])?;
+    if !obj.get("latestSeq").and_then(Value::as_u64).is_some_and(|n| n <= MAX_SAFE_INTEGER) {
+        return Err("history latestSeq must be a whole number".into());
+    }
+    if !obj.get("reset").is_some_and(Value::is_boolean) {
+        return Err("history reset must be true or false".into());
+    }
+    let lines = obj.get("lines").and_then(Value::as_array).ok_or("history lines must be a list")?;
+    if lines.len() as u64 > MAX_HISTORY_LINES {
+        return Err("history has too many lines".into());
+    }
+    for line in lines {
+        let l = line.as_object().ok_or("a history line must be an object")?;
+        only_keys(l, &["seq", "id", "who", "text", "at", "device", "status", "origin"])?;
+        id(l, "id")?;
+        if !l.get("seq").and_then(Value::as_u64).is_some_and(|n| n <= MAX_SAFE_INTEGER) || !l.get("at").is_some_and(|n| n.as_u64().is_some()) {
+            return Err("a history line needs seq and at".into());
+        }
+        if !l.get("who").and_then(Value::as_str).is_some_and(|w| w == "me" || w == "dan") {
+            return Err("a history line is from me or dan".into());
+        }
+        if !l.get("text").and_then(Value::as_str).is_some_and(|t| t.chars().count() <= 20_000) {
+            return Err("a history line's text is at most 20,000 characters".into());
+        }
+        if !l.get("device").and_then(Value::as_str).is_some_and(|d| !d.is_empty() && d.len() <= 64) {
+            return Err("a history line names its device".into());
+        }
+        if l.get("status").is_some_and(|s| !s.as_str().is_some_and(|s| s == "cancelled" || s == "failed")) {
+            return Err("a history line's status is cancelled or failed".into());
+        }
+        if l.get("origin").is_some_and(|o| o.as_str() != Some("helper")) {
+            return Err("a history line's origin is helper".into());
+        }
+    }
+    let pending = obj.get("pending").and_then(Value::as_array).ok_or("history pending must be a list")?;
+    if pending.len() > MAX_PENDING_ITEMS {
+        return Err("history has too many pending items".into());
+    }
+    for item in pending {
+        let p = item.as_object().ok_or("a pending item must be an object")?;
+        match p.get("kind").and_then(Value::as_str) {
+            Some("reply") => { only_keys(p, &["kind", "requestId", "text"])?; id(p, "requestId")?; }
+            Some("alfred") => { only_keys(p, &["kind", "id", "text"])?; id(p, "id")?; }
+            _ => return Err("a pending item is a reply or an Alfred job".into()),
+        }
+        if !p.get("text").and_then(Value::as_str).is_some_and(|t| t.chars().count() <= 20_000) {
+            return Err("a pending item's text is at most 20,000 characters".into());
+        }
+    }
+    Ok(())
+}
 
 /// Check a frame from the brain before it goes to the PC. Unknown types are dropped.
 pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
@@ -547,6 +617,10 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             {
                 return Err("fs.command sync steps carry no approval or actor".into());
             }
+            Ok(ServerFrame::Other)
+        }
+        "history" => {
+            check_history(obj)?;
             Ok(ServerFrame::Other)
         }
         "approval.closed" => Ok(ServerFrame::ApprovalClosed { approval_id: id(obj, "approvalId")? }),
@@ -940,5 +1014,21 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"helper.cancel","helperId":"h"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"helper.cancel","helperId":"rm -rf"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"helper.cancel","helperId":"h1","x":1}"#).is_err());
+    }
+
+    #[test]
+    fn history_frames() {
+        assert_eq!(check_client(r#"{"v":1,"type":"history.get"}"#), Ok(ClientFrame::HistoryGet));
+        assert_eq!(check_client(r#"{"v":1,"type":"history.get","afterSeq":12,"limit":200}"#), Ok(ClientFrame::HistoryGet));
+        assert!(check_client(r#"{"v":1,"type":"history.get","limit":0}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"history.get","limit":301}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"history.get","afterSeq":-1}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"history.get","device":"pc"}"#).is_err());
+        let ok = r#"{"v":1,"type":"history","latestSeq":3,"reset":false,"lines":[{"seq":2,"id":"r1:me","who":"me","text":"hi","at":1,"device":"phone"},{"seq":3,"id":"r1:dan","who":"dan","text":"","at":2,"device":"phone","status":"cancelled"}],"pending":[{"kind":"reply","requestId":"r2","text":"Half"},{"kind":"alfred","id":"j1","text":"Alfred asks"}]}"#;
+        assert_eq!(check_server(ok), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[{"seq":1,"id":"a","who":"system","text":"x","at":1,"device":"pc"}],"pending":[]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[{"seq":1,"id":"a","who":"me","text":"x","at":1,"device":"pc","html":"<b>"}],"pending":[]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[],"pending":[{"kind":"approval","id":"a","text":"x"}]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"lines":[],"pending":[]}"#).is_err());
     }
 }

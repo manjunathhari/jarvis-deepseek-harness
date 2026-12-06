@@ -51,13 +51,17 @@ function showStatus(status) {
   $('box').hidden = status === 'needs-setup';
   // Brain settings live on the server, so they can only change while connected.
   if (status !== 'online' && typeof note === 'function') { $('brain').disabled = true; note('Connect to change these.'); }
+  if (typeof showOffline === 'function') showOffline();
   refreshActivity();
 }
 
 // ── the conversation ─────────────────────────────────────────────────────
-const messages = [];            // { who: 'me'|'jarvis', text, at, requestId, el }
+// Kept on the PC between runs (chat-store.js) and synced from the server on every connect,
+// so closing or restarting the app never empties the chat.
+const saved = DanChat.load();
+const messages = [];            // on screen: { id, who: 'me'|'jarvis', text, at, status, origin, requestId, keep, el }
 const byRequest = new Map();    // requestId -> Jarvis message
-const MAX_MESSAGES = 500;
+const MAX_MESSAGES = DanChat.MAX;
 
 const timeText = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -74,9 +78,22 @@ function afterChange(wasNearBottom) {
   else $('jump').hidden = false;
 }
 
-function addMessage(who, text, { requestId = null, pending = false } = {}) {
+let chatSaveTimer = null;
+function saveSoon() { clearTimeout(chatSaveTimer); chatSaveTimer = setTimeout(() => DanChat.save(saved), 400); }
+window.addEventListener('beforeunload', () => { clearTimeout(chatSaveTimer); DanChat.save(saved); });
+/** Keep a message in this PC's copy of the chat (only messages with an id; never notices). */
+function remember(m) {
+  if (!m.keep || !m.id || (m.who === 'jarvis' && !m.text && !m.status)) return;
+  const kept = { id: m.id, who: m.who === 'me' ? 'me' : 'dan', text: m.text, at: m.at, ...(m.status ? { status: m.status } : {}), ...(m.origin ? { origin: m.origin } : {}) };
+  const had = saved.messages.find((x) => x.id === m.id);
+  if (had) Object.assign(had, kept);
+  else saved.messages = DanChat.merge(saved.messages, [kept]);
+  saveSoon();
+}
+
+function addMessage(who, text, { requestId = null, pending = false, id = null, at = Date.now(), keep = true, status, origin } = {}) {
   const wasNear = nearBottom();
-  const m = { who, text, at: Date.now(), requestId };
+  const m = { id, who, text, at, requestId, keep: keep && !!id, ...(status ? { status } : {}), ...(origin ? { origin } : {}) };
   const li = document.createElement('li');
   li.className = `msg ${who}` + (pending ? ' pending' : '');
   const meta = document.createElement('div');
@@ -100,6 +117,7 @@ function addMessage(who, text, { requestId = null, pending = false } = {}) {
     if (old.requestId) byRequest.delete(old.requestId);
   }
   afterChange(wasNear);
+  remember(m);
   return m;
 }
 
@@ -109,9 +127,10 @@ function appendToMessage(m, delta) {
   m.el.querySelector('.bubble').textContent = m.text;
   m.el.classList.remove('pending');
   afterChange(wasNear);
+  remember(m);
 }
 
-function finishMessage(m, note, isError = false) {
+function finishMessage(m, note, isError = false, status) {
   m.el.classList.remove('pending');
   if (isError) m.el.classList.add('error');
   if (note) {
@@ -120,7 +139,95 @@ function finishMessage(m, note, isError = false) {
     n.textContent = note;
     m.el.append(n);
   }
+  if (status) { m.status = status; remember(m); }
 }
+const STATUS_NOTE = { failed: 'Something went wrong', cancelled: 'Stopped' };
+
+/** Draw the whole chat again from this PC's copy (on open, and after a sync brought news). */
+function renderChat() {
+  const live = currentRequest;
+  log.replaceChildren();
+  messages.length = 0;
+  byRequest.clear();
+  for (const s of saved.messages) {
+    const requestId = s.who === 'dan' && s.id.endsWith(':dan') ? s.id.slice(0, -4) : null;
+    const streaming = requestId !== null && requestId === live;
+    const m = addMessage(s.who === 'me' ? 'me' : 'jarvis', s.text, {
+      id: s.id, at: s.at, status: s.status, origin: s.origin, pending: streaming && !s.text,
+      requestId: streaming ? requestId : null,
+    });
+    if (s.status) finishMessage(m, STATUS_NOTE[s.status], s.status === 'failed');
+  }
+  requestAnimationFrame(scrollToLatest);
+  showOffline();
+}
+
+// Things still waiting for the user when the app (re)connects: an Alfred question, a plan to OK.
+function showWaiting(items) {
+  const box = $('waiting');
+  box.replaceChildren(...items.map((p) => {
+    const row = document.createElement('div');
+    row.className = 'wait';
+    const t = document.createElement('span');
+    t.textContent = p.text;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Reply';
+    b.addEventListener('click', () => {
+      const input = $('chat-input');
+      input.value = `About Alfred's ${p.id}: `;
+      input.dispatchEvent(new Event('input'));
+      input.focus();
+    });
+    row.append(t, b);
+    return row;
+  }));
+  box.hidden = items.length === 0;
+}
+
+function showOffline() {
+  $('chat-offline').hidden = !(linkStatus === 'offline' || linkStatus === 'refused') || saved.messages.length === 0;
+}
+
+// Ask the server for this PC's chat after the last line we have (cheap on every reconnect).
+let syncingWith = undefined;
+function syncChat() {
+  syncingWith = currentRequest;
+  invoke('chat_history', saved.lastSeq > 0 ? { afterSeq: saved.lastSeq } : {}).catch(() => {});
+}
+function onHistory(f) {
+  const changed = DanChat.applyHistory(saved, f);
+  const pendingReply = (f.pending ?? []).find((p) => p.kind === 'reply');
+  let redraw = changed.length > 0;
+  if (pendingReply) {
+    // Dan is still writing a reply for this PC: show what he has so far; the rest streams in.
+    const id = `${pendingReply.requestId}:dan`;
+    const had = saved.messages.find((x) => x.id === id);
+    if (!had || had.text !== pendingReply.text) {
+      saved.messages = DanChat.merge(saved.messages, [{ id, who: 'dan', text: pendingReply.text, at: had?.at ?? Date.now() }]);
+      redraw = true;
+    }
+    if (currentRequest !== pendingReply.requestId) { currentRequest = pendingReply.requestId; redraw = true; }
+    textStreaming = pendingReply.text !== '';
+  } else if (currentRequest && currentRequest === syncingWith) {
+    // The reply this page was waiting for finished while the link was down.
+    currentRequest = null;
+    textStreaming = false;
+    redraw = true;
+  }
+  syncingWith = undefined;
+  if (redraw) renderChat();
+  showWaiting((f.pending ?? []).filter((p) => p.kind === 'alfred'));
+  DanChat.save(saved);
+  refreshActivity();
+}
+
+$('chat-clear').addEventListener('click', () => {
+  DanChat.clear(saved);
+  DanChat.save(saved);
+  renderChat();
+  $('chat-clear-note').textContent = 'Cleared on this PC. Dan still remembers the conversation.';
+});
 
 function refreshNames() {
   for (const m of messages) if (m.who === 'me') m.el.querySelector('.meta b').textContent = prefs.userName;
@@ -134,11 +241,12 @@ async function send(text, { via = 'text' } = {}) {
   if (!text.trim()) return null;
   if (currentRequest) await invoke('cancel', { requestId: currentRequest });
   reply.textContent = '';
-  addMessage('me', text.trim());
+  const mine = addMessage('me', text.trim());
   try {
     currentRequest = await invoke('say', { text, via, ...(await contextNow()) });
+    mine.id = `${currentRequest}:me`; mine.keep = true; remember(mine);
     textStreaming = false;
-    addMessage('jarvis', '', { requestId: currentRequest, pending: true });
+    addMessage('jarvis', '', { requestId: currentRequest, id: `${currentRequest}:dan`, pending: true });
     refreshActivity();
     return currentRequest;
   } catch (error) {
@@ -195,6 +303,12 @@ listen('jarvis-status', (event) => showStatus(event.payload));
 listen('jarvis-frame', ({ payload: f }) => {
   const m = f.requestId ? byRequest.get(f.requestId) : null;
   switch (f.type) {
+    case 'ready':
+      syncChat();
+      break;
+    case 'history':
+      onHistory(f);
+      break;
     case 'settings':
       showBrain(f);
       break;
@@ -205,7 +319,7 @@ listen('jarvis-frame', ({ payload: f }) => {
         currentRequest = f.requestId;
         textStreaming = false;
         reply.textContent = '';
-        addMessage('jarvis', '', { requestId: f.requestId, pending: true });
+        addMessage('jarvis', '', { requestId: f.requestId, id: `${f.requestId}:dan`, origin: 'helper', pending: true });
       }
       if (f.requestId === currentRequest) refreshActivity();
       break;
@@ -222,9 +336,9 @@ listen('jarvis-frame', ({ payload: f }) => {
       break;
     case 'turn.end':
       if (m) {
-        if (f.status === 'failed') finishMessage(m, `Something went wrong: ${f.error?.message ?? 'unknown error'}`, true);
-        else if (f.status === 'cancelled') finishMessage(m, 'Stopped');
-        else finishMessage(m);
+        if (f.status === 'failed') finishMessage(m, `Something went wrong: ${f.error?.message ?? 'unknown error'}`, true, 'failed');
+        else if (f.status === 'cancelled') finishMessage(m, 'Stopped', false, 'cancelled');
+        else { finishMessage(m); remember(m); }
         byRequest.delete(f.requestId);
       }
       if (f.requestId !== currentRequest) break;
@@ -695,7 +809,9 @@ window.jarvisOrb = Object.freeze({
 
 // ── start ────────────────────────────────────────────────────────────────
 invoke('orb_state').then(applyState).catch(console.error).finally(() => invoke('orb_ready'));
-invoke('link_status').then(showStatus);
+// The chat saved on this PC first, at once; the server's copy follows when the link is up.
+renderChat();
+invoke('link_status').then((status) => { showStatus(status); if (status === 'online') syncChat(); });
 
 // ── local time and whereabouts (place.js), sent with every request ────────
 // Windows location (Settings > Privacy > Location). Off or refused: the town typed below.

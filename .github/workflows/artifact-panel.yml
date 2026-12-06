@@ -10,9 +10,9 @@ name: Artifact panel (renderer and sandbox)
 on:
   push:
     branches: [main, "claude/**"]
-    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", "app/ui/voice.js", ".github/workflows/artifact-panel.yml"]
+    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", "app/ui/voice.js", "app/ui/chat-store.js", ".github/workflows/artifact-panel.yml"]
   pull_request:
-    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", "app/ui/voice.js", ".github/workflows/artifact-panel.yml"]
+    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", "app/ui/voice.js", "app/ui/chat-store.js", ".github/workflows/artifact-panel.yml"]
   workflow_dispatch:
 
 permissions:
