@@ -57,6 +57,7 @@
         <button class="back-chat" id="note-hide" aria-label="Back to chat">‹ Chat</button>
         <div class="sheet-title" id="note-title"></div>
         <button class="card-x pos" id="note-all" aria-label="All windows"><span id="note-pos">1/1</span></button>
+        <button class="card-x" id="note-read" title="Read aloud" aria-label="Read this window aloud" aria-pressed="false">🔊</button>
         <button class="card-x" id="note-copy" title="Copy all" aria-label="Copy all of this window">⧉</button>
         <button class="card-x" id="note-close" title="Close this window" aria-label="Close this window">✕</button>
       </header>
@@ -64,6 +65,16 @@
       <div class="note-grid" id="note-grid" hidden role="listbox" aria-label="All windows"></div>
     </section>
     <div class="toast" id="toast" role="status" hidden></div>
+
+    <!-- A screenshot, full screen: pinch to zoom, drag to pan, double-tap to zoom in or out.
+         A long page is cut into screens you swipe through like photos ("2 / 6"). -->
+    <section class="viewer" id="viewer" hidden role="dialog" aria-label="Screenshot">
+      <header class="viewer-head">
+        <span class="viewer-pos" id="viewer-pos"></span>
+        <button class="card-x" id="viewer-x" title="Close" aria-label="Close the screenshot">✕</button>
+      </header>
+      <div class="viewer-pages" id="viewer-pages"></div>
+    </section>
 
     <form class="sheet setup" id="setup" hidden autocomplete="off">
       <header class="sheet-head">
@@ -88,6 +99,10 @@
           <input id="user-name" maxlength="32" aria-label="Your name">
         </label>
 
+
+        <div class="card-title sub">Voice</div>
+        <label class="check"><input type="checkbox" id="keep-audio"> Keep reading aloud with the screen off</label>
+        <div class="setup-note">Tap the mic for hands-free, or hold it to talk and let go to send. Tap again (or the orb) to stop Dan talking.</div>
 
         <div class="card-title sub">Location</div>
         <label class="field">What Dan knows of where you are

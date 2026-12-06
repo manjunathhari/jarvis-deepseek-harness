@@ -124,6 +124,35 @@ html, body { background: var(--view); user-select: none; -webkit-tap-highlight-c
 .sheet.notes.art-full .note-grid { inset: 0; }
 .phone .loc-pin { margin-left: 6px; font-size: 12px; opacity: .8; }
 
+/* Tables in windows: small ones scroll sideways, wide ones (4+ columns) are cards per row. */
+.note-body .table-wrap { overflow-x: auto; margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 10px; }
+.note-body table { border-collapse: collapse; min-width: 100%; font-size: .95em; }
+.note-body th, .note-body td { padding: 8px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.note-body th { color: var(--jarvis); font-weight: 600; white-space: nowrap; }
+.note-body tr:last-child td { border-bottom: 0; }
+.note-body .row-cards { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; }
+.note-body .row-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--text) 4%, transparent); }
+.note-body .row-card b { display: block; margin-bottom: 4px; color: var(--jarvis); }
+.note-body .row-card .k { color: var(--muted); }
+.note-shot { cursor: zoom-in; }
+#note-read[aria-pressed="true"] { color: var(--jarvis); border: 1px solid var(--jarvis); }
+
+/* Screenshot viewer: full screen, pages side by side (swipe), each one zoomable. */
+.viewer { position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; background: #000;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.viewer-head { display: flex; align-items: center; justify-content: space-between; height: 56px; padding: 0 8px 0 16px; flex: none; color: #fff; }
+.viewer-pos { font-size: 15px; font-variant-numeric: tabular-nums; }
+.viewer .card-x { color: #fff; }
+.viewer-pages { flex: 1; min-height: 0; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.viewer-pages::-webkit-scrollbar { display: none; }
+.viewer-page { flex: 0 0 100%; overflow: hidden; display: flex; align-items: center; justify-content: center; scroll-snap-align: start;
+  scroll-snap-stop: always; touch-action: pan-x; }
+.viewer-page.zoomed { touch-action: none; }
+.viewer-page img { width: 100%; height: auto; transform-origin: center center; max-height: 100%; object-fit: contain; will-change: transform; user-select: none; -webkit-user-drag: none; }
+
+/* Push-to-talk: the mic glows while it is held. */
+body.ptt .phone .mic { opacity: 1; box-shadow: 0 0 0 6px color-mix(in srgb, var(--jarvis) 35%, transparent); }
+
 /* Dan's helpers: a row of small chips under the orb; tap one to stop it. */
 .helpers { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 6px; padding: 0 12px; }
 .helpers:empty { display: none; }

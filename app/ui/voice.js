@@ -125,6 +125,7 @@
         break;
       case 'heard.final':
         onHeard(f.text);
+        if (ptt.releasedAt) endPtt();
         break;
       case 'audio.start':
         pending.set(f.id, { chunks: [], rate: f.rate });
@@ -459,9 +460,49 @@
   }
 
   // The mic button lives in the middle of the voice line under the orb (orb.html).
+  // Tap: hands-free on or off (or, while Dan is talking, stop him). Hold: push-to-talk,
+  // listening only while held; what was said is sent when you let go.
+  const ptt = { timer: null, held: false, started: false, releasedAt: 0, endTimer: null };
+  function endPtt() {
+    clearTimeout(ptt.endTimer); ptt.endTimer = null;
+    ptt.releasedAt = 0;
+    if (ptt.started) { ptt.started = false; setEnabled(false); }
+    document.body.classList.remove('ptt');
+  }
+  function micTap() {
+    if (isSpeaking()) { hush(); orb.stop?.(); showHeard('Stopped.'); return; }
+    setEnabled(!enabled);
+  }
   function wireMicButton(b) {
-    b.addEventListener('click', (event) => { event.stopPropagation(); setEnabled(!enabled); });
-    b.addEventListener('pointerdown', (event) => event.stopPropagation());   // not an orb drag
+    b.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (ptt.held) { ptt.held = false; return; }   // the end of a hold, not a tap
+      micTap();
+    });
+    b.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();   // not an orb drag
+      clearTimeout(ptt.timer);
+      ptt.timer = setTimeout(() => {
+        ptt.timer = null; ptt.held = true;
+        if (isSpeaking()) hush();
+        endPtt();
+        document.body.classList.add('ptt');
+        showHeard('Listening while you hold…');
+        if (!enabled) { ptt.started = true; setEnabled(true); }
+      }, 350);
+    });
+    const release = () => {
+      if (ptt.timer) { clearTimeout(ptt.timer); ptt.timer = null; return; }
+      if (!ptt.held) return;
+      document.body.classList.remove('ptt');
+      if (!ptt.started) return;           // hands-free was already on: leave it on
+      ptt.releasedAt = performance.now();
+      // Wait for the end of what was said (heard.final), at most 4 s.
+      ptt.endTimer = setTimeout(endPtt, 4000);
+    };
+    b.addEventListener('pointerup', release);
+    b.addEventListener('pointercancel', release);
+    b.addEventListener('contextmenu', (event) => event.preventDefault());
     b.addEventListener('dblclick', (event) => event.stopPropagation());
   }
   // The chat panel keeps its own small mic, for when the chat fills the view.
@@ -485,6 +526,24 @@
     }
   }, true);
   $('orb').addEventListener('click', () => { if (isSpeaking()) hush(); }, true);
+
+  // Read a window aloud ("read me the report", or its 🔊 button on the phone): the text goes
+  // to the voice service in pieces, like a reply. Code blocks are skipped.
+  let readSeq = 0;
+  async function readAloud(text) {
+    if (!enabled || !linked) {
+      await setEnabled(true);
+      for (let i = 0; i < 40 && !linked; i++) await new Promise((r) => setTimeout(r, 150));
+      if (!linked) return false;
+    }
+    hush();
+    turn = { requestId: `read-${++readSeq}`, text: String(text).slice(0, 12000), sentChars: 0, pieces: 0, carry: [], ended: false, prefix: `r${pieceSeq++}-` };
+    flushPieces(true);
+    turn.ended = true;
+    refreshState();
+    return true;
+  }
+  window.jarvisVoice = { read: readAloud, stop: () => { hush(); refreshState(); }, speaking: isSpeaking };
 
   heardEl = $('heard');
   wireMicButton($('mic'));
