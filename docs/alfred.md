@@ -8,6 +8,8 @@ needs a second yes from the user.
 
 Dan is the only one who talks to the user. Alfred only ever talks to Dan.
 
+Alfred went live on 6 December 2026.
+
 ## Where things run, and why
 
 DSH 0.2.2-rc.5 has no "Creative" mode. Its full-access setting
