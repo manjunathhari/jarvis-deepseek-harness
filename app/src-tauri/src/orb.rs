@@ -149,6 +149,15 @@ fn save(app: &AppHandle) {
     let _ = std::fs::write(path, bytes);
 }
 
+/// The orb's window (physical) while it is on screen, and whether it is maximized.
+pub fn window_rect(app: &AppHandle) -> Option<(Rect, bool)> {
+    let win = app.get_webview_window(LABEL)?;
+    if !win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false) {
+        return None;
+    }
+    Some((rect_of(&win)?, mode(app) == Mode::Max))
+}
+
 pub fn mode(app: &AppHandle) -> Mode {
     orb(app).prefs.lock().unwrap().mode
 }

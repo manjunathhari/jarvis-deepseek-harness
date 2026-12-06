@@ -1,0 +1,44 @@
+/* Inside the sandboxed artifact frame. Documents, code and diagrams follow Dan's dark look;
+   React and SVG artifacts get a plain light page, as their authors expect. */
+:root { color-scheme: dark; }
+html, body { margin: 0; min-height: 100%; }
+body { font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0b1324; color: #e0f2fe; }
+body.light { color-scheme: light; background: #ffffff; color: #0f172a; }
+#root { min-height: 100vh; }
+
+/* Problems: shown in the frame, never as a blank page. */
+.artifact-error { margin: 16px; padding: 14px 16px; border-radius: 10px; background: #2a0f14; border: 1px solid #7f1d1d; color: #fecaca;
+  font: 13px/1.5 "Cascadia Mono", Consolas, ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }
+.artifact-error b { display: block; margin-bottom: 6px; font: 600 14px/1.4 system-ui, "Segoe UI", sans-serif; color: #fca5a5; }
+body.light .artifact-error { background: #fef2f2; border-color: #fecaca; color: #7f1d1d; }
+body.light .artifact-error b { color: #b91c1c; }
+.artifact-loading { padding: 24px; color: #7dd3fc; font-size: 13px; opacity: .8; }
+
+/* Markdown documents. */
+.doc { max-width: 860px; margin: 0 auto; padding: 22px 26px 40px; }
+.doc h1, .doc h2, .doc h3, .doc h4 { color: #7dd3fc; line-height: 1.3; margin: 1.4em 0 .5em; }
+.doc h1 { font-size: 1.8em; margin-top: .3em; }
+.doc h2 { font-size: 1.4em; border-bottom: 1px solid rgba(125, 211, 252, .2); padding-bottom: .25em; }
+.doc a { color: #38bdf8; }
+.doc table { border-collapse: collapse; margin: 1em 0; display: block; overflow-x: auto; }
+.doc th, .doc td { border: 1px solid rgba(125, 211, 252, .25); padding: 6px 10px; text-align: left; vertical-align: top; }
+.doc th { background: rgba(56, 189, 248, .12); }
+.doc tr:nth-child(even) td { background: rgba(255, 255, 255, .03); }
+.doc blockquote { margin: 1em 0; padding: .2em 1em; border-left: 3px solid #38bdf8; color: #bae6fd; background: rgba(56, 189, 248, .06); }
+.doc code { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: .9em; background: rgba(125, 211, 252, .1); padding: .1em .35em; border-radius: 4px; }
+.doc pre { background: #0d1117; border: 1px solid rgba(125, 211, 252, .15); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }
+.doc pre code { background: none; padding: 0; font-size: 13px; line-height: 1.5; }
+.doc img { max-width: 100%; }
+.doc hr { border: 0; border-top: 1px solid rgba(125, 211, 252, .2); margin: 2em 0; }
+.doc .mermaid { background: none; border: 0; text-align: center; }
+
+/* Code view (every type has one). */
+.code { margin: 0; padding: 14px 0; font: 13px/1.55 "Cascadia Mono", Consolas, ui-monospace, monospace; background: #0d1117; min-height: 100vh; box-sizing: border-box; }
+.code table { border-collapse: collapse; }
+.code td { padding: 0 14px 0 0; vertical-align: top; white-space: pre; }
+.code td.n { color: #4b6584; text-align: right; user-select: none; padding: 0 14px 0 16px; }
+.code.wrap td:not(.n) { white-space: pre-wrap; word-break: break-word; }
+
+/* Diagrams. */
+.diagram { display: flex; justify-content: center; align-items: flex-start; padding: 20px; box-sizing: border-box; }
+.diagram svg { max-width: 100%; height: auto; }

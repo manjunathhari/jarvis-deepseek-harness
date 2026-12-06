@@ -257,6 +257,56 @@ async fn animate(win: &WebviewWindow, to: Rect, screens: &[Screen]) -> Result<()
 
 /// Called on the main thread right after a task window is built (hidden).
 /// Puts it at its remembered place for this title, else near the center.
+/// An artifact panel: registered like any task window (so snap, arrange and the
+/// rest work), but placed docked beside the orb's chat instead of a remembered spot.
+pub fn adopt_docked(app: &AppHandle, win: &WebviewWindow, title: &str) {
+    let state = desk(app);
+    let seq = {
+        let mut s = state.seq.lock().unwrap();
+        *s += 1;
+        *s
+    };
+    state.meta.lock().unwrap().insert(win.label().to_string(), Meta { seq, title: title.to_string(), normal: None });
+    let target = dock_rect(app);
+    if let Some(r) = target {
+        let _ = apply_rect(win, r);
+    }
+    let _ = win.show();
+    let _ = win.set_focus();
+    if let Some(r) = target {
+        let _ = apply_rect(win, r);
+    }
+}
+
+/// Beside the orb's window (physical), or centered when the orb is hidden.
+fn dock_rect(app: &AppHandle) -> Option<Rect> {
+    let screens = screens(app);
+    if screens.is_empty() {
+        return None;
+    }
+    match crate::orb::window_rect(app) {
+        Some((orb, maximized)) => {
+            let s = &screens[desk::screen_at(orb.center(), &screens)];
+            Some(desk::dock_beside(orb, maximized, s))
+        }
+        None => Some(desk::initial_place(0, &screens[primary_index(&screens)])),
+    }
+}
+
+/// Put a panel back beside the orb (the panel's Dock button).
+pub fn dock(app: &AppHandle, win: &WebviewWindow) -> Result<(), String> {
+    if win.is_maximized().unwrap_or(false) {
+        let _ = win.unmaximize();
+    }
+    if win.is_minimized().unwrap_or(false) {
+        let _ = win.unminimize();
+    }
+    let r = dock_rect(app).ok_or("no screen found")?;
+    apply_rect(win, r)?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
 pub fn adopt(app: &AppHandle, win: &WebviewWindow, title: &str) {
     let state = desk(app);
     let seq = {

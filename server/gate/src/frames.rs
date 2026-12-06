@@ -12,7 +12,10 @@ const MAX_MODEL_ID: usize = 80;
 pub const MAX_SERVER_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 1_500_000;
 const MAX_URL: usize = 2_048;
-const WINDOW_KINDS: &[&str] = &["note", "web"];
+const WINDOW_KINDS: &[&str] = &["note", "web", "artifact"];
+/// What an artifact can be; the app renders each in a sandboxed frame.
+const ARTIFACT_TYPES: &[&str] = &["html", "react", "markdown", "svg", "mermaid", "code"];
+const MAX_ARTIFACT_VERSIONS: usize = 100;
 
 /// A client frame that passed validation, with the facts the gate acts on.
 #[derive(Debug, PartialEq)]
@@ -239,10 +242,18 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             Ok(ServerFrame::Other)
         }
         "window.open" | "window.update" => {
-            if kind == "window.open" && !obj.get("kind").and_then(Value::as_str).is_some_and(|k| WINDOW_KINDS.contains(&k)) {
+            let window_kind = obj.get("kind").and_then(Value::as_str);
+            if kind == "window.open" && !window_kind.is_some_and(|k| WINDOW_KINDS.contains(&k)) {
                 return Err("window kind is not allowed".into());
             }
             check_window_extras(obj)?;
+            match (kind, window_kind, obj.get("artifact")) {
+                ("window.open", Some("artifact"), Some(a)) => check_artifact_open(a)?,
+                ("window.open", Some("artifact"), None) => return Err("an artifact window needs its artifact details".into()),
+                ("window.open", _, Some(_)) => return Err("only artifact windows carry artifact details".into()),
+                ("window.update", _, Some(a)) => check_artifact_update(a)?,
+                _ => {}
+            }
             Ok(ServerFrame::Other)
         }
         _ => Ok(ServerFrame::Other),
@@ -267,6 +278,51 @@ fn check_file_action(action: &Value) -> Result<(), String> {
         return Err("approval action content must be text".into());
     }
     Ok(())
+}
+
+fn artifact_version(obj: &Map<String, Value>) -> Result<(), String> {
+    match obj.get("version").and_then(Value::as_u64) {
+        Some(n) if (1..=10_000).contains(&n) => Ok(()),
+        _ => Err("artifact version must be 1 to 10000".into()),
+    }
+}
+
+/// An artifact window's details: a known type, a plain id and language, versions as numbers,
+/// earlier versions as text only. The content itself is shown in the app's sandboxed frame.
+fn check_artifact_open(a: &Value) -> Result<(), String> {
+    let obj = a.as_object().ok_or("artifact must be an object")?;
+    only_keys(obj, &["artifactId", "type", "version", "language", "older"])?;
+    match obj.get("artifactId").and_then(Value::as_str) {
+        Some(id) if id.starts_with("art-") && id.len() <= 48 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => {}
+        _ => return Err("artifactId must look like art-1a2b3c".into()),
+    }
+    if !obj.get("type").and_then(Value::as_str).is_some_and(|t| ARTIFACT_TYPES.contains(&t)) {
+        return Err("artifact type is not allowed".into());
+    }
+    artifact_version(obj)?;
+    if let Some(l) = obj.get("language") {
+        if !l.as_str().is_some_and(|l| !l.is_empty() && l.len() <= 32 && l.chars().all(|c| c.is_ascii_alphanumeric() || "+#._-".contains(c))) {
+            return Err("artifact language must be a plain name".into());
+        }
+    }
+    if let Some(older) = obj.get("older") {
+        let list = older.as_array().filter(|l| l.len() <= MAX_ARTIFACT_VERSIONS).ok_or("artifact older must be a short list")?;
+        for v in list {
+            let v = v.as_object().ok_or("each older version must be an object")?;
+            only_keys(v, &["version", "content"])?;
+            artifact_version(v)?;
+            if !v.get("content").is_some_and(Value::is_string) {
+                return Err("an older version's content must be text".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_artifact_update(a: &Value) -> Result<(), String> {
+    let obj = a.as_object().ok_or("artifact must be an object")?;
+    only_keys(obj, &["version"])?;
+    artifact_version(obj)
 }
 
 /// A web window's address and screenshot: only http(s) addresses, and only a
@@ -337,6 +393,25 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","url":"file:///etc/passwd"}"#).is_err());
         let big = format!(r#"{{"v":1,"type":"window.update","windowId":"w-1","image":"data:image/png;base64,{}"}}"#, "A".repeat(MAX_IMAGE_BYTES));
         assert!(check_server(&big).is_err());
+    }
+
+    #[test]
+    fn artifact_windows() {
+        let open = r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"artifact","title":"Calc","content":"export default () => 1","artifact":{"artifactId":"art-1a2b","type":"react","version":2,"older":[{"version":1,"content":"x"}]}}"#;
+        assert_eq!(check_server(open), Ok(ServerFrame::Other));
+        let code = r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"artifact","title":"t","content":"c","artifact":{"artifactId":"art-1","type":"code","version":1,"language":"c++"}}"#;
+        assert_eq!(check_server(code), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","content":"v2","artifact":{"version":2}}"#), Ok(ServerFrame::Other));
+        // Missing or odd details are refused.
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"artifact","title":"t","content":"c"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"note","title":"t","content":"c","artifact":{"artifactId":"art-1","type":"react","version":1}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"artifact","title":"t","content":"c","artifact":{"artifactId":"art-1","type":"exe","version":1}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"artifact","title":"t","content":"c","artifact":{"artifactId":"../x","type":"react","version":1}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"artifact","title":"t","content":"c","artifact":{"artifactId":"art-1","type":"react","version":1,"network":true}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"artifact","title":"t","content":"c","artifact":{"artifactId":"art-1","type":"code","version":1,"language":"x\"><script>"}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"artifact","title":"t","content":"c","artifact":{"artifactId":"art-1","type":"react","version":2,"older":[{"version":1,"content":5}]}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","content":"v2","artifact":{"version":0}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","content":"v2","artifact":{"version":2,"network":true}}"#).is_err());
     }
 
     #[test]

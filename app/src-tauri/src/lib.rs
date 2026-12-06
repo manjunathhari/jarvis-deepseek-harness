@@ -7,6 +7,7 @@
 //! The same core builds for Windows (the floating orb, `desktop`) and for an
 //! Android phone (`mobile`): one full-screen page, notes as full-screen sheets.
 
+mod artifact;
 #[cfg(desktop)]
 mod desk;
 #[cfg(desktop)]
@@ -42,7 +43,7 @@ const MAX_WINDOW_TEXT: usize = 20_000;
 /// Screenshots from Dan's browser (a JPEG or PNG data URL); the gate checks the same.
 const MAX_WINDOW_IMAGE: usize = 1_500_000;
 const MAX_WINDOW_URL: usize = 2_048;
-const WINDOW_KINDS: &[&str] = &["note", "web"];
+const WINDOW_KINDS: &[&str] = &["note", "web", "artifact"];
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +56,8 @@ pub(crate) struct WindowContent {
     url: Option<String>,
     /// Web windows: a screenshot as a data:image/jpeg or data:image/png URL.
     image: Option<String>,
+    /// Artifact windows: the type and every version this device has (artifact.rs).
+    artifact: Option<artifact::Artifact>,
 }
 
 /// Only an http(s) address, for display.
@@ -289,6 +292,13 @@ fn cancel(app: AppHandle, request_id: String) {
 #[tauri::command]
 fn answer_approval(app: AppHandle, approval_id: String, approve: bool) {
     let outcome = if approve { "allowed-once" } else { "rejected" };
+    // A card the PC raised itself (saving an artifact in Dan's folder) is answered here,
+    // never sent to the server.
+    #[cfg(desktop)]
+    if files::is_local_approval(&approval_id) {
+        files::on_local_answer(&app, &approval_id, approve);
+        return;
+    }
     // A yes on a file action is what lets the PC carry it out (dan-files checks it).
     #[cfg(desktop)]
     files::on_approval_answer(&app, &approval_id, approve);
@@ -320,7 +330,7 @@ fn window_content(window: tauri::WebviewWindow, app: AppHandle) -> Result<Window
 
 // ── task windows ─────────────────────────────────────────────────────────
 
-fn valid_window_id(id: &str) -> bool {
+pub(crate) fn valid_window_id(id: &str) -> bool {
     id.starts_with("w-") && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
@@ -335,20 +345,30 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
     };
     let result: Result<(), String> = match kind {
         "window.open" => {
+            let kind = str_field(frame, "kind", 32).unwrap_or_else(|| "note".into());
+            // An artifact keeps its content whole (never cut short) with its versions.
+            let art = if kind == "artifact" { Some(artifact::Artifact::from_open(frame)) } else { None };
             let mut content = WindowContent {
                 title: str_field(frame, "title", 60).unwrap_or_else(|| "Jarvis".into()),
-                content: str_field(frame, "content", MAX_WINDOW_TEXT).unwrap_or_default(),
-                kind: str_field(frame, "kind", 32).unwrap_or_else(|| "note".into()),
+                content: match &art {
+                    Some(Ok(a)) => a.latest_content().to_string(),
+                    _ => str_field(frame, "content", MAX_WINDOW_TEXT).unwrap_or_default(),
+                },
+                kind,
                 style: NoteStyle::default(),
                 url: url_field(frame),
                 image: image_field(frame),
+                artifact: None,
             };
             content.style.merge(frame);
-            if !WINDOW_KINDS.contains(&content.kind.as_str()) {
+            if let Some(Err(e)) = art {
+                Err(e)
+            } else if !WINDOW_KINDS.contains(&content.kind.as_str()) {
                 Err(format!("unknown window kind {}", content.kind))
             } else if shared(app).windows.lock().unwrap().contains_key(&window_id) {
                 Err("a window with that id is already open".into())
             } else {
+                content.artifact = art.and_then(Result::ok);
                 // The content is in place before the window asks for it.
                 shared(app).windows.lock().unwrap().insert(window_id.clone(), content.clone());
                 let opened = open_window(app, &window_id, content);
@@ -362,13 +382,21 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
             let state = shared(app);
             let mut windows = state.windows.lock().unwrap();
             match windows.get_mut(&window_id) {
-                Some(w) => {
+                Some(w) => 'update: {
+                    // An artifact checks its new version first, so a refused one changes nothing.
+                    if let Some(a) = w.artifact.as_mut() {
+                        if let Err(e) = a.apply_update(frame) {
+                            break 'update Err(e);
+                        }
+                    }
                     let title = str_field(frame, "title", 60);
                     if let Some(title) = &title {
                         w.title = title.clone();
                     }
                     w.style.merge(frame);
-                    if let Some(content) = str_field(frame, "content", MAX_WINDOW_TEXT) {
+                    if let Some(a) = &w.artifact {
+                        w.content = a.latest_content().to_string();
+                    } else if let Some(content) = str_field(frame, "content", MAX_WINDOW_TEXT) {
                         w.content = content;
                     }
                     if let Some(url) = url_field(frame) {
@@ -420,16 +448,24 @@ fn close_window(app: &AppHandle, window_id: &str) {
 #[cfg(desktop)]
 fn open_window(app: &AppHandle, window_id: &str, content: WindowContent) -> Result<(), String> {
     let title = content.title.clone();
+    let is_artifact = content.artifact.is_some();
+    // An artifact is a panel with its own controls, docked beside the orb's chat.
+    let page = if is_artifact { "artifact/panel.html" } else { "note.html" };
+    let size = if is_artifact { desk::DOCK_SIZE } else { desk::DEFAULT_SIZE };
     // Built hidden, then placed (remembered spot for this title, or
     // near the center) and shown, so it never flashes elsewhere.
-    WebviewWindowBuilder::new(app, window_id, WebviewUrl::App("note.html".into()))
+    WebviewWindowBuilder::new(app, window_id, WebviewUrl::App(page.into()))
         .title(format!("Jarvis · {title}"))
-        .inner_size(desk::DEFAULT_SIZE.0, desk::DEFAULT_SIZE.1)
+        .inner_size(size.0, size.1)
         .min_inner_size(desk::MIN_W, desk::MIN_H)
         .visible(false)
         .build()
         .map(|win| {
-            wm::adopt(app, &win, &title);
+            if is_artifact {
+                wm::adopt_docked(app, &win, &title);
+            } else {
+                wm::adopt(app, &win, &title);
+            }
             orb::windows_changed(app, Some(win.label()));
         })
         .map_err(|e| e.to_string())
@@ -520,8 +556,13 @@ fn handle_frame(app: &AppHandle, raw: &str) {
         }
         "approval.request" => {
             #[cfg(desktop)]
-            files::on_approval_request(app, &mut frame);
+            {
+                files::on_approval_request(app, &mut frame);
+                files::server_card(app, frame["approvalId"].as_str());
+            }
         }
+        #[cfg(desktop)]
+        "approval.closed" => files::server_card(app, None),
         "pong" => return,
         "ready" => set_status(app, "online"),
         "settings" => {
@@ -655,6 +696,7 @@ pub fn run() {
 #[cfg(mobile)]
 fn run_phone() {
     tauri::Builder::default()
+        .register_uri_scheme_protocol("artifact", artifact::serve)
         .manage(Shared::default())
         .manage(voice::Voice::default())
         .setup(|app| {
@@ -672,6 +714,10 @@ fn run_phone() {
             open_admin,
             phone::note_closed,
             phone::phone_notes,
+            artifact::artifact_info,
+            artifact::artifact_source,
+            artifact::artifact_network,
+            artifact::artifact_download,
             voice::voice_start,
             voice::voice_stop,
             voice::voice_audio,
@@ -697,6 +743,8 @@ fn run_desktop() {
                 })
                 .build(),
         )
+        // Dan's artifacts, rendered in a sandboxed frame (artifact.rs).
+        .register_uri_scheme_protocol("artifact", artifact::serve)
         .manage(Shared::default())
         .manage(wm::Desk::default())
         .manage(orb::Orb::default())
@@ -779,6 +827,13 @@ fn run_desktop() {
             orb::orb_focus_window,
             files::files_settings,
             files::files_set,
+            artifact::artifact_info,
+            artifact::artifact_source,
+            artifact::artifact_network,
+            artifact::artifact_download,
+            artifact::artifact_save,
+            artifact::artifact_dock,
+            artifact::artifact_fullscreen,
             voice::voice_start,
             voice::voice_stop,
             voice::voice_audio,

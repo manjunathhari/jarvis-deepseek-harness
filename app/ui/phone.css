@@ -103,3 +103,22 @@ html, body { background: var(--view); user-select: none; -webkit-tap-highlight-c
 .sheet.notes .card-x:hover { background: transparent; color: var(--muted); }
 .sheet.notes .card-x.pos:hover { color: var(--jarvis); }
 .sheet.notes #note-close:active { background: #dc2626; color: #fff; }
+
+/* Artifact cards: a bar (tabs, versions, download, network, full screen) over a sandboxed
+   frame. The 12px margins beside the frame are for swiping to the next card. */
+.artifact-card { background: var(--panel-solid); }
+.art-bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); flex: none; touch-action: pan-x pan-y; }
+.art-tabs { display: flex; border: 1px solid var(--line); border-radius: 10px; padding: 2px; }
+.art-tabs button { height: 34px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 14px; }
+.art-tabs button[aria-selected="true"] { background: var(--jarvis); color: var(--on-jarvis); font-weight: 600; }
+.art-versions { display: flex; align-items: center; color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; }
+.art-v { min-width: 52px; text-align: center; }
+.art-gap { flex: 1; }
+.art-btn { min-width: 38px; height: 38px; border: 0; border-radius: 10px; background: none; color: var(--text); font-size: 18px; }
+.art-btn:disabled { opacity: .3; }
+.art-net[aria-pressed="true"] { background: rgba(251, 191, 36, .15); color: #fbbf24; }
+.art-stage { flex: 1; min-height: 0; padding: 0 12px 12px; display: flex; }
+.art-stage iframe { flex: 1; width: 100%; border: 0; border-radius: 0 0 10px 10px; background: #0b1324; }
+.sheet.notes.art-full .sheet-head { display: none; }
+.sheet.notes.art-full .art-stage { padding: 0 6px 6px; }
+.sheet.notes.art-full .note-grid { inset: 0; }

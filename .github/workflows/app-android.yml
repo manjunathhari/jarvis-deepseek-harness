@@ -46,6 +46,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Build the artifact panel's libraries (React, Recharts, Lucide, Tailwind, Mermaid...)
+        working-directory: app/artifact-lib
+        run: |
+          npm ci --ignore-scripts
+          npm run build
       - name: Point at the Android NDK
         run: |
           test -d "$ANDROID_NDK_LATEST_HOME"

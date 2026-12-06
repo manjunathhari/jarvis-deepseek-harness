@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use dan_files::Files;
 use serde::{Deserialize, Serialize};
@@ -32,9 +33,20 @@ struct Saved {
     paused: bool,
 }
 
+/// A save the user asked for from an artifact panel, waiting for their yes on the orb.
+struct LocalSave {
+    approval_id: String,
+    window_id: String,
+    path: String,
+    content: String,
+}
+
 #[derive(Default)]
 pub struct FilesState {
     files: Mutex<Option<Files>>,
+    local: Mutex<Option<LocalSave>>,
+    /// The approval card from the server showing on the orb now, if any.
+    server_card: Mutex<Option<String>>,
     saved: Mutex<Saved>,
     path: Mutex<PathBuf>,
     home: Mutex<Option<PathBuf>>,
@@ -125,6 +137,107 @@ pub fn on_approval_request(app: &AppHandle, frame: &mut Value) {
             obj.insert("card".into(), json!(card));
         }
     }
+}
+
+/// The server's card on the orb: shown (Some) or closed (None).
+pub fn server_card(app: &AppHandle, approval_id: Option<&str>) {
+    let st = state(app);
+    let mut card = st.server_card.lock().unwrap();
+    match approval_id {
+        Some(id) => *card = Some(id.to_string()),
+        None => *card = None,
+    }
+}
+
+// ── saving an artifact in Dan's folder (asked on the panel, approved on the orb) ──
+
+const LOCAL_PREFIX: &str = "local-";
+const LOCAL_TTL: Duration = Duration::from_secs(60);
+
+pub fn is_local_approval(approval_id: &str) -> bool {
+    approval_id.starts_with(LOCAL_PREFIX)
+}
+
+fn tell_panel(app: &AppHandle, window_id: &str, ok: bool, message: &str) {
+    let _ = app.emit_to(window_id, "artifact-saved", json!({ "ok": ok, "message": message }));
+}
+
+/// Show a card on the orb for writing `content` to `path` in Dan's folder. The yes goes
+/// through the same rules as Dan's own writes (dan-files: path guard, the exact
+/// content's hash, single use, audit log); the card is the PC's own, never the server's.
+pub fn ask_local_save(app: &AppHandle, window_id: &str, path: &str, content: String, what: &str) -> Result<(), String> {
+    let st = state(app);
+    if st.server_card.lock().unwrap().is_some() {
+        return Err("Dan is waiting for an answer on the orb. Answer that first.".into());
+    }
+    let approval_id = format!("{LOCAL_PREFIX}{}", uuid::Uuid::new_v4());
+    let action = json!({ "op": "write", "path": path, "content": content });
+    let card = {
+        let mut files = st.files.lock().unwrap();
+        let files = files.as_mut().ok_or("The Dan folder is not ready.")?;
+        if files.paused() {
+            return Err("Dan's file access is paused (orb menu).".into());
+        }
+        files.root().map_err(|e| format!("The Dan folder is not available: {e}"))?;
+        files.approval_shown(&approval_id, &action).ok_or("That can't be saved in Dan's folder.")?
+    };
+    if let Some(old) = st.local.lock().unwrap().replace(LocalSave {
+        approval_id: approval_id.clone(),
+        window_id: window_id.to_string(),
+        path: path.to_string(),
+        content,
+    }) {
+        tell_panel(app, &old.window_id, false, "Not saved: another save was asked for.");
+    }
+    crate::orb::show(app);
+    let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) + LOCAL_TTL.as_millis() as u64;
+    let _ = app.emit_to(crate::orb::LABEL, "jarvis-frame", json!({
+        "v": 1, "type": "approval.request", "approvalId": approval_id, "toolName": "save_artifact",
+        "reason": format!("Save {what} in your Dan folder?"), "expiresAt": expires, "card": card,
+    }));
+    // Unanswered: withdrawn, like the server's cards.
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(LOCAL_TTL).await;
+        on_local_answer(&app2, &approval_id, false);
+    });
+    Ok(())
+}
+
+/// The user's answer on the orb to a card from `ask_local_save` (or its time running out).
+pub fn on_local_answer(app: &AppHandle, approval_id: &str, yes: bool) {
+    let st = state(app);
+    let pending = {
+        let mut local = st.local.lock().unwrap();
+        if local.as_ref().is_some_and(|l| l.approval_id == approval_id) { local.take() } else { None }
+    };
+    let Some(save) = pending else { return };
+    let _ = app.emit_to(crate::orb::LABEL, "jarvis-frame", json!({
+        "v": 1, "type": "approval.closed", "approvalId": approval_id, "outcome": if yes { "allowed-once" } else { "rejected" },
+    }));
+    if let Some(files) = st.files.lock().unwrap().as_mut() {
+        files.approval_answered(approval_id, yes);
+    }
+    if !yes {
+        tell_panel(app, &save.window_id, false, "Not saved.");
+        return;
+    }
+    let app = app.clone();
+    let id = approval_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let args = json!({ "path": save.path, "content": save.content });
+        let job = match state(&app).files.lock().unwrap().as_mut() {
+            Some(files) => files.begin("write", &args, Some(&id)),
+            None => Err("the Dan folder is not ready".into()),
+        };
+        match job.and_then(|job| job.run()) {
+            Ok(_) => {
+                log_line(&app, &format!("artifact saved in the Dan folder: {}", save.path));
+                tell_panel(&app, &save.window_id, true, &format!("Saved in your Dan folder: {}", save.path.replace('/', "\\")));
+            }
+            Err(e) => tell_panel(&app, &save.window_id, false, &format!("Not saved: {e}")),
+        }
+    });
 }
 
 pub fn on_approval_answer(app: &AppHandle, approval_id: &str, yes: bool) {

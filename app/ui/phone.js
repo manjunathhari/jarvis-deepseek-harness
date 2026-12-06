@@ -356,7 +356,65 @@ function renderBody(n, body) {
   }));
 }
 
+/**
+ * An artifact card: Preview/Code tabs, versions, download and the network switch over a
+ * sandboxed frame (panel-core.js). The frame swallows touches, so the bar and the thin
+ * margins beside the frame are where you swipe to the next card or pull down to close.
+ */
+function buildArtifactCard(id, n) {
+  if (n.el) { n.view.refresh().then(() => renderArtifactBar(n)).catch((e) => toast(String(e))); return n.el; }
+  const card = document.createElement('article');
+  card.className = 'card-page artifact-card';
+  card.dataset.id = id;
+  card.innerHTML = `
+    <div class="art-bar">
+      <div class="art-tabs" role="tablist">
+        <button role="tab" data-view="preview" aria-selected="true">Preview</button>
+        <button role="tab" data-view="code" aria-selected="false">Code</button>
+      </div>
+      <div class="art-versions">
+        <button class="art-btn" data-act="prev" aria-label="Earlier version">‹</button>
+        <span class="art-v">v1</span>
+        <button class="art-btn" data-act="next" aria-label="Later version">›</button>
+      </div>
+      <span class="art-gap"></span>
+      <button class="art-btn" data-act="download" aria-label="Download">⤓</button>
+      <button class="art-btn art-net" data-act="network" aria-label="Network access" aria-pressed="false">🌐</button>
+      <button class="art-btn" data-act="full" aria-label="Full screen">⛶</button>
+    </div>
+    <div class="art-stage"><iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="Artifact"></iframe></div>`;
+  n.el = card;
+  n.view = new window.DanArtifact.View(card.querySelector('iframe'), id, (text) => toast(text));
+  card.querySelectorAll('.art-tabs button').forEach((b) => b.addEventListener('click', () => { n.view.setView(b.dataset.view); renderArtifactBar(n); }));
+  card.querySelector('.art-bar').addEventListener('click', async (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'prev') n.view.step(-1);
+    if (act === 'next') n.view.step(1);
+    if (act === 'download') await n.view.download();
+    if (act === 'network') await n.view.toggleNetwork();
+    if (act === 'full') $('note-sheet').classList.toggle('art-full');
+    renderArtifactBar(n);
+  });
+  pullToClose(card, card.querySelector('.art-bar'), id);
+  n.view.refresh().then(() => renderArtifactBar(n)).catch((e) => toast(String(e)));
+  return card;
+}
+
+function renderArtifactBar(n) {
+  const v = n.view;
+  if (!v?.info) return;
+  const bar = n.el.querySelector('.art-bar');
+  bar.querySelectorAll('.art-tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === v.view)));
+  bar.querySelector('.art-versions').hidden = v.versions.length <= 1;
+  bar.querySelector('.art-v').textContent = v.versionLabel();
+  bar.querySelector('[data-act="prev"]').disabled = v.index <= 0;
+  bar.querySelector('[data-act="next"]').disabled = v.index >= v.versions.length - 1;
+  bar.querySelector('.art-net').setAttribute('aria-pressed', String(v.info.network));
+  if (n.title !== v.info.title) { n.title = v.info.title; showHeader(); }
+}
+
 function buildCard(id, n) {
+  if (n.kind === 'artifact') return buildArtifactCard(id, n);
   const card = n.el ?? document.createElement('article');
   card.className = 'card-page';
   card.dataset.id = id;
@@ -458,7 +516,7 @@ function openSheet(id = currentId ?? ids().at(-1)) {
   renderChrome();
   goTo(id);
 }
-function hideSheet() { sheetOpen = false; $('note-grid').hidden = true; renderChrome(); }
+function hideSheet() { sheetOpen = false; $('note-grid').hidden = true; $('note-sheet').classList.remove('art-full'); renderChrome(); }
 
 function closeNote(id, tellPc = true) {
   const n = notes.get(id);
@@ -483,7 +541,9 @@ function renderGrid() {
     const title = document.createElement('b');
     title.textContent = n.title;
     const peek = document.createElement('span');
-    peek.textContent = n.kind === 'web' && n.url ? n.url : String(n.content ?? '').slice(0, 160);
+    peek.textContent = n.kind === 'artifact'
+      ? `${n.view?.typeLabel ?? 'Artifact'}${n.view?.info ? ` · ${n.view.versionLabel()}` : ''}`
+      : n.kind === 'web' && n.url ? n.url : String(n.content ?? '').slice(0, 160);
     tile.append(title, peek);
     tile.addEventListener('click', () => { $('note-grid').hidden = true; goTo(id); });
     return tile;
@@ -517,6 +577,8 @@ $('note-close').addEventListener('click', () => { if (currentId) closeNote(curre
 $('note-copy').addEventListener('click', () => {
   const n = notes.get(currentId);
   if (!n) return;
+  // An artifact: the version on screen, exactly.
+  if (n.kind === 'artifact' && n.view) { n.view.copy(); return; }
   const text = [n.kind === 'web' ? n.url : '', n.kind === 'web' && n.content === n.url ? '' : n.content].filter(Boolean).join('\n\n');
   copyText(text, 'Window copied');
 });
