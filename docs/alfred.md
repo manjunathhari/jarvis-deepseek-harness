@@ -210,6 +210,12 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   ports for the nested Alfred (`E2E_WORKER_PORT`, `E2E_ALFRED_DSH_PORT`), reuses the
   installed `dsh` (`E2E_DSH`), runs one suite at a time (`E2E_LOCK`), and skips the
   browser and MemPalace rows, which GitHub's checks run.
+- **Earlier branches.** The bundle also carries Alfred's earlier `alfred/*` branches
+  (the gate's mirror fetches them read-only), kept as local branches in each job's
+  checkout. To fix an earlier pull request, his plan says so, and the build starts his
+  own branch from the earlier one (`git reset --hard`, then `git merge main`). The
+  gate still pushes only the job's own approved branch, so the new pull request
+  replaces the earlier one.
 - **Project notes.** `docs/alfred-notes.md` holds short notes he keeps for later jobs
   (how to run things, what is slow, gotchas). He reads them with every brief and
   updates them in his own pull requests.
