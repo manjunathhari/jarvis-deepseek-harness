@@ -265,6 +265,9 @@ function headingOf(line, next) {
   return null;
 }
 
+const isTableRow = (line) => /^\s*\|.*\|\s*$/.test(line ?? '') || /^[^|]+\|[^|]+/.test(line ?? '') && (line.match(/\|/g) ?? []).length >= 2;
+const cellsOf = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+
 /** Split a note into paragraphs, headings (each starting a section), code blocks and rules. */
 function parseNote(text) {
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
@@ -291,6 +294,17 @@ function parseNote(text) {
       continue;
     }
     if (/^\s*[-=_]{3,}\s*$/.test(line)) { flush(); blocks.push({ t: 'hr' }); continue; }
+    // A Markdown table: a | row, a |---| row, then more | rows.
+    if (isTableRow(line) && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1] ?? '')) {
+      flush();
+      const rows = [cellsOf(line)];
+      keep(line); keep(lines[i + 1]);
+      i += 2;
+      while (i < lines.length && isTableRow(lines[i])) { rows.push(cellsOf(lines[i])); keep(lines[i]); i++; }
+      i--;
+      blocks.push({ t: 'table', head: rows[0], rows: rows.slice(1) });
+      continue;
+    }
     para.push(line);
     keep(line);
   }
@@ -343,6 +357,7 @@ function renderBody(n, body) {
       h.append(label, copy);
       return h;
     }
+    if (b.t === 'table') return renderTable(b);
     const box = document.createElement('div');
     box.className = 'code';
     const pre = document.createElement('pre');
@@ -354,6 +369,46 @@ function renderBody(n, body) {
     box.append(copy, pre);
     return box;
   }));
+}
+
+/**
+ * A table. Up to three columns it stays a table (scrolling sideways if it must); wider ones
+ * become one small card per row, "Column: value" lines, which read better on a phone.
+ */
+function renderTable(b) {
+  const cols = b.head.length;
+  if (cols <= 3) {
+    const wrap = document.createElement('div');
+    wrap.className = 'table-wrap';
+    const table = document.createElement('table');
+    const tr = table.createTHead().insertRow();
+    for (const h of b.head) { const th = document.createElement('th'); th.textContent = h; tr.append(th); }
+    const body = table.createTBody();
+    for (const r of b.rows) {
+      const row = body.insertRow();
+      for (let c = 0; c < cols; c++) row.insertCell().textContent = r[c] ?? '';
+    }
+    wrap.append(table);
+    return wrap;
+  }
+  const list = document.createElement('div');
+  list.className = 'row-cards';
+  for (const r of b.rows) {
+    const card = document.createElement('div');
+    card.className = 'row-card';
+    const title = document.createElement('b');
+    title.textContent = r[0] ?? '';
+    card.append(title);
+    for (let c = 1; c < cols; c++) {
+      if (!r[c]) continue;
+      const line = document.createElement('div');
+      const k = document.createElement('span'); k.className = 'k'; k.textContent = `${b.head[c]}: `;
+      line.append(k, document.createTextNode(r[c]));
+      card.append(line);
+    }
+    list.append(card);
+  }
+  return list;
 }
 
 /**
@@ -428,6 +483,7 @@ function buildCard(id, n) {
     scroll.className = 'note-scroll';
     const url = document.createElement('div'); url.className = 'note-url';
     const shot = document.createElement('img'); shot.className = 'note-shot'; shot.alt = 'What Dan sees on the page';
+    shot.addEventListener('click', () => { if (shot.src) openViewer(shot.src); });
     const body = document.createElement('div'); body.className = 'note-body';
     scroll.append(url, shot, body);
     card.append(scroll);
@@ -588,9 +644,105 @@ $('note-all').addEventListener('click', () => {
 });
 $('notes-btn').addEventListener('click', () => openSheet());
 
+// ── read a window aloud ──────────────────────────────────────────────────
+function noteText(n) {
+  if (!n) return '';
+  return [n.title, n.kind === 'web' && n.content === n.url ? '' : n.content].filter(Boolean).join('.\n\n');
+}
+$('note-read').addEventListener('click', async () => {
+  const v = window.jarvisVoice;
+  if (!v) return;
+  if (v.speaking()) { v.stop(); $('note-read').setAttribute('aria-pressed', 'false'); return; }
+  const n = notes.get(currentId);
+  if (n?.kind === 'artifact') { toast('Open the Code tab and copy it; apps are not read aloud'); return; }
+  $('note-read').setAttribute('aria-pressed', 'true');
+  if (!(await v.read(noteText(n)))) { toast('Voice is not connected'); $('note-read').setAttribute('aria-pressed', 'false'); }
+});
+setInterval(() => { if (window.jarvisVoice && !window.jarvisVoice.speaking()) $('note-read').setAttribute('aria-pressed', 'false'); }, 1000);
+
+// ── keep talking with the screen off (Android: a media notification keeps the app awake) ──
+const keepAudio = () => localStorage.getItem('dan.keepAudio') === 'on';
+function applyKeepAudio() { try { window.DanAndroid?.setKeepAudio(keepAudio()); } catch { /* not on Android */ } }
+$('keep-audio').addEventListener('change', () => { localStorage.setItem('dan.keepAudio', $('keep-audio').checked ? 'on' : 'off'); applyKeepAudio(); });
+$('keep-audio').closest('label').hidden = !window.DanAndroid;
+applyKeepAudio();
+
+// ── screenshot viewer ────────────────────────────────────────────────────
+// A tall screenshot is cut into screen-shaped pages (like photos in a gallery); each page
+// can be pinch-zoomed, dragged and double-tapped. Cutting happens here, from the image the
+// window already holds; nothing is fetched.
+async function openViewer(src) {
+  const img = new Image();
+  img.src = src;
+  await img.decode().catch(() => {});
+  const pages = $('viewer-pages');
+  pages.replaceChildren();
+  const ratio = Math.max(1.2, (window.innerHeight - 56) / window.innerWidth);
+  const pageH = Math.round(img.naturalWidth * ratio);
+  const count = img.naturalHeight > pageH * 1.15 ? Math.min(30, Math.ceil(img.naturalHeight / pageH)) : 1;
+  for (let k = 0; k < count; k++) {
+    let url = src;
+    if (count > 1) {
+      const h = Math.min(pageH, img.naturalHeight - k * pageH);
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth; c.height = h;
+      c.getContext('2d').drawImage(img, 0, k * pageH, img.naturalWidth, h, 0, 0, img.naturalWidth, h);
+      url = c.toDataURL('image/jpeg', 0.9);
+    }
+    const page = document.createElement('div');
+    page.className = 'viewer-page';
+    const pic = document.createElement('img');
+    pic.src = url;
+    pic.alt = count > 1 ? `Screen ${k + 1} of ${count}` : 'Screenshot';
+    page.append(pic);
+    zoomable(page, pic);
+    pages.append(page);
+  }
+  const pos = () => { $('viewer-pos').textContent = count > 1 ? `${Math.round(pages.scrollLeft / pages.clientWidth) + 1} / ${count}` : ''; };
+  pages.onscroll = pos;
+  $('viewer').hidden = false;
+  pages.scrollLeft = 0;
+  pos();
+}
+$('viewer-x').addEventListener('click', () => { $('viewer').hidden = true; $('viewer-pages').replaceChildren(); });
+
+/** Pinch to zoom (1x to 5x), drag to pan when zoomed, double-tap to toggle 2.5x. */
+function zoomable(page, pic) {
+  let scale = 1, x = 0, y = 0, start = null, lastTap = 0;
+  const apply = () => {
+    const maxX = (scale - 1) * page.clientWidth / 2, maxY = Math.max(0, (pic.clientHeight * scale - page.clientHeight) / 2);
+    x = Math.max(-maxX, Math.min(maxX, x)); y = Math.max(-maxY, Math.min(maxY, y));
+    pic.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+    page.classList.toggle('zoomed', scale > 1.01);
+  };
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  page.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) start = { d: dist(e.touches), scale, x, y };
+    else if (e.touches.length === 1) {
+      const now = Date.now();
+      if (now - lastTap < 300) { scale = scale > 1.01 ? 1 : 2.5; x = 0; y = 0; apply(); lastTap = 0; e.preventDefault(); return; }
+      lastTap = now;
+      start = scale > 1.01 ? { px: e.touches[0].clientX, py: e.touches[0].clientY, x, y } : null;
+    }
+  }, { passive: false });
+  page.addEventListener('touchmove', (e) => {
+    if (!start) return;
+    if (e.touches.length === 2 && start.d) {
+      scale = Math.max(1, Math.min(5, start.scale * dist(e.touches) / start.d));
+      if (scale <= 1.01) { x = 0; y = 0; }
+      apply(); e.preventDefault();
+    } else if (e.touches.length === 1 && start.px !== undefined) {
+      x = start.x + e.touches[0].clientX - start.px; y = start.y + e.touches[0].clientY - start.py;
+      apply(); e.preventDefault();   // zoomed: drag pans this page instead of swiping to the next
+    }
+  }, { passive: false });
+  page.addEventListener('touchend', (e) => { if (e.touches.length === 0) start = null; });
+}
+
 // ── Settings ─────────────────────────────────────────────────────────────
 function openSettings() {
   $('user-name').value = userName;
+  $('keep-audio').checked = keepAudio();
   showPlaceSettings();
   $('setup').hidden = false;
 }

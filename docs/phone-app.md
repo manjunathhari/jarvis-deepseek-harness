@@ -28,6 +28,21 @@ Settings (server, token, brain models, Dan's prompt) is a sheet.
    gets the local time and zone; a 📍 next to "Dan" shows when the town goes with requests.
    The position is kept in memory for 30 minutes and refreshed when the app comes back.
 
+## Reading and voice (step 2)
+
+- **Windows:** text wraps to the screen and only code is monospace. Tables of up to three
+  columns stay tables (scrolling sideways if needed); wider tables become one card per row.
+  Text size follows Android's font-size setting, and light or dark follows the phone.
+- **Screenshots:** tap one to open it full screen. Pinch to zoom, drag to pan, double-tap to
+  zoom in or out. A long page is cut into screens you swipe through like photos ("2 / 6").
+- **Voice:** tap the mic for hands-free; hold it to talk and let go to send. Tapping the mic
+  or the orb while Dan talks stops him. 🔊 on a window reads it aloud, and "read me the
+  report" makes Dan read the window in full.
+- **Screen off:** Settings > Voice > "Keep reading aloud with the screen off" starts a quiet
+  media notification (a foreground service, added by `app/android/patch.py`) and keeps the
+  web view running in the background, so Dan's voice is not cut off. It uses more battery
+  while on. The microphone does not listen in the background.
+
 ## Build
 
 `.github/workflows/app-android.yml` builds a debug-signed APK for arm64 (the phone) and x86_64
