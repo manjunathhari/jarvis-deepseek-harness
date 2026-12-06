@@ -68,6 +68,8 @@ export interface AlfredSettings {
   dir: string
   maxRounds: number
   budgetUsd: number
+  /** The most one plan's build may cost (its ## Estimate is its budget). */
+  maxBudgetUsd: number
   maxMinutes: number
   autoMerge: boolean
   sayWaitMs: number
@@ -88,7 +90,8 @@ export function readAlfredSettings(dshHome: string, env: NodeJS.ProcessEnv = pro
     dir: env.ALFRED_DIR ?? join(dshHome, 'jarvis-alfred'),
     maxRounds: Math.max(1, num(env.ALFRED_MAX_ROUNDS, 6)),
     budgetUsd: Math.max(0.1, num(env.ALFRED_JOB_BUDGET_USD, 5)),
-    maxMinutes: Math.max(5, num(env.ALFRED_JOB_MAX_MINUTES, 60)),
+    maxBudgetUsd: Math.max(0.1, num(env.ALFRED_MAX_JOB_BUDGET_USD, 25)),
+    maxMinutes: Math.max(5, num(env.ALFRED_JOB_MAX_MINUTES, 180)),
     autoMerge: env.ALFRED_AUTO_MERGE === '1' || env.ALFRED_AUTO_MERGE === 'true',
     sayWaitMs: Math.max(1000, num(env.ALFRED_SAY_WAIT_MS, 90_000)),
     checkFixRounds: Math.max(0, num(env.ALFRED_CHECK_FIX_ROUNDS, 2)),
@@ -218,6 +221,23 @@ export function approvalMarkdown(id: string, a: ApprovalRecord): string {
 /** The plan's title and branch, for cards and lines. */
 export function planTitle(text: string): string {
   return (/^#\s+(.+)$/m.exec(text)?.[1] ?? 'plan').trim().slice(0, 80)
+}
+
+/**
+ * The build's money budget from the plan's ## Estimate: its highest dollar figure ("$3", "$2-4").
+ * It is in the plan text, so the user approves it with the plan's hash.
+ */
+export function planBudgetUsd(text: string): number | undefined {
+  const lines = text.split('\n')
+  const start = lines.findIndex(l => /^##\s+estimate/i.test(l))
+  if (start < 0) return undefined
+  const end = lines.findIndex((l, i) => i > start && /^##\s+/.test(l))
+  const body = lines.slice(start + 1, end < 0 ? undefined : end).join('\n')
+  let best: number | undefined
+  for (const m of body.matchAll(/(?:US)?\$\s?(\d{1,4}(?:\.\d{1,2})?)(?:\s*(?:-|–|to)\s*(?:US)?\$?\s?(\d{1,4}(?:\.\d{1,2})?))?/g)) {
+    for (const v of [m[1], m[2]]) if (v !== undefined) best = Math.max(best ?? 0, Number(v))
+  }
+  return best !== undefined && best > 0 ? best : undefined
 }
 
 export function planBranch(job: string, text: string): string | undefined {

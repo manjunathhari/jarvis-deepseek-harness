@@ -35,8 +35,9 @@ fi
 $ipt -C OUTPUT -d 172.16.0.0/12 -j REJECT
 echo "alfred firewall: on (gate $gate_ip:8795 allowed; private, Docker and tailnet ranges refused)"
 
-mkdir -p /work/dsh /work/jobs /work/home
-chown -R alfred:alfred /work
+mkdir -p /work/dsh /work/jobs /work/home /work/cache
+# Only what is not his yet: the caches hold many files, and a full chown on every start would be slow.
+find /work -xdev ! -user alfred -exec chown -h alfred:alfred {} +
 
 exec setpriv --reuid=alfred --regid=alfred --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- \
   env HOME=/work/home /usr/local/bin/alfred-start

@@ -14,7 +14,7 @@ const home = process.env.DSH_HOME_DAN
 const dir = join(home, 'jarvis-jeeves')
 const jobsDir = join(home, 'jarvis-alfred', 'jobs')
 const gateUrl = 'http://127.0.0.1:8795'
-const workerUrl = 'http://127.0.0.1:8800'
+const workerUrl = process.env.ALFRED_WORKER_URL ?? 'http://127.0.0.1:8800'
 const results = []
 
 const ws = await new Promise((resolve, reject) => {

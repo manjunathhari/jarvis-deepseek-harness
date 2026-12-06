@@ -13,7 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import {
-  ENDED, JobStore, alfredOff, noticeLine, planBranch, planTitle, readAlfredSettings, sha256, statusLine,
+  ENDED, JobStore, alfredOff, noticeLine, planBranch, planBudgetUsd, planTitle, readAlfredSettings, sha256, statusLine,
   type AlfredJob, type AlfredSettings, type JobState,
 } from './alfred.js'
 import type { ArtifactStore } from './artifacts.js'
@@ -455,9 +455,20 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
       if (!branch) return { ok: false, message: `Plan v${args.version} names no valid branch.` }
       const hash = sha256(text)
       const amendment = j.plans.find(p => p.version === args.version)?.amendment === true
+      // The plan's own estimate is the build's budget (never below the usual job budget), on top of
+      // what the job has spent so far. Over the ceiling, the plan is refused before any card.
+      const estimate = planBudgetUsd(text)
+      if (estimate !== undefined && estimate > s.maxBudgetUsd) {
+        return { ok: false, message: `Plan v${args.version} estimates $${estimate.toFixed(2)}, over the $${s.maxBudgetUsd} one plan may cost. Ask Alfred (alfred_revise) to split the work into smaller jobs.` }
+      }
+      const buildUsd = Math.max(estimate ?? 0, s.budgetUsd)
+      const before = await gate(`/jobs/${j.id}`).catch(() => undefined)
+      const spent = before?.status === 200 ? Number(before.body.spent_usd ?? 0) : 0
+      const budget = Math.round((spent + buildUsd) * 100) / 100
       const outcome = await ask(exec, 'alfred_approve',
         `Approve Alfred's ${amendment ? 'amended ' : ''}plan v${args.version} for job ${j.id}: "${planTitle(text)}"? `
         + `He builds it on ${branch} and opens a pull request${j.trusted && s.autoMerge ? ', merged automatically when all checks pass' : '; merging needs another yes'}. `
+        + `Budget for the build $${buildUsd.toFixed(2)}${estimate === undefined ? '' : estimate < buildUsd ? ` (the plan estimates $${estimate.toFixed(2)}; the usual minimum applies)` : ' (the plan\'s estimate)'}. `
         + `Plan SHA-256 ${hash.slice(0, 12)}.`)
       if (outcome !== 'allowed-once') {
         store.audit(j, { event: 'approve.declined', version: args.version, outcome })
@@ -468,7 +479,10 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         approver: host.asker()?.device ?? 'the user', at: new Date().toISOString(),
       }
       store.saveApproval(j, record)
-      store.audit(j, { event: 'approved', ...record })
+      store.audit(j, { event: 'approved', ...record, budgetUsd: budget })
+      // The money budget first, so the gate never lets the build spend past what the user approved.
+      const b = await gate(`/jobs/${j.id}`, { method: 'POST', body: JSON.stringify({ budget_usd: budget, budget_tokens: Math.round(buildUsd * 800_000), extend_tokens: true }) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (b.status !== 200) return { ok: false, message: `Approved, but the gate did not take the budget (${String(b.body.error ?? b.status)}); nothing is built.` }
       const g = await gate(`/jobs/${j.id}/approval`, { method: 'POST', body: JSON.stringify(record) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
       if (g.status !== 200) return { ok: false, message: `Approved, but the gate did not take it (${String(g.body.error ?? g.status)}); nothing is built.` }
       const w = await worker(`/jobs/${j.id}/build`, { method: 'POST', body: JSON.stringify({ approval: record }) }, 60_000).catch(e => ({ status: 0, body: { error: errorText(e) } }))
@@ -479,7 +493,7 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
       }
       setState(j, 'approved', `plan v${args.version} approved`)
       void watch(j)
-      return { ok: true, message: `Approved plan v${args.version} (SHA-256 ${hash.slice(0, 12)}, saved as plan.approved.md). Alfred is building on ${branch}; updates will follow.` }
+      return { ok: true, message: `Approved plan v${args.version} (SHA-256 ${hash.slice(0, 12)}, saved as plan.approved.md). Alfred is building on ${branch} with a budget of $${buildUsd.toFixed(2)}; updates will follow.` }
     },
   }))
 

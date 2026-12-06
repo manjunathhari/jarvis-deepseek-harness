@@ -36,6 +36,13 @@ ENV DSH_HOME=/work/dsh \
     DSH_PERMISSION_MODE=danger-full-access \
     ALFRED_LLM_PLACEHOLDER=via-alfred-gate \
     CARGO_HOME=/work/home/.cargo-cache \
+    npm_config_cache=/work/cache/npm \
+    E2E_WORKER_PORT=8810 \
+    E2E_ALFRED_DSH_PORT=3091 \
+    E2E_DSH=/usr/local/bin/dsh \
+    E2E_LOCK=/work/cache/e2e.lock \
+    BROWSER_E2E=0 \
+    MEMORY_E2E=0 \
     NODE_ENV=development
 VOLUME ["/work"]
 EXPOSE 8800

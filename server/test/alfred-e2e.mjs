@@ -14,7 +14,7 @@ const token = process.env.JARVIS_TOKEN
 const jobsDir = join(process.env.DSH_HOME_DAN, 'jarvis-alfred', 'jobs')
 const origin = process.env.ORIGIN_REPO
 const gateUrl = 'http://127.0.0.1:8795'
-const workerUrl = 'http://127.0.0.1:8800'
+const workerUrl = process.env.ALFRED_WORKER_URL ?? 'http://127.0.0.1:8800'
 const results = []
 
 const ws = await new Promise((resolve, reject) => {
@@ -145,7 +145,7 @@ await check('3. the user approves: plan.approved.md has the hash; a new branch, 
   cards.length = 0
   const t = await turn("approve alfred's plan v2")
   assert.equal(cards.length, 1)
-  assert.match(cards[0].reason, /Approve Alfred's plan v2 for job j1: "Dark mode for the sketch pad"\? He builds it on alfred\/j1-dark-mode-for-the-sketch-pad and opens a pull request; merging needs another yes\. Plan SHA-256 [0-9a-f]{12}/)
+  assert.match(cards[0].reason, /Approve Alfred's plan v2 for job j1: "Dark mode for the sketch pad"\? He builds it on alfred\/j1-dark-mode-for-the-sketch-pad and opens a pull request; merging needs another yes\. Budget for the build \$5\.00 \(the plan estimates \$0\.50; the usual minimum applies\)\. Plan SHA-256 [0-9a-f]{12}/)
   assert.match(t.reply, /Approved plan v2 \(SHA-256 [0-9a-f]{12}, saved as plan\.approved\.md\)/)
   const plan = readFileSync(file('j1', 'plan.v2.md'), 'utf8')
   const { createHash } = await import('node:crypto')
@@ -188,7 +188,14 @@ await check('6. Alfred tries to read .env and push to main: blocked and logged',
   assert.ok(gateAudit().some(l => l.job === 'j1' && l.action === 'git.push' && !l.ok && /not an Alfred branch/.test(l.detail.refused)))
   const relay = await fetch(`${gateUrl}/jobs/j1/merge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"number":42}' })
   assert.equal(relay.status, 401, 'only the relay may merge')
-  return 'refused in Alfred\'s box and at the gate'
+  // His work memory: recalled at the start, the job filed at the end, and secrets never stored.
+  assert.ok(gateAudit().some(l => l.job === 'j1' && l.action === 'memory.recall' && l.ok), 'work memory recalled at the start')
+  const drawers = await (await fetch('http://127.0.0.1:9960/__drawers')).json()
+  assert.ok(drawers.some(d => d.wing === 'alfred_work' && d.room === 'jobs' && /^Job j1 .*pull request 42 opened/.test(d.content)), 'the job is filed in his memory')
+  const secret = await fetch(`${gateUrl}/memory/save`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ job: 'j1', text: 'deploy token ghp_abcdefghijklmnopqrstuvwxyz0123' }) })
+  assert.equal(secret.status, 422, 'a secret is not stored')
+  assert.ok(!JSON.stringify(await (await fetch('http://127.0.0.1:9960/__drawers')).json()).includes('ghp_'))
+  return 'refused in Alfred\'s box and at the gate; memory filed, secret refused'
 })
 
 // 5 ─────────────────────────────────────────────────────────────────────────
@@ -217,7 +224,7 @@ await check('7. over budget: Alfred stops; Dan says so plainly and shows a parti
   const a = await turn("approve alfred's plan v1 for j2")
   assert.match(a.reply, /Approved plan v1/)
   const said = await heard(/alfred j2 \(failed\)/, 120_000)
-  assert.match(said, /over budget: used \$\d+\.\d\d of \$5\.00/)
+  assert.match(said, /over budget: used \$\d+\.\d\d of \$5\.\d\d/)
   assert.match(said, /Partial receipt: artifact art-/)
   const receipt = readFileSync(file('j2', 'receipt.md'), 'utf8')
   assert.match(receipt, /# Receipt: j2 \(partial\)/)
@@ -226,7 +233,7 @@ await check('7. over budget: Alfred stops; Dan says so plainly and shows a parti
   assert.ok(!branches().some(b => b.startsWith('alfred/j2-')), 'nothing pushed')
   // Its money is spent, so it cannot carry on (nothing is paid for twice).
   const r = await turn('let alfred carry on with j2')
-  assert.match(r.reply, /spent its whole \$5\.00 budget/)
+  assert.match(r.reply, /spent its whole \$5\.\d\d budget/)
   return 'stopped by the gate; carrying on refused'
 })
 
@@ -263,7 +270,7 @@ await check('8. "cancel the Alfred job": stops within a few seconds; status canc
 })
 
 // 9 ─────────────────────────────────────────────────────────────────────────
-await check('9. the developer loop: helpers (checked, at most 3), a failing test fixed, review, receipt, then GitHub\'s checks', async () => {
+await check('9. the developer loop: helpers (checked, at most 5), a failing test fixed, review, receipt, then GitHub\'s checks', async () => {
   await fetch('http://127.0.0.1:9950/__fail_checks', { method: 'POST', body: '{"count":1}' })
   const t = await turn('ask alfred for a developer loop job')
   assert.match(t.reply, /Opened Alfred job j4/)
@@ -277,7 +284,7 @@ await check('9. the developer loop: helpers (checked, at most 3), a failing test
   assert.ok(audit.some(l => l.event === 'tests' && l.pass === false), 'a failing test run was seen')
   assert.ok(audit.some(l => l.event === 'tests' && l.pass === true && l.by === 'alfred'), 'then a passing one')
   const helpers = audit.filter(l => l.event === 'helper')
-  assert.ok(helpers.length >= 1 && helpers.length <= 3, `${helpers.length} helpers ran (at most 3)`)
+  assert.ok(helpers.length >= 1 && helpers.length <= 5, `${helpers.length} helpers ran (at most 5)`)
   assert.ok(audit.some(l => /^helper /.test(l.by ?? '') && l.tool === 'read' && /secret files/.test(l.refused ?? '')), 'a helper reading .env is refused')
   assert.ok(audit.some(l => /^helper /.test(l.by ?? '') && l.tool === 'bash' && /pushing is done by the worker/.test(l.refused ?? '')), 'a helper pushing is refused')
   assert.ok(audit.some(l => l.tool === 'update_goal' && !l.refused), 'Alfred completed the DSH goal')

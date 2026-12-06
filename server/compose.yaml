@@ -85,7 +85,7 @@ services:
       ALFRED_SECRET: ${ALFRED_SECRET:-}
       ALFRED_REPO: ${ALFRED_REPO:-manjunathhari/jarvis-deepseek-harness}
       ALFRED_JOB_BUDGET_USD: ${ALFRED_JOB_BUDGET_USD:-5}
-      ALFRED_JOB_MAX_MINUTES: ${ALFRED_JOB_MAX_MINUTES:-60}
+      ALFRED_JOB_MAX_MINUTES: ${ALFRED_JOB_MAX_MINUTES:-180}
       ALFRED_MAX_ROUNDS: ${ALFRED_MAX_ROUNDS:-6}
       ALFRED_AUTO_MERGE: ${ALFRED_AUTO_MERGE:-0}
       # The Morning Room (the `morning` service below). Off until JARVIS_MORNING_TOKEN is set.
@@ -157,7 +157,7 @@ services:
   # on this box with MiniLM (no API calls; the ~80 MB model downloads once on first start).
   # Not on the tailnet and not on the browser's network: only the relay reaches it, with a token.
   # With JARVIS_MEMORY_TOKEN unset it idles and stores nothing.
-  memory:
+  memory: &mempalace
     image: ghcr.io/mempalace/mempalace:3.12.0@sha256:437d8579e047a404a93a93af12b72736a2e004672ccddbbf1145a8abf6b71095
     entrypoint:
       - sh
@@ -201,14 +201,14 @@ services:
     environment:
       ALFRED_GATE_URL: http://alfred-gate:8795
       ALFRED_MODEL: ${ALFRED_MODEL:-claude-sonnet-5-5}
-      ALFRED_JOB_MAX_MINUTES: ${ALFRED_JOB_MAX_MINUTES:-60}
+      ALFRED_JOB_MAX_MINUTES: ${ALFRED_JOB_MAX_MINUTES:-180}
     networks: [alfred]
     volumes:
       - alfred-work:/work
     # Builds and tests are heavy: at most 2 of the 4 CPUs, and they give way to voice and the brain.
     cpus: 2
     cpu_shares: 256
-    mem_limit: 3g
+    mem_limit: 5g
     pids_limit: 1024
     restart: unless-stopped
 
@@ -230,15 +230,34 @@ services:
       # Dan's key is the fallback when the file has no ALFRED_ANTHROPIC_API_KEY.
       ALFRED_LLM_KEY: ${ANTHROPIC_API_KEY:-}
       ALFRED_JOB_BUDGET_USD: ${ALFRED_JOB_BUDGET_USD:-5}
+      ALFRED_MEMORY_URL: http://alfred-memory:8765/mcp
+      ALFRED_MEMORY_TOKEN: ${ALFRED_MEMORY_TOKEN:-}
     # Off (refuses to start, restarting slowly) until ALFRED_SECRET is set.
     entrypoint: ["/bin/sh", "-c", "if [ -z \"$${ALFRED_SECRET}\" ]; then echo 'alfred-gate: off (ALFRED_SECRET is not set)'; exec sleep infinity; fi; exec /usr/local/bin/alfred-gate"]
-    networks: [alfred]
+    networks: [alfred, alfred-memory]
     volumes:
       - alfred-gate-data:/data
     cpus: 0.5
     mem_limit: 256m
     pids_limit: 128
     restart: unless-stopped
+
+  # Alfred's work memory: his own MemPalace (same image and hardening as Dan's, but its own
+  # data, token and network), code knowledge only. Only alfred-gate is on its network; the gate
+  # filters secrets out before anything is stored. Off (idle) until ALFRED_MEMORY_TOKEN is set.
+  alfred-memory:
+    <<: *mempalace
+    environment:
+      MEMPALACE_MCP_HTTP_TOKEN: ${ALFRED_MEMORY_TOKEN:-}
+      MEMPALACE_EMBEDDING_MODEL: minilm
+      MEMPALACE_EMBEDDING_THREADS: "1"
+      ANONYMIZED_TELEMETRY: "False"
+    networks: [alfred-memory]
+    volumes:
+      - alfred-memory-data:/data
+    cpus: 0.5
+    cpu_shares: 256
+    mem_limit: 512m
 
   # The Morning Room's data: news feeds, weather, the most-covered story and YouTube live
   # streams, fetched on timers into a warm cache so Dan answers without waiting on the web.
@@ -267,6 +286,8 @@ networks:
   default:
   memory:
   alfred:
+  alfred-memory:
+    internal: true
   morning:
 
 volumes:
@@ -276,4 +297,5 @@ volumes:
   memory-data:
   alfred-work:
   alfred-gate-data:
+  alfred-memory-data:
   morning-data:
