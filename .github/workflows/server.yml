@@ -35,6 +35,23 @@ jobs:
       - name: End-to-end (mock model, DSH, relay, gate, fake PC)
         run: server/test/run-e2e.sh
 
+  alfred-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Alfred gate unit tests
+        run: cargo test --locked
+        working-directory: server/alfred-gate
+      - name: Alfred worker rules tests
+        run: npm ci --ignore-scripts && npm run typecheck && npm test
+        working-directory: server/alfred
+      - name: Alfred end to end (8 acceptance checks; mock model, fake GitHub)
+        run: server/test/run-alfred-e2e.sh
+
   voice-test:
     runs-on: ubuntu-24.04
     steps:
@@ -160,7 +177,7 @@ jobs:
           docker compose -p memoff -f server/compose.yaml down -v
 
   image:
-    needs: [test, voice-test]
+    needs: [test, voice-test, alfred-test]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     strategy:
@@ -172,6 +189,10 @@ jobs:
             context: server/voice
           - name: jarvis-browser
             context: server/browser
+          - name: jarvis-alfred
+            context: server/alfred
+          - name: jarvis-alfred-gate
+            context: server/alfred-gate
           - name: jarvis-morning
             context: server/morning
     steps:

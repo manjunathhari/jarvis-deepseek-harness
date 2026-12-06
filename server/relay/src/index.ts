@@ -40,6 +40,8 @@ import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, registerArtifactTools } from './artifacts.js'
 import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
+import { ALFRED_RULES } from './alfred.js'
+import { startAlfred } from './alfred-link.js'
 import { MORNING_RULES, MorningClient, handleRoomEvent, registerMorningTools, type Device, type Room, type RoomBridge } from './morning.js'
 
 export const name = 'jarvis-relay'
@@ -405,6 +407,14 @@ export function apply(ctx: Context): void {
     helperFrameTimer.unref()
   }
   helpers.manager.onChange(() => sendHelpers())
+
+  // ── Alfred: Dan's developer colleague, in his own sealed box (docs/alfred.md) ─
+  const alfred = startAlfred({
+    ctx, dshHome: settings.dshHome, artifacts,
+    isDan: agent => ownsAgent(agent),
+    asker: () => turn?.client,
+    notify: (line, owner) => { alfredNotices.push({ line, owner }); scheduleAnnounce(400) },
+  })
   // Running badges tick their seconds; finished rows drop off after a minute.
   setInterval(() => {
     if (helpers.manager.all().some(h => h.state === 'running' || (h.endedAt !== undefined && Date.now() - h.endedAt < 70_000))) sendHelpers()
@@ -413,6 +423,8 @@ export function apply(ctx: Context): void {
   // When a helper finishes, Dan hears about it: in his next turn, or (when nothing is
   // running) in a short turn of his own, so he tells the user without being asked.
   const notices: Helper[] = []
+  /** Alfred's job updates, with the device that opened the job. */
+  const alfredNotices: Array<{ line: string; owner: unknown }> = []
   let announceTimer: NodeJS.Timeout | undefined
   helpers.manager.onSettled((h) => {
     // Dan stopped it himself, or already read its result: nothing to announce.
@@ -423,17 +435,20 @@ export function apply(ctx: Context): void {
   const takeNotices = (): string => {
     const fresh = notices.splice(0).filter(h => !h.delivered)
     for (const h of fresh) h.delivered = true
-    if (fresh.length === 0) return ''
-    return `[helper update]\n${fresh.map(h => helpers.manager.noticeLine(h)).join('\n')}\n[/helper update]`
+    const alfred = alfredNotices.splice(0)
+    const parts: string[] = []
+    if (fresh.length > 0) parts.push(`[helper update]\n${fresh.map(h => helpers.manager.noticeLine(h)).join('\n')}\n[/helper update]`)
+    if (alfred.length > 0) parts.push(`[alfred update]\n${alfred.map(n => n.line).join('\n')}\n[/alfred update]`)
+    return parts.join('\n')
   }
   function scheduleAnnounce(delayMs: number): void {
     if (announceTimer !== undefined) return
     announceTimer = setTimeout(() => {
       announceTimer = undefined
-      if (!notices.some(h => !h.delivered)) return
+      if (!notices.some(h => !h.delivered) && alfredNotices.length === 0) return
       // Busy (a turn, a card on the orb, or no device): try again shortly; a user turn takes them first.
       if (turn !== undefined || approval !== undefined || rotating !== undefined) { scheduleAnnounce(1_500); return }
-      const owner = notices.map(h => h.owner as Client | undefined).find(c => isOpen(c))
+      const owner = [...notices.map(h => h.owner), ...alfredNotices.map(n => n.owner)].map(o => o as Client | undefined).find(c => isOpen(c))
       const target = owner ?? deskTarget()
       if (target === undefined) { scheduleAnnounce(5_000); return }
       const text = takeNotices()
@@ -507,6 +522,15 @@ export function apply(ctx: Context): void {
         text: HELPER_RULES,
         interpolate: false,
       })
+      // Alfred: only when he is switched on; its own section too.
+      if (alfred !== undefined) {
+        agentCtx.systemPrompt.section({
+          name: 'deployment:alfred',
+          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 5,
+          text: ALFRED_RULES,
+          interpolate: false,
+        })
+      }
       if (memoryEnabled(memorySettings)) {
         agentCtx.systemPrompt.section({
           name: 'deployment:memory',
@@ -723,7 +747,7 @@ export function apply(ctx: Context): void {
       sendBrain(client)
       sendHelpers(client)
       // Helpers that finished while no device was connected.
-      if (notices.length > 0) scheduleAnnounce(1_500)
+      if (notices.length > 0 || alfredNotices.length > 0) scheduleAnnounce(1_500)
     })().catch((error) => {
       send({ v: 1, type: 'error', code: 'SESSION_UNAVAILABLE', message: errorText(error) })
     })
