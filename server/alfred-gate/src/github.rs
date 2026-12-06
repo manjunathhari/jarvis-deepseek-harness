@@ -124,3 +124,73 @@ impl GitHub {
         Ok(v.get("sha").and_then(|s| s.as_str()).unwrap_or("").to_string())
     }
 }
+
+/// What Alfred may read from GitHub (GET only, this repository only): pull requests and their
+/// comments, reviews, files and commits; issues and their comments; check runs, their
+/// annotations and commit statuses; workflow runs, jobs and job logs. Nothing else.
+pub fn read_allowed(path_and_query: &str) -> bool {
+    let (path, query) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let num = |s: &str| !s.is_empty() && s.len() <= 12 && s.chars().all(|c| c.is_ascii_digit());
+    let sha = |s: &str| (7..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit());
+    let ok_path = match parts.as_slice() {
+        ["pulls"] | ["issues"] | ["actions", "runs"] => true,
+        ["pulls", n] | ["issues", n] | ["check-runs", n] | ["actions", "runs", n] | ["actions", "jobs", n] => num(n),
+        ["pulls", n, "comments" | "reviews" | "files" | "commits"] => num(n),
+        ["issues", n, "comments"] => num(n),
+        ["check-runs", n, "annotations"] => num(n),
+        ["actions", "runs", n, "jobs"] => num(n),
+        ["actions", "jobs", n, "logs"] => num(n),
+        ["commits", c, "check-runs" | "status" | "statuses"] => sha(c),
+        _ => false,
+    };
+    let ok_query = query.is_empty() || query.split('&').all(|kv| {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        matches!(k, "per_page" | "page" | "state" | "branch" | "status" | "event" | "head_sha" | "filter" | "sort" | "direction")
+            && v.len() <= 60 && v.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:/".contains(c))
+    });
+    ok_path && ok_query
+}
+
+impl GitHub {
+    /// One allowed read (see `read_allowed`), as text, cut to the last `max` bytes for logs and the first for JSON.
+    pub async fn read(&self, path_and_query: &str, max: usize) -> anyhow::Result<(u16, String)> {
+        if !read_allowed(path_and_query) {
+            bail!("not a read Alfred may make");
+        }
+        let res = self.req(reqwest::Method::GET, &format!("/{}", path_and_query.trim_start_matches('/')))?
+            .send().await.context("GitHub did not answer")?;
+        let status = res.status().as_u16();
+        let text = res.text().await.unwrap_or_default();
+        let cut = if text.len() <= max {
+            text
+        } else if path_and_query.contains("/logs") {
+            let mut start = text.len() - max;
+            while !text.is_char_boundary(start) { start += 1; }
+            format!("[... first {} bytes cut]\n{}", start, &text[start..])
+        } else {
+            let mut end = max;
+            while !text.is_char_boundary(end) { end -= 1; }
+            format!("{}\n[... cut at {} bytes]", &text[..end], end)
+        };
+        Ok((status, cut))
+    }
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::read_allowed;
+
+    #[test]
+    fn only_listed_reads() {
+        for ok in ["pulls/42", "pulls/42/comments", "pulls/42/reviews?per_page=50", "issues/7/comments", "check-runs/123/annotations",
+                   "commits/5f5b950/check-runs", "actions/runs/47672693489/jobs", "actions/jobs/123/logs", "actions/runs?branch=alfred/j4-x&per_page=5"] {
+            assert!(read_allowed(ok), "{ok}");
+        }
+        for bad in ["", "pulls/42/merge", "contents/.env", "actions/secrets", "git/refs", "pulls/abc", "hooks", "collaborators",
+                    "pulls/42?access_token=x", "actions/runs/1/rerun", "../users/x", "pulls/42/comments?q=a%20b"] {
+            assert!(!read_allowed(bad), "{bad}");
+        }
+    }
+}
+

@@ -139,6 +139,9 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
       const helper = (name, task) => ['subagent', { description: task, name, prompt: `Helper task from Alfred: ${task}` }]
       await run([
         ['todo_write', { todos: [{ content: 'Dark palette', status: 'in_progress' }, { content: 'Test and review', status: 'pending' }] }],
+        ['github_read', { path: 'pulls?state=all' }],
+        ['github_read', { path: '../../user/keys' }],
+        ['ask_dan', { question: 'Navy or black for the dark palette? I recommend navy.' }],
         ['write', { file_path: 'test/dark.test.mjs', content: DARK_TEST }],
         ['write', { file_path: 'sketch.js', content: WRONG }],
         ['bash', { command: 'node --test', description: 'Run the tests' }],

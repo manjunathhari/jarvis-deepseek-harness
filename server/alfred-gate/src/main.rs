@@ -258,6 +258,33 @@ struct JobQuery {
     branch: String,
 }
 
+// ── Alfred reads GitHub (read-only, allowlisted) ─────────────────────────
+
+#[derive(Deserialize)]
+struct GitHubQuery {
+    job: String,
+    path: String,
+}
+
+async fn github_read(State(s): State<S>, Query(q): Query<GitHubQuery>) -> Response {
+    match s.job(&q.job) {
+        None => return err(StatusCode::NOT_FOUND, "no such job"),
+        Some(j) if j.cancelled => return err(StatusCode::CONFLICT, "this job was cancelled"),
+        Some(_) => {}
+    }
+    if !github::read_allowed(&q.path) {
+        s.audit(&q.job, "github.read", false, json!({ "path": q.path.chars().take(200).collect::<String>(), "refused": "not an allowed read" }));
+        return err(StatusCode::FORBIDDEN, "only reads of pull requests, issues, comments, reviews, checks and workflow runs, jobs and logs are allowed");
+    }
+    match s.github.read(&q.path, 200_000).await {
+        Ok((status, text)) => {
+            s.audit(&q.job, "github.read", status < 400, json!({ "path": q.path, "status": status, "bytes": text.len() }));
+            Json(json!({ "ok": status < 400, "status": status, "text": text })).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
 // ── Alfred's work memory ─────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -560,6 +587,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/git/push", post(push))
         .route("/pr", post(pr).patch(pr))
         .route("/llm/{*rest}", any(llm))
+        .route("/github", get(github_read))
         .route("/memory/recall", get(memory_recall))
         .route("/memory/save", post(memory_save))
         .layer(DefaultBodyLimit::max(200 * 1024 * 1024))

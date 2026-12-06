@@ -300,6 +300,7 @@ createServer((req, res) => {
         [/^merge alfred's pr/, 'alfred_merge', { jobId }],
         [/^cancel the alfred job/, 'alfred_cancel', { jobId }],
         [/^let alfred carry on/, 'alfred_resume', { jobId }],
+        [/^answer alfred: (.+)/, 'alfred_answer', m => ({ jobId, answer: m[1] })],
       ].map(([re, tool, args]) => { const m = re.exec(asked); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
       const jeevesLine = [
         [/^meet jeeves/, 'jeeves_meet', {}],

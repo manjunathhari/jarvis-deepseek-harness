@@ -82,3 +82,14 @@ test('the plan\'s estimate is its budget', () => {
   assert.match(checkPlan('j1', p('20 minutes')).problems.join(), /cost in US dollars/)
   assert.match(checkPlan('j1', p('3 days, $60')).problems.join(), /over the \$25/)
 })
+
+test('planModel picks an allowed model from ## Model', async () => {
+  const { planModel } = await import('../src/rules.ts')
+  const allowed = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']
+  assert.equal(planModel('# P\n\n## Goal\nx\n', allowed), undefined)
+  assert.equal(planModel('## Model\nSonnet, it is a small change\n', allowed), 'claude-sonnet-5-5')
+  assert.equal(planModel('## Model\nclaude-opus-5-5\n', allowed), 'claude-opus-5-5')
+  assert.equal(planModel('## Model\ngpt-9\n', allowed), undefined)
+  const bad = checkPlan('j9', '# Plan\n\n## Goal\nx\n\n## Steps\n1. y\n\n## Tests\n`npm test`\n\n## Estimate\n$3\n\n## Model\ngpt-9\n')
+  assert.ok(bad.problems.some(p => /Model/.test(p)), JSON.stringify(bad.problems))
+})
