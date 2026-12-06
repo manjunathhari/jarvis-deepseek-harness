@@ -6,7 +6,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WORK="$(mktemp -d)"
 DSH_VERSION="${DSH_VERSION:-0.2.2-rc.5}"
-cleanup() { kill $(jobs -p) 2>/dev/null || true; [ -n "${KEEP_LOGS:-}" ] && cp "$WORK"/*.log "$KEEP_LOGS"/ 2>/dev/null; rm -rf "$WORK"; }
+cleanup() {
+  local code=$?
+  kill $(jobs -p) 2>/dev/null || true
+  wait 2>/dev/null || true
+  [ -z "${KEEP_LOGS:-}" ] || cp "$WORK"/*.log "$KEEP_LOGS"/ 2>/dev/null || true
+  rm -rf "$WORK" 2>/dev/null || { sleep 1; rm -rf "$WORK" 2>/dev/null || true; }
+  exit $code
+}
 trap cleanup EXIT
 
 (cd "$ROOT/server/relay" && npm ci --ignore-scripts >/dev/null && npm run typecheck && npm run build >/dev/null && npm pack --pack-destination "$WORK" >/dev/null)
