@@ -1,0 +1,185 @@
+//! The service's HTTP API, for the relay only (internal Docker network, bearer token).
+//! Everything is answered from memory except a video check or a cold channel.
+
+use std::sync::Arc;
+
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use subtle::ConstantTimeEq;
+
+use morning_core::{apply, validate_layout, Device, Layout, LayoutOp};
+
+use crate::app::App;
+use crate::news;
+
+#[derive(Clone)]
+pub struct Api {
+    pub app: Arc<App>,
+    pub token: Arc<String>,
+}
+
+fn err(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+fn authorized(api: &Api, headers: &HeaderMap) -> bool {
+    let given = headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    !api.token.is_empty() && bool::from(given.as_bytes().ct_eq(api.token.as_bytes()))
+}
+
+macro_rules! guard {
+    ($api:expr, $headers:expr) => {
+        if !authorized(&$api, &$headers) {
+            return err(StatusCode::UNAUTHORIZED, "missing or wrong token");
+        }
+    };
+}
+
+fn device(s: Option<&str>) -> Device {
+    if s == Some("phone") { Device::Phone } else { Device::Pc }
+}
+
+#[derive(Deserialize)]
+struct SnapshotQ {
+    device: Option<String>,
+    view: Option<String>,
+}
+
+async fn snapshot(State(api): State<Api>, headers: HeaderMap, Query(q): Query<SnapshotQ>) -> Response {
+    guard!(api, headers);
+    Json(api.app.snapshot(device(q.device.as_deref()), q.view.as_deref().unwrap_or("home"))).into_response()
+}
+
+#[derive(Deserialize)]
+struct DigestQ {
+    scope: String,
+    count: Option<usize>,
+}
+
+async fn digest(State(api): State<Api>, headers: HeaderMap, Query(q): Query<DigestQ>) -> Response {
+    guard!(api, headers);
+    let scope = morning_core::clean_scope(&q.scope);
+    if !news::known_scope(&api.app.sources, &scope) {
+        let scopes: Vec<String> = {
+            let mut s: Vec<String> = api.app.sources.feeds.iter().map(|f| f.scope.clone()).collect();
+            s.dedup();
+            s
+        };
+        return err(StatusCode::BAD_REQUEST, format!("no news for \"{scope}\" yet; the room has {}. More regions come in the next phase.", scopes.join(", ")));
+    }
+    Json(api.app.feed(&scope, q.count.unwrap_or(5))).into_response()
+}
+
+async fn top(State(api): State<Api>, headers: HeaderMap) -> Response {
+    guard!(api, headers);
+    match api.app.data.read().unwrap().top.clone() {
+        Some(t) => Json(t).into_response(),
+        None => err(StatusCode::SERVICE_UNAVAILABLE, "the most-covered story is not worked out yet (the feeds are still loading or down)"),
+    }
+}
+
+async fn channels(State(api): State<Api>, headers: HeaderMap) -> Response {
+    guard!(api, headers);
+    let infos = crate::youtube::channel_infos(&api.app.sources, &api.app.yt.lock().unwrap());
+    Json(json!({ "channels": infos, "youtube": api.app.youtube_key.is_some() })).into_response()
+}
+
+#[derive(Deserialize)]
+struct LiveQ {
+    channel: String,
+}
+
+async fn live(State(api): State<Api>, headers: HeaderMap, Query(q): Query<LiveQ>) -> Response {
+    guard!(api, headers);
+    match api.app.live(&q.channel).await {
+        Ok((name, video)) => Json(json!({ "channel": name, "video": video })).into_response(),
+        Err(e) => err(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct VideoQ {
+    id: String,
+}
+
+async fn video(State(api): State<Api>, headers: HeaderMap, Query(q): Query<VideoQ>) -> Response {
+    guard!(api, headers);
+    match api.app.video(&q.id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct LayoutOpBody {
+    device: Option<String>,
+    op: LayoutOp,
+}
+
+async fn layout_op(State(api): State<Api>, headers: HeaderMap, Json(body): Json<LayoutOpBody>) -> Response {
+    guard!(api, headers);
+    let device = device(body.device.as_deref());
+    let current = api.app.layouts.get(device);
+    match apply(&current, &body.op, device) {
+        Ok(layout) => {
+            api.app.layouts.set(device, layout.clone());
+            Json(layout).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct LayoutBody {
+    device: Option<String>,
+    layout: Layout,
+}
+
+/// A whole layout from a hand change in an app: checked and tidied the same way.
+async fn layout_put(State(api): State<Api>, headers: HeaderMap, Json(body): Json<LayoutBody>) -> Response {
+    guard!(api, headers);
+    let device = device(body.device.as_deref());
+    match validate_layout(&body.layout, device) {
+        Ok(layout) => {
+            api.app.layouts.set(device, layout.clone());
+            Json(layout).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn layout_get(State(api): State<Api>, headers: HeaderMap, Query(q): Query<SnapshotQ>) -> Response {
+    guard!(api, headers);
+    Json(api.app.layouts.get(device(q.device.as_deref()))).into_response()
+}
+
+async fn health(State(api): State<Api>) -> Json<Value> {
+    let d = api.app.data.read().unwrap();
+    let feeds_ok = d.feeds.values().filter(|f| f.error.is_none() && f.ok_at > 0).count();
+    let (used, cap) = api.app.budget.youtube();
+    Json(json!({
+        "ok": true, "feedsOk": feeds_ok, "feeds": api.app.sources.feeds.len(), "weather": d.weather.is_some(),
+        "top": d.top.is_some(), "youtube": api.app.youtube_key.is_some(), "youtubeUnits": used, "youtubeCap": cap,
+        "sourcesChecked": api.app.sources.checked,
+    }))
+}
+
+pub fn router(api: Api) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/snapshot", get(snapshot))
+        .route("/v1/digest", get(digest))
+        .route("/v1/top", get(top))
+        .route("/v1/channels", get(channels))
+        .route("/v1/yt/live", get(live))
+        .route("/v1/yt/video", get(video))
+        .route("/v1/layout", get(layout_get))
+        .route("/v1/layout", put(layout_put))
+        .route("/v1/layout/op", post(layout_op))
+        .with_state(api)
+}

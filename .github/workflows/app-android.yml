@@ -7,7 +7,7 @@ name: Android app (Dan on the phone)
 on:
   push:
     branches: [main, "claude/**"]
-    paths: ["app/**", ".github/workflows/app-android.yml"]
+    paths: ["app/**", "server/morning/core/**", ".github/workflows/app-android.yml"]
   workflow_dispatch:
 # Push runs only (they show on the PR too): a second pull_request run of the same commit
 # doubled the Maven downloads and Maven Central answered 429 Too Many Requests.
@@ -51,6 +51,11 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
+      - name: Build the Morning Room core (WebAssembly)
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          sh app/morning-wasm/build.sh
       - name: Point at the Android NDK
         run: |
           test -d "$ANDROID_NDK_LATEST_HOME"

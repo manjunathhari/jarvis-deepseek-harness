@@ -45,6 +45,21 @@ if [ "${MEMORY_E2E:-1}" = 1 ]; then
   export JARVIS_MEMORY_URL=http://127.0.0.1:8765/mcp JARVIS_MEMORY_TOKEN=memory-secret-0123456789 EXPECT_MEMORY=1
 fi
 
+# The Morning Room's data service on its fixtures (no network), with a token and a pretend
+# YouTube key that must never show up in a frame or a log (MORNING_E2E=0 skips it).
+if [ "${MORNING_E2E:-1}" = 1 ]; then
+  (cd "$ROOT/server/morning" && cargo build --release --locked -p jarvis-morning)
+  export MORNING_TEST_YOUTUBE_KEY="yt-e2e-key-$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  mkdir -p "$WORK/morning"
+  JARVIS_MORNING_TOKEN=morning-secret-0123456789 YOUTUBE_API_KEY="$MORNING_TEST_YOUTUBE_KEY" MORNING_HOST=127.0.0.1 MORNING_PORT=8796 \
+    MORNING_DATA="$WORK/morning" MORNING_FIXTURES="$ROOT/server/morning/fixtures" \
+    "$ROOT/server/morning/target/release/jarvis-morning" > "$WORK/morning.log" 2>&1 &
+  for _ in $(seq 1 30); do curl -sf http://127.0.0.1:8796/health | grep -q '"top":true' && break; sleep 0.5; done
+  curl -sf http://127.0.0.1:8796/health || { cat "$WORK/morning.log"; exit 1; }
+  echo
+  export JARVIS_MORNING_URL=http://127.0.0.1:8796 JARVIS_MORNING_TOKEN=morning-secret-0123456789 EXPECT_MORNING=1
+fi
+
 export DSH_HOME="$WORK/home" MOCK_LLM_KEY=x
 DSH="$WORK/node_modules/.bin/dsh"
 "$DSH" plugin --profile jarvis add "$WORK"/jarvis-dsh-relay-*.tgz >/dev/null
@@ -58,7 +73,7 @@ node "$ROOT/server/test/mock-llm.mjs" &
 JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" JARVIS_MODEL_CHOICES="mock-george,mock-fast" \
   "$DSH" --profile jarvis --patch "$ROOT/server/test/mock-llm.patch.yml" --no-open --port 3080 > "$WORK/dsh.log" 2>&1 &
 # The browser checks add turns; the real limit (30 a minute) is unit-tested in the gate.
-JARVIS_SAYS_PER_MINUTE=60 JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij,phone-test:phone-token-0123456789abcdefgh" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \
+JARVIS_SAYS_PER_MINUTE=120 JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij,phone-test:phone-token-0123456789abcdefgh" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \
   "$ROOT/server/gate/target/release/jarvis-gate" > "$WORK/gate.log" 2>&1 &
 
 for _ in $(seq 1 60); do
@@ -70,6 +85,15 @@ curl -sf http://127.0.0.1:8791/health >/dev/null || { cat "$WORK/dsh.log"; exit 
 # The fake PC uses `ws` from the relay's dependencies.
 ln -sfn ../relay/node_modules "$ROOT/server/test/node_modules"
 EXPECT_GATE=1 JARVIS_TOKEN=test-token-0123456789abcdefghij JARVIS_PHONE_TOKEN=phone-token-0123456789abcdefgh node "$ROOT/server/test/fake-pc.mjs"
+
+# The YouTube key stays inside the Morning Room service: never in the brain's, the gate's or its own log.
+if [ "${MORNING_E2E:-1}" = 1 ]; then
+  if grep -l "$MORNING_TEST_YOUTUBE_KEY" "$WORK"/*.log; then
+    echo "FAIL the YouTube key appears in a log"; exit 1
+  fi
+  grep -q '^fetch {' "$WORK/morning.log" || { echo "FAIL the Morning Room keeps a fetch log"; exit 1; }
+  echo "PASS the YouTube key appears in no log; the Morning Room logs its fetches"
+fi
 
 # The orb's conversations are filed under their own "Dan" workspace in the admin screen.
 if grep -q "orb sessions file under workspace 'Dan'" "$WORK/dsh.log" && node -e '

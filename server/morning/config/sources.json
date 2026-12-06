@@ -1,0 +1,37 @@
+{
+  "checked": "2026-12-06",
+  "checkNote": "Feed URLs and channel ids are re-checked against the real web by the morning-live CI job (server/test/morning-live.mjs); cloud build sessions cannot reach these sites. Channel ids are also confirmed by handle at start-up when a YouTube key is set.",
+  "place": { "name": "Bengaluru", "lat": 12.97, "lon": 77.59, "timezone": "Asia/Kolkata" },
+  "feeds": [
+    { "scope": "world", "source": "BBC", "country": "GB", "url": "https://feeds.bbci.co.uk/news/world/rss.xml" },
+    { "scope": "world", "source": "The Guardian", "country": "GB", "url": "https://www.theguardian.com/world/rss" },
+    { "scope": "world", "source": "NPR", "country": "US", "url": "https://feeds.npr.org/1004/rss.xml" },
+    { "scope": "world", "source": "Al Jazeera", "country": "QA", "url": "https://www.aljazeera.com/xml/rss/all.xml" },
+
+    { "scope": "india", "source": "NDTV", "country": "IN", "url": "https://feeds.feedburner.com/ndtvnews-top-stories" },
+    { "scope": "india", "source": "The Hindu", "country": "IN", "url": "https://www.thehindu.com/news/national/feeder/default.rss" },
+    { "scope": "india", "source": "Indian Express", "country": "IN", "url": "https://indianexpress.com/section/india/feed/", "optional": true },
+    { "scope": "india", "source": "BBC", "country": "GB", "url": "https://feeds.bbci.co.uk/news/world/asia/india/rss.xml" },
+    { "scope": "india", "source": "Google News", "country": "IN", "url": "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en", "viaGoogle": true, "fallback": true },
+
+    { "scope": "local", "source": "The Hindu", "country": "IN", "url": "https://www.thehindu.com/news/cities/bangalore/feeder/default.rss" },
+    { "scope": "local", "source": "The Hindu", "country": "IN", "url": "https://www.thehindu.com/news/national/karnataka/feeder/default.rss" },
+    { "scope": "local", "source": "Deccan Herald", "country": "IN", "url": "https://www.deccanherald.com/stories.rss?section=karnataka", "optional": true },
+    { "scope": "local", "source": "Google News", "country": "IN", "url": "https://news.google.com/rss/search?q=Bengaluru+OR+Karnataka&hl=en-IN&gl=IN&ceid=IN:en", "viaGoogle": true, "fallback": true }
+  ],
+  "topStory": {
+    "gdelt": "https://api.gdeltproject.org/api/v2/doc/doc?query=sourcelang:english&mode=artlist&maxrecords=250&timespan=6h&sort=hybridrel&format=json",
+    "googleTop": "https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-IN&gl=IN&ceid=IN:en"
+  },
+  "channels": [
+    { "key": "aljazeera", "name": "Al Jazeera English", "handle": "@aljazeeraenglish", "id": "UCNye-wNBqNL5ZzHSJj3l8Bg", "language": "en", "allDay": true },
+    { "key": "dw", "name": "DW News", "handle": "@dwnews", "id": "UCknLrEdhRCp1aegoMqRaCZg", "language": "en", "allDay": true },
+    { "key": "ndtv", "name": "NDTV 24x7", "handle": "@ndtv", "id": "UCZFMm1mMw0F81Z37aaEzTUA", "language": "en", "allDay": true },
+    { "key": "suvarna", "name": "Asianet Suvarna News", "handle": "@AsianetSuvarnaNews", "id": "UCjElJyiXmQXnWmceQ1JyKrA", "language": "kn", "allDay": true },
+    { "key": "france24", "name": "France 24 English", "handle": "@France24_en", "id": "UCQfwfsi5VrQ8yKZ-UWmAEFg", "language": "en", "allDay": true },
+    { "key": "wion", "name": "WION", "handle": "@WION", "id": "UC_gUM8rL-Lrg6O3adPW9K1g", "language": "en", "allDay": true },
+    { "key": "sky", "name": "Sky News", "handle": "@SkyNews", "id": "UCoMdktPbSTixAyNGwb-UYkQ", "language": "en", "allDay": true }
+  ],
+  "apiHosts": ["api.open-meteo.com", "api.gdeltproject.org", "news.google.com", "www.googleapis.com", "www.youtube.com"],
+  "budgets": { "defaultPerHostPerDay": 1500, "perHost": { "www.youtube.com": 3000 }, "youtubeUnitsPerDay": 9000, "liveSearchesPerDay": 20 }
+}

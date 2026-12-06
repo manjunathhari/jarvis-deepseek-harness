@@ -77,6 +77,8 @@ pub const MIN_W: f64 = 240.0;
 pub const MIN_H: f64 = 160.0;
 /// Size of a new window when nothing is remembered for its title.
 pub const DEFAULT_SIZE: (f64, f64) = (560.0, 460.0);
+/// A new Morning Room: room for three columns of tiles.
+pub const ROOM_SIZE: (f64, f64) = (1180.0, 780.0);
 const CASCADE_STEP: f64 = 32.0;
 
 /// Size presets in logical pixels, smallest first.
@@ -288,7 +290,12 @@ pub fn screen_of(r: Rect, screens: &[Screen]) -> usize {
 /// Where a brand-new window goes: its remembered place if it still fits a
 /// monitor, else centered on the primary monitor, nudged per open window.
 pub fn initial_place(open_count: usize, s: &Screen) -> Rect {
-    let size = (s.px(DEFAULT_SIZE.0), s.px(DEFAULT_SIZE.1));
+    initial_place_sized(open_count, s, DEFAULT_SIZE)
+}
+
+/// The same, for a window of a given logical size (a Morning Room is bigger).
+pub fn initial_place_sized(open_count: usize, s: &Screen, size: (f64, f64)) -> Rect {
+    let size = (s.px(size.0), s.px(size.1));
     let base = place(Spot::Center, size, s);
     let step = s.px(CASCADE_STEP) * (open_count % 8) as i32;
     clamp(Rect::new(base.x + step, base.y + step, base.w, base.h), s)

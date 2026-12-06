@@ -1,0 +1,1 @@
+Test answers for jarvis-morning (MORNING_FIXTURES). NDTV's feed is deliberately missing, so the India list is stale with "NDTV feed is down". The BBC world feed carries an injected instruction that must stay plain text. NDTVnoembed is a video that may not be embedded.

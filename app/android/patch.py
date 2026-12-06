@@ -32,6 +32,7 @@ print(xml)
 #   notification) keeps the app alive, and the web view keeps running while the app is in
 #   the background, so Dan's voice is not cut off. The page switches it on and off through
 #   window.DanAndroid.setKeepAudio(true/false) (Settings > Voice).
+# - Morning Room: window.DanAndroid.openYouTube(videoId) opens a video in the YouTube app.
 import re
 
 xml = manifest.read_text()
@@ -131,6 +132,23 @@ members = """
     }
 
     inner class DanBridge {
+        // Morning Room: a video its owner allows only on YouTube opens in the YouTube app
+        // (or the browser). Only a YouTube video id is taken, never a free address.
+        @android.webkit.JavascriptInterface
+        fun openYouTube(videoId: String) {
+            if (!Regex("^[A-Za-z0-9_-]{11}$").matches(videoId)) return
+            runOnUiThread {
+                try {
+                    val view = android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://www.youtube.com/watch?v=" + videoId))
+                    view.addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                    startActivity(view)
+                } catch (e: Exception) {
+                    android.util.Log.w("Dan", "open YouTube: " + e)
+                }
+            }
+        }
+
         @android.webkit.JavascriptInterface
         fun setKeepAudio(on: Boolean) {
             danKeepAudio = on
