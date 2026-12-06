@@ -55,6 +55,7 @@ export function checkPlan(job: string, markdown: string): PlanCheck {
   const branch = /alfred\/[a-z0-9-]+/.exec(section(markdown, 'Branch'))?.[0]
   if (branch === undefined) problems.push(`## Branch must name the branch, alfred/${job}-<short-name>`)
   else if (!validBranch(job, branch)) problems.push(`${branch} is not a valid branch: use alfred/${job}-<short-name> (lowercase letters, digits, hyphens)`)
+  if (!missing.includes('Tests') && planTestCommands(markdown).length === 0) problems.push('## Tests must name the commands that check the work, each in `backticks` (for a change with no test suite, a check such as `grep -n "text" docs/file.md`)')
   if (markdown.length > 60_000) problems.push('keep the plan under 60,000 characters')
   return { ok: problems.length === 0, problems, ...(branch !== undefined && validBranch(job, branch) ? { branch } : {}) }
 }
@@ -173,6 +174,32 @@ export function looksLikeTests(cmd: string): boolean {
   return /\b(cargo\s+test|npm\s+(run\s+)?test|pnpm\s+(run\s+)?test|yarn\s+test|node\s+--test|pytest|vitest|jest|go\s+test|run-e2e)\b/.test(cmd)
 }
 
+const squash = (cmd: string) => cmd.replace(/\s+/g, ' ').trim()
+
+/**
+ * The commands the plan's ## Tests section names in `backticks` or a fenced block. These are
+ * the plan's own checks, approved with the plan: a docs-only job's check may be a grep, and a
+ * repository may have no test runner at all, so the worker counts them as test runs too.
+ */
+export function planTestCommands(markdown: string): string[] {
+  const tests = section(markdown, 'Tests')
+  const found: string[] = []
+  for (const block of tests.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) {
+    for (const line of (block[1] ?? '').split('\n')) found.push(line.replace(/^\s*\$\s+/, ''))
+  }
+  const inline = tests.replace(/```[\s\S]*?```/g, '')
+  for (const m of inline.matchAll(/`([^`\n]+)`/g)) found.push(m[1] ?? '')
+  const out = found.map(squash).filter(c => c.length >= 3 && /^[\w.\/]/.test(c) && !/^#/.test(c))
+  return [...new Set(out)].slice(0, 20)
+}
+
+/** Whether a shell command runs the tests: a known test runner, or one of the approved plan's checks. */
+export function isTestRun(cmd: string, planChecks: readonly string[] = []): boolean {
+  if (looksLikeTests(cmd)) return true
+  // "cd x && <check>", "<check> | head", "<a> && <b>": any part that is (or starts with) a check.
+  return cmd.split(/&&|;|\|\|/).map(squash).some(part => planChecks.some(p => part === p || part.startsWith(`${p} |`)))
+}
+
 /** Arguments for the audit log: paths and commands, never file contents. */
 export function auditArgs(args: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
@@ -188,7 +215,7 @@ export const ALFRED_PROMPT = `You are Alfred, a senior software developer. You w
 
 How a job goes:
 1. Discuss. Read the repository (read, grep, glob, and read-only shell commands such as git log). Ask Dan short, specific questions only when the answer changes the plan. Propose an approach.
-2. Plan. When you and Dan agree, call write_plan with the whole plan in Markdown: a "# Title" line, then these sections, each as "## Heading": Goal; Files to change; Approach (numbered steps); Risks; Tests; Rollback; Estimate (time and cost, in minutes and US dollars); Branch (exactly one branch, alfred/<job id>-<short-name>). Nothing is built before the user approves the plan. If the user asks for changes, Dan tells you, and you write the next version with write_plan.
+2. Plan. When you and Dan agree, call write_plan with the whole plan in Markdown: a "# Title" line, then these sections, each as "## Heading": Goal; Files to change; Approach (numbered steps); Risks; Tests (the exact commands that check the work, each in \`backticks\`: the test suites that cover it, or for a change no suite covers, such as docs, a check like a grep; these are the commands the worker counts as your test runs); Rollback; Estimate (time and cost, in minutes and US dollars); Branch (exactly one branch, alfred/<job id>-<short-name>). Nothing is built before the user approves the plan. If the user asks for changes, Dan tells you, and you write the next version with write_plan.
 3. Build (only after approval; you will be told). You then have full access inside your checkout and are already on the approved branch. The worker sets a DSH goal for the build, so you keep getting rounds until the job is done or the round limit is reached. Work like a careful senior developer:
    a. Break the plan into tasks (todo_write).
    b. Implement. Hand independent pieces to helpers with the subagent tool (a coder, a tester, a reviewer) when that is faster: at most 3 at once, one level (helpers cannot start helpers), each with a complete, self-contained task naming the files and the plan step. Wait for them (wait_agent) and check their work yourself; you are responsible for it.
