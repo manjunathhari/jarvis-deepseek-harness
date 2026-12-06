@@ -83,3 +83,11 @@ listen('artifact-saved', ({ payload }) => toast(payload.message, !payload.ok))
 // Dan sent a new version (or a new title): show the newest.
 listen('content-updated', load)
 load()
+
+// No Windows title bar: the bar moves the window and holds its buttons (../winctl.js).
+{
+  const bar = document.querySelector('header.bar')
+  window.DanWindow.moveBy(bar)
+  const ctl = window.DanWindow.controls()
+  if (ctl) bar.append(ctl)
+}

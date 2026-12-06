@@ -205,11 +205,11 @@ test('the room freezes its own prototype, not the player frame', async () => {
 
 test('the PC window has no title bar: the header moves it and holds its buttons', async () => {
   const { page } = await openRoom()
-  const ctl = page.locator('.mr-head .mr-winctl')
+  const ctl = page.locator('.mr-head .win-ctl')
   assert.equal(await ctl.locator('button').count(), 3)
   assert.equal(await ctl.evaluate(e => getComputedStyle(e).opacity), '0')
   await page.hover('.mr-title')
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('.mr-winctl')).opacity === '1')
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.win-ctl')).opacity === '1')
   await page.mouse.down(); await page.mouse.up()
   await page.click('[aria-label="Minimise"]')
   await page.click('[aria-label="Close"]')
@@ -217,7 +217,7 @@ test('the PC window has no title bar: the header moves it and holds its buttons'
   assert.deepEqual(calls, ['window.startDragging', 'window.minimize', 'window.close'])
   // Redrawing the room keeps one set of buttons.
   await page.click('[data-id="t-india"] [aria-label="Fold India"]')
-  assert.equal(await page.locator('.mr-winctl').count(), 1)
+  assert.equal(await page.locator('.win-ctl').count(), 1)
   await page.close()
 })
 

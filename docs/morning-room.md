@@ -155,3 +155,6 @@ minimise / maximise / close buttons appear at the header's right end on hover. T
 capability allows `start-dragging`, `minimize`, `toggle-maximize` and `close` for this.
 On Windows the window uses the Acrylic effect (it blurs the desktop behind) with `shadow(true)`,
 which gives an undecorated window rounded corners on Windows 11; the page tints it dark blue.
+Since PR 44 every task window (notes, web pages, artifact panels, the Morning Room) uses this
+look: `ui/glass.css` (`html.glass` + `.glass-pane`) and `ui/winctl.js` (`DanWindow.moveBy(head)`,
+`DanWindow.controls()`).

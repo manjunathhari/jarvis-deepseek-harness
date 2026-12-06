@@ -1,7 +1,8 @@
 :root { color-scheme: dark; --accent: #38bdf8; --rim: #7dd3fc; --line: rgba(125, 211, 252, .18); }
 html, body { margin: 0; height: 100%; }
-body { display: flex; flex-direction: column; background: #050a16; color: #e0f2fe; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
-.bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); background: radial-gradient(ellipse at 20% 0, #0b1730 0, #070d1d 70%); flex: none; min-width: 0; }
+.glass-pane { display: flex; flex-direction: column; }
+body { color: #e0f2fe; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+.bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); background: rgba(255, 255, 255, .03); flex: none; min-width: 0; }
 .title { font-size: 14px; font-weight: 600; color: var(--rim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 40px; max-width: 34%; }
 .spacer { flex: 1; }
 .versions { display: flex; align-items: center; gap: 2px; color: #bae6fd; font-variant-numeric: tabular-nums; }

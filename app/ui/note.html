@@ -1,13 +1,17 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="glass">
 <head>
   <meta charset="utf-8">
   <title>Jarvis</title>
+  <link rel="stylesheet" href="glass.css">
   <style>
     :root { color-scheme: dark; }
-    body { margin: 0; background: radial-gradient(ellipse at 40% 30%, #0b1730 0, #050a16 60%, #02040b 100%); color: #e0f2fe;
-           font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; min-height: 100vh; }
-    header { padding: 16px 22px 6px; font-size: 18px; font-weight: 600; color: #7dd3fc; letter-spacing: .01em; }
+    body { color: #e0f2fe; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .glass-pane { display: flex; flex-direction: column; }
+    header { display: flex; align-items: center; gap: 10px; padding: 12px 12px 6px 22px; flex: none;
+             font-size: 18px; font-weight: 600; color: #7dd3fc; letter-spacing: .01em; }
+    #title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .note-body { flex: 1; min-height: 0; overflow: auto; }
     pre { margin: 0; padding: 8px 22px 22px; white-space: pre-wrap; word-wrap: break-word; font: inherit; user-select: text; }
     pre.mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
     pre.nowrap { white-space: pre; word-wrap: normal; overflow-x: auto; }
@@ -22,12 +26,17 @@
   </style>
 </head>
 <body>
-  <header id="title"></header>
-  <button id="url" type="button" title="Open in your browser" hidden></button>
-  <img id="shot" alt="Screenshot of the page" hidden>
-  <div id="shot-note" hidden></div>
-  <pre id="content"></pre>
+  <div class="glass-pane">
+    <header id="head"><span id="title"></span></header>
+    <div class="note-body">
+      <button id="url" type="button" title="Open in your browser" hidden></button>
+      <img id="shot" alt="Screenshot of the page" hidden>
+      <div id="shot-note" hidden></div>
+      <pre id="content"></pre>
+    </div>
+  </div>
   <script src="freeze.js"></script>
+  <script src="winctl.js"></script>
   <script src="note.js"></script>
 </body>
 </html>

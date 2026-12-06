@@ -510,27 +510,23 @@ fn open_window(app: &AppHandle, window_id: &str, content: WindowContent) -> Resu
     };
     // Built hidden, then placed (remembered spot for this title, or
     // near the center) and shown, so it never flashes elsewhere.
-    let is_room = content.room.is_some();
     let builder = WebviewWindowBuilder::new(app, window_id, WebviewUrl::App(page.into()))
         .title(format!("Jarvis · {title}"))
         .inner_size(size.0, size.1)
         .min_inner_size(desk::MIN_W, desk::MIN_H)
         .visible(false);
-    // The Morning Room draws its own header (it moves the window and holds the
-    // minimise / maximise / close buttons) over a slightly see-through background.
-    // On Windows the room is frosted glass: Acrylic blurs what is behind the window, the page
-    // tints it dark blue, and the shadow gives the window rounded corners on Windows 11.
+    // Every task window draws its own header (it moves the window and holds the minimise /
+    // maximise / close buttons) over see-through glass (ui/glass.css). On Windows, Acrylic
+    // blurs what is behind the window, and the shadow gives it rounded corners on Windows 11.
     #[cfg(target_os = "windows")]
-    let builder = if is_room {
+    let builder = {
         use tauri::window::{Effect, EffectsBuilder};
         builder.decorations(false).transparent(true).shadow(true).effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
-    } else {
-        builder
     };
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    let builder = if is_room { builder.decorations(false).transparent(true).shadow(false) } else { builder };
+    let builder = builder.decorations(false).transparent(true).shadow(false);
     #[cfg(target_os = "macos")]
-    let builder = if is_room { builder.decorations(false) } else { builder };
+    let builder = builder.decorations(false);
     builder
         .build()
         .map(|win| {
