@@ -36,6 +36,7 @@ import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
+import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, registerArtifactTools } from './artifacts.js'
 import { actorStore, startHelpers } from './helper-agents.js'
@@ -279,6 +280,27 @@ export function apply(ctx: Context): void {
     },
   }
   registerFileTools(ctx, fileBridge, fileApprovals)
+
+  // ── sync between the two folders: only while both devices are connected; each device
+  // runs sync steps only with its own Settings switch on (sync.ts, dan-files sync.rs).
+  let syncing = false
+  let lastSyncLine = ''
+  const syncRound = async (): Promise<void> => {
+    if (syncing || pcClient() === undefined || ![...clients.values()].some(c => isOpen(c) && c.phone)) return
+    syncing = true
+    try {
+      const report = await syncOnce((side, op, args) => fileBridge.files(side, op, args, undefined, 30_000))
+      const line = syncSummary(report)
+      // Quiet when nothing happened and nothing changed since the last line.
+      if (report.done > 0 || report.failed.length > 0 || (line !== lastSyncLine && !(report.ran && report.done === 0 && report.failed.length === 0))) ctx.logger.info(`jarvis-relay: ${line}`)
+      lastSyncLine = line
+    } catch (err) {
+      ctx.logger.warn(`jarvis-relay: sync failed: ${String(err)}`)
+    } finally {
+      syncing = false
+    }
+  }
+  setInterval(() => { void syncRound() }, 30_000).unref()
   const memorySettings = readMemorySettings()
   const memory = registerMemoryTools(ctx, memorySettings)
 
@@ -793,6 +815,7 @@ export function apply(ctx: Context): void {
     clients.set(ws, client)
     const send = (frame: ServerFrame) => sendTo(client, frame)
     ctx.logger.info(`jarvis-relay: ${device} connected${client.phone ? ' (phone)' : ''}`)
+    setTimeout(() => { void syncRound() }, 3_000).unref()
     let lastSeen = Date.now()
     const heartbeat = setInterval(() => {
       if (Date.now() - lastSeen > 45_000) ws.terminate()

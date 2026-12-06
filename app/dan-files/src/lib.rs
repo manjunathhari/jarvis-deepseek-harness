@@ -16,6 +16,7 @@
 
 pub mod extract;
 pub mod guard;
+pub mod sync;
 
 use std::collections::HashMap;
 use std::io::{Read, Write as _};
@@ -209,11 +210,14 @@ pub struct Options {
     /// Where deletes go when there is no Recycle Bin (the phone): a folder outside the root.
     /// None uses the system's Recycle Bin.
     pub bin: Option<PathBuf>,
+    /// Where sync keeps what both folders held after the last sync (outside the
+    /// Dan folder). None: this device cannot sync.
+    pub sync_state: Option<PathBuf>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { device: "pc", bin: None }
+        Options { device: "pc", bin: None, sync_state: None }
     }
 }
 
@@ -250,6 +254,8 @@ pub fn audit_by(root: &Root, device: &str, actor: Option<&str>, tool: &str, path
 pub struct Files {
     root: Result<Root, String>,
     paused: bool,
+    /// Keep this folder the same as the other device's (switched on by the user, on this device).
+    sync: bool,
     options: Options,
     pub approvals: Approvals,
 }
@@ -269,6 +275,7 @@ fn audit_path(op: &str, args: &Value) -> String {
     let path = str_arg(args, "path").unwrap_or(".");
     match (op, str_arg(args, "dst")) {
         ("move" | "copy", Some(dst)) => format!("{path} -> {dst}"),
+        ("sync_rename", _) => format!("{path} -> {}", str_arg(args, "to").unwrap_or("")),
         _ => path.to_string(),
     }
     .chars()
@@ -282,11 +289,19 @@ impl Files {
     }
 
     pub fn with_options(chosen: &Path, home: Option<&Path>, paused: bool, options: Options) -> Files {
-        Files { root: Root::open(chosen, home), paused, options, approvals: Approvals::default() }
+        Files { root: Root::open(chosen, home), paused, sync: false, options, approvals: Approvals::default() }
     }
 
     pub fn set_root(&mut self, chosen: &Path, home: Option<&Path>) -> Result<(), String> {
         let root = Root::open(chosen, home)?;
+        let moved = self.root.as_ref().map_or(true, |old| old.real != root.real);
+        // What the old folder held says nothing about the new one: forget it, so sync
+        // merges the two folders (copies both ways) instead of reading the difference as deletes.
+        if moved {
+            if let Some(state) = &self.options.sync_state {
+                let _ = std::fs::remove_file(state);
+            }
+        }
         self.root = Ok(root);
         Ok(())
     }
@@ -300,6 +315,21 @@ impl Files {
 
     pub fn paused(&self) -> bool {
         self.paused
+    }
+
+    /// The user's sync switch on this device. Dan has no tool that changes it.
+    pub fn set_sync(&mut self, on: bool) {
+        if self.sync == on {
+            return;
+        }
+        self.sync = on;
+        if let Ok(root) = &self.root {
+            audit(root, self.options.device, "sync", ".", "user", if on { "sync with the other device switched on" } else { "sync switched off" });
+        }
+    }
+
+    pub fn sync_on(&self) -> bool {
+        self.sync
     }
 
     pub fn root(&self) -> Result<&Root, &String> {
@@ -338,6 +368,9 @@ impl Files {
 
     /// The same, for a command one of Dan's helpers sent: its audit lines name the helper.
     pub fn begin_as(&mut self, op: &str, args: &Value, approval_id: Option<&str>, actor: Option<&str>) -> Result<Job, String> {
+        if sync::is_sync_op(op) {
+            return self.begin_sync(op, args);
+        }
         if !READ_OPS.contains(&op) && !CHANGE_OPS.contains(&op) {
             return Err(format!("unknown file tool {op}"));
         }
@@ -369,6 +402,31 @@ impl Files {
         Ok(Job { root, options: self.options.clone(), op: op.to_string(), args: args.clone(), approved, actor: actor.and_then(clean_actor) })
     }
 
+    /// A sync step from the brain: only with the user's sync switch on, and never while paused.
+    fn begin_sync(&mut self, op: &str, args: &Value) -> Result<Job, String> {
+        let root = match &self.root {
+            Ok(root) => root.clone(),
+            Err(e) => return Err(format!("the Dan folder is not available: {e}")),
+        };
+        let why = if self.paused {
+            Some("file access is paused on this device")
+        } else if !self.sync {
+            Some("sync is off on this device")
+        } else if self.options.sync_state.is_none() {
+            Some("this device cannot sync")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            // Only changes are logged: the brain asks for the folder list every half minute.
+            if sync::changes(op, args) {
+                audit(&root, self.options.device, op, &audit_path(op, args), "sync", &format!("refused: {why}"));
+            }
+            return Err(why.into());
+        }
+        Ok(Job { root, options: self.options.clone(), op: op.to_string(), args: args.clone(), approved: "sync (switched on)", actor: None })
+    }
+
     /// Check and run in one go (tests, and callers that do not mind the lock).
     pub fn command(&mut self, op: &str, args: &Value, approval_id: Option<&str>) -> Result<Value, String> {
         self.begin(op, args, approval_id)?.run()
@@ -378,6 +436,17 @@ impl Files {
 impl Job {
     /// Do the file work and log the result.
     pub fn run(self) -> Result<Value, String> {
+        if sync::is_sync_op(&self.op) {
+            let result = sync::run(&self.root, &self.options, &self.op, &self.args);
+            if sync::changes(&self.op, &self.args) {
+                let outcome = match &result {
+                    Ok(v) => v.get("summary").and_then(Value::as_str).unwrap_or("ok").to_string(),
+                    Err(e) => format!("failed: {e}"),
+                };
+                audit(&self.root, self.options.device, &self.op, &audit_path(&self.op, &self.args), self.approved, &outcome);
+            }
+            return result;
+        }
         let result = run_op(&self.root, &self.options, &self.op, &self.args);
         let outcome = match &result {
             Ok(v) => v.get("summary").and_then(Value::as_str).unwrap_or("ok").to_string(),
@@ -661,8 +730,13 @@ fn plain(path: &Path) -> PathBuf {
 fn delete(root: &Root, options: &Options, path: &str) -> Result<Value, String> {
     let item = root.existing(path)?;
     refuse_special(&item, "delete")?;
+    remove(options, &item)
+}
+
+/// Delete for good? Never: the Recycle Bin, or Dan's bin on the phone.
+pub(crate) fn remove(options: &Options, item: &Resolved) -> Result<Value, String> {
     if let Some(bin) = &options.bin {
-        return to_bin(bin, &item);
+        return to_bin(bin, item);
     }
     recycle(&item.path)?;
     Ok(json!({ "path": item.shown, "summary": format!("sent {} to the Recycle Bin", item.shown) }))
@@ -705,3 +779,6 @@ fn mkdir(root: &Root, path: &str) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sync_tests;

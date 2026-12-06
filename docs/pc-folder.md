@@ -75,8 +75,44 @@ The same `dan-files` rules run on the phone, with three differences:
 When the PC is offline and the phone is connected, a PC tool answers that the
 PC is offline and that the phone's folder can be used instead; Dan offers it
 and switches only when the user agrees. The phone app's Settings has its own
-"Pause Dan's file access" switch. The two folders are not synced yet: that is
-the next step, decided on 2026-12-06.
+"Pause Dan's file access" switch.
+
+## Sync between the PC and the phone
+
+Settings on the PC ("Keep in sync with the phone's Dan folder") and on the
+phone ("Keep in sync with the PC's Dan folder") each have a sync switch, off
+until the user turns it on. Sync runs only while **both** are on and both
+devices are connected; Dan has no tool that changes either switch.
+
+- **When:** a few seconds after either device connects, then every 30 seconds.
+- **How:** the relay (`server/relay/src/sync.ts`) asks each device for its
+  folder list (paths, SHA-256 fingerprints, sizes, times) and its *base*, what
+  both folders held after the last sync, kept in `sync-base.json` in the app's
+  config folder, outside the Dan folder. It then copies what differs in 40 KB
+  pieces. Files pass through the server's memory only and are never stored there.
+- **Deleted or new?** A file missing on one side that the base remembers was
+  deleted there, so it is deleted on the other side too: into the Recycle Bin
+  (PC) or `dan-bin` (phone), never for good. A file the base does not know is
+  new and is copied over. If the two bases disagree, sync copies, never deletes.
+- **Both changed:** the newer file wins, and the other is kept on both devices
+  as `name (pc copy).ext` or `name (phone copy).ext`.
+- **Safety nets:** if more than 20 files and over half of one side vanish at
+  once (a folder swapped or emptied by mistake), they are copied back instead
+  of deleted. Choosing another PC folder forgets the base, so the two folders
+  are merged. A folder is deleted only when nothing in it stays.
+
+Each device does its own part with the same `dan-files` rules
+(`app/dan-files/src/sync.rs`), so a sync step can do no more than Dan's tools:
+the path guard and protected names (keys, passwords, `.env`, the audit log are
+never listed or copied), no links, at most 25 MB a file (bigger ones are left
+out), a copy lands in `.dan-sync.part` and replaces the real file only if its
+fingerprint matches and the file it replaces is still the one the relay saw. A
+change made in the meantime is never overwritten; it is picked up next round.
+Sync changes skip the per-file card (as agreed) and go in each device's audit
+log as `fs_sync_put`, `fs_sync_mkdir`, `fs_sync_delete`, `fs_sync_rename` with
+`"approved": "sync (switched on)"`. The pause switch stops sync at once. Names
+that differ only in capitals, and a folder on one side where the other has a
+file, are left alone.
 
 ## Protocol
 
@@ -97,6 +133,13 @@ Phone: `phone_check1_…` (a folder called Manjunath after approval),
 `phone_check2_…` (nothing outside the folder: photos, downloads, the bin) and
 `phone_audit_lines_are_marked_phone`, plus two end-to-end checks (the phone's
 card and change stay on the phone; with the PC offline Dan offers the phone).
+
+Sync: `app/dan-files/src/sync_tests.rs` (switch, guard, pieces, fingerprints,
+bins, base, 25 MB) and `server/relay/test/sync.test.mjs`, which runs whole
+rounds against two real devices (`cargo run --example sync-device`): a folder
+made on the phone appears on the PC (acceptance test 3), changes made while
+the PC was offline catch up, both-changed keeps both, protected files stay put,
+and turning sync off on one device stops it.
 
 ```sh
 (cd app/dan-files && cargo test)   # the five checks below, plus the guard's edge cases

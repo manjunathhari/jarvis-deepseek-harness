@@ -79,6 +79,7 @@ function makeClient(ws) {
   const deskLog = []
   // Dan's folder, as the app treats it: a change runs only with a yes on this orb's card for that exact action.
   const fsLog = []
+  const syncAsks = []
   const fileCards = new Map()
   const approvedFiles = new Map()
   // Every frame as it arrived, to check nothing secret ever reaches a device.
@@ -110,6 +111,12 @@ function makeClient(ws) {
         ws.send(JSON.stringify({ v: 1, type: 'approval.answer', approvalId: frame.approvalId, outcome }))
       }, 200)
     }
+    // Sync steps: these fake devices have sync switched off, as real ones do until the user turns it on.
+    if (frame.type === 'fs.command' && String(frame.op).startsWith('sync_')) {
+      syncAsks.push(frame.op)
+      ws.send(JSON.stringify({ v: 1, type: 'fs.result', requestId: frame.requestId, ok: false, error: 'sync is off on this device' }))
+      return
+    }
     if (frame.type === 'fs.command') {
       fsLog.push(frame)
       const { op, args, approvalId } = frame
@@ -134,6 +141,7 @@ function makeClient(ws) {
     seen,
     deskLog,
     fsLog,
+    syncAsks,
     setApprovalAnswer(a) { approvalAnswer = a },
     send(frame) { ws.send(JSON.stringify({ v: 1, ...frame })) },
     async next(pred, timeoutMs = 20_000) {
@@ -934,6 +942,15 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(c.fsLog.length, pcFs, 'the PC must not get the phone\'s change')
     assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
     assert.match(t.reply, /Created Manjunath/)
+  })
+
+  await check('sync: with both devices connected the relay asks both for their folders, and a device with sync off stops it', async () => {
+    // The relay asks a few seconds after a device connects (the phone did, above).
+    const deadline = Date.now() + 8_000
+    while ((c.syncAsks.length === 0 || phone.syncAsks.length === 0) && Date.now() < deadline) await new Promise(r => setTimeout(r, 200))
+    assert.ok(c.syncAsks.includes('sync_manifest'), `PC asks: ${c.syncAsks}`)
+    assert.ok(phone.syncAsks.includes('sync_manifest'), `phone asks: ${phone.syncAsks}`)
+    assert.ok([...c.syncAsks, ...phone.syncAsks].every(op => op === 'sync_manifest'), 'nothing is copied while sync is off')
   })
 
   if (process.env.EXPECT_MORNING) {

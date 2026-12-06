@@ -436,7 +436,10 @@ function showFiles(s) {
   $('files-root').value = s.root;
   $('files-root').placeholder = s.default;
   $('files-paused').checked = s.paused;
-  $('files-note').textContent = s.error ? `Not available: ${s.error}` : s.paused ? 'Paused: Dan cannot see or change any files.' : '';
+  $('files-sync').checked = !!s.sync;
+  $('files-note').textContent = s.error ? `Not available: ${s.error}`
+    : s.paused ? 'Paused: Dan cannot see or change any files, and sync stops.'
+    : s.sync ? 'Sync is on here. It runs while the phone is connected and has sync on too. Deletes go to the Recycle Bin.' : '';
   $('files-note').style.color = s.error ? '#f87171' : '';
 }
 async function setFiles(change) {
@@ -446,6 +449,7 @@ async function setFiles(change) {
 $('files-save').addEventListener('click', () => setFiles({ root: $('files-root').value }));
 $('files-default').addEventListener('click', () => setFiles({ root: '' }));
 $('files-paused').addEventListener('change', () => setFiles({ paused: $('files-paused').checked }));
+$('files-sync').addEventListener('change', () => setFiles({ sync: $('files-sync').checked }));
 listen('files-changed', ({ payload }) => showFiles(payload));
 invoke('files_settings').then(showFiles).catch(() => { $('files').hidden = true; });
 

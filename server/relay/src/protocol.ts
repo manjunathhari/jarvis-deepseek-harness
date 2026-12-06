@@ -115,7 +115,9 @@ export type DeskOp = typeof DESK_OPS[number]
 /** Dan's folder on the PC (docs/pc-folder.md). The PC checks and runs these. */
 export const FS_READ_OPS = ['list', 'read', 'search', 'info'] as const
 export const FS_CHANGE_OPS = ['write', 'append', 'move', 'copy', 'delete', 'mkdir'] as const
-export type FsOp = typeof FS_READ_OPS[number] | typeof FS_CHANGE_OPS[number]
+/** Sync between the PC's and the phone's folders (relay sync.ts); each device runs them only with its own sync switch on. */
+export const FS_SYNC_OPS = ['sync_manifest', 'sync_get', 'sync_put', 'sync_mkdir', 'sync_delete', 'sync_rename', 'sync_base'] as const
+export type FsOp = typeof FS_READ_OPS[number] | typeof FS_CHANGE_OPS[number] | typeof FS_SYNC_OPS[number]
 
 /**
  * A file change, as put on the approval card. The PC keeps its own copy and
