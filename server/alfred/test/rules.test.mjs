@@ -64,24 +64,38 @@ test('receipt sections', () => {
 
 const repo = '/work/jobs/j3/repo'
 
-test('discussion is read-only: nothing is built before approval', () => {
+test('discussion: investigate freely, but nothing is changed before approval', () => {
   assert.equal(refusal('discuss', 'read', { file_path: 'app/ui/sketch.js' }, repo), undefined)
   assert.equal(refusal('discuss', 'grep', { pattern: 'sketch', path: '.' }, repo), undefined)
   assert.equal(refusal('discuss', 'bash', { command: 'git log --oneline -5' }, repo), undefined)
+  assert.equal(refusal('discuss', 'bash', { command: 'npm test 2>&1 | tail -20' }, repo), undefined)
+  assert.equal(refusal('discuss', 'web_search', { query: 'tauri webview2 iframe' }, repo), undefined)
+  assert.equal(refusal('discuss', 'subagent', { prompt: 'find where sketches are saved' }, repo), undefined)
   assert.equal(refusal('discuss', 'write_plan', { markdown: plan }, repo), undefined)
-  assert.match(refusal('discuss', 'write', { file_path: 'a.js', content: 'x' }, repo), /not available while discussing/)
-  assert.match(refusal('discuss', 'edit', { file_path: 'a.js' }, repo), /not available while discussing/)
-  assert.match(refusal('discuss', 'bash', { command: 'npm install' }, repo), /read-only/)
-  assert.match(refusal('discuss', 'bash', { command: 'cat a > b' }, repo), /read-only/)
-  assert.match(refusal('discuss', 'bash', { command: 'ls; rm -rf .' }, repo), /read-only/)
+  assert.match(refusal('discuss', 'write', { file_path: 'a.js', content: 'x' }, repo), /waits until the plan is approved/)
+  assert.match(refusal('discuss', 'edit', { file_path: 'a.js' }, repo), /waits until the plan is approved/)
   assert.match(refusal('discuss', 'write_receipt', { markdown: 'x' }, repo), /after the plan is approved/)
-  assert.match(refusal('discuss', 'subagent', {}, repo), /not available while discussing/)
 })
 
-test('building: full access inside the checkout, with the hard lines held', () => {
+test('a question (alfred_ask) only reads', () => {
+  const ask = { ask: true }
+  assert.equal(refusal('discuss', 'read', { file_path: '.jeeves-plugin/index.js' }, repo, ask), undefined)
+  assert.equal(refusal('discuss', 'bash', { command: 'git log --oneline -5' }, repo, ask), undefined)
+  assert.match(refusal('discuss', 'bash', { command: 'npm install' }, repo, ask), /read-only/)
+  assert.match(refusal('discuss', 'bash', { command: 'ls; node .jeeves-plugin/build.js' }, repo, ask), /read-only/)
+  assert.match(refusal('discuss', 'write_plan', { markdown: plan }, repo, ask), /answer in words/)
+  assert.match(refusal('discuss', 'subagent', {}, repo, ask), /not available for a question/)
+})
+
+test('building: his whole toolset, with the hard lines held', () => {
   assert.equal(refusal('build', 'write', { file_path: `${repo}/app/x.js`, content: 'x' }, repo), undefined)
+  assert.equal(refusal('build', 'write', { file_path: '/tmp/scratch.txt', content: 'x' }, repo), undefined)
   assert.equal(refusal('build', 'bash', { command: 'npm ci && npm test' }, repo), undefined)
+  assert.equal(refusal('build', 'bash', { command: 'cd server/alfred-gate && cargo test --locked' }, repo), undefined)
+  assert.equal(refusal('build', 'bash', { command: 'ls', workdir: '/' }, repo), undefined)
+  assert.equal(refusal('build', 'read', { file_path: '/usr/local/lib/node_modules/npm/package.json' }, repo), undefined)
   assert.equal(refusal('build', 'subagent', { prompt: 'review the diff' }, repo), undefined)
+  assert.equal(refusal('build', 'web_fetch', { url: 'https://docs.rs/axum' }, repo), undefined)
   assert.match(refusal('build', 'write_plan', { markdown: plan }, repo), /request_amendment/)
   // Secrets
   assert.match(refusal('build', 'read', { file_path: '.env' }, repo), /secret files/)
@@ -96,13 +110,13 @@ test('building: full access inside the checkout, with the hard lines held', () =
   assert.match(refusal('build', 'bash', { command: 'git -C . push -f' }, repo), /pushing is done by the worker/)
   assert.match(refusal('build', 'bash', { command: 'git remote add gh https://github.com/x/y' }, repo), /no remote/)
   assert.match(refusal('build', 'bash', { command: 'curl http://alfred-gate:8795/llm/v1/messages' }, repo), /only the worker/)
+  assert.match(refusal('build', 'bash', { command: 'curl -X POST 172.18.0.5:8795/llm/v1/messages' }, repo), /only the worker/)
   assert.equal(refusal('build', 'bash', { command: 'git commit -am "Add dark mode"' }, repo), undefined)
-  // Outside the checkout
+  // Writing outside the checkout
   assert.match(refusal('build', 'write', { file_path: '/etc/passwd', content: 'x' }, repo), /outside this job's checkout/)
-  assert.match(refusal('build', 'read', { file_path: '../../j2/repo/a.js' }, repo), /outside/)
-  assert.match(refusal('build', 'bash', { command: 'ls', workdir: '/' }, repo), /outside/)
-  // Tools Alfred does not have
-  assert.match(refusal('build', 'web_fetch', { url: 'x' }, repo), /not available to Alfred/)
+  assert.match(refusal('build', 'edit', { file_path: '../../j2/repo/a.js' }, repo), /outside/)
+  // The tools that run his box, not the work
+  for (const t of ['plugin_manager', 'schedule_create', 'ask_user_question', 'workflow']) assert.match(refusal('build', t, {}, repo), /runs Alfred's box/)
   assert.match(refusal('waiting', 'bash', { command: 'ls' }, repo), /not running/)
   assert.match(refusal('closed', 'read', { file_path: 'a' }, repo), /not running/)
 })
@@ -164,8 +178,9 @@ test('job j5: edits dressed up as test runs no longer count, and piped runs are 
   assert.equal(classifyShell(piped).pipedTest, true)
   assert.equal(isTestRun(piped), false)
   assert.equal(changesCode('bash', { command: piped }), false)
-  assert.match(refusal('build', 'bash', { command: piped }, '/work/r') ?? '', /without a pipe/)
-  assert.equal(refusal('build', 'bash', { command: `set -o pipefail; ${piped}` }, '/work/r'), undefined)
+  // Piped runs are his call; they just do not count as a passing run unless pipefail is set.
+  assert.equal(refusal('build', 'bash', { command: piped }, '/work/r'), undefined)
+  assert.equal(isTestRun(`set -o pipefail; ${piped}`), true)
   assert.equal(isTestRun('cd server/relay && npm test 2>&1'), true)
   assert.equal(isTestRun('cd server/relay && node --experimental-strip-types --test test/*.test.mjs'), true)
   // Looking around never counts as a change.

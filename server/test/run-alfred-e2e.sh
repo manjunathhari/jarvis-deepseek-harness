@@ -15,14 +15,26 @@ cleanup() {
   exit $code
 }
 trap cleanup EXIT
+# Inside Alfred's own box (where his worker and DSH already use 8800 and 3081) the image sets
+# E2E_WORKER_PORT / E2E_ALFRED_DSH_PORT, E2E_DSH (the installed dsh) and E2E_LOCK (one suite at a time).
+W_PORT="${E2E_WORKER_PORT:-8800}"
+A_DSH_PORT="${E2E_ALFRED_DSH_PORT:-3081}"
+if [ -n "${E2E_LOCK:-}" ]; then exec 9>"$E2E_LOCK"; flock 9; fi
+# npm ci, unless node_modules already matches the lockfile (Alfred's warm setup marks it).
+npm_ci() {
+  if [ -f node_modules/.lock-sha256 ] && [ "$(cat node_modules/.lock-sha256)" = "$(sha256sum package-lock.json | cut -d' ' -f1)" ]; then return 0; fi
+  npm ci --ignore-scripts "$@"
+}
 
-(cd "$ROOT/server/relay" && npm ci --ignore-scripts >/dev/null && npm run typecheck && npm run build >/dev/null && npm pack --pack-destination "$WORK" >/dev/null)
-(cd "$ROOT/server/alfred" && npm ci --ignore-scripts >/dev/null && npm run typecheck && npm run build >/dev/null && npm pack --pack-destination "$WORK" >/dev/null)
+(cd "$ROOT/server/relay" && npm_ci >/dev/null && npm run typecheck && npm run build >/dev/null && npm pack --pack-destination "$WORK" >/dev/null)
+(cd "$ROOT/server/alfred" && npm_ci >/dev/null && npm run typecheck && npm run build >/dev/null && npm pack --pack-destination "$WORK" >/dev/null)
 (cd "$ROOT/server/gate" && cargo build --release --locked -q)
 (cd "$ROOT/server/alfred-gate" && cargo build --release --locked -q)
-(cd "$WORK" && npm init -y >/dev/null && npm install --ignore-scripts "@deepseek-ai/dsh@$DSH_VERSION" pnpm@10.28.0 >/dev/null)
+if [ -z "${E2E_DSH:-}" ]; then
+  (cd "$WORK" && npm init -y >/dev/null && npm install --ignore-scripts "@deepseek-ai/dsh@$DSH_VERSION" pnpm@10.28.0 >/dev/null)
+fi
 export PATH="$WORK/node_modules/.bin:$PATH"
-DSH="$WORK/node_modules/.bin/dsh"
+DSH="${E2E_DSH:-$WORK/node_modules/.bin/dsh}"
 
 # "GitHub": a bare repo with a tiny sketch pad and its tests.
 git init -q --bare -b main "$WORK/origin.git"
@@ -58,11 +70,13 @@ node "$ROOT/server/test/browse-site.mjs" > "$WORK/site.log" 2>&1 &
 
 FAKE_GITHUB_ORIGIN="$WORK/origin.git" node "$ROOT/server/test/fake-github.mjs" > "$WORK/github.log" 2>&1 &
 node "$ROOT/server/test/mock-llm.mjs" > "$WORK/mock.log" 2>&1 &
+node "$ROOT/server/test/fake-mempalace.mjs" > "$WORK/mempalace.log" 2>&1 &
 
 export GATE_DATA="$WORK/gate-data"
 ALFRED_SECRET=alfred-secret-0123456789abcdef ALFRED_REPO=owner/repo ALFRED_GIT_REMOTE="$WORK/origin.git" \
 ALFRED_GITHUB_API=http://127.0.0.1:9950 ALFRED_GITHUB_TOKEN=fake-token \
 ALFRED_LLM_UPSTREAM=http://127.0.0.1:9911 ALFRED_LLM_KEY=x ALFRED_LLM_AUTH=bearer \
+ALFRED_MEMORY_URL=http://127.0.0.1:9960/mcp ALFRED_MEMORY_TOKEN=alfred-memory-0123456789 \
 ALFRED_GATE_DATA="$GATE_DATA" ALFRED_GATE_LISTEN=127.0.0.1:8795 \
   "$ROOT/server/alfred-gate/target/release/alfred-gate" > "$WORK/alfred-gate.log" 2>&1 &
 
@@ -101,9 +115,9 @@ YML
 # DSH's shell drops the *_KEY_* half of it, which breaks every git command).
 for v in $(env | grep -o '^GIT_CONFIG_[A-Z_0-9]*' || true); do unset "$v"; done
 DSH_HOME="$WORK/alfred-home" DSH_PERMISSION_MODE=danger-full-access ALFRED_LLM_PLACEHOLDER=via-gate \
-ALFRED_GATE_URL=http://127.0.0.1:8795 ALFRED_WORKER_HOST=127.0.0.1 ALFRED_WORKER_PORT=8800 \
+ALFRED_GATE_URL=http://127.0.0.1:8795 ALFRED_WORKER_HOST=127.0.0.1 ALFRED_WORKER_PORT=$W_PORT \
 ALFRED_PLUGIN_GIT_BASE="file://$WORK/plugins" \
-  "$DSH" --profile alfred --patch "$WORK/alfred-test.patch.yml" --no-open --host 127.0.0.1 --port 3081 > "$WORK/alfred.log" 2>&1 &
+  "$DSH" --profile alfred --patch "$WORK/alfred-test.patch.yml" --no-open --host 127.0.0.1 --port "$A_DSH_PORT" > "$WORK/alfred.log" 2>&1 &
 
 # Dan: DSH + relay with Alfred switched on, and jarvis-gate in front.
 export DSH_HOME_DAN="$WORK/dan-home"
@@ -118,24 +132,24 @@ node "$ROOT/server/test/jeeves-seed.mjs" "$DSH_HOME_DAN"
 DSH_HOME="$DSH_HOME_DAN" MOCK_LLM_KEY=x JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" \
 JARVIS_MODEL_CHOICES="mock-george,mock-fast" JARVIS_BROWSER_URL= LOOKOUT_SEARXNG_URL=http://127.0.0.1:8932/searx \
 JARVIS_JEEVES_TICK_MS=2000 JARVIS_TIMEZONE=Asia/Kolkata \
-ALFRED_URL=http://127.0.0.1:8800 ALFRED_GATE_URL=http://127.0.0.1:8795 ALFRED_SECRET=alfred-secret-0123456789abcdef \
+ALFRED_URL=http://127.0.0.1:$W_PORT ALFRED_GATE_URL=http://127.0.0.1:8795 ALFRED_SECRET=alfred-secret-0123456789abcdef \
 ALFRED_REPO=owner/repo ALFRED_SAY_WAIT_MS=30000 ALFRED_CHECK_POLL_MS=1000 ALFRED_NO_CHECKS_MS=5000 \
   "$DSH" --profile jarvis --patch "$ROOT/server/test/mock-llm.patch.yml" --no-open --port 3080 > "$WORK/dsh.log" 2>&1 &
 JARVIS_SAYS_PER_MINUTE=60 JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \
   "$ROOT/server/gate/target/release/jarvis-gate" > "$WORK/gate.log" 2>&1 &
 
 for _ in $(seq 1 90); do
-  curl -sf http://127.0.0.1:8791/health >/dev/null && curl -sf http://127.0.0.1:8800/health >/dev/null && curl -sf http://127.0.0.1:8795/health >/dev/null && break
+  curl -sf http://127.0.0.1:8791/health >/dev/null && curl -sf http://127.0.0.1:$W_PORT/health >/dev/null && curl -sf http://127.0.0.1:8795/health >/dev/null && break
   sleep 2
 done
-curl -sf http://127.0.0.1:8800/health >/dev/null || { echo "Alfred did not start"; tail -40 "$WORK/alfred.log"; exit 1; }
+curl -sf http://127.0.0.1:$W_PORT/health >/dev/null || { echo "Alfred did not start"; tail -40 "$WORK/alfred.log"; exit 1; }
 curl -sf http://127.0.0.1:8791/health >/dev/null || { echo "Dan did not start"; tail -40 "$WORK/dsh.log"; exit 1; }
 
 ln -sfn ../relay/node_modules "$ROOT/server/test/node_modules"
 # JEEVES_ONLY=1 skips Alfred's own checks (quicker when working on Jeeves).
-[ -n "${JEEVES_ONLY:-}" ] || ORIGIN_REPO="$WORK/origin.git" JARVIS_TOKEN=test-token-0123456789abcdefghij node "$ROOT/server/test/alfred-e2e.mjs" || {
+[ -n "${JEEVES_ONLY:-}" ] || ORIGIN_REPO="$WORK/origin.git" JARVIS_TOKEN=test-token-0123456789abcdefghij ALFRED_WORKER_URL=http://127.0.0.1:$W_PORT node "$ROOT/server/test/alfred-e2e.mjs" || {
   echo "--- alfred.log"; tail -60 "$WORK/alfred.log"; echo "--- alfred-gate.log"; tail -30 "$WORK/alfred-gate.log"
   echo "--- dsh.log"; grep -i alfred "$WORK/dsh.log" | tail -30; exit 1; }
-JARVIS_TOKEN=test-token-0123456789abcdefghij node "$ROOT/server/test/jeeves-e2e.mjs" || {
+JARVIS_TOKEN=test-token-0123456789abcdefghij ALFRED_WORKER_URL=http://127.0.0.1:$W_PORT node "$ROOT/server/test/jeeves-e2e.mjs" || {
   echo "--- jeeves audit"; tail -60 "$DSH_HOME_DAN/jarvis-jeeves/audit.log" 2>/dev/null
   echo "--- dsh.log"; grep -i -E "jeeves|error" "$WORK/dsh.log" | tail -40; echo "--- alfred.log"; tail -30 "$WORK/alfred.log"; exit 1; }

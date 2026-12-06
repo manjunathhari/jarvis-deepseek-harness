@@ -16,6 +16,7 @@
 
 mod git;
 mod github;
+mod memory;
 mod rules;
 
 use std::collections::HashMap;
@@ -50,6 +51,8 @@ struct Config {
     prices: Vec<Price>,
     budget_usd: f64,
     budget_tokens: u64,
+    /// No job, whatever the relay asks, may have more than this (talk + build).
+    budget_ceiling_usd: f64,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -58,6 +61,8 @@ fn env(name: &str) -> Option<String> {
 
 struct AppState {
     cfg: Config,
+    /// Alfred's work memory (his own MemPalace), when ALFRED_MEMORY_URL and its token are set.
+    palace: Option<memory::Palace>,
     jobs: Mutex<HashMap<String, Job>>,
     mirror: Mirror,
     github: GitHub,
@@ -156,7 +161,7 @@ async fn create_job(State(s): State<S>, Path(id): Path<String>, headers: HeaderM
         return err(StatusCode::BAD_REQUEST, "bad job id");
     }
     let b = body.map(|Json(b)| b).unwrap_or_default();
-    let usd = b.budget_usd.unwrap_or(s.cfg.budget_usd).clamp(0.01, 1000.0);
+    let usd = b.budget_usd.unwrap_or(s.cfg.budget_usd).clamp(0.01, s.cfg.budget_ceiling_usd.max(0.01));
     let tokens = b.budget_tokens.unwrap_or(s.cfg.budget_tokens).clamp(1000, 1_000_000_000);
     {
         let mut jobs = s.jobs.lock().unwrap();
@@ -251,6 +256,83 @@ struct JobQuery {
     job: String,
     #[serde(default)]
     branch: String,
+}
+
+// ── Alfred's work memory ─────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct RecallQuery {
+    job: String,
+    q: String,
+    limit: Option<u32>,
+}
+
+/// Only a job the gate knows (and not cancelled) may use the memory.
+fn memory_job(s: &AppState, job: &str) -> Result<(), Response> {
+    if s.palace.is_none() {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE, "work memory is off"));
+    }
+    match s.job(job) {
+        None => Err(err(StatusCode::NOT_FOUND, "no such job")),
+        Some(j) if j.cancelled => Err(err(StatusCode::CONFLICT, "this job was cancelled")),
+        Some(_) => Ok(()),
+    }
+}
+
+async fn memory_recall(State(s): State<S>, Query(q): Query<RecallQuery>) -> Response {
+    if let Err(r) = memory_job(&s, &q.job) {
+        return r;
+    }
+    let query: String = q.q.trim().chars().take(memory::MAX_QUERY).collect();
+    if query.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "give a few words to search for");
+    }
+    let limit = q.limit.unwrap_or(5).clamp(1, 10);
+    let palace = s.palace.as_ref().unwrap();
+    match palace.call(&s.http, "mempalace_search", json!({ "query": query, "limit": limit, "wing": memory::WING })).await {
+        Ok((ok, text)) => {
+            s.audit(&q.job, "memory.recall", ok, json!({ "query": query, "chars": text.len() }));
+            Json(json!({ "ok": ok, "text": text.chars().take(12_000).collect::<String>() })).into_response()
+        }
+        Err(e) => {
+            s.audit(&q.job, "memory.recall", false, json!({ "error": e.to_string() }));
+            err(StatusCode::BAD_GATEWAY, e.to_string())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SaveBody {
+    job: String,
+    text: String,
+    topic: Option<String>,
+}
+
+async fn memory_save(State(s): State<S>, Json(b): Json<SaveBody>) -> Response {
+    if let Err(r) = memory_job(&s, &b.job) {
+        return r;
+    }
+    let text = b.text.trim();
+    if text.is_empty() || text.chars().count() > memory::MAX_NOTE {
+        return err(StatusCode::BAD_REQUEST, format!("a note is 1 to {} characters", memory::MAX_NOTE));
+    }
+    if memory::looks_secret(text) {
+        s.audit(&b.job, "memory.save", false, json!({ "refused": "looks like a secret", "chars": text.len() }));
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "not saved: it looks like it holds a secret (a key, token, password or card number)");
+    }
+    let room = memory::room_name(b.topic.as_deref().unwrap_or("notes"));
+    let palace = s.palace.as_ref().unwrap();
+    let args = json!({ "wing": memory::WING, "room": room, "content": text, "source_file": format!("job/{}", b.job), "added_by": "alfred" });
+    match palace.call(&s.http, "mempalace_add_drawer", args).await {
+        Ok((ok, reply)) => {
+            s.audit(&b.job, "memory.save", ok, json!({ "room": room, "chars": text.len() }));
+            Json(json!({ "ok": ok, "text": reply.chars().take(500).collect::<String>() })).into_response()
+        }
+        Err(e) => {
+            s.audit(&b.job, "memory.save", false, json!({ "error": e.to_string() }));
+            err(StatusCode::BAD_GATEWAY, e.to_string())
+        }
+    }
 }
 
 async fn bundle(State(s): State<S>, Query(q): Query<JobQuery>) -> Response {
@@ -445,13 +527,20 @@ async fn main() -> anyhow::Result<()> {
         prices: parse_prices(&env("ALFRED_PRICES").unwrap_or_else(|| DEFAULT_PRICES.into())),
         budget_usd: env("ALFRED_JOB_BUDGET_USD").and_then(|v| v.parse().ok()).unwrap_or(5.0),
         budget_tokens: env("ALFRED_JOB_BUDGET_TOKENS").and_then(|v| v.parse().ok()).unwrap_or(4_000_000),
+        budget_ceiling_usd: env("ALFRED_JOB_BUDGET_CEILING_USD").and_then(|v| v.parse().ok()).unwrap_or(40.0),
     };
     let http = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(15)).build()?;
     let remote = env("ALFRED_GIT_REMOTE").unwrap_or_else(|| format!("https://github.com/{repo}.git"));
     let jobs: HashMap<String, Job> = std::fs::read(data.join("jobs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     info!("alfred-gate: repo {repo} (base {base}), github token {}, model key {}, {} jobs on record",
         if token.is_some() { "set" } else { "NOT set" }, if cfg.llm_key.is_some() { "set" } else { "NOT set" }, jobs.len());
+    let palace = match (env("ALFRED_MEMORY_URL"), env("ALFRED_MEMORY_TOKEN")) {
+        (Some(url), Some(token)) => Some(memory::Palace { url, token }),
+        _ => None,
+    };
+    info!("work memory: {}", if palace.is_some() { "on" } else { "off" });
     let state = Arc::new(AppState {
+        palace,
         mirror: Mirror::new(&data, remote, base.clone(), token.clone()),
         github: GitHub::new(env("ALFRED_GITHUB_API").unwrap_or_else(|| "https://api.github.com".into()), repo, base, token, http.clone()),
         jobs: Mutex::new(jobs),
@@ -471,6 +560,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/git/push", post(push))
         .route("/pr", post(pr).patch(pr))
         .route("/llm/{*rest}", any(llm))
+        .route("/memory/recall", get(memory_recall))
+        .route("/memory/save", post(memory_save))
         .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(listen).await?;
