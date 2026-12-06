@@ -1,0 +1,472 @@
+/**
+ * Dan's side of Alfred (docs/alfred.md): the alfred_* tools, the orb cards for
+ * approving a plan and for merging, and the watcher that turns Alfred's progress
+ * into "[alfred update]" lines for Dan.
+ *
+ * Alfred himself runs in his own container (server/alfred) and is reached over the
+ * private `alfred` network: the worker (ALFRED_URL) for the job itself, and
+ * alfred-gate (ALFRED_GATE_URL) for budgets, approvals, cancels and merges, which
+ * the gate accepts only from here (ALFRED_SECRET; Alfred's container never has it).
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-user-approval'
+import {
+  ENDED, JobStore, alfredOff, noticeLine, planBranch, planTitle, readAlfredSettings, sha256, statusLine,
+  type AlfredJob, type AlfredSettings, type JobState,
+} from './alfred.js'
+import type { ArtifactStore } from './artifacts.js'
+
+export interface AlfredHost {
+  ctx: Context
+  dshHome: string
+  artifacts: ArtifactStore
+  /** True for Dan's own agent: only Dan may drive Alfred. */
+  isDan(agent: unknown): boolean
+  /** The device that asked for the current turn: the approver's name, and where updates go. */
+  asker(): { device: string } | undefined
+  /** A line for Dan's next turn (or a turn of his own when idle). */
+  notify(line: string, owner: unknown): void
+}
+
+export interface AlfredRuntime {
+  store: JobStore
+  settings: AlfredSettings
+}
+
+interface WorkerEvent {
+  seq: number
+  kind: 'reply' | 'plan' | 'state' | 'receipt' | 'refused'
+  text?: string
+  version?: number
+  amendment?: boolean
+  state?: JobState
+  partial?: boolean
+}
+
+interface WorkerView { ok: boolean; state?: JobState; note?: string; seq?: number; events?: WorkerEvent[]; error?: string; pr?: { number: number; url: string } }
+
+const ok = {
+  schema: {
+    type: 'object', additionalProperties: false,
+    properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true } },
+  },
+  render: (_args: unknown, value: { message: string }) => [{ type: 'text' as const, text: value.message }],
+} as const
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
+  const { ctx } = host
+  const s = readAlfredSettings(host.dshHome)
+  const off = alfredOff(s)
+  if (off !== undefined) {
+    ctx.logger.info(`jarvis-relay: Alfred is off (${off})`)
+    return undefined
+  }
+  const store = new JobStore(s.dir)
+  const owners = new Map<string, unknown>()
+  /** alfred_say waits here for Alfred's answer, so it is not announced twice. */
+  const sayWaiters = new Map<string, (e: WorkerEvent) => void>()
+  const watching = new Set<string>()
+
+  const call = async (base: string, path: string, init: RequestInit & { relay?: boolean } = {}, timeoutMs = 30_000): Promise<{ status: number; body: Record<string, unknown> }> => {
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    if (init.relay) headers.authorization = `Bearer ${s.secret}`
+    const res = await fetch(`${base}${path}`, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) })
+    const body = await res.json().catch(() => ({})) as Record<string, unknown>
+    return { status: res.status, body }
+  }
+  const worker = (path: string, init: RequestInit = {}, timeoutMs?: number) => call(s.workerUrl, path, init, timeoutMs)
+  const gate = (path: string, init: RequestInit = {}, timeoutMs?: number) => call(s.gateUrl, path, { ...init, relay: true }, timeoutMs)
+
+  const say = (j: AlfredJob, what: string) => host.notify(noticeLine(j, what), owners.get(j.id))
+
+  const setState = (j: AlfredJob, state: JobState, note: string) => {
+    j.state = state
+    j.note = note
+    store.save(j)
+  }
+
+  /** The job's plan artifact: one per job, a version per plan version. */
+  const showPlan = (j: AlfredJob, version: number, text: string): string => {
+    const title = `Alfred plan ${j.id} v${version}: ${planTitle(text)}`.slice(0, 60)
+    if (j.planArtifact && host.artifacts.get(j.planArtifact)) host.artifacts.update(j.planArtifact, text, title)
+    else j.planArtifact = host.artifacts.create('markdown', title, text).artifactId
+    store.save(j)
+    return j.planArtifact
+  }
+
+  async function take(j: AlfredJob, e: WorkerEvent): Promise<void> {
+    if (e.seq <= j.seq) return
+    j.seq = e.seq
+    switch (e.kind) {
+      case 'reply': {
+        const waiter = sayWaiters.get(j.id)
+        if (waiter) { sayWaiters.delete(j.id); waiter(e) } else say(j, `Alfred says: ${(e.text ?? '').slice(0, 1500)}`)
+        break
+      }
+      case 'plan': {
+        const version = e.version ?? 0
+        store.savePlan(j, version, e.text ?? '', !!e.amendment)
+        const art = showPlan(j, version, e.text ?? '')
+        setState(j, 'awaiting_review', `plan v${version}${e.amendment ? ' (amendment)' : ''} is ready for the user`)
+        store.audit(j, { event: 'plan', version, sha256: sha256(e.text ?? ''), amendment: !!e.amendment })
+        const line = e.amendment
+          ? `Alfred stopped the build: the plan must change. Amendment v${version} is artifact ${art}; show it (get_artifact show true), explain why, and ask the user to approve it (alfred_approve version ${version}) or cancel.`
+          : `plan v${version} "${planTitle(e.text ?? '')}" is ready: artifact ${art}. Show it (get_artifact show true) and ask the user to approve, change or reject it.`
+        const waiter = sayWaiters.get(j.id)
+        if (waiter) { sayWaiters.delete(j.id); waiter({ ...e, text: line }) } else say(j, line)
+        break
+      }
+      case 'state': {
+        const state = e.state ?? j.state
+        const before = j.state
+        // A plan's own event sets awaiting_review; a done comes with its receipt.
+        if (state === 'awaiting_review' || (state === 'done' && j.state !== 'done')) { j.note = e.text ?? j.note; store.save(j); break }
+        setState(j, state, e.text ?? '')
+        store.audit(j, { event: 'state', state, note: e.text })
+        if (state !== before && (state === 'building' || state === 'failed' || state === 'cancelled')) {
+          say(j, state === 'building' ? `Alfred started building (${e.text || 'on the approved branch'}).`
+            : state === 'failed' ? `the job stopped: ${e.text}.${j.receiptArtifact ? ` Partial receipt: artifact ${j.receiptArtifact}.` : ''}`
+              : 'the job is cancelled.')
+        }
+        if (state === 'testing' && before !== 'testing') say(j, `Alfred is running the tests (${e.text}).`)
+        break
+      }
+      case 'receipt': {
+        store.saveReceipt(j, e.text ?? '')
+        const title = `Alfred receipt ${j.id}${e.partial ? ' (partial)' : ''}`
+        if (j.receiptArtifact && host.artifacts.get(j.receiptArtifact)) host.artifacts.update(j.receiptArtifact, e.text ?? '', title)
+        else j.receiptArtifact = host.artifacts.create('markdown', title, e.text ?? '').artifactId
+        j.receiptPartial = !!e.partial
+        store.save(j)
+        if (!e.partial) {
+          const view = await worker(`/jobs/${j.id}`).catch(() => undefined)
+          const pr = view?.body.pr as { number: number; url: string } | undefined
+          if (pr) j.pr = pr
+          setState(j, 'done', pr ? `PR ${pr.number} is open` : 'finished')
+          const tests = /##\s*Tests\s*\n([\s\S]*?)(\n##|$)/.exec(e.text ?? '')?.[1]?.trim().split('\n')[0]?.slice(0, 160) ?? ''
+          say(j, `Job done. ${pr ? `PR ${pr.number} is open: ${pr.url}.` : ''} Tests: ${tests || 'see the receipt'}. Receipt: artifact ${j.receiptArtifact}; show it (get_artifact show true). Merging needs the user's yes (alfred_merge).`)
+          if (j.trusted && s.autoMerge && j.pr) void autoMerge(j)
+        }
+        break
+      }
+      case 'refused': {
+        store.audit(j, { event: 'blocked', detail: e.text })
+        if (/secret|push|outside|gate|refused/i.test(e.text ?? '')) say(j, `blocked and logged: ${(e.text ?? '').slice(0, 300)}`)
+        break
+      }
+    }
+    store.save(j)
+  }
+
+  /** Follow one job until it ends: long polls on the worker. */
+  async function watch(j: AlfredJob): Promise<void> {
+    if (watching.has(j.id)) return
+    watching.add(j.id)
+    let failures = 0
+    try {
+      while (!ENDED.has(j.state) || j.seq === 0) {
+        const res = await worker(`/jobs/${j.id}/wait?after=${j.seq}`, {}, 35_000).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+        if (res.status !== 200) {
+          failures += 1
+          if (res.status === 404 || failures > 60) {
+            setState(j, 'failed', res.status === 404 ? 'Alfred has no record of this job (his box was reset)' : 'Alfred cannot be reached')
+            say(j, `the job stopped: ${j.note}.`)
+            break
+          }
+          await sleep(Math.min(30_000, 1000 * failures))
+          continue
+        }
+        failures = 0
+        const v = res.body as WorkerView
+        for (const e of v.events ?? []) await take(j, e)
+        if (v.state && ENDED.has(v.state) && j.state !== v.state && v.state !== 'done') setState(j, v.state, v.note ?? '')
+        if (ENDED.has(j.state)) break
+      }
+    } finally {
+      watching.delete(j.id)
+      // Alfred's own tool log joins the relay's, so the job's audit.log holds everything.
+      try {
+        const r = await fetch(`${s.workerUrl}/jobs/${j.id}/audit`, { signal: AbortSignal.timeout(15_000) })
+        if (r.ok) for (const line of (await r.text()).split('\n').filter(Boolean)) store.audit(j, { alfred: JSON.parse(line) as unknown })
+      } catch { /* worker gone */ }
+    }
+  }
+
+  async function autoMerge(j: AlfredJob): Promise<void> {
+    if (!store.approvedPlanIntact(j)) { say(j, 'not auto-merged: the approved plan file changed after approval.'); return }
+    for (let i = 0; i < 60; i++) {
+      const r = await gate(`/jobs/${j.id}/checks`).catch(() => undefined)
+      const checks = String(r?.body.checks ?? '')
+      if (checks === 'failed') { say(j, `not auto-merged: checks failed on PR ${j.pr?.number}. It stays open.`); return }
+      if (checks === 'passed' || checks === 'none') {
+        if (checks === 'none') { say(j, `not auto-merged: PR ${j.pr?.number} has no checks to pass. It stays open; merging needs the user's yes.`); return }
+        const m = await gate(`/jobs/${j.id}/merge`, { method: 'POST', body: JSON.stringify({ number: j.pr!.number }) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+        if (m.status === 200) {
+          j.merged = true
+          store.save(j)
+          store.audit(j, { event: 'merged', auto: true, pr: j.pr?.number })
+          say(j, `PR ${j.pr?.number} was merged automatically (trusted job, all checks passed).`)
+        } else say(j, `auto-merge of PR ${j.pr?.number} failed: ${String(m.body.error ?? m.status)}.`)
+        return
+      }
+      await sleep(30_000)
+    }
+    say(j, `not auto-merged: PR ${j.pr?.number}'s checks did not finish in 30 minutes.`)
+  }
+
+  for (const j of store.open()) void watch(j)
+
+  // ── Dan's tools ──────────────────────────────────────────────────────────
+  const onlyDan = { ok: false, message: 'Only Dan can work with Alfred.' }
+  const find = (id: string) => store.get(String(id ?? ''))
+  const noJob = (id: string) => ({ ok: false, message: `There is no Alfred job ${id}. ${store.all().length ? `Jobs: ${store.all().slice(0, 5).map(j => j.id).join(', ')}.` : ''}` })
+  type ApprovalRequest = Parameters<typeof ctx.approval.request>[0]
+  const ask = async (exec: { agent?: ApprovalRequest['agent']; callId: ApprovalRequest['callId']; signal?: AbortSignal }, toolName: string, reason: string) => {
+    if (exec.agent === undefined) throw new ToolContextUnavailableError(`${toolName} needs an agent session`)
+    return ctx.approval.request({ agent: exec.agent, toolName, callId: exec.callId, reason, signal: exec.signal })
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_start',
+    description: 'Open a job with Alfred, your developer colleague, for a change to the user\'s code. Returns the job id at once; '
+      + 'Alfred reads the code and his first answer (questions or an approach) arrives as an "[alfred update]". Nothing is built until the user approves his plan.',
+    parameters: {
+      request: { type: 'string', required: true, description: 'What the user wants, in their words, e.g. "add a dark mode to the sketch pad".' },
+      context: { type: 'string', description: 'What Alfred needs from the conversation: details, preferences, constraints.' },
+      trusted: { type: 'boolean', description: 'Only if the user asked: merge automatically when all checks pass.' },
+    },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = store.create(args.request.slice(0, 20_000), args.context?.slice(0, 20_000), args.trusted === true)
+      owners.set(j.id, host.asker())
+      store.audit(j, { event: 'start', request: j.request.slice(0, 300), trusted: j.trusted, by: host.asker()?.device })
+      try {
+        const b = await gate(`/jobs/${j.id}`, { method: 'POST', body: JSON.stringify({ budget_usd: s.budgetUsd }) })
+        if (b.status !== 200) throw new Error(`alfred-gate: ${String(b.body.error ?? b.status)}`)
+        const w = await worker('/jobs', { method: 'POST', body: JSON.stringify({ id: j.id, request: j.request, context: j.context, maxMinutes: s.maxMinutes }) })
+        if (w.status !== 200) throw new Error(String(w.body.error ?? `worker answered ${w.status}`))
+      } catch (e) {
+        setState(j, 'failed', errorText(e))
+        return { ok: false, message: `Could not start Alfred: ${errorText(e)}.` }
+      }
+      void watch(j)
+      return { ok: true, message: `Opened Alfred job ${j.id}. He is reading the code; his answer comes as an [alfred update]. Budget $${s.budgetUsd}, ${s.maxMinutes} minutes of building.` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_say',
+    description: 'Say something to Alfred in a job\'s discussion (answers to his questions, decisions, the user\'s preferences) and get his reply. '
+      + 'Up to 6 messages per job before a plan.',
+    parameters: {
+      jobId: { type: 'string', required: true, description: 'e.g. j3.' },
+      message: { type: 'string', required: true, description: 'Your message to Alfred.' },
+    },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      if (j.state !== 'discussing' && j.state !== 'awaiting_review') return { ok: false, message: `${j.id} is ${j.state}; there is no discussion now.` }
+      if (j.rounds >= s.maxRounds) return { ok: false, message: `${j.id} has had ${s.maxRounds} rounds of discussion: ask Alfred to write the plan now (or the user can cancel).` }
+      j.rounds += 1
+      store.save(j)
+      const answer = new Promise<WorkerEvent | undefined>((resolve) => {
+        sayWaiters.set(j.id, resolve)
+        setTimeout(() => { if (sayWaiters.get(j.id) === resolve) { sayWaiters.delete(j.id); resolve(undefined) } }, s.sayWaitMs).unref()
+      })
+      const r = await worker(`/jobs/${j.id}/say`, { method: 'POST', body: JSON.stringify({ message: args.message }) })
+      if (r.status !== 200) { sayWaiters.delete(j.id); return { ok: false, message: `Alfred did not take it: ${String(r.body.error ?? r.status)}.` } }
+      store.audit(j, { event: 'say', round: j.rounds, chars: args.message.length })
+      const e = await answer
+      if (!e) return { ok: true, message: `Alfred is still working on it; his answer will come as an [alfred update]. (Round ${j.rounds} of ${s.maxRounds}.)` }
+      return { ok: true, message: `${e.kind === 'plan' ? e.text : `Alfred: ${e.text}`}\n(Round ${j.rounds} of ${s.maxRounds}.)` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_plan',
+    description: 'The latest plan of a job: its version, file path on the server and artifact id (show it with get_artifact show true).',
+    parameters: { jobId: { type: 'string', required: true, description: 'e.g. j3.' } },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      const v = store.latestPlan(j)
+      if (v === undefined) return { ok: false, message: `${j.id} has no plan yet (${j.state}).` }
+      const text = store.readPlan(j, v) ?? ''
+      return {
+        ok: true,
+        message: `${j.id} plan v${v}${j.plans.at(-1)?.amendment ? ' (amendment)' : ''} "${planTitle(text)}", branch ${planBranch(j.id, text) ?? '?'}. `
+          + `File: ${store.path(j.id, `plan.v${v}.md`)}. Artifact: ${j.planArtifact ?? 'none'} (versions = plan versions).`
+          + `${j.approved ? ` Approved: v${j.approved.version} by ${j.approved.approver} at ${j.approved.at}.` : ' Not approved yet.'}`,
+      }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_revise',
+    description: 'Send the user\'s comments on the plan back to Alfred; he writes the next version (earlier versions are kept).',
+    parameters: {
+      jobId: { type: 'string', required: true, description: 'e.g. j3.' },
+      comments: { type: 'string', required: true, description: 'The user\'s requested changes, in their words.' },
+    },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      if (j.state !== 'awaiting_review') return { ok: false, message: `${j.id} is ${j.state}, not waiting for review.` }
+      const r = await worker(`/jobs/${j.id}/say`, { method: 'POST', body: JSON.stringify({ message: args.comments, revise: true }) })
+      if (r.status !== 200) return { ok: false, message: `Alfred did not take it: ${String(r.body.error ?? r.status)}.` }
+      setState(j, 'discussing', `revising plan v${store.latestPlan(j)}`)
+      store.audit(j, { event: 'revise', after: store.latestPlan(j), chars: args.comments.length })
+      return { ok: true, message: `Sent to Alfred. Plan v${(store.latestPlan(j) ?? 0) + 1} will come as an [alfred update].` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_approve',
+    description: 'Approve a plan version so Alfred builds it. Only when the user said to approve: they confirm on the orb. '
+      + 'The plan\'s SHA-256 is recorded; Alfred refuses to build anything else.',
+    parameters: {
+      jobId: { type: 'string', required: true, description: 'e.g. j3.' },
+      version: { type: 'integer', required: true, description: 'The plan version the user approved.' },
+    },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      if (j.state !== 'awaiting_review') return { ok: false, message: `${j.id} is ${j.state}, not waiting for approval.` }
+      const latest = store.latestPlan(j)
+      if (args.version !== latest) return { ok: false, message: `Only the latest plan (v${latest}) can be approved.` }
+      const text = store.readPlan(j, args.version)
+      if (text === undefined) return { ok: false, message: `Plan v${args.version} is missing on the server.` }
+      const branch = planBranch(j.id, text)
+      if (!branch) return { ok: false, message: `Plan v${args.version} names no valid branch.` }
+      const hash = sha256(text)
+      const amendment = j.plans.find(p => p.version === args.version)?.amendment === true
+      const outcome = await ask(exec, 'alfred_approve',
+        `Approve Alfred's ${amendment ? 'amended ' : ''}plan v${args.version} for job ${j.id}: "${planTitle(text)}"? `
+        + `He builds it on ${branch} and opens a pull request${j.trusted && s.autoMerge ? ', merged automatically when all checks pass' : '; merging needs another yes'}. `
+        + `Plan SHA-256 ${hash.slice(0, 12)}.`)
+      if (outcome !== 'allowed-once') {
+        store.audit(j, { event: 'approve.declined', version: args.version, outcome })
+        return { ok: false, message: `Not approved (${outcome}). Nothing is built; the plan waits for the user.` }
+      }
+      const record = {
+        version: args.version, sha256: hash, branch, trusted: j.trusted && s.autoMerge,
+        approver: host.asker()?.device ?? 'the user', at: new Date().toISOString(),
+      }
+      store.saveApproval(j, record)
+      store.audit(j, { event: 'approved', ...record })
+      const g = await gate(`/jobs/${j.id}/approval`, { method: 'POST', body: JSON.stringify(record) }).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (g.status !== 200) return { ok: false, message: `Approved, but the gate did not take it (${String(g.body.error ?? g.status)}); nothing is built.` }
+      const w = await worker(`/jobs/${j.id}/build`, { method: 'POST', body: JSON.stringify({ approval: record }) }, 60_000).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (w.status !== 200) {
+        store.audit(j, { event: 'build.refused', reason: w.body.error })
+        say(j, `Alfred refused to build: ${String(w.body.error ?? w.status)}`)
+        return { ok: false, message: `Alfred refused to build: ${String(w.body.error ?? w.status)}.` }
+      }
+      setState(j, 'approved', `plan v${args.version} approved`)
+      void watch(j)
+      return { ok: true, message: `Approved plan v${args.version} (SHA-256 ${hash.slice(0, 12)}, saved as plan.approved.md). Alfred is building on ${branch}; updates will follow.` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_status',
+    description: 'How Alfred\'s jobs are going: state (discussing, awaiting_review, approved, building, testing, pushing, done, failed, cancelled) and a progress note. Without jobId, lists recent jobs.',
+    parameters: { jobId: { type: 'string', description: 'e.g. j3. Default: recent jobs.' } },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      if (args.jobId) {
+        const j = find(args.jobId)
+        if (!j) return noJob(args.jobId)
+        let usage = ''
+        const g = await gate(`/jobs/${j.id}`).catch(() => undefined)
+        if (g?.status === 200) usage = `, spent $${Number(g.body.spent_usd ?? 0).toFixed(2)} of $${Number(g.body.budget_usd ?? 0).toFixed(2)}`
+        return { ok: true, message: `${statusLine(j)}${usage}.${j.error ? ` ${j.error}.` : ''}` }
+      }
+      const all = store.all().slice(0, 8)
+      return { ok: true, message: all.length === 0 ? 'No Alfred jobs yet.' : all.map(statusLine).join('\n') }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_receipt',
+    description: 'A finished (or stopped) job\'s receipt: file path, pull request link, artifact id (show it with get_artifact show true) and a summary.',
+    parameters: { jobId: { type: 'string', required: true, description: 'e.g. j3.' } },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      if (!j.receiptArtifact) return { ok: false, message: `${j.id} has no receipt yet (${j.state}).` }
+      const text = host.artifacts.get(j.receiptArtifact)?.versions.at(-1)?.content ?? ''
+      const steps = /##\s*Steps\s*\n([\s\S]*?)(\n##|$)/.exec(text)?.[1]?.trim().slice(0, 600) ?? ''
+      return {
+        ok: true,
+        message: `${j.id} receipt${j.receiptPartial ? ' (partial)' : ''}: ${store.path(j.id, 'receipt.md')}. Artifact ${j.receiptArtifact}. `
+          + `${j.pr ? `PR ${j.pr.number}: ${j.pr.url}${j.merged ? ' (merged)' : ''}.` : 'No pull request.'}\nSteps:\n${steps}`,
+      }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_cancel',
+    description: 'Stop an Alfred job: all work stops within seconds; his branch is kept but nothing more is pushed.',
+    parameters: { jobId: { type: 'string', required: true, description: 'e.g. j3.' } },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      if (ENDED.has(j.state)) return { ok: true, message: `${j.id} is already ${j.state}.` }
+      // The gate first: from this moment nothing more can be pushed or spent.
+      await gate(`/jobs/${j.id}/cancel`, { method: 'POST' }).catch(() => undefined)
+      await worker(`/jobs/${j.id}/cancel`, { method: 'POST' }).catch(() => undefined)
+      setState(j, 'cancelled', 'cancelled')
+      store.audit(j, { event: 'cancelled', by: host.asker()?.device })
+      return { ok: true, message: `Cancelled ${j.id}. ${j.approved ? `Branch ${j.approved.branch} is kept as it is.` : 'Nothing was built.'}` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_merge',
+    description: 'Merge a finished job\'s pull request into main. Only when the user asks: they confirm on the orb. A no leaves the pull request open.',
+    parameters: { jobId: { type: 'string', required: true, description: 'e.g. j3.' } },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      const j = find(args.jobId)
+      if (!j) return noJob(args.jobId)
+      if (j.state !== 'done' || !j.pr) return { ok: false, message: `${j.id} has no finished pull request (${j.state}).` }
+      if (j.merged) return { ok: true, message: `PR ${j.pr.number} is already merged.` }
+      if (!store.approvedPlanIntact(j)) return { ok: false, message: 'The approved plan file changed after approval, so the merge is refused. Look at the job\'s files on the server.' }
+      const outcome = await ask(exec, 'alfred_merge', `Merge Alfred's PR ${j.pr.number} (${j.approved?.branch}) into main? ${j.pr.url}`)
+      if (outcome !== 'allowed-once') {
+        store.audit(j, { event: 'merge.declined', pr: j.pr.number, outcome })
+        return { ok: true, message: `Not merged (${outcome}); PR ${j.pr.number} stays open.` }
+      }
+      const m = await gate(`/jobs/${j.id}/merge`, { method: 'POST', body: JSON.stringify({ number: j.pr.number }) }, 60_000).catch(e => ({ status: 0, body: { error: errorText(e) } }))
+      if (m.status !== 200) return { ok: false, message: `GitHub did not merge it: ${String(m.body.error ?? m.status)}. PR ${j.pr.number} stays open.` }
+      j.merged = true
+      store.save(j)
+      store.audit(j, { event: 'merged', pr: j.pr.number, by: host.asker()?.device })
+      return { ok: true, message: `Merged PR ${j.pr.number} into main.` }
+    },
+  }))
+
+  ctx.logger.info(`jarvis-relay: Alfred is on (worker ${s.workerUrl}, ${store.all().length} jobs on record)`)
+  return { store, settings: s }
+}

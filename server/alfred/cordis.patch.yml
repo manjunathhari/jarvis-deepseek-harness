@@ -1,0 +1,4 @@
+# Alfred's layer over dsh-base + dsh-web-app: the worker that Dan's relay drives.
+- insert:
+    - id: alfred-worker
+      name: 'jarvis-alfred-worker'

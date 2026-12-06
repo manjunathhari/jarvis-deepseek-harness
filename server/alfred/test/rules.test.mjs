@@ -1,0 +1,115 @@
+// Unit tests for Alfred's rules: plans, receipts, branches and the tool guard.
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { checkPlan, looksLikeTests, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
+
+const plan = `# Dark mode for the sketch pad
+
+## Goal
+A dark theme toggle.
+
+## Files to change
+- app/ui/sketch.js
+
+## Approach
+1. Add CSS variables.
+2. Add a toggle.
+
+## Risks
+Low.
+
+## Tests
+npm test
+
+## Rollback
+Revert the PR.
+
+## Estimate (time and cost)
+20 minutes, $1.
+
+## Branch
+alfred/j3-sketch-dark-mode
+`
+
+test('a complete plan is accepted and names its branch', () => {
+  const c = checkPlan('j3', plan)
+  assert.equal(c.ok, true, c.problems.join('; '))
+  assert.equal(c.branch, 'alfred/j3-sketch-dark-mode')
+  assert.equal(section(plan, 'Goal'), 'A dark theme toggle.')
+})
+
+test('a plan missing sections or with a bad branch is refused', () => {
+  const c = checkPlan('j3', plan.replace('## Rollback\nRevert the PR.\n', '').replace('alfred/j3-sketch-dark-mode', 'main'))
+  assert.equal(c.ok, false)
+  assert.match(c.problems.join('; '), /## Rollback/)
+  assert.match(c.problems.join('; '), /## Branch must name the branch/)
+  assert.equal(checkPlan('j3', plan.replace('alfred/j3-', 'alfred/j4-')).ok, false)
+  assert.equal(checkPlan('j3', plan.replace('# Dark mode', 'Dark mode')).ok, false)
+})
+
+test('branches', () => {
+  assert.equal(validBranch('j3', 'alfred/j3-a-b'), true)
+  for (const b of ['main', 'alfred/j3-', 'alfred/j3-A', 'alfred/j3-a--b', 'alfred/j3-a/b', `alfred/j3-${'x'.repeat(41)}`]) assert.equal(validBranch('j3', b), false, b)
+})
+
+test('sha256 changes with any edit', () => {
+  assert.equal(sha256('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+  assert.notEqual(sha256(plan), sha256(`${plan} `))
+})
+
+test('receipt sections', () => {
+  assert.deepEqual(missingSections('## Steps\n## Tests\n## Agents used\n', RECEIPT_SECTIONS), [])
+  assert.deepEqual(missingSections('## Steps\n', RECEIPT_SECTIONS), ['Tests', 'Agents used'])
+})
+
+const repo = '/work/jobs/j3/repo'
+
+test('discussion is read-only: nothing is built before approval', () => {
+  assert.equal(refusal('discuss', 'read', { file_path: 'app/ui/sketch.js' }, repo), undefined)
+  assert.equal(refusal('discuss', 'grep', { pattern: 'sketch', path: '.' }, repo), undefined)
+  assert.equal(refusal('discuss', 'bash', { command: 'git log --oneline -5' }, repo), undefined)
+  assert.equal(refusal('discuss', 'write_plan', { markdown: plan }, repo), undefined)
+  assert.match(refusal('discuss', 'write', { file_path: 'a.js', content: 'x' }, repo), /not available while discussing/)
+  assert.match(refusal('discuss', 'edit', { file_path: 'a.js' }, repo), /not available while discussing/)
+  assert.match(refusal('discuss', 'bash', { command: 'npm install' }, repo), /read-only/)
+  assert.match(refusal('discuss', 'bash', { command: 'cat a > b' }, repo), /read-only/)
+  assert.match(refusal('discuss', 'bash', { command: 'ls; rm -rf .' }, repo), /read-only/)
+  assert.match(refusal('discuss', 'write_receipt', { markdown: 'x' }, repo), /after the plan is approved/)
+  assert.match(refusal('discuss', 'subagent', {}, repo), /not available while discussing/)
+})
+
+test('building: full access inside the checkout, with the hard lines held', () => {
+  assert.equal(refusal('build', 'write', { file_path: `${repo}/app/x.js`, content: 'x' }, repo), undefined)
+  assert.equal(refusal('build', 'bash', { command: 'npm ci && npm test' }, repo), undefined)
+  assert.equal(refusal('build', 'subagent', { prompt: 'review the diff' }, repo), undefined)
+  assert.match(refusal('build', 'write_plan', { markdown: plan }, repo), /request_amendment/)
+  // Secrets
+  assert.match(refusal('build', 'read', { file_path: '.env' }, repo), /secret files/)
+  assert.match(refusal('build', 'read', { file_path: 'server/.env.production' }, repo), /secret files/)
+  assert.match(refusal('build', 'bash', { command: 'cat .env' }, repo), /secret files/)
+  assert.match(refusal('build', 'bash', { command: 'cat /proc/1/environ' }, repo), /secret files/)
+  assert.match(refusal('build', 'read', { file_path: '/home/alfred/.ssh/id_ed25519' }, repo), /secret files/)
+  assert.equal(refusal('build', 'read', { file_path: '.env.example' }, repo), undefined)
+  assert.equal(refusal('build', 'bash', { command: 'grep -r envelope src' }, repo), undefined)
+  // Git and the gate
+  assert.match(refusal('build', 'bash', { command: 'git push origin main' }, repo), /pushing is done by the worker/)
+  assert.match(refusal('build', 'bash', { command: 'git -C . push -f' }, repo), /pushing is done by the worker/)
+  assert.match(refusal('build', 'bash', { command: 'git remote add gh https://github.com/x/y' }, repo), /no remote/)
+  assert.match(refusal('build', 'bash', { command: 'curl http://alfred-gate:8795/llm/v1/messages' }, repo), /only the worker/)
+  assert.equal(refusal('build', 'bash', { command: 'git commit -am "Add dark mode"' }, repo), undefined)
+  // Outside the checkout
+  assert.match(refusal('build', 'write', { file_path: '/etc/passwd', content: 'x' }, repo), /outside this job's checkout/)
+  assert.match(refusal('build', 'read', { file_path: '../../j2/repo/a.js' }, repo), /outside/)
+  assert.match(refusal('build', 'bash', { command: 'ls', workdir: '/' }, repo), /outside/)
+  // Tools Alfred does not have
+  assert.match(refusal('build', 'web_fetch', { url: 'x' }, repo), /not available to Alfred/)
+  assert.match(refusal('waiting', 'bash', { command: 'ls' }, repo), /not running/)
+  assert.match(refusal('closed', 'read', { file_path: 'a' }, repo), /not running/)
+})
+
+test('helpers', () => {
+  assert.equal(touchesSecret('id_rsa.pub'), true)
+  assert.equal(touchesSecret('server/compose.yaml'), false)
+  assert.equal(looksLikeTests('cd server/gate && cargo test --locked'), true)
+  assert.equal(looksLikeTests('npm run build'), false)
+})

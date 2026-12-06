@@ -45,7 +45,9 @@ services:
     cap_add: [NET_ADMIN]
     # `memory` is its own network: the relay (sharing this container's network) reaches
     # Dan's memory there, while the browser, on `default` only, cannot reach it at all.
-    networks: [default, memory]
+    # `alfred` is Alfred's private network: the relay drives Alfred and alfred-gate there.
+    # Alfred's own firewall refuses connections back to this container (or anything private).
+    networks: [default, memory, alfred]
     restart: unless-stopped
 
   jarvis:
@@ -76,6 +78,15 @@ services:
       JARVIS_MEMORY_URL: ${JARVIS_MEMORY_URL-http://memory:8765/mcp}
       JARVIS_MEMORY_TOKEN: ${JARVIS_MEMORY_TOKEN:-}
       JARVIS_MEMORY_AUTOFILE: ${JARVIS_MEMORY_AUTOFILE:-1}
+      # Alfred, Dan's developer (the `alfred` and `alfred-gate` services). Off until ALFRED_SECRET is set.
+      ALFRED_URL: ${ALFRED_URL-http://alfred:8800}
+      ALFRED_GATE_URL: ${ALFRED_GATE_URL-http://alfred-gate:8795}
+      ALFRED_SECRET: ${ALFRED_SECRET:-}
+      ALFRED_REPO: ${ALFRED_REPO:-manjunathhari/jarvis-deepseek-harness}
+      ALFRED_JOB_BUDGET_USD: ${ALFRED_JOB_BUDGET_USD:-5}
+      ALFRED_JOB_MAX_MINUTES: ${ALFRED_JOB_MAX_MINUTES:-60}
+      ALFRED_MAX_ROUNDS: ${ALFRED_MAX_ROUNDS:-6}
+      ALFRED_AUTO_MERGE: ${ALFRED_AUTO_MERGE:-0}
     volumes:
       - jarvis-data:/data
       - ts-socket:/var/run/tailscale:ro
@@ -173,12 +184,64 @@ services:
       start_period: 60s
     restart: unless-stopped
 
+  # Alfred: Dan's developer colleague (docs/alfred.md). DSH in full-access mode with a
+  # shell, so he lives in a sealed box: no keys at all (alfred-gate holds them), no Docker
+  # socket, no shared volumes, and a firewall (set at start, then NET_ADMIN is dropped)
+  # that lets him reach only the public internet and alfred-gate. Only the relay reaches him.
+  alfred:
+    image: ghcr.io/manjunathhari/jarvis-alfred:${JARVIS_TAG:-main}
+    depends_on: [alfred-gate]
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    environment:
+      ALFRED_GATE_URL: http://alfred-gate:8795
+      ALFRED_MODEL: ${ALFRED_MODEL:-claude-sonnet-5-5}
+      ALFRED_JOB_MAX_MINUTES: ${ALFRED_JOB_MAX_MINUTES:-60}
+    networks: [alfred]
+    volumes:
+      - alfred-work:/work
+    # Builds and tests are heavy: at most 2 of the 4 CPUs, and they give way to voice and the brain.
+    cpus: 2
+    cpu_shares: 256
+    mem_limit: 3g
+    pids_limit: 1024
+    restart: unless-stopped
+
+  # alfred-gate (Rust): the only holder of Alfred's keys. Counts his model spend per job,
+  # pushes only approved alfred/<job>-* branches (never with force), opens his pull
+  # requests, and merges only when Dan's relay asks after the user's yes on the orb.
+  alfred-gate:
+    image: ghcr.io/manjunathhari/jarvis-alfred-gate:${JARVIS_TAG:-main}
+    environment:
+      ALFRED_SECRET: ${ALFRED_SECRET:-}
+      ALFRED_REPO: ${ALFRED_REPO:-manjunathhari/jarvis-deepseek-harness}
+      ALFRED_BASE_BRANCH: ${ALFRED_BASE_BRANCH:-main}
+      ALFRED_GITHUB_TOKEN: ${ALFRED_GITHUB_TOKEN:-}
+      # A separate Anthropic key (with its own spend limit) is best; Dan's key is the fallback.
+      ALFRED_LLM_KEY: ${ALFRED_ANTHROPIC_API_KEY:-${ANTHROPIC_API_KEY:-}}
+      ALFRED_JOB_BUDGET_USD: ${ALFRED_JOB_BUDGET_USD:-5}
+    # Off (refuses to start, restarting slowly) until ALFRED_SECRET is set.
+    entrypoint: ["/bin/sh", "-c", "if [ -z \"$${ALFRED_SECRET}\" ]; then echo 'alfred-gate: off (ALFRED_SECRET is not set)'; exec sleep infinity; fi; exec /usr/local/bin/alfred-gate"]
+    networks: [alfred]
+    volumes:
+      - alfred-gate-data:/data
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
 networks:
   default:
   memory:
+  alfred:
 
 volumes:
   ts-state:
   ts-socket:
   jarvis-data:
   memory-data:
+  alfred-work:
+  alfred-gate-data:

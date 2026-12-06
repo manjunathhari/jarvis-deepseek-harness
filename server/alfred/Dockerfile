@@ -1,0 +1,44 @@
+# Alfred: Dan's developer colleague. DeepSeek Harness (pinned) in full-access mode with
+# the jarvis-alfred-worker plugin, plus the tools to build and test Dan's repository
+# (Node, Rust, Python, git). No keys ever enter this image or container: model calls,
+# git and GitHub go through alfred-gate. See docs/alfred.md.
+
+FROM node:24.22.3-bookworm-slim AS worker
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY . ./
+RUN mkdir -p /out && npm run typecheck && npm run build \
+    && v="0.1.0-c$(find src cordis.patch.yml package.json -type f -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12)" \
+    && npm version --no-git-tag-version --allow-same-version "$v" >/dev/null \
+    && npm pack --pack-destination /out
+
+FROM rust:1.97-bookworm
+ARG DSH_VERSION=0.2.2-rc.5
+COPY --from=node:24.22.3-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:24.22.3-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && apt-get update && apt-get install -y --no-install-recommends \
+       tini iptables ca-certificates git python3 python3-pip python3-venv ripgrep jq pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install -g --ignore-scripts @deepseek-ai/dsh@${DSH_VERSION} pnpm@10.28.0 \
+    && npm cache clean --force \
+    && useradd --create-home --uid 10003 alfred \
+    && mkdir -p /work && chown alfred:alfred /work
+COPY --from=worker /out/jarvis-alfred-worker-*.tgz /opt/alfred/jarvis-alfred-worker.tgz
+COPY profile/ /opt/alfred/profile/
+COPY entrypoint.sh /usr/local/bin/alfred-entrypoint
+COPY start.sh /usr/local/bin/alfred-start
+RUN chmod +x /usr/local/bin/alfred-entrypoint /usr/local/bin/alfred-start
+ENV DSH_HOME=/work/dsh \
+    ALFRED_WORK=/work \
+    DSH_PERMISSION_MODE=danger-full-access \
+    ALFRED_LLM_PLACEHOLDER=via-alfred-gate \
+    CARGO_HOME=/work/home/.cargo-cache \
+    NODE_ENV=development
+VOLUME ["/work"]
+EXPOSE 8800
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s CMD node -e "fetch('http://127.0.0.1:8800/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+# Starts as root only to set the firewall, then drops to the alfred user with no capabilities.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/alfred-entrypoint"]

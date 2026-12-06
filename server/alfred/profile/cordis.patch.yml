@@ -1,0 +1,22 @@
+# Alfred's profile: the user layer after dsh-base, dsh-web-app and jarvis-alfred-worker.
+# There are no keys in Alfred's container. His model calls go to alfred-gate, which
+# adds the real key and counts every reply against the job's budget; the key named
+# here is a placeholder the gate throws away.
+- id: llm-pi-ai
+  config:
+    providers:
+      anthropic:
+        apiKeyEnv: ALFRED_LLM_PLACEHOLDER
+        baseURL: !!js "process.env.ALFRED_LLM_BASE_URL ?? 'http://alfred-gate:8795/llm'"
+        retryPolicy:
+          mode: normal
+          maxRetries: 2
+
+- id: agent-default-model
+  config:
+    provider: anthropic
+    model: !!js "process.env.ALFRED_MODEL ?? 'claude-sonnet-5-5'"
+
+# Session titles would be extra model calls that belong to no job.
+- id: session-title-llm
+  disabled: true

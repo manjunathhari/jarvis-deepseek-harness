@@ -33,6 +33,7 @@
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { alfredReply } from './mock-alfred.mjs'
 
 const port = Number(process.env.MOCK_LLM_PORT ?? 9911)
 const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -47,6 +48,8 @@ function lastUserText(messages) {
     if (text.startsWith('[model changed:')) continue
     // ...and a session-context reminder after the first message of a new conversation.
     if (text.startsWith('<system-reminder>')) continue
+    // ...and a clock note per turn when an agent preset brings the time-context plugin.
+    if (text.startsWith('Time sampled while preparing')) continue
     return text
   }
   return ''
@@ -143,11 +146,16 @@ createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
     await sleep(150) // pretend network + model latency
 
+    // Which tool Dan called last, for his Alfred lines.
+    const lastCall = messages.findLast(m => m.role === 'assistant' && m.tool_calls?.length)?.tool_calls?.[0]?.function?.name ?? ''
     if (systemText(messages).includes('You are a helper working for Dan')) {
       await helperReply(res, request, messages)
+    } else if (systemText(messages).includes('You are Alfred, a senior software developer')) {
+      await alfredReply(res, messages, { streamText, streamToolCall, lastUserText })
     } else if (last?.role === 'tool') {
       const text = String(last.content ?? '')
-      if (/^(Moved|Resized|Snapped|Arranged|Brought|Could not|w-|Monitor|No windows)/.test(text) || /is now/.test(text)) await streamText(res, `Done. ${text}`)
+      if (lastCall.startsWith('alfred_')) await streamText(res, `Alfred tool said: ${text}`)
+      else if (/^(Moved|Resized|Snapped|Arranged|Brought|Could not|w-|Monitor|No windows)/.test(text) || /is now/.test(text)) await streamText(res, `Done. ${text}`)
       else if (/Approved/.test(text)) await streamText(res, 'Approved and done, sir.')
       else if (/Not approved/.test(text)) await streamText(res, 'Very good, sir. I left it alone.')
       else if (/Opened window/.test(text)) await streamText(res, 'I have opened a window for you, sir.')
@@ -182,7 +190,30 @@ createServer((req, res) => {
         ['move window w-nope', 'move_window', { windowId: 'w-nope', x: 10, y: 10 }],
       ].find(([phrase]) => lower.includes(phrase))
       const slow = (n, extra = {}) => Array.from({ length: n }, (_, i) => ['spawn_helper', { task: `slow job ${i + 1}`, role: 'writer', ...extra }])
-      if (said.includes('[helper update]')) {
+      // Alfred lines: the job id is the one named, or the last one in the conversation.
+      const jobId = /\b(j\d+)\b/.exec(said)?.[1]
+        ?? [...messages.map(m => String(typeof m.content === 'string' ? m.content : '')).join('\n').matchAll(/\b(j\d+)\b/g)].at(-1)?.[1] ?? 'j1'
+      // A user line that arrives with an Alfred update folded in is still answered as asked.
+      const asked = lower.replace(/\[alfred update\][\s\S]*?\[\/alfred update\]\n?/, '').trim()
+      const alfredLine = [
+        [/ask alfred to add dark mode to the sketch pad/, 'alfred_start', { request: 'add dark mode to the sketch pad', context: 'The sketch pad is sketch.js.' }],
+        [/ask alfred for an expensive job/, 'alfred_start', { request: 'an expensive job' }],
+        [/ask alfred for a slow job/, 'alfred_start', { request: 'a slow job' }],
+        [/^tell alfred (.+)/, 'alfred_say', m => ({ jobId, message: m[1] })],
+        [/^show the alfred plan/, 'alfred_plan', { jobId }],
+        [/^ask alfred to change the plan: (.+)/, 'alfred_revise', m => ({ jobId, comments: m[1] })],
+        [/^approve alfred's plan v(\d+)/, 'alfred_approve', m => ({ jobId, version: Number(m[1]) })],
+        [/^alfred status/, 'alfred_status', { jobId }],
+        [/^show the alfred receipt/, 'alfred_receipt', { jobId }],
+        [/^merge alfred's pr/, 'alfred_merge', { jobId }],
+        [/^cancel the alfred job/, 'alfred_cancel', { jobId }],
+      ].map(([re, tool, args]) => { const m = re.exec(asked); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
+      if (alfredLine) {
+        streamToolCall(res, ...alfredLine)
+      } else if (said.includes('[alfred update]')) {
+        const lines = said.split('\n').filter(l => /^alfred j\d+/.test(l))
+        await streamText(res, `Alfred update: ${lines.join(' / ')}`)
+      } else if (said.includes('[helper update]')) {
         const lines = said.split('\n').filter(l => /^helper h\d+/.test(l))
         await streamText(res, `Update: ${lines.join(' / ')}`)
       } else if (lower.includes('gravity review, sketch and quiz')) {
