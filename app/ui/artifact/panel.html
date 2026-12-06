@@ -1,11 +1,13 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="glass">
 <head>
   <meta charset="utf-8">
   <title>Jarvis</title>
+  <link rel="stylesheet" href="../glass.css">
   <link rel="stylesheet" href="panel.css">
 </head>
 <body>
+  <div class="glass-pane">
   <!-- An artifact panel: Dan's rich content in a sandboxed frame, with Claude-style controls.
        This page can only call the artifact commands for its own window. -->
   <header class="bar">
@@ -30,8 +32,10 @@
   <main class="stage">
     <iframe id="frame" title="Artifact" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
   </main>
+  </div>
   <div class="toast" id="toast" role="status" hidden></div>
   <script src="../freeze.js"></script>
+  <script src="../winctl.js"></script>
   <script src="panel-core.js"></script>
   <script src="panel.js"></script>
 </body>

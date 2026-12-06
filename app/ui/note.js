@@ -49,3 +49,11 @@ document.getElementById('url').addEventListener('click', () => {
 
 listen('content-updated', load);
 load();
+
+// No Windows title bar: the header moves the window and holds its buttons (winctl.js).
+(() => {
+  const head = document.getElementById('head');
+  window.DanWindow.moveBy(head);
+  const ctl = window.DanWindow.controls();
+  if (ctl) head.append(ctl);
+})();

@@ -288,7 +288,9 @@
         if (c) this.change({ action: 'add', type: c[0], ...(c[1] ? { scope: c[1] } : {}) });
       });
       const reset = button('mr-btn mr-ghost', 'Reset', 'Back to the starting layout', () => this.change({ action: 'reset' }));
-      this.head.replaceChildren(title, when, el('span', 'mr-gap'), add, reset);
+      // The PC window adds its own minimise / maximise / close buttons (it has no title bar).
+      const tools = this.opts.headTools?.();
+      this.head.replaceChildren(title, when, el('span', 'mr-gap'), add, reset, ...(tools ? [tools] : []));
     }
 
     refreshTimes() {

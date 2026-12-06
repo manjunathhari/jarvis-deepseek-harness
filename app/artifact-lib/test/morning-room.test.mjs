@@ -66,6 +66,8 @@ async function openRoom({ device = 'pc', viewport = { width: 1180, height: 780 }
         },
       },
       event: { listen: async (name, fn) => { listeners[name] = fn } },
+      window: { getCurrentWindow: () => Object.fromEntries(['minimize', 'toggleMaximize', 'close', 'startDragging']
+        .map(m => [m, async () => { window.__calls.push({ cmd: `window.${m}`, args: {} }) }])) },
     }
     window.__emit = (name, payload) => listeners[name]?.({ payload })
     window.__device = device
@@ -198,6 +200,24 @@ test('the room freezes its own prototype, not the player frame', async () => {
   await page.waitForFunction(() => window.__calls.some(c => c.args?.event?.state === 'playing'))
   const frame = page.frames().find(f => f.url().startsWith('https://www.youtube-nocookie.com'))
   assert.equal(await frame.evaluate(() => Object.isFrozen(Object.prototype)), false)
+  await page.close()
+})
+
+test('the PC window has no title bar: the header moves it and holds its buttons', async () => {
+  const { page } = await openRoom()
+  const ctl = page.locator('.mr-head .win-ctl')
+  assert.equal(await ctl.locator('button').count(), 3)
+  assert.equal(await ctl.evaluate(e => getComputedStyle(e).opacity), '0')
+  await page.hover('.mr-title')
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.win-ctl')).opacity === '1')
+  await page.mouse.down(); await page.mouse.up()
+  await page.click('[aria-label="Minimise"]')
+  await page.click('[aria-label="Close"]')
+  const calls = await page.evaluate(() => window.__calls.map(c => c.cmd).filter(c => c.startsWith('window.')))
+  assert.deepEqual(calls, ['window.startDragging', 'window.minimize', 'window.close'])
+  // Redrawing the room keeps one set of buttons.
+  await page.click('[data-id="t-india"] [aria-label="Fold India"]')
+  assert.equal(await page.locator('.win-ctl').count(), 1)
   await page.close()
 })
 

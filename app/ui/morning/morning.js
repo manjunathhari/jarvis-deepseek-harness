@@ -15,7 +15,10 @@ function toast(text) {
   toast.timer = setTimeout(() => { t.hidden = true; }, 3500);
 }
 
+// The window has no Windows title bar: the room's header moves it (../winctl.js), and
+// minimise / maximise / close show at its right end on hover.
 const opts = {
+  headTools: () => window.DanWindow.controls(),
   device: 'pc',
   send: (event) => invoke('room_event', { event }),
   openLink: (url) => invoke('room_open_link', { url }).catch((e) => toast(String(e))),
@@ -28,7 +31,7 @@ async function load() {
   try { w = await invoke('window_content'); } catch { toast('This window has no content.'); return; }
   const data = w.room?.data ?? {};
   if (room) room.update(data);
-  else room = window.MorningRoom.mount(document.getElementById('room'), data, opts);
+  else { room = window.MorningRoom.mount(document.getElementById('room'), data, opts); window.DanWindow.moveBy(room.head); }
   // A play command that came while this window was still loading.
   const player = w.room?.player;
   if (player && JSON.stringify(player) !== lastPlayer) {
