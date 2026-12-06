@@ -228,13 +228,29 @@ changes `.github/workflows/`, so Alfred cannot change CI to reach the repository
 secrets. Also add a branch ruleset on `main` ("Require a pull request before
 merging", "Block force pushes"). Then even a leaked token cannot push to main.
 
+### Putting the token on the server
+
+The token goes into a root-only file on the VPS, never into a chat, a deploy
+request or hPanel's Docker Manager form (saving that form redeploys an old compose).
+From hPanel's browser terminal for the VPS, or `ssh` over the tailnet:
+
+```sh
+sudo install -d -m 700 /opt/jarvis-secrets
+sudo sh -c 'umask 077; printf "Alfred GitHub token: "; stty -echo; read t; stty echo; echo; printf "ALFRED_GITHUB_TOKEN=%s\n" "$t" > /opt/jarvis-secrets/alfred.env'
+```
+
+The token is typed hidden and is never echoed. To give Alfred his own Anthropic key,
+add a line `ALFRED_ANTHROPIC_API_KEY=...` the same way (append with `>>`).
+alfred-gate reads the file at every deploy (`env_file` in `server/compose.yaml`), so
+redeploys keep it. To renew the token, run the command again and redeploy.
+
 ## Settings (server environment)
 
 | variable | where | meaning |
 |---|---|---|
 | `ALFRED_SECRET` | jarvis + alfred-gate | random, 24+ characters; Alfred is off until it is set |
-| `ALFRED_GITHUB_TOKEN` | alfred-gate | the fine-grained token above |
-| `ALFRED_ANTHROPIC_API_KEY` | alfred-gate | a separate key with its own spend limit is best; Dan's `ANTHROPIC_API_KEY` is used if empty |
+| `ALFRED_GITHUB_TOKEN` | `/opt/jarvis-secrets/alfred.env` | the fine-grained token above (not the project env) |
+| `ALFRED_ANTHROPIC_API_KEY` | `/opt/jarvis-secrets/alfred.env` | optional: a separate key with its own spend limit; Dan's `ANTHROPIC_API_KEY` is used if absent |
 | `ALFRED_REPO` | both | `manjunathhari/jarvis-deepseek-harness` |
 | `ALFRED_BASE_BRANCH` | alfred-gate | `main` |
 | `ALFRED_MODEL` | alfred | `claude-sonnet-5-5` |

@@ -433,7 +433,8 @@ async fn main() -> anyhow::Result<()> {
         data: data.clone(),
         secret,
         llm_upstream: env("ALFRED_LLM_UPSTREAM").unwrap_or_else(|| "https://api.anthropic.com".into()),
-        llm_key: env("ALFRED_LLM_KEY"),
+        // A separate key for Alfred (from the secrets file) wins over Dan's.
+        llm_key: env("ALFRED_ANTHROPIC_API_KEY").or_else(|| env("ALFRED_LLM_KEY")),
         llm_bearer: env("ALFRED_LLM_AUTH").as_deref() == Some("bearer"),
         prices: parse_prices(&env("ALFRED_PRICES").unwrap_or_else(|| DEFAULT_PRICES.into())),
         budget_usd: env("ALFRED_JOB_BUDGET_USD").and_then(|v| v.parse().ok()).unwrap_or(5.0),
