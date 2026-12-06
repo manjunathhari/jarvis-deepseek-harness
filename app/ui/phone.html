@@ -14,7 +14,7 @@
     <header class="topbar">
       <div class="brand"><span class="dot"></span>Dan</div>
       <div class="link-state" id="link-state"></div>
-      <button class="icon notes-btn" id="notes-btn" hidden aria-label="Notes Dan opened">▣ <span id="notes-count">0</span></button>
+      <button class="icon notes-btn" id="notes-btn" hidden aria-label="Windows Dan opened">Windows <span id="notes-count">0</span></button>
       <button class="icon gear-top" id="gear" title="Settings" aria-label="Settings">⚙</button>
     </header>
 
@@ -45,20 +45,20 @@
       <button type="submit" class="send" aria-label="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13"></path><path d="M12 5l7 7-7 7"></path></svg></button>
     </form>
 
-    <!-- Notes Dan opens: full screen, one at a time, with tabs when there are several. -->
-    <section class="sheet" id="note-sheet" hidden role="dialog" aria-labelledby="note-title">
+    <!-- Windows Dan opens: full-screen cards. Swipe left and right between them, pull a card
+         down to close it, "All" shows every window, "Chat" goes back to the conversation. -->
+    <section class="sheet notes" id="note-sheet" hidden role="dialog" aria-labelledby="note-title">
       <header class="sheet-head">
+        <button class="back-chat" id="note-hide" aria-label="Back to chat">‹ Chat</button>
         <div class="sheet-title" id="note-title"></div>
-        <button class="card-x" id="note-hide" title="Back to Dan" aria-label="Back to Dan">⌄</button>
-        <button class="card-x" id="note-close" title="Close this note" aria-label="Close this note">✕</button>
+        <button class="card-x pos" id="note-all" aria-label="All windows"><span id="note-pos">1/1</span></button>
+        <button class="card-x" id="note-copy" title="Copy all" aria-label="Copy all of this window">⧉</button>
+        <button class="card-x" id="note-close" title="Close this window" aria-label="Close this window">✕</button>
       </header>
-      <nav class="note-tabs" id="note-tabs"></nav>
-      <div class="note-scroll">
-        <div class="note-url" id="note-url" hidden></div>
-        <img class="note-shot" id="note-shot" alt="What Dan sees on the page" hidden>
-        <pre class="note-body" id="note-body"></pre>
-      </div>
+      <div class="cards" id="cards"></div>
+      <div class="note-grid" id="note-grid" hidden role="listbox" aria-label="All windows"></div>
     </section>
+    <div class="toast" id="toast" role="status" hidden></div>
 
     <form class="sheet setup" id="setup" hidden autocomplete="off">
       <header class="sheet-head">

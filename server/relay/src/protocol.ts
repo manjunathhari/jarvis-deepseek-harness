@@ -5,7 +5,7 @@ export const PROTOCOL_VERSION = 1 as const
 export type ApprovalAnswer = 'allowed-once' | 'rejected'
 
 export type ClientFrame =
-  | { v: 1; type: 'say'; requestId: string; text: string; sentAt?: number; via?: 'voice' | 'text' }
+  | { v: 1; type: 'say'; requestId: string; text: string; sentAt?: number; via?: 'voice' | 'text'; screen?: Screen }
   | { v: 1; type: 'settings.set'; voiceModel?: string; textModel?: string; persona?: string }
   | { v: 1; type: 'cancel'; requestId: string }
   | { v: 1; type: 'approval.answer'; approvalId: string; outcome: ApprovalAnswer }
@@ -13,6 +13,27 @@ export type ClientFrame =
   | { v: 1; type: 'window.closed'; windowId: string }
   | { v: 1; type: 'desk.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'ping'; at?: number }
+
+/** The asking device's screen, in CSS px (the phone sends it with every request). */
+export interface Screen { width: number; height: number; orientation: 'portrait' | 'landscape' }
+
+/** Read an optional screen description; anything odd is dropped rather than refused. */
+export function parseScreen(value: unknown): Screen | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const s = value as Record<string, unknown>
+  const size = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 20_000
+  if (!size(s.width) || !size(s.height)) return undefined
+  const orientation = s.orientation === 'landscape' || s.orientation === 'portrait'
+    ? s.orientation
+    : (s.width as number) > (s.height as number) ? 'landscape' : 'portrait'
+  return { width: s.width as number, height: s.height as number, orientation }
+}
+
+/** The line put in front of each request so Dan knows where the user is. */
+export function deviceLine(phone: boolean, screen?: Screen): string {
+  const where = phone ? 'phone' : 'pc'
+  return screen === undefined ? `[device: ${where}]` : `[device: ${where}, ${screen.orientation} ${screen.width}x${screen.height}]`
+}
 
 export type TurnStatus = 'completed' | 'cancelled' | 'failed'
 
@@ -85,6 +106,7 @@ export function parseClientFrame(raw: string): ClientFrame {
         v: 1, type: 'say', requestId: f.requestId, text: f.text,
         ...(typeof f.sentAt === 'number' ? { sentAt: f.sentAt } : {}),
         ...(f.via === 'voice' || f.via === 'text' ? { via: f.via } : {}),
+        ...(parseScreen(f.screen) === undefined ? {} : { screen: parseScreen(f.screen) }),
       }
     case 'settings.set': {
       const out: { v: 1; type: 'settings.set'; voiceModel?: string; textModel?: string; persona?: string } = { v: 1, type: 'settings.set' }

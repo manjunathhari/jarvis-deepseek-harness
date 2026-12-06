@@ -13,7 +13,17 @@ import type { DeskOp, NoteStyle, ServerFrame } from './protocol.js'
 
 type WindowFrame = Extract<ServerFrame, { type: 'window.open' | 'window.update' | 'window.close' }>
 
-export interface DeskAnswer { ok: boolean; error?: string; data?: Record<string, unknown> }
+export interface DeskAnswer {
+  ok: boolean
+  error?: string
+  data?: Record<string, unknown>
+  /** Set when the request came from the phone, where windows are full-screen cards and cannot be arranged. */
+  onPhone?: boolean
+}
+
+/** What arranging tools report on the phone: a calm "nothing to do", not an error to retry. */
+export const PHONE_NOTHING_TO_ARRANGE = 'Nothing to do: the user is on the phone, where windows are full-screen cards they swipe through. '
+  + 'There is nothing to move, size or arrange there, so do not try again.'
 
 export interface WindowBridge {
   connected(): boolean
@@ -105,10 +115,11 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
 
   ctx.tools.register(defineTool({
     name: 'open_window',
-    description: 'Open a new window on the user\'s PC desktop and show content in it. '
+    description: 'Open a new window on the device the user is using (a desktop window on the PC, a swipeable full-screen card on the phone) and show content in it. '
       + 'Use it whenever the answer is longer than two sentences, is a list, or the user asks to see something. '
       + 'Keep your spoken reply short and put the detail in the window. '
-      + 'Kind "note" shows plain text (line breaks kept). Returns the windowId to update or close it later.',
+      + 'Kind "note" shows plain text (line breaks kept). Put anything the user may want to copy (a prompt, code, a command, an address) in its own ``` block: the phone shows a copy button on each block. '
+      + 'Returns the windowId to update or close it later.',
     parameters: {
       kind: { type: 'string', required: true, enum: ['note'], description: 'Window type. Only "note" exists in the spike.' },
       title: { type: 'string', required: true, description: 'Short window title, at most 60 characters.' },
@@ -259,6 +270,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
     output: deskOutput,
     async execute(args) {
       const answer = await bridge.desk('move', defined(args))
+      if (answer.onPhone) return { ok: true, message: PHONE_NOTHING_TO_ARRANGE }
       const w = fmt.asWindow(answer.data)
       if (!answer.ok || w === undefined) return failed('move', args.windowId, answer.error)
       return { ok: true, message: fmt.moved(w, args.position, screenCount(answer.data)) }
@@ -278,6 +290,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
     output: deskOutput,
     async execute(args) {
       const answer = await bridge.desk('resize', defined(args))
+      if (answer.onPhone) return { ok: true, message: PHONE_NOTHING_TO_ARRANGE }
       const w = fmt.asWindow(answer.data)
       if (!answer.ok || w === undefined) return failed('resize', args.windowId, answer.error)
       const preset = (answer.data as { preset?: unknown }).preset
@@ -295,6 +308,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
     output: deskOutput,
     async execute(args) {
       const answer = await bridge.desk('state', defined(args))
+      if (answer.onPhone) return { ok: true, message: PHONE_NOTHING_TO_ARRANGE }
       const w = fmt.asWindow(answer.data)
       if (!answer.ok || w === undefined) return failed(`set the window to ${args.state}`, args.windowId, answer.error)
       return { ok: true, message: fmt.stateChanged(w) }
@@ -311,6 +325,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
     output: deskOutput,
     async execute(args) {
       const answer = await bridge.desk('focus', defined(args))
+      if (answer.onPhone) return { ok: true, message: PHONE_NOTHING_TO_ARRANGE }
       const w = fmt.asWindow(answer.data)
       if (!answer.ok || w === undefined) return failed('focus', args.windowId, answer.error)
       return { ok: true, message: fmt.focused(w, args.alwaysOnTop) }
@@ -328,6 +343,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
     output: deskOutput,
     async execute(args) {
       const answer = await bridge.desk('snap', defined(args))
+      if (answer.onPhone) return { ok: true, message: PHONE_NOTHING_TO_ARRANGE }
       const w = fmt.asWindow(answer.data)
       if (!answer.ok || w === undefined) return failed('snap', args.windowId, answer.error)
       return { ok: true, message: fmt.snapped(w, args.to, screenCount(answer.data)) }
@@ -345,6 +361,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
     output: deskOutput,
     async execute(args) {
       const answer = await bridge.desk('arrange', defined(args))
+      if (answer.onPhone) return { ok: true, message: PHONE_NOTHING_TO_ARRANGE }
       if (!answer.ok) return failed('arrange the windows', undefined, answer.error)
       const monitor = (answer.data as { monitor?: unknown } | undefined)?.monitor
       const count = screenCount(answer.data)
@@ -362,6 +379,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
     output: deskOutput,
     async execute() {
       const answer = await bridge.desk('screens', {})
+      if (answer.onPhone) return { ok: true, message: PHONE_NOTHING_TO_ARRANGE }
       if (!answer.ok) return failed('read the screens', undefined, answer.error)
       const screens = fmt.asScreens(answer.data)
       return { ok: true, message: screens.length === 0 ? 'No monitors found.' : screens.map(fmt.screenLine).join('\n') }

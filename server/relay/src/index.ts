@@ -28,7 +28,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
 import { reportOldIdentity } from './diagnose.js'
 import { BrainStore, HOUSE_RULES, matchModel, parseChoices, type Via } from './brain.js'
-import { parseClientFrame, type ServerFrame, type TurnStatus } from './protocol.js'
+import { deviceLine, parseClientFrame, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
@@ -184,7 +184,7 @@ export function apply(ctx: Context): void {
       const target = deskTarget()
       if (target?.phone) {
         deskWaiters.delete(requestId)
-        return { ok: false, error: 'the user is on the phone, where windows are full screen and cannot be moved or arranged' }
+        return { ok: false, onPhone: true, error: 'the user is on the phone, where windows are full-screen cards and cannot be moved or arranged' }
       }
       if (!sendTo(target, { v: 1, type: 'desk.command', requestId, op, args })) {
         deskWaiters.delete(requestId)
@@ -401,7 +401,7 @@ export function apply(ctx: Context): void {
     // for a browser tab; non-Jarvis requests still reach it through next().
   }, { prepend: true })
 
-  async function runTurn(client: Client, requestId: string, text: string, via: Via): Promise<void> {
+  async function runTurn(client: Client, requestId: string, text: string, via: Via, screen?: Screen): Promise<void> {
     rotateIfNeeded()
     if (rotating !== undefined) await rotating
     if (handle === undefined) handle = await openSession()
@@ -415,7 +415,9 @@ export function apply(ctx: Context): void {
     const active = turn
     sendTo(client, { v: 1, type: 'turn.start', requestId })
     try {
-      agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+      // Dan sees which device each request comes from, so he can fit replies and windows to it.
+      const said = `${deviceLine(client.phone, screen)}\n${text}`
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: said }], source: { kind: 'user' } }))
       await agent.whenIdle()
       await ctx.sessions.flush(agent.session)
     } catch (error) {
@@ -533,7 +535,7 @@ export function apply(ctx: Context): void {
             return
           }
           const requestId = frame.requestId
-          void runTurn(client, requestId, frame.text, frame.via ?? 'text').catch((error) => {
+          void runTurn(client, requestId, frame.text, frame.via ?? 'text', frame.screen).catch((error) => {
             send({ v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
           })
           return

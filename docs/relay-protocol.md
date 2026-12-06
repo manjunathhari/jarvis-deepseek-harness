@@ -37,8 +37,12 @@ PC: Jarvis app ──WebSocket (Tailscale)──▶ jarvis-gate :8790 (Rust)
   prefixes) are phones. Device names are 1 to 64 letters, digits, `.`, `-`, `_`.
 - A request's `turn.start`, `text`, `turn.end`, approval cards and the windows it
   opens go only to the device that sent the `say`. `settings` goes to every device.
-  Desk commands (move, arrange, screens) never go to a phone: the tool is told the
-  user is on the phone. With no request running, window tools use the PC.
+  Desk commands (move, arrange, screens) never go to a phone: the tool answers with a
+  calm "nothing to do" (not an error), so Dan does not retry.
+- Each request reaches Dan with a device line in front, such as
+  `[device: phone, portrait 412x915]` or `[device: pc]`. The phone adds an optional
+  `screen: { width, height, orientation }` (CSS px, 1 to 20000; orientation `portrait` or
+  `landscape`) to its `say` frames; the gate checks it and the relay drops odd values. With no request running, window tools use the PC.
 - Both sides send `ping` every 15 s; the server drops a socket silent for 45 s.
 
 Every frame is one JSON object with `"v": 1` and a `"type"`.
@@ -47,7 +51,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 
 | type | fields | meaning |
 |---|---|---|
-| `say` | `requestId`, `text`, `sentAt`, `via?` (`voice` \| `text`) | A typed or spoken request. Starts a turn. `via` picks the brain model (see Brain settings); missing means `text`. |
+| `say` | `requestId`, `text`, `sentAt`, `via?` (`voice` \| `text`), `screen?` | A typed or spoken request. Starts a turn. `via` picks the brain model (see Brain settings); missing means `text`. `screen` is the phone's screen (see above). |
 | `settings.set` | `voiceModel?`, `textModel?`, `persona?` | Change the brain settings. An empty `persona` means back to the default. Answered with `settings` (and `error` code `BAD_SETTINGS` if refused). |
 | `cancel` | `requestId` | Stop the turn now (talk-over, Esc, "stop"). |
 | `approval.answer` | `approvalId`, `outcome` (`allowed-once` \| `rejected`) | The user's answer on the orb's approval card. |

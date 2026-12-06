@@ -106,12 +106,20 @@ log.addEventListener('scroll', () => { if (nearBottom()) $('jump').hidden = true
 $('jump').addEventListener('click', scrollToLatest);
 
 // ── talking to the brain ─────────────────────────────────────────────────
+// Sent with each request so Dan knows he is on the phone and how much room there is.
+function screenNow() {
+  return {
+    width: Math.round(window.innerWidth),
+    height: Math.round(window.innerHeight),
+    orientation: matchMedia('(orientation: landscape)').matches ? 'landscape' : 'portrait',
+  };
+}
 async function send(text, { via = 'text' } = {}) {
   if (!text.trim()) return null;
   if (currentRequest) await invoke('cancel', { requestId: currentRequest });
   addMessage('me', text.trim());
   try {
-    currentRequest = await invoke('say', { text, via });
+    currentRequest = await invoke('say', { text, via, screen: screenNow() });
     textStreaming = false;
     addMessage('jarvis', '', { requestId: currentRequest, pending: true });
     refreshActivity();
@@ -209,56 +217,314 @@ listen('jarvis-frame', ({ payload: f }) => {
   }
 });
 
-// ── notes Dan opens: full-screen sheets ──────────────────────────────────
-const notes = new Map();        // windowId -> { title, content, style }
-let shownNote = null;
-function renderNotes() {
-  $('notes-btn').hidden = notes.size === 0;
-  $('notes-count').textContent = String(notes.size);
-  if (shownNote && !notes.has(shownNote)) shownNote = null;
-  if (!shownNote) { $('note-sheet').hidden = true; return; }
-  const n = notes.get(shownNote);
-  $('note-title').textContent = n.title;
-  const body = $('note-body');
+// ── windows Dan opens: a stack of full-screen cards ──────────────────────
+// Swipe left and right between cards (native scroll snapping), pull a card down to close
+// it, "All" shows a grid of every window, "‹ Chat" goes back to the conversation in one tap.
+// Text is shown in a proportional font; ``` blocks get a box with their own Copy button, and
+// a heading's section is copied by long-pressing the heading (or its ⧉ button).
+const notes = new Map();        // windowId -> { title, content, style, kind, url, image, el, sections }
+const cards = $('cards');
+let sheetOpen = false;
+let currentId = null;
+
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, 1600);
+}
+async function copyText(text, done = 'Copied') {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Older WebViews: the textarea trick still works inside a tap.
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (!ok) { toast('Could not copy'); return; }
+  }
+  navigator.vibrate?.(20);
+  toast(done);
+}
+
+/** A heading: markdown "# ...", an ALL-CAPS line (lower case allowed in brackets), or a line underlined with === / ---. */
+function headingOf(line, next) {
+  const t = line.trim();
+  const md = /^#{1,6}\s+(.+)$/.exec(t);
+  if (md) return { text: md[1].trim(), underlined: false };
+  if (t.length < 3 || t.length > 90) return null;
+  const head = t.split('(')[0];
+  if (/[A-Z]/.test(head) && !/[a-z]/.test(head) && /^[A-Z0-9]/.test(t)) return { text: t, underlined: false };
+  if (next !== undefined && /^\s*(={3,}|-{3,})\s*$/.test(next) && !/^\s*[-=_]{3,}\s*$/.test(line)) return { text: t, underlined: true };
+  return null;
+}
+
+/** Split a note into paragraphs, headings (each starting a section), code blocks and rules. */
+function parseNote(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [], sections = [];
+  let para = [], fence = null, section = null;
+  const keep = (line) => { if (section) section.lines.push(line); };
+  const flush = () => { if (para.length && para.some(l => l.trim())) blocks.push({ t: 'p', text: para.join('\n').replace(/^\n+|\n+$/g, '') }); para = []; };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      if (/^\s*```/.test(line)) { blocks.push({ t: 'code', text: fence.join('\n') }); fence = null; }
+      else fence.push(line);
+      keep(line);
+      continue;
+    }
+    if (/^\s*```/.test(line)) { flush(); fence = []; keep(line); continue; }
+    const h = headingOf(line, lines[i + 1]);
+    if (h) {
+      flush();
+      section = { title: h.text, lines: [line] };
+      sections.push(section);
+      blocks.push({ t: 'h', text: h.text, sec: sections.length - 1 });
+      if (h.underlined) section.lines.push(lines[++i]);
+      continue;
+    }
+    if (/^\s*[-=_]{3,}\s*$/.test(line)) { flush(); blocks.push({ t: 'hr' }); continue; }
+    para.push(line);
+    keep(line);
+  }
+  if (fence) blocks.push({ t: 'code', text: fence.join('\n') });
+  flush();
+  return { blocks, sections: sections.map(s => ({ title: s.title, text: s.lines.join('\n').trim() })) };
+}
+
+function onLongPress(el, fn) {
+  let timer = null, x = 0, y = 0;
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  el.addEventListener('touchstart', (e) => {
+    x = e.touches[0].clientX; y = e.touches[0].clientY;
+    timer = setTimeout(() => { timer = null; fn(); }, 500);
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    if (Math.hypot(e.touches[0].clientX - x, e.touches[0].clientY - y) > 10) cancel();
+  }, { passive: true });
+  el.addEventListener('touchend', cancel);
+  el.addEventListener('touchcancel', cancel);
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+function renderBody(n, body) {
+  const isWeb = n.kind === 'web';
+  const text = isWeb && n.content === n.url ? '' : n.content;
+  const { blocks, sections } = parseNote(text);
+  n.sections = sections;
+  body.style.fontSize = `${n.style?.fontSize ?? 15}px`;
+  body.replaceChildren(...blocks.map((b) => {
+    if (b.t === 'hr') return document.createElement('hr');
+    if (b.t === 'p') {
+      const p = document.createElement('div');
+      p.className = 'para';
+      p.textContent = b.text;
+      return p;
+    }
+    if (b.t === 'h') {
+      const h = document.createElement('h3');
+      h.className = 'sec';
+      const label = document.createElement('span');
+      label.textContent = b.text;
+      const copy = document.createElement('button');
+      copy.className = 'sec-copy';
+      copy.textContent = '⧉';
+      copy.setAttribute('aria-label', `Copy the section ${b.text}`);
+      const copySection = () => copyText(sections[b.sec].text, 'Section copied');
+      copy.addEventListener('click', copySection);
+      onLongPress(h, copySection);
+      h.append(label, copy);
+      return h;
+    }
+    const box = document.createElement('div');
+    box.className = 'code';
+    const pre = document.createElement('pre');
+    pre.textContent = b.text;
+    const copy = document.createElement('button');
+    copy.className = 'code-copy';
+    copy.textContent = 'Copy';
+    copy.addEventListener('click', () => copyText(b.text));
+    box.append(copy, pre);
+    return box;
+  }));
+}
+
+function buildCard(id, n) {
+  const card = n.el ?? document.createElement('article');
+  card.className = 'card-page';
+  card.dataset.id = id;
+  const isWeb = n.kind === 'web';
   // Web windows (Dan's browser): the address as text and a screenshot (a data: image the
   // app has checked). Nothing here loads or opens the page itself.
-  const isWeb = n.kind === 'web';
-  $('note-url').textContent = isWeb && n.url ? n.url : '';
-  $('note-url').hidden = !(isWeb && n.url);
   const image = isWeb && typeof n.image === 'string' && /^data:image\/(jpeg|png);base64,/.test(n.image) ? n.image : '';
-  if (image) $('note-shot').src = image; else $('note-shot').removeAttribute('src');
-  $('note-shot').hidden = !image;
-  body.textContent = isWeb && n.content === n.url ? '' : n.content;
-  body.style.fontSize = `${n.style?.fontSize ?? 15}px`;
-  body.classList.toggle('mono', !!n.style?.monospace);
-  body.classList.toggle('nowrap', n.style?.wrap === false);
-  $('note-tabs').replaceChildren(...[...notes].map(([id, x]) => {
-    const b = document.createElement('button');
-    b.textContent = x.title;
-    b.className = id === shownNote ? 'on' : '';
-    b.addEventListener('click', () => { shownNote = id; renderNotes(); });
-    return b;
-  }));
-  $('note-tabs').hidden = notes.size < 2;
-  $('note-sheet').hidden = false;
+  let scroll = card.querySelector('.note-scroll');
+  if (!scroll) {
+    scroll = document.createElement('div');
+    scroll.className = 'note-scroll';
+    const url = document.createElement('div'); url.className = 'note-url';
+    const shot = document.createElement('img'); shot.className = 'note-shot'; shot.alt = 'What Dan sees on the page';
+    const body = document.createElement('div'); body.className = 'note-body';
+    scroll.append(url, shot, body);
+    card.append(scroll);
+    pullToClose(card, scroll, id);
+  }
+  const url = scroll.querySelector('.note-url');
+  url.textContent = isWeb && n.url ? n.url : '';
+  url.hidden = !(isWeb && n.url);
+  const shot = scroll.querySelector('.note-shot');
+  if (image) shot.src = image; else shot.removeAttribute('src');
+  shot.hidden = !image;
+  renderBody(n, scroll.querySelector('.note-body'));
+  n.el = card;
+  return card;
 }
+
+/** Pull a card down from the top of its text to close it. */
+function pullToClose(card, scroll, id) {
+  let y0 = null, x0 = 0, dy = 0;
+  card.addEventListener('touchstart', (e) => {
+    if (scroll.scrollTop > 0 || e.touches.length !== 1) { y0 = null; return; }
+    y0 = e.touches[0].clientY; x0 = e.touches[0].clientX; dy = 0;
+  }, { passive: true });
+  card.addEventListener('touchmove', (e) => {
+    if (y0 === null) return;
+    const d = e.touches[0].clientY - y0, dx = e.touches[0].clientX - x0;
+    if (dy === 0 && (d <= 8 || Math.abs(dx) > d)) {
+      // A sideways swipe (to the next card) or an upward scroll: not a pull.
+      if (Math.abs(dx) > 8 || d < -8) y0 = null;
+      return;
+    }
+    dy = Math.max(1, d);
+    card.style.transform = `translateY(${Math.min(d, 400)}px)`;
+    card.style.opacity = String(Math.max(0.3, 1 - d / 400));
+  }, { passive: true });
+  const end = () => {
+    if (y0 === null) return;
+    y0 = null;
+    if (dy > 120) { closeNote(id); return; }
+    card.style.transform = ''; card.style.opacity = '';
+    dy = 0;
+  };
+  card.addEventListener('touchend', end);
+  card.addEventListener('touchcancel', end);
+}
+
+const ids = () => [...notes.keys()];
+function indexOfCurrent() {
+  const w = cards.clientWidth || 1;
+  return Math.min(notes.size - 1, Math.max(0, Math.round(cards.scrollLeft / w)));
+}
+function showHeader() {
+  const list = ids();
+  if (list.length === 0) { $('note-title').textContent = ''; $('note-pos').textContent = '0/0'; return; }
+  const i = Math.max(0, list.indexOf(currentId));
+  $('note-title').textContent = notes.get(list[i])?.title ?? '';
+  $('note-pos').textContent = `${i + 1}/${list.length}`;
+}
+function goTo(id, smooth = false) {
+  const n = notes.get(id);
+  if (!n?.el) return;
+  currentId = id;
+  // Wait a frame so a card just added has its place in the stack.
+  requestAnimationFrame(() => cards.scrollTo({ left: n.el.offsetLeft, behavior: smooth ? 'smooth' : 'instant' }));
+  showHeader();
+}
+cards.addEventListener('scroll', () => {
+  clearTimeout(cards.settle);
+  cards.settle = setTimeout(() => {
+    const id = ids()[indexOfCurrent()];
+    if (id && id !== currentId) { currentId = id; showHeader(); }
+  }, 80);
+}, { passive: true });
+
+function renderChrome() {
+  $('notes-btn').hidden = notes.size === 0;
+  $('notes-count').textContent = String(notes.size);
+  if (notes.size === 0) { sheetOpen = false; $('note-grid').hidden = true; }
+  if (currentId && !notes.has(currentId)) currentId = ids()[0] ?? null;
+  $('note-sheet').hidden = !sheetOpen;
+  showHeader();
+}
+function openSheet(id = currentId ?? ids().at(-1)) {
+  if (!id) return;
+  sheetOpen = true;
+  renderChrome();
+  goTo(id);
+}
+function hideSheet() { sheetOpen = false; $('note-grid').hidden = true; renderChrome(); }
+
+function closeNote(id, tellPc = true) {
+  const n = notes.get(id);
+  if (!n) return;
+  const list = ids();
+  const next = list[list.indexOf(id) + 1] ?? list[list.indexOf(id) - 1] ?? null;
+  n.el?.remove();
+  notes.delete(id);
+  if (tellPc) invoke('note_closed', { windowId: id });
+  if (currentId === id) currentId = next;
+  renderChrome();
+  if (currentId) goTo(currentId);
+  if (!$('note-grid').hidden) renderGrid();
+}
+
+function renderGrid() {
+  $('note-grid').replaceChildren(...ids().map((id) => {
+    const n = notes.get(id);
+    const tile = document.createElement('button');
+    tile.className = 'tile' + (id === currentId ? ' on' : '');
+    tile.setAttribute('role', 'option');
+    const title = document.createElement('b');
+    title.textContent = n.title;
+    const peek = document.createElement('span');
+    peek.textContent = n.kind === 'web' && n.url ? n.url : String(n.content ?? '').slice(0, 160);
+    tile.append(title, peek);
+    tile.addEventListener('click', () => { $('note-grid').hidden = true; goTo(id); });
+    return tile;
+  }));
+}
+
+function upsertNote(id, data, { open = false } = {}) {
+  const n = Object.assign(notes.get(id) ?? {}, data);
+  notes.set(id, n);
+  const card = buildCard(id, n);
+  if (!card.isConnected) cards.append(card);
+  if (open) {
+    // A new window slides in at the end of the stack; the others stay behind it.
+    const wasOpen = sheetOpen;
+    sheetOpen = true;
+    renderChrome();
+    goTo(id, wasOpen);
+  } else {
+    renderChrome();
+  }
+  if (!$('note-grid').hidden) renderGrid();
+}
+
 function onNote(e) {
-  if (e.op === 'close') { notes.delete(e.windowId); renderNotes(); return; }
-  notes.set(e.windowId, { title: e.title, content: e.content, style: e.style, kind: e.kind, url: e.url, image: e.image });
-  if (e.op === 'open') shownNote = e.windowId;
-  renderNotes();
+  if (e.op === 'close') { closeNote(e.windowId, false); return; }
+  upsertNote(e.windowId, { title: e.title, content: e.content, style: e.style, kind: e.kind, url: e.url, image: e.image }, { open: e.op === 'open' });
 }
 listen('phone-note', ({ payload }) => onNote(payload));
-$('note-hide').addEventListener('click', () => { shownNote = null; renderNotes(); });
-$('note-close').addEventListener('click', () => {
-  const id = shownNote;
-  if (!id) return;
-  notes.delete(id);
-  shownNote = notes.keys().next().value ?? null;
-  invoke('note_closed', { windowId: id });
-  renderNotes();
+$('note-hide').addEventListener('click', hideSheet);
+$('note-close').addEventListener('click', () => { if (currentId) closeNote(currentId); });
+$('note-copy').addEventListener('click', () => {
+  const n = notes.get(currentId);
+  if (!n) return;
+  const text = [n.kind === 'web' ? n.url : '', n.kind === 'web' && n.content === n.url ? '' : n.content].filter(Boolean).join('\n\n');
+  copyText(text, 'Window copied');
 });
-$('notes-btn').addEventListener('click', () => { shownNote = shownNote ?? [...notes.keys()].at(-1) ?? null; renderNotes(); });
+$('note-all').addEventListener('click', () => {
+  const grid = $('note-grid');
+  if (grid.hidden) { renderGrid(); grid.hidden = false; } else grid.hidden = true;
+});
+$('notes-btn').addEventListener('click', () => openSheet());
 
 // ── Settings ─────────────────────────────────────────────────────────────
 function openSettings() {
@@ -326,7 +592,8 @@ history.pushState({ dan: true }, '');
 window.addEventListener('popstate', () => {
   const open = !$('setup').hidden || !$('note-sheet').hidden;
   if (!$('setup').hidden) $('setup').hidden = true;
-  else if (!$('note-sheet').hidden) { shownNote = null; renderNotes(); }
+  else if (!$('note-grid').hidden) $('note-grid').hidden = true;
+  else if (!$('note-sheet').hidden) hideSheet();
   if (open) history.pushState({ dan: true }, '');
 });
 
@@ -343,7 +610,7 @@ window.jarvisOrb = Object.freeze({
 
 // ── start ────────────────────────────────────────────────────────────────
 invoke('link_status').then(showStatus);
-invoke('phone_notes').then((list) => { for (const n of list) notes.set(n.windowId, { title: n.title, content: n.content, style: n.style, kind: n.kind, url: n.url, image: n.image }); renderNotes(); }).catch(() => {});
+invoke('phone_notes').then((list) => { for (const n of list) upsertNote(n.windowId, { title: n.title, content: n.content, style: n.style, kind: n.kind, url: n.url, image: n.image }); }).catch(() => {});
 // Tapping the orb stops Dan: voice.js silences his voice, this cancels the reply in flight.
 $('orb').addEventListener('click', stop);
 // Read by the emulator smoke test in CI (app/android/emulator-check.sh).
