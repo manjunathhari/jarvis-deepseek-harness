@@ -828,6 +828,9 @@ export function apply(ctx: Context): void {
         writeFileSync(bundle, Buffer.from(await res.arrayBuffer()))
         await run('git', ['clone', '--quiet', bundle, repoOf(id)], { timeout: 300_000, env: { PATH: process.env.PATH ?? '', HOME: dirOf(id), GIT_CONFIG_NOSYSTEM: '1' } })
         rmSync(bundle, { force: true })
+        // Earlier jobs' branches come with the code: keep them as local branches, so a job can carry on from one.
+        const earlier = (await git(id, ['for-each-ref', '--format=%(refname:lstrip=3)', 'refs/remotes/origin/alfred/'])).split('\n').map(b => b.trim()).filter(b => /^alfred\/[a-z0-9-]+$/.test(b))
+        for (const b of earlier) await git(id, ['branch', '--quiet', '--no-track', b, `origin/${b}`]).catch(() => undefined)
         await git(id, ['remote', 'remove', 'origin'])
         await git(id, ['config', 'user.name', s.gitName])
         await git(id, ['config', 'user.email', s.gitEmail])
