@@ -38,7 +38,7 @@ import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
-import { ARTIFACT_RULES, ArtifactStore, registerArtifactTools } from './artifacts.js'
+import { ARTIFACT_RULES, ArtifactStore, registerArtifactTools, showArtifact } from './artifacts.js'
 import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES } from './alfred.js'
@@ -440,6 +440,11 @@ export function apply(ctx: Context): void {
     isDan: agent => ownsAgent(agent),
     asker: () => turn?.client,
     notify: (line, owner) => { alfredNotices.push({ line, owner }); scheduleAnnounce(400) },
+    show: async (id, onlyIfOpen) => {
+      const r = artifacts.get(id)
+      return r ? showArtifact(bridge, artifacts, r, onlyIfOpen) : { ok: false, error: 'no such artifact' }
+    },
+    timeZone: () => jeeves?.settings.zone() ?? process.env.JARVIS_TIMEZONE?.trim() ?? 'Asia/Kolkata',
   })
   // ── Dan's activity log and Jeeves, his daily idea scout (docs/jeeves.md) ─
   const activity = new ActivityLog(

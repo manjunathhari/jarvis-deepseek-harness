@@ -25,8 +25,11 @@ const ws = await new Promise((resolve, reject) => {
 const queue = []
 let approvalAnswer = 'allowed-once'
 const cards = []
+/** Every window frame the relay sent (the Jobs dashboard's live refreshes among them). */
+const windowFrames = []
 ws.on('message', (data) => {
   const f = JSON.parse(data.toString())
+  if (f.type === 'window.open' || f.type === 'window.update') windowFrames.push(f)
   if (f.type === 'approval.request') {
     cards.push(f)
     const outcome = approvalAnswer
@@ -277,6 +280,10 @@ await check('9. the developer loop: helpers (checked, at most 5), a failing test
   await heard(/alfred j4 \(awaiting_review\): plan v1/)
   const a = await turn("approve alfred's plan v1 for j4")
   assert.match(a.reply, /Approved plan v1/)
+  // The Jobs dashboard, open while he works: it refreshes itself in place.
+  const d = await turn('show my alfred jobs')
+  assert.match(d.reply, /Jobs dashboard is open \(artifact (art-[a-z0-9]+)\)/)
+  const boardId = /artifact (art-[a-z0-9]+)/.exec(d.reply)[1]
   await heard(/alfred j4 \(\w+\): Alfred has a question while building: "Navy or black/, 120_000)
   const ans = await turn('answer alfred: navy, please')
   assert.match(ans.reply, /Alfred tool said: .*(answer|passed|sent)/i)
@@ -305,6 +312,22 @@ await check('9. the developer loop: helpers (checked, at most 5), a failing test
   assert.match(git('log', '--format=%s', pr.head.ref, '-1'), /checked marker/)
   const st = await turn('alfred status j4')
   assert.match(st.reply, /j4 "a developer loop job" done/)
+  // The dashboard: refreshed in place (one version), with the live checklist, the
+  // current step, every test run and the failing run's output; j2's stop shows where and why.
+  await new Promise(r => setTimeout(r, 3_000))
+  const boards = windowFrames.filter(f => f.title === "Alfred's jobs")
+  const updates = boards.filter(f => f.type === 'window.update')
+  assert.ok(updates.length >= 3, `${updates.length} live refreshes`)
+  assert.ok(boards.some(f => /●<\/span>Dark palette/.test(f.content ?? '') && /▶ /.test(f.content ?? '')), 'a refresh showed the step in progress and the current action')
+  const art = JSON.parse(readFileSync(join(process.env.DSH_HOME_DAN, 'jarvis-artifacts', `${boardId}.json`), 'utf8'))
+  assert.equal(art.versions.length, 1, 'refreshed in place, not a version per refresh')
+  const page = art.versions[0].content
+  assert.match(page, /j4<\/span> <span class="title">a developer loop job/)
+  assert.match(page, /FAIL<\/span> <code>node --test<\/code>/)
+  assert.match(page, /PASS<\/span> <code>node --test<\/code>/)
+  assert.match(page, /Stopped at:<\/b>/)
+  assert.match(page, /over budget/)
+  assert.match(page, /today \$\d+\.\d\d on \d+ jobs/)
   return `${helpers.length} helpers, fixed a failing test and a failing check`
 })
 
