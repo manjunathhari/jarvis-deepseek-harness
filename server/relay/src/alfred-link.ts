@@ -17,6 +17,8 @@ import {
   type AlfredJob, type AlfredSettings, type JobState,
 } from './alfred.js'
 import type { ArtifactStore } from './artifacts.js'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 export interface AlfredHost {
   ctx: Context
@@ -33,6 +35,13 @@ export interface AlfredHost {
 export interface AlfredRuntime {
   store: JobStore
   settings: AlfredSettings
+  /** Open a job (what alfred_start does), e.g. for an idea of Jeeves's the user approved. */
+  open(request: string, context: string | undefined, owner: unknown): Promise<{ ok: boolean; message: string; jobId?: string }>
+  /**
+   * A read-only question to Alfred (Jeeves's alfred_ask): one answer, never a plan or a
+   * build. With plugin (github:owner/repo#<commit>), Alfred reads that exact commit's source.
+   */
+  ask(question: string, opts: { plugin?: string; context?: string; budgetUsd: number; timeoutMs?: number }): Promise<{ ok: boolean; id: string; answer: string }>
 }
 
 interface WorkerEvent {
@@ -275,6 +284,56 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   for (const j of store.open()) if (j.state === 'checking') void checkLoop(j)
   for (const j of store.open()) void watch(j)
 
+  async function openJob(request: string, context: string | undefined, trusted: boolean, owner: unknown): Promise<{ ok: boolean; message: string; jobId?: string }> {
+    const j = store.create(request.slice(0, 20_000), context?.slice(0, 20_000), trusted)
+    owners.set(j.id, owner)
+    store.audit(j, { event: 'start', request: j.request.slice(0, 300), trusted: j.trusted, by: (owner as { device?: string } | undefined)?.device })
+    try {
+      const b = await gate(`/jobs/${j.id}`, { method: 'POST', body: JSON.stringify({ budget_usd: s.budgetUsd }) })
+      if (b.status !== 200) throw new Error(`alfred-gate: ${String(b.body.error ?? b.status)}`)
+      const w = await worker('/jobs', { method: 'POST', body: JSON.stringify({ id: j.id, request: j.request, context: j.context, maxMinutes: s.maxMinutes }) })
+      if (w.status !== 200) throw new Error(String(w.body.error ?? `worker answered ${w.status}`))
+    } catch (e) {
+      setState(j, 'failed', errorText(e))
+      return { ok: false, message: `Could not start Alfred: ${errorText(e)}.` }
+    }
+    void watch(j)
+    return { ok: true, jobId: j.id, message: `Opened Alfred job ${j.id}. He is reading the code; his answer comes as an [alfred update]. Budget $${s.budgetUsd}, ${s.maxMinutes} minutes of building.` }
+  }
+
+  // Read-only questions: q1, q2... (never approvable at the gate; the worker answers once and deletes its copy).
+  const askFile = join(s.dir, 'asks.json')
+  let askCount = (() => { try { return Number((JSON.parse(readFileSync(askFile, 'utf8')) as { count?: number }).count) || 0 } catch { return 0 } })()
+  async function askAlfred(question: string, opts: { plugin?: string; context?: string; budgetUsd: number; timeoutMs?: number }): Promise<{ ok: boolean; id: string; answer: string }> {
+    askCount += 1
+    const id = `q${askCount}`
+    try { mkdirSync(s.dir, { recursive: true }); writeFileSync(askFile, JSON.stringify({ count: askCount })) } catch { /* counted in memory */ }
+    const log = (line: Record<string, unknown>) => { try { appendFileSync(join(s.dir, 'asks.log'), `${JSON.stringify({ time: new Date().toISOString(), ask: id, ...line })}\n`) } catch { /* best effort */ } }
+    log({ event: 'ask', question: question.slice(0, 300), plugin: opts.plugin })
+    try {
+      const b = await gate(`/jobs/${id}`, { method: 'POST', body: JSON.stringify({ budget_usd: opts.budgetUsd }) })
+      if (b.status !== 200) throw new Error(`alfred-gate: ${String(b.body.error ?? b.status)}`)
+      const w = await worker('/jobs', { method: 'POST', body: JSON.stringify({ id, ask: true, request: question.slice(0, 8_000), ...(opts.context ? { context: opts.context.slice(0, 8_000) } : {}), ...(opts.plugin ? { plugin: opts.plugin } : {}), maxMinutes: 5 }) })
+      if (w.status !== 200) throw new Error(String(w.body.error ?? `worker answered ${w.status}`))
+      const until = Date.now() + (opts.timeoutMs ?? 240_000)
+      let after = 0
+      while (Date.now() < until) {
+        const r = await worker(`/jobs/${id}/wait?after=${after}`, {}, 35_000)
+        const v = r.body as unknown as WorkerView
+        for (const e of v.events ?? []) {
+          after = Math.max(after, e.seq)
+          if (e.kind === 'reply' && e.text) { log({ event: 'answered', chars: e.text.length }); return { ok: true, id, answer: e.text } }
+        }
+        if (v.state === 'failed' || v.state === 'cancelled') throw new Error(v.note ?? v.state)
+      }
+      await worker(`/jobs/${id}/cancel`, { method: 'POST' }).catch(() => undefined)
+      throw new Error('Alfred did not answer in time')
+    } catch (e) {
+      log({ event: 'failed', error: errorText(e) })
+      return { ok: false, id, answer: errorText(e) }
+    }
+  }
+
   // ── Dan's tools ──────────────────────────────────────────────────────────
   const onlyDan = { ok: false, message: 'Only Dan can work with Alfred.' }
   const find = (id: string) => store.get(String(id ?? ''))
@@ -297,20 +356,8 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
     output: ok,
     async execute(args, exec) {
       if (!host.isDan(exec.agent)) return onlyDan
-      const j = store.create(args.request.slice(0, 20_000), args.context?.slice(0, 20_000), args.trusted === true)
-      owners.set(j.id, host.asker())
-      store.audit(j, { event: 'start', request: j.request.slice(0, 300), trusted: j.trusted, by: host.asker()?.device })
-      try {
-        const b = await gate(`/jobs/${j.id}`, { method: 'POST', body: JSON.stringify({ budget_usd: s.budgetUsd }) })
-        if (b.status !== 200) throw new Error(`alfred-gate: ${String(b.body.error ?? b.status)}`)
-        const w = await worker('/jobs', { method: 'POST', body: JSON.stringify({ id: j.id, request: j.request, context: j.context, maxMinutes: s.maxMinutes }) })
-        if (w.status !== 200) throw new Error(String(w.body.error ?? `worker answered ${w.status}`))
-      } catch (e) {
-        setState(j, 'failed', errorText(e))
-        return { ok: false, message: `Could not start Alfred: ${errorText(e)}.` }
-      }
-      void watch(j)
-      return { ok: true, message: `Opened Alfred job ${j.id}. He is reading the code; his answer comes as an [alfred update]. Budget $${s.budgetUsd}, ${s.maxMinutes} minutes of building.` }
+      const r = await openJob(args.request, args.context, args.trusted === true, host.asker())
+      return { ok: r.ok, message: r.message }
     },
   }))
 
@@ -522,5 +569,5 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   }))
 
   ctx.logger.info(`jarvis-relay: Alfred is on (worker ${s.workerUrl}, ${store.all().length} jobs on record)`)
-  return { store, settings: s }
+  return { store, settings: s, open: (request, context, owner) => openJob(request, context, false, owner), ask: askAlfred }
 }

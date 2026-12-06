@@ -1,0 +1,55 @@
+// Unit tests for Dan's activity log: redaction, references, summaries, metrics.
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { ActivityLog, isCorrection, metric, redact, summarize } from '../src/activity.ts'
+
+test('secrets, card numbers and emails are redacted', () => {
+  const s = redact('key sk-ant-abcdefghijklmnop1234 token ghp_abcdefghijklmnopqrstuvwx1234 Bearer abcdefghijklmnopqrstuv password=hunter2 card 4111 1111 1111 1111 mail a.b@example.com')
+  for (const bad of ['sk-ant-abcdefghijklmnop1234', 'ghp_abcdefghijklmnopqrstuvwx1234', 'abcdefghijklmnopqrstuv', 'hunter2', '4111 1111', 'a.b@example.com']) assert.ok(!s.includes(bad), `${bad} leaked: ${s}`)
+})
+
+test('corrections are spotted', () => {
+  for (const t of ['No, I meant the other folder', 'nope, the phone', 'That\'s not what I asked', 'I meant tomorrow']) assert.ok(isCorrection(t), t)
+  for (const t of ['Nothing much', 'note this down', 'open the news']) assert.ok(!isCorrection(t), t)
+})
+
+test('events are written with citable references and summarised', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'act-'))
+  let now = Date.parse('2026-12-05T10:00:00Z')
+  const log = new ActivityLog(dir, () => now)
+  log.record({ kind: 'tool', name: 'fs_list', ok: false, ms: 40, error: 'the phone refused: Dan folder is not set up (token sk-ant-zzzzzzzzzzzzzzzz)' })
+  log.record({ kind: 'tool', name: 'fs_list', ok: true, ms: 30 })
+  log.record({ kind: 'turn', device: 'phone-1', via: 'voice', firstTextMs: 3500, totalMs: 6000, status: 'completed' })
+  log.record({ kind: 'correction', text: 'no, I meant the phone folder', device: 'phone-1' })
+  now += 3_600_000
+  const events = log.read(24)
+  assert.equal(events.length, 4)
+  assert.equal(events[0].ref, 'log:2026-12-05#1')
+  assert.ok(log.has('log:2026-12-05#1'))
+  assert.ok(!log.has('log:2026-12-05#99'))
+  assert.ok(!readFileSync(join(dir, '2026-12-05.jsonl'), 'utf8').includes('sk-ant'), 'redacted on disk')
+  const s = summarize(events, 24)
+  assert.equal(s.tools[0].name, 'fs_list')
+  assert.equal(s.tools[0].failures, 1)
+  assert.match(s.tools[0].errors[0].error, /phone refused/)
+  assert.equal(s.slowTurns.length, 1)
+  assert.equal(s.corrections[0].ref, 'log:2026-12-05#4')
+  assert.deepEqual(metric(events, { kind: 'failures', tool: 'fs_list' }), { value: 1, of: 2 })
+  assert.deepEqual(metric(events, { kind: 'corrections' }), { value: 1, of: 1 })
+})
+
+test('old days are pruned', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'act-'))
+  let now = Date.parse('2026-09-01T10:00:00Z')
+  const log = new ActivityLog(dir, () => now)
+  log.record({ kind: 'tool', name: 'x', ok: true, ms: 1 })
+  log.flush()
+  now = Date.parse('2026-12-06T10:00:00Z')
+  log.record({ kind: 'tool', name: 'x', ok: true, ms: 1 })
+  log.flush()
+  log.prune()
+  assert.deepEqual(readdirSync(dir), ['2026-12-06.jsonl'])
+})

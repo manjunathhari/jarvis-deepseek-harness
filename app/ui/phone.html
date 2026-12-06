@@ -138,6 +138,29 @@
           </div>
           <div class="setup-note" id="brain-note">Connect to change these.</div>
         </fieldset>
+        <fieldset class="brain" id="jeeves" disabled>
+          <div class="card-title sub">Jeeves (Dan's daily idea scout)</div>
+          <div class="setup-note">Each day Jeeves looks at what went wrong or slowly and at what is new, then meets Dan. Nothing changes without your yes.</div>
+          <label class="field">Meeting time
+            <input type="time" id="jeeves-time" aria-label="Jeeves's meeting time">
+          </label>
+          <label class="field">Preparation, minutes a day
+            <input type="number" id="jeeves-minutes" min="2" max="60" step="1" aria-label="Jeeves's time budget in minutes">
+          </label>
+          <label class="field">Money, US dollars a day at most
+            <input type="number" id="jeeves-usd" min="0.05" max="20" step="0.05" aria-label="Jeeves's money budget in dollars">
+          </label>
+          <div class="card-title sub">Topics</div>
+          <div id="jeeves-topics"></div>
+          <label class="field">Weekly scorecard on
+            <select id="jeeves-day" aria-label="Scorecard day">
+              <option value="0">Sunday</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="jeeves-paused"> Pause Jeeves</label>
+          <div class="setup-note" id="jeeves-when"></div>
+          <div class="setup-note" id="jeeves-note">Connect to change these.</div>
+        </fieldset>
       </div>
     </form>
   </main>
@@ -145,6 +168,7 @@
   <script src="artifact/panel-core.js"></script>
   <script src="place.js"></script>
   <script src="phone.js"></script>
+  <script src="jeeves.js"></script>
   <script src="voice.js"></script>
 </body>
 </html>

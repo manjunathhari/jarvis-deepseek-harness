@@ -248,6 +248,20 @@ merging", "Block force pushes"). Then even a leaked token cannot push to main.
 | `ALFRED_CHECK_POLL_MS` / `ALFRED_NO_CHECKS_MS` / `ALFRED_CHECK_WAIT_MINUTES` | jarvis | 20000 / 180000 / 30 |
 | `ALFRED_PRICES` | alfred-gate | dollars per million tokens, `model=in:out,...`; defaults are in `rules.rs` |
 
+## Read-only questions (for Jeeves)
+
+Jeeves ([jeeves.md](jeeves.md)) may ask Alfred a question about the repo, or about a
+third-party DSH plugin at one pinned commit (`github:owner/repo#<40-character sha>`).
+A question is a job with a `q` id (`q1`, `q2`...), never a `j` id:
+
+- the worker clones the repo as usual and, for a plugin, fetches exactly that commit
+  into `.jeeves-plugin/` (no hooks, depth 1, git-excluded). Nothing is installed or run;
+- Alfred answers once and the question closes; `write_plan` is refused, and the
+  checkout is deleted afterwards;
+- alfred-gate refuses to approve a `q` id (403), so a question can never push;
+- at most 2 questions at a time, and they do not count towards the 3 jobs;
+- the relay logs each one in `$DSH_HOME/jarvis-alfred/asks.log`.
+
 ## Relation to the helpers
 
 Alfred takes the place of the planned coder helper for real changes. Helpers stay

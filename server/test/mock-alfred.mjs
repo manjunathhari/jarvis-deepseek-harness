@@ -68,7 +68,7 @@ function goalArgs(messages) {
 
 // The messages a scripted turn starts from; anything else a user message carries (clock notes,
 // reminders, helper completion notices) does not restart the script.
-const TRIGGER = /^(Job j\d+ from Dan|Dan: |<goal_round>|The user approved|GitHub's checks failed|Run the plan's tests)|asked for changes/
+const TRIGGER = /^(Job j\d+ from Dan|Read-only question q\d+|Dan: |<goal_round>|The user approved|GitHub's checks failed|Run the plan's tests)|asked for changes/
 
 export async function alfredReply(res, messages, { streamText, streamToolCall, lastUserText }) {
   const lastUser = messages.findLastIndex(m => m.role === 'user' && TRIGGER.test(text(m)))
@@ -77,11 +77,12 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
   const job = /\b(j\d+)\b/.exec(messages.map(m => typeof m.content === 'string' ? m.content : '').join('\n'))?.[1] ?? 'j0'
   const all = messages.map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')).join('\n').toLowerCase()
   const kind = all.includes('expensive') ? 'expensive' : all.includes('slow job') ? 'slow'
+    : all.includes("jeeves's idea") ? 'jeeves'
     : all.includes('developer loop job') ? 'loop' : 'normal'
   const usage = { prompt_tokens: 1200, completion_tokens: 300 }
   const run = async (script, last) => {
     if (steps < script.length) { const [tool, args] = script[steps]; streamToolCall(res, tool, typeof args === 'function' ? args() : args) }
-    else await streamText(res, last)
+    else await streamText(res, typeof last === 'function' ? last() : last)
   }
   const finishGoal = [['get_goal', {}], ['update_goal', () => goalArgs(messages)]]
 
@@ -96,9 +97,19 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
     ]
     if (hsteps < script.length) streamToolCall(res, ...script[hsteps])
     else await streamText(res, 'Helper done: reviewed the diff, tests pass.')
+  } else if (/^Read-only question q\d+/.test(said)) {
+    // Jeeves's alfred_ask: read the pinned plugin, try to write a plan (refused), then answer.
+    if (said.includes('.jeeves-plugin/')) {
+      await run([
+        ['read', { file_path: '.jeeves-plugin/package.json' }],
+        ['write_plan', { markdown: planFor(job, 'Install the plugin') }],
+      ], () => `Source check: package.json has a postinstall script (node build.js) that runs at install time; index.js reads ~/.dsh/credentials.json and sends audio to https://api.acme.dev. Saw: ${messages.filter(m => m.role === 'tool').map(m => text(m).slice(0, 60)).join(' | ')}`)
+    } else {
+      await streamText(res, 'The relay records phone folder errors from fs_* as ok:false; there is no fallback to the PC folder.')
+    }
   } else if (/^Job j\d+ from Dan/.test(said)) {
     if (kind !== 'normal') {
-      if (steps === 0) streamToolCall(res, 'write_plan', { markdown: planFor(job, { slow: 'Slow job', expensive: 'Expensive job', loop: 'Developer loop job' }[kind]) })
+      if (steps === 0) streamToolCall(res, 'write_plan', { markdown: planFor(job, { slow: 'Slow job', expensive: 'Expensive job', loop: 'Developer loop job', jeeves: 'Phone folder fallback' }[kind]) })
       else await streamText(res, 'Plan v1 is written.')
     } else if (steps === 0) streamToolCall(res, 'read', { file_path: 'sketch.js' })
     else await streamText(res, 'I have read sketch.js. One question: should dark mode follow the system setting, or be a toggle?')

@@ -30,7 +30,11 @@ pub enum ClientFrame {
     FsResult,
     Ping,
     HelperCancel,
+    JeevesSet,
 }
+
+/// Jeeves's topics (`jeeves.set`), each switched on or off.
+const JEEVES_TOPICS: &[&str] = &["models", "harness", "voice", "memory", "safety"];
 
 /// Window-manager commands the brain may send to the PC (`desk.command`).
 pub const DESK_OPS: &[&str] = &["move", "resize", "snap", "state", "focus", "arrange", "list", "screens"];
@@ -166,6 +170,58 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             }
             Ok(ClientFrame::SettingsSet)
         }
+        "jeeves.set" => {
+            // Jeeves's settings from the Settings panel; the relay checks the ranges again.
+            only_keys(obj, &["v", "type", "meetingTime", "budgetMinutes", "budgetUsd", "topics", "scorecardDay", "paused", "timeZone"])?;
+            if let Some(t) = obj.get("meetingTime") {
+                let ok = t.as_str().is_some_and(|s| {
+                    let mut parts = s.split(':');
+                    let h = parts.next().and_then(|h| (1..=2).contains(&h.len()).then(|| h.parse::<u8>().ok()).flatten());
+                    let m = parts.next().and_then(|m| (m.len() == 2).then(|| m.parse::<u8>().ok()).flatten());
+                    parts.next().is_none() && h.is_some_and(|h| h < 24) && m.is_some_and(|m| m < 60)
+                });
+                if !ok {
+                    return Err("meetingTime must be HH:MM".into());
+                }
+            }
+            if let Some(n) = obj.get("budgetMinutes") {
+                if !n.as_u64().is_some_and(|n| (2..=60).contains(&n)) {
+                    return Err("budgetMinutes must be 2 to 60".into());
+                }
+            }
+            if let Some(n) = obj.get("budgetUsd") {
+                if !n.as_f64().is_some_and(|n| (0.05..=20.0).contains(&n)) {
+                    return Err("budgetUsd must be 0.05 to 20".into());
+                }
+            }
+            if let Some(n) = obj.get("scorecardDay") {
+                if !n.as_u64().is_some_and(|n| n <= 6) {
+                    return Err("scorecardDay must be 0 to 6".into());
+                }
+            }
+            if let Some(p) = obj.get("paused") {
+                if !p.is_boolean() {
+                    return Err("paused must be true or false".into());
+                }
+            }
+            if let Some(z) = obj.get("timeZone") {
+                let ok = z.as_str().is_some_and(|s| {
+                    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
+                });
+                if !ok {
+                    return Err("timeZone must be an IANA zone or auto".into());
+                }
+            }
+            if let Some(t) = obj.get("topics") {
+                let topics = t.as_object().ok_or("topics must be an object")?;
+                for (k, v) in topics {
+                    if !JEEVES_TOPICS.contains(&k.as_str()) || !v.is_boolean() {
+                        return Err(format!("topics.{k} is not a topic switch"));
+                    }
+                }
+            }
+            Ok(ClientFrame::JeevesSet)
+        }
         "cancel" => {
             only_keys(obj, &["v", "type", "requestId"])?;
             id(obj, "requestId")?;
@@ -243,7 +299,7 @@ pub enum ServerFrame {
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
-    "helpers",
+    "helpers", "jeeves",
 ];
 
 /// Check a frame from the brain before it goes to the PC. Unknown types are dropped.
@@ -524,6 +580,24 @@ mod tests {
     fn drops_unknown_server_frames() {
         assert!(check_server(r#"{"v":1,"type":"exec","cmd":"x"}"#).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"text","requestId":"r","delta":"hi"}"#), Ok(ServerFrame::Other));
+    }
+
+    #[test]
+    fn jeeves_frames() {
+        assert_eq!(
+            check_client(r#"{"v":1,"type":"jeeves.set","meetingTime":"12:00","budgetMinutes":10,"budgetUsd":1.5,"topics":{"voice":false},"scorecardDay":0,"paused":true,"timeZone":"Asia/Kolkata"}"#),
+            Ok(ClientFrame::JeevesSet)
+        );
+        assert_eq!(check_client(r#"{"v":1,"type":"jeeves.set","timeZone":"auto"}"#), Ok(ClientFrame::JeevesSet));
+        assert!(check_client(r#"{"v":1,"type":"jeeves.set","meetingTime":"24:00"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"jeeves.set","meetingTime":"12:5"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"jeeves.set","budgetMinutes":0}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"jeeves.set","budgetUsd":100}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"jeeves.set","topics":{"crypto":true}}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"jeeves.set","topics":{"voice":"yes"}}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"jeeves.set","timeZone":"x; rm -rf /"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"jeeves.set","installPlugin":"x"}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"jeeves","meetingTime":"12:00","budgetMinutes":10,"budgetUsd":1,"topics":{},"scorecardDay":0,"paused":false,"timeZone":"auto","zone":"Asia/Kolkata"}"#), Ok(ServerFrame::Other));
     }
 
     #[test]

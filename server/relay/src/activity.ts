@@ -1,0 +1,211 @@
+/**
+ * Dan's activity log: what happened in his day-to-day work, for Jeeves to learn from.
+ *
+ * One JSON line per event in $DSH_HOME/jarvis-activity/YYYY-MM-DD.jsonl (UTC dates):
+ *   tool        a tool Dan called: name, ok, milliseconds, the error's first line
+ *   turn        a request: device, voice or typed, time to first word, total, status
+ *   correction  the user correcting Dan ("no, I meant..."), redacted, at most 200 characters
+ *
+ * Secrets are redacted before anything is written, and file contents, tool arguments
+ * and replies are never logged. Old days are deleted after 60 days.
+ *
+ * Written off the live path: appends are queued and flushed in the background.
+ * No DSH imports, so it is unit-tested as is.
+ */
+
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+
+export type ActivityEvent =
+  | { t: number; kind: 'tool'; name: string; ok: boolean; ms: number; error?: string; by?: string }
+  | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; totalMs: number; status: string; origin?: string }
+  | { t: number; kind: 'correction'; text: string; device: string }
+
+/** An event without its time (the log stamps it). */
+export type ActivityInput = ActivityEvent extends infer E ? E extends ActivityEvent ? Omit<E, 't'> & { t?: number } : never : never
+
+/** A reference Jeeves can cite as evidence: "log:2026-12-05#12" (file date, line number). */
+export interface LoggedEvent { ref: string; event: ActivityEvent }
+
+const SECRET_PATTERNS: Array<[RegExp, string]> = [
+  [/\b(sk-(?:ant-)?[A-Za-z0-9_-]{12,})/g, '[key]'],
+  [/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, '[token]'],
+  [/\bAKIA[0-9A-Z]{16}\b/g, '[key]'],
+  [/\bxox[abpr]-[A-Za-z0-9-]{10,}/g, '[token]'],
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi, '$1 [token]'],
+  [/\b(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S+/gi, '$1=[redacted]'],
+  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g, '[jwt]'],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[private key]'],
+  [/\b(?:\d[ -]?){13,19}\b/g, '[number]'],
+  [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[email]'],
+  [/\b[A-Fa-f0-9]{40,}\b/g, '[hex]'],
+  [/\b[A-Za-z0-9+/_-]{48,}={0,2}/g, '[blob]'],
+]
+
+/** Remove anything that looks like a secret, a card number or an email address. */
+export function redact(text: string): string {
+  let out = text
+  for (const [re, by] of SECRET_PATTERNS) out = out.replace(re, by)
+  return out
+}
+
+const CORRECTION = /^(?:no|nope|not that|wrong|that's wrong|that is wrong)\b[\s,.!-]|\bi meant\b|\bthat'?s not what i\b|\bi said\b.*\bnot\b|\byou misunderstood\b/i
+
+/** Whether a user request reads as a correction of Dan's last answer. */
+export function isCorrection(text: string): boolean {
+  return CORRECTION.test(text.trim())
+}
+
+const DAY_MS = 86_400_000
+const utcDate = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+
+export class ActivityLog {
+  private queue: string[] = []
+  private queuedFor = ''
+  private timer: NodeJS.Timeout | undefined
+
+  readonly dir: string
+  private readonly now: () => number
+  private readonly onError: (message: string) => void
+  private readonly keepDays: number
+
+  constructor(dir: string, now: () => number = Date.now, onError: (message: string) => void = () => {}, keepDays = 60) {
+    this.dir = dir
+    this.now = now
+    this.onError = onError
+    this.keepDays = keepDays
+  }
+
+  record(event: ActivityInput): void {
+    const e = { ...event, t: event.t ?? this.now() } as ActivityEvent
+    const clean = e.kind === 'tool' && e.error ? { ...e, error: redact(e.error.split('\n')[0]!).slice(0, 200) }
+      : e.kind === 'correction' ? { ...e, text: redact(e.text).slice(0, 200) }
+        : e
+    const date = utcDate(clean.t)
+    if (date !== this.queuedFor) this.flush()
+    this.queuedFor = date
+    this.queue.push(JSON.stringify(clean))
+    if (this.timer === undefined) {
+      this.timer = setTimeout(() => this.flush(), 250)
+      this.timer.unref()
+    }
+  }
+
+  /** Write queued lines now (also called on a timer). */
+  flush(): void {
+    if (this.timer !== undefined) { clearTimeout(this.timer); this.timer = undefined }
+    if (this.queue.length === 0) return
+    try {
+      mkdirSync(this.dir, { recursive: true })
+      appendFileSync(join(this.dir, `${this.queuedFor}.jsonl`), `${this.queue.join('\n')}\n`)
+    } catch (error) {
+      this.onError(`could not write the activity log: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    this.queue = []
+  }
+
+  /** Events of the last `hours`, each with a citable reference. */
+  read(hours: number): LoggedEvent[] {
+    this.flush()
+    const since = this.now() - hours * 3_600_000
+    const out: LoggedEvent[] = []
+    for (let d = since - DAY_MS; d <= this.now() + DAY_MS; d += DAY_MS) {
+      const date = utcDate(d)
+      const file = join(this.dir, `${date}.jsonl`)
+      if (!existsSync(file)) continue
+      const lines = readFileSync(file, 'utf8').split('\n')
+      lines.forEach((line, i) => {
+        if (!line.trim()) return
+        try {
+          const event = JSON.parse(line) as ActivityEvent
+          if (event.t >= since && !out.some(o => o.ref === `log:${date}#${i + 1}`)) out.push({ ref: `log:${date}#${i + 1}`, event })
+        } catch { /* a torn line */ }
+      })
+    }
+    return out.sort((a, b) => a.event.t - b.event.t)
+  }
+
+  /** Whether a "log:DATE#N" reference names a real line. */
+  has(ref: string): boolean {
+    const m = /^log:(\d{4}-\d{2}-\d{2})#(\d{1,7})$/.exec(ref)
+    if (!m) return false
+    this.flush()
+    const file = join(this.dir, `${m[1]}.jsonl`)
+    if (!existsSync(file)) return false
+    const line = readFileSync(file, 'utf8').split('\n')[Number(m[2]) - 1]
+    return line !== undefined && line.trim() !== ''
+  }
+
+  /** Delete days older than keepDays. */
+  prune(): void {
+    if (!existsSync(this.dir)) return
+    const cutoff = utcDate(this.now() - this.keepDays * DAY_MS)
+    for (const f of readdirSync(this.dir)) {
+      const m = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(f)
+      if (m && m[1]! < cutoff) rmSync(join(this.dir, f), { force: true })
+    }
+  }
+}
+
+export interface ToolStats { name: string; calls: number; failures: number; p50Ms: number; p95Ms: number; errors: Array<{ ref: string; error: string }> }
+
+export interface ActivitySummary {
+  hours: number
+  turns: number
+  failedTurns: number
+  firstTextP50Ms: number | null
+  firstTextP95Ms: number | null
+  slowTurns: Array<{ ref: string; firstTextMs: number | null; totalMs: number }>
+  tools: ToolStats[]
+  corrections: Array<{ ref: string; text: string }>
+}
+
+function pct(values: number[], p: number): number {
+  if (values.length === 0) return 0
+  const sorted = [...values].sort((a, b) => a - b)
+  return sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))]!
+}
+
+/** What went wrong or slowly: per-tool failures and times, slow turns, corrections. */
+export function summarize(events: LoggedEvent[], hours: number, slowFirstTextMs = 2_000): ActivitySummary {
+  const tools = new Map<string, { ms: number[]; failures: number; errors: Array<{ ref: string; error: string }> }>()
+  const turns = events.filter(e => e.event.kind === 'turn') as Array<{ ref: string; event: Extract<ActivityEvent, { kind: 'turn' }> }>
+  for (const { ref, event } of events) {
+    if (event.kind !== 'tool') continue
+    const t = tools.get(event.name) ?? { ms: [], failures: 0, errors: [] }
+    t.ms.push(event.ms)
+    if (!event.ok) {
+      t.failures += 1
+      if (t.errors.length < 5) t.errors.push({ ref, error: event.error ?? 'failed' })
+    }
+    tools.set(event.name, t)
+  }
+  const first = turns.map(t => t.event.firstTextMs).filter((x): x is number => typeof x === 'number')
+  return {
+    hours,
+    turns: turns.length,
+    failedTurns: turns.filter(t => t.event.status === 'failed').length,
+    firstTextP50Ms: first.length ? pct(first, 50) : null,
+    firstTextP95Ms: first.length ? pct(first, 95) : null,
+    slowTurns: turns.filter(t => t.event.firstTextMs === null || t.event.firstTextMs > slowFirstTextMs).slice(-10)
+      .map(t => ({ ref: t.ref, firstTextMs: t.event.firstTextMs, totalMs: t.event.totalMs })),
+    tools: [...tools].map(([name, t]) => ({ name, calls: t.ms.length, failures: t.failures, p50Ms: pct(t.ms, 50), p95Ms: pct(t.ms, 95), errors: t.errors }))
+      .sort((a, b) => b.failures - a.failures || b.p95Ms - a.p95Ms),
+    corrections: events.filter(e => e.event.kind === 'correction').slice(-10)
+      .map(e => ({ ref: e.ref, text: (e.event as Extract<ActivityEvent, { kind: 'correction' }>).text })),
+  }
+}
+
+/** A metric over a window, for before/after comparisons on the scorecard. */
+export function metric(events: LoggedEvent[], m: { kind: 'failures' | 'slow' | 'corrections' | 'first-text'; tool?: string }): { value: number; of: number } {
+  if (m.kind === 'corrections') {
+    return { value: events.filter(e => e.event.kind === 'correction').length, of: events.filter(e => e.event.kind === 'turn').length }
+  }
+  if (m.kind === 'first-text') {
+    const first = events.flatMap(e => (e.event.kind === 'turn' && typeof e.event.firstTextMs === 'number' ? [e.event.firstTextMs] : []))
+    return { value: first.length ? pct(first, 50) : 0, of: first.length }
+  }
+  const calls = events.filter(e => e.event.kind === 'tool' && (m.tool === undefined || e.event.name === m.tool)) as Array<{ event: Extract<ActivityEvent, { kind: 'tool' }> }>
+  if (m.kind === 'failures') return { value: calls.filter(c => !c.event.ok).length, of: calls.length }
+  return { value: calls.length ? pct(calls.map(c => c.event.ms), 95) : 0, of: calls.length }
+}

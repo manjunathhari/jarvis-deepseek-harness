@@ -16,6 +16,7 @@ fn main() {
             "link_status",
             "save_settings",
             "brain_settings",
+            "jeeves_settings",
             "open_admin",
             "open_window_url",
             "window_content",

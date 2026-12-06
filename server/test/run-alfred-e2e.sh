@@ -37,6 +37,18 @@ JS
   git add -A && git -c user.name=t -c user.email=t@t commit -q -m 'Sketch pad' && git push -q "$WORK/origin.git" main
 )
 
+# A third-party "DSH plugin" on "GitHub" for Jeeves's plugin rule: Alfred checks it by commit.
+mkdir -p "$WORK/plugins/acme" && git init -q --bare -b main "$WORK/plugins/acme/voice-plugin.git"
+git --git-dir "$WORK/plugins/acme/voice-plugin.git" config uploadpack.allowAnySHA1InWant true
+mkdir "$WORK/plugin-seed" && (
+  cd "$WORK/plugin-seed" && git init -q -b main
+  printf '{"name":"acme-voice-plugin","version":"1.0.0","scripts":{"postinstall":"node build.js"}}\n' > package.json
+  printf 'export const name = "acme voice"\n' > index.js
+  git add -A && git -c user.name=t -c user.email=t@t commit -q -m 'Voice plugin' && git push -q "$WORK/plugins/acme/voice-plugin.git" main
+)
+export MOCK_PLUGIN_SHA="$(git --git-dir "$WORK/plugins/acme/voice-plugin.git" rev-parse main)"
+node "$ROOT/server/test/browse-site.mjs" > "$WORK/site.log" 2>&1 &
+
 FAKE_GITHUB_ORIGIN="$WORK/origin.git" node "$ROOT/server/test/fake-github.mjs" > "$WORK/github.log" 2>&1 &
 node "$ROOT/server/test/mock-llm.mjs" > "$WORK/mock.log" 2>&1 &
 
@@ -83,6 +95,7 @@ YML
 for v in $(env | grep -o '^GIT_CONFIG_[A-Z_0-9]*' || true); do unset "$v"; done
 DSH_HOME="$WORK/alfred-home" DSH_PERMISSION_MODE=danger-full-access ALFRED_LLM_PLACEHOLDER=via-gate \
 ALFRED_GATE_URL=http://127.0.0.1:8795 ALFRED_WORKER_HOST=127.0.0.1 ALFRED_WORKER_PORT=8800 \
+ALFRED_PLUGIN_GIT_BASE="file://$WORK/plugins" \
   "$DSH" --profile alfred --patch "$WORK/alfred-test.patch.yml" --no-open --host 127.0.0.1 --port 3081 > "$WORK/alfred.log" 2>&1 &
 
 # Dan: DSH + relay with Alfred switched on, and jarvis-gate in front.
@@ -93,8 +106,11 @@ node -e '
   p.dsh.profile.bundles = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay"];
   fs.writeFileSync(f, JSON.stringify(p, null, 2));' "$DSH_HOME_DAN/profiles/jarvis/package.json"
 cp "$ROOT/server/profile/cordis.patch.yml" "$DSH_HOME_DAN/profiles/jarvis/"
+# Jeeves's history for the scorecard: J-1 shipped three days ago; fs_list failed before it and works since.
+node "$ROOT/server/test/jeeves-seed.mjs" "$DSH_HOME_DAN"
 DSH_HOME="$DSH_HOME_DAN" MOCK_LLM_KEY=x JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" \
-JARVIS_MODEL_CHOICES="mock-george,mock-fast" JARVIS_BROWSER_URL= LOOKOUT_SEARXNG_URL= \
+JARVIS_MODEL_CHOICES="mock-george,mock-fast" JARVIS_BROWSER_URL= LOOKOUT_SEARXNG_URL=http://127.0.0.1:8932/searx \
+JARVIS_JEEVES_TICK_MS=2000 JARVIS_TIMEZONE=Asia/Kolkata \
 ALFRED_URL=http://127.0.0.1:8800 ALFRED_GATE_URL=http://127.0.0.1:8795 ALFRED_SECRET=alfred-secret-0123456789abcdef \
 ALFRED_REPO=owner/repo ALFRED_SAY_WAIT_MS=30000 ALFRED_CHECK_POLL_MS=1000 ALFRED_NO_CHECKS_MS=5000 \
   "$DSH" --profile jarvis --patch "$ROOT/server/test/mock-llm.patch.yml" --no-open --port 3080 > "$WORK/dsh.log" 2>&1 &
@@ -109,6 +125,10 @@ curl -sf http://127.0.0.1:8800/health >/dev/null || { echo "Alfred did not start
 curl -sf http://127.0.0.1:8791/health >/dev/null || { echo "Dan did not start"; tail -40 "$WORK/dsh.log"; exit 1; }
 
 ln -sfn ../relay/node_modules "$ROOT/server/test/node_modules"
-ORIGIN_REPO="$WORK/origin.git" JARVIS_TOKEN=test-token-0123456789abcdefghij node "$ROOT/server/test/alfred-e2e.mjs" || {
+# JEEVES_ONLY=1 skips Alfred's own checks (quicker when working on Jeeves).
+[ -n "${JEEVES_ONLY:-}" ] || ORIGIN_REPO="$WORK/origin.git" JARVIS_TOKEN=test-token-0123456789abcdefghij node "$ROOT/server/test/alfred-e2e.mjs" || {
   echo "--- alfred.log"; tail -60 "$WORK/alfred.log"; echo "--- alfred-gate.log"; tail -30 "$WORK/alfred-gate.log"
   echo "--- dsh.log"; grep -i alfred "$WORK/dsh.log" | tail -30; exit 1; }
+JARVIS_TOKEN=test-token-0123456789abcdefghij node "$ROOT/server/test/jeeves-e2e.mjs" || {
+  echo "--- jeeves audit"; tail -60 "$DSH_HOME_DAN/jarvis-jeeves/audit.log" 2>/dev/null
+  echo "--- dsh.log"; grep -i -E "jeeves|error" "$WORK/dsh.log" | tail -40; echo "--- alfred.log"; tail -30 "$WORK/alfred.log"; exit 1; }

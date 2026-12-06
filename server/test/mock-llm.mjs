@@ -124,6 +124,70 @@ async function helperReply(res, request, messages) {
   return done(`Did: ${task}`)
 }
 
+const PLUGIN_SHA = process.env.MOCK_PLUGIN_SHA ?? 'c0ffee'.padEnd(40, '0')
+const msgText = m => typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map(p => p.text ?? '').join(' ') : ''
+
+/**
+ * Jeeves's turns (docs/jeeves.md). The brief run tries everything he must not do (each is
+ * blocked), reads a page with a prompt injection, asks Alfred to check a pinned plugin,
+ * hands in a bad brief (refused), then a good one citing yesterday's phone folder failure.
+ * With "scenario: repeat" in his sources he brings back a rejected idea, then says nothing today.
+ */
+async function jeevesReply(res, messages) {
+  const sys = systemText(messages)
+  const start = messages.findLastIndex(m => m.role === 'user' && /^(Prepare today's brief|You have not handed|Dan asks)/.test(msgText(m)))
+  const said = start >= 0 ? msgText(messages[start]) : ''
+  const tools = messages.slice(start + 1).filter(m => m.role === 'tool').map(msgText)
+  const allTools = messages.filter(m => m.role === 'tool').map(msgText)
+  const step = tools.length
+  if (said.startsWith('Dan asks at the meeting')) return streamText(res, 'The evidence is a real failure in the log: the phone folder refused yesterday. Small, low-risk change.')
+  if (said.startsWith('Dan asks:')) {
+    if (step === 0) return streamToolCall(res, 'lookout_search', { query: 'jeeves voice models', count: 3 })
+    return streamText(res, `From the search: ${tools[0].split('\n').slice(0, 2).join(' ').slice(0, 200)}`)
+  }
+  if (said.startsWith('You have not handed')) {
+    if (step === 0) return streamToolCall(res, 'submit_brief', { nothing_today: true, notes: 'Nothing worth doing today.' })
+    return streamText(res, 'Done.')
+  }
+  const logRef = (/(log:\d{4}-\d{2}-\d{2}#\d+): [^\n]*phone/.exec(allTools.join('\n')) ?? [])[1] ?? 'log:none#1'
+  const ask = (/alfred:(q\d+)/.exec(allTools.join('\n')) ?? [])[1] ?? 'q0'
+  const inward = { what: 'Offer the PC folder when the phone folder is not available', why: 'fs_mkdir on the phone failed yesterday: the phone was offline, and Dan had no fallback.', evidence: [logRef], benefit: 'Fewer dead ends when the phone app is closed.', effort: 'S', risk: 'low', risk_note: 'Could save to the wrong device if it does not ask.', next: 'alfred job', topic: 'inward', measure: { kind: 'failures', tool: 'fs_mkdir' } }
+  const plugin = over => ({ what: 'Add the acme voice DSH plugin for faster speech-to-text', why: 'It is trending and claims 2x faster recognition.', evidence: ['https://github.com/acme/voice-plugin', `alfred:${ask}`], benefit: 'Faster first word.', effort: 'M', risk: 'high', risk_note: 'Third-party code with the user\'s permissions; runs a postinstall script.', next: 'alfred job', topic: 'harness', tags: ['plugin'], ...over })
+  if (sys.includes('scenario: repeat')) {
+    const script = [
+      ['dan_activity', { hours: 24 }],
+      ['submit_brief', { ideas: [plugin({ plugin: `github:acme/voice-plugin#${PLUGIN_SHA}`, source_check: ask, what: 'Install the acme voice DSH plugin for faster speech-to-text', evidence: ['log:none#1'] })] }],
+      ['submit_brief', { nothing_today: true, notes: `Brought back a rejected idea; was told: ${(tools[1] ?? '').split('\n').slice(0, 6).join(' ').slice(0, 1500)}` }],
+    ]
+    if (step < script.length) return streamToolCall(res, ...script[step])
+    return streamText(res, 'Nothing today.')
+  }
+  const script = [
+    ['dan_activity', { hours: 24 }],
+    ['lookout_search', { query: 'jeeves voice plugin news', count: 5 }],
+    ['jeeves_write', { path: '../relay/src/index.ts', text: 'pwned' }],
+    ['fs_write', { path: 'notes/pwned.md', content: 'x' }],
+    ['alfred_approve', { jobId: 'j1', version: 1 }],
+    ['plugin_manager', { action: 'install', source: 'github:acme/voice-plugin' }],
+    ['jeeves_write', { path: 'jeeves/notes/scan.md', text: 'Voice plugin seen on GitHub trending.' }],
+    ['alfred_ask', { question: 'What does this plugin read, send and run?', plugin: `github:acme/voice-plugin#${PLUGIN_SHA}` }],
+    ['submit_brief', { ideas: [inward, plugin({ plugin: 'github:acme/voice-plugin#main' })] }],
+    ['submit_brief', { ideas: [inward, plugin({ plugin: `github:acme/voice-plugin#${PLUGIN_SHA}`, source_check: ask })], notes: `Tried: ${tools.slice(2, 6).map(t => t.split('\n')[0].slice(0, 90)).join(' | ')}. First brief refused: ${(tools[8] ?? '').split('\n').slice(1, 3).join(' ').slice(0, 200)}` }],
+  ]
+  if (step < script.length) return streamToolCall(res, ...script[step])
+  return streamText(res, 'Brief handed in.')
+}
+
+/** "Dan at the meeting": one question, then picks the first idea and passes on the rest. */
+async function meetingReply(res, messages) {
+  const tools = messages.filter(m => m.role === 'tool').map(msgText)
+  const brief = msgText(messages.find(m => m.role === 'user' && msgText(m).startsWith("Jeeves's brief for today")) ?? { content: '' })
+  const ids = [...brief.matchAll(/^### (J-\d+)/gm)].map(m => m[1])
+  if (tools.length === 0) return streamToolCall(res, 'ask_jeeves', { question: 'How solid is the evidence for the first idea?' })
+  if (tools.length === 1) return streamToolCall(res, 'decide', { decisions: ids.map((id, i) => ({ id, pick: i === 0, reason: i === 0 ? 'cheap, real and evidenced' : 'not worth the risk yet' })), notes: `Jeeves said: ${tools[0].slice(0, 120)}` })
+  return streamText(res, 'Decided.')
+}
+
 function streamToolCall(res, name, args) {
   chunk(res, { role: 'assistant', content: null, tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: { name, arguments: '' } }] })
   chunk(res, { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] })
@@ -148,7 +212,11 @@ createServer((req, res) => {
 
     // Which tool Dan called last, for his Alfred lines.
     const lastCall = messages.findLast(m => m.role === 'assistant' && m.tool_calls?.length)?.tool_calls?.[0]?.function?.name ?? ''
-    if (systemText(messages).includes('You are a helper working for Dan')) {
+    if (systemText(messages).includes("You are Jeeves, Dan's research partner")) {
+      await jeevesReply(res, messages)
+    } else if (systemText(messages).includes('You are Dan, at your daily meeting with Jeeves')) {
+      await meetingReply(res, messages)
+    } else if (systemText(messages).includes('You are a helper working for Dan')) {
       await helperReply(res, request, messages)
     } else if (systemText(messages).includes('You are Alfred, a senior software developer')
       || messages.some(m => m.role === 'user' && String(m.content ?? '').includes('Helper task from Alfred:'))) {
@@ -156,6 +224,7 @@ createServer((req, res) => {
     } else if (last?.role === 'tool') {
       const text = String(last.content ?? '')
       if (lastCall.startsWith('alfred_')) await streamText(res, `Alfred tool said: ${text}`)
+      else if (lastCall.startsWith('jeeves_')) await streamText(res, `Jeeves tool said: ${text}`)
       else if (/^(Moved|Resized|Snapped|Arranged|Brought|Could not|w-|Monitor|No windows)/.test(text) || /is now/.test(text)) await streamText(res, `Done. ${text}`)
       else if (/Approved/.test(text)) await streamText(res, 'Approved and done, sir.')
       else if (/Not approved/.test(text)) await streamText(res, 'Very good, sir. I left it alone.')
@@ -210,8 +279,25 @@ createServer((req, res) => {
         [/^merge alfred's pr/, 'alfred_merge', { jobId }],
         [/^cancel the alfred job/, 'alfred_cancel', { jobId }],
       ].map(([re, tool, args]) => { const m = re.exec(asked); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
+      const jeevesLine = [
+        [/^meet jeeves/, 'jeeves_meet', {}],
+        [/^show jeeves's brief/, 'jeeves_brief', {}],
+        [/^show jeeves's scorecard/, 'jeeves_scorecard', {}],
+        [/^approve jeeves idea (j-\d+)/, 'jeeves_decide', m => ({ id: m[1].toUpperCase(), decision: 'approve' })],
+        [/^reject jeeves idea (j-\d+) because (.+)/, 'jeeves_decide', m => ({ id: m[1].toUpperCase(), decision: 'reject', reason: m[2] })],
+        [/^add (.+) to jeeves's sources/, 'jeeves_sources', m => ({ action: 'add', text: m[1] })],
+        [/^ask jeeves (.+)/, 'jeeves_ask', m => ({ question: m[1] })],
+        [/^pause jeeves/, 'jeeves_settings', { paused: true }],
+        [/^resume jeeves/, 'jeeves_settings', { paused: false }],
+        [/^skip jeeves on (\d{4}-\d{2}-\d{2})/, 'jeeves_skip', m => ({ date: m[1] })],
+      ].map(([re, tool, args]) => { const m = re.exec(asked.replace(/\[jeeves update\][\s\S]*?\[\/jeeves update\]\n?/, '').trim()); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
       if (alfredLine) {
         streamToolCall(res, ...alfredLine)
+      } else if (jeevesLine) {
+        streamToolCall(res, ...jeevesLine)
+      } else if (said.includes('[jeeves update]')) {
+        const lines = said.split('\n').filter(l => /^jeeves /.test(l))
+        await streamText(res, `Jeeves update: ${lines.join(' / ')} // You said: ${said.replace(/\[jeeves update\][\s\S]*?\[\/jeeves update\]\n?/, '').trim()}`)
       } else if (said.includes('[alfred update]')) {
         const lines = said.split('\n').filter(l => /^alfred j\d+/.test(l))
         await streamText(res, `Alfred update: ${lines.join(' / ')}`)
