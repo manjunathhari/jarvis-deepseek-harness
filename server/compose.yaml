@@ -217,13 +217,18 @@ services:
   # requests, and merges only when Dan's relay asks after the user's yes on the orb.
   alfred-gate:
     image: ghcr.io/manjunathhari/jarvis-alfred-gate:${JARVIS_TAG:-main}
+    # The GitHub token (and, if wanted, a separate ALFRED_ANTHROPIC_API_KEY) live in a root-only
+    # file on the VPS, written once from a terminal, so they never pass through a chat, a
+    # deploy request or the Docker Manager form, and every redeploy keeps them (docs/alfred.md).
+    env_file:
+      - path: /opt/jarvis-secrets/alfred.env
+        required: false
     environment:
       ALFRED_SECRET: ${ALFRED_SECRET:-}
       ALFRED_REPO: ${ALFRED_REPO:-manjunathhari/jarvis-deepseek-harness}
       ALFRED_BASE_BRANCH: ${ALFRED_BASE_BRANCH:-main}
-      ALFRED_GITHUB_TOKEN: ${ALFRED_GITHUB_TOKEN:-}
-      # A separate Anthropic key (with its own spend limit) is best; Dan's key is the fallback.
-      ALFRED_LLM_KEY: ${ALFRED_ANTHROPIC_API_KEY:-${ANTHROPIC_API_KEY:-}}
+      # Dan's key is the fallback when the file has no ALFRED_ANTHROPIC_API_KEY.
+      ALFRED_LLM_KEY: ${ANTHROPIC_API_KEY:-}
       ALFRED_JOB_BUDGET_USD: ${ALFRED_JOB_BUDGET_USD:-5}
     # Off (refuses to start, restarting slowly) until ALFRED_SECRET is set.
     entrypoint: ["/bin/sh", "-c", "if [ -z \"$${ALFRED_SECRET}\" ]; then echo 'alfred-gate: off (ALFRED_SECRET is not set)'; exec sleep infinity; fi; exec /usr/local/bin/alfred-gate"]
