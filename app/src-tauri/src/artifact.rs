@@ -28,8 +28,9 @@ use crate::shared;
 
 /// What Dan can make.
 pub const TYPES: &[&str] = &["html", "react", "markdown", "svg", "mermaid", "code"];
-/// Most characters in one version (the gate allows 2 MB frames from the brain).
-pub const MAX_ARTIFACT_TEXT: usize = 300_000;
+/// Most characters in one version (the gate allows 2 MB frames from the brain). An Archify
+/// diagram page, shown from a file, is about 0.9 MB.
+pub const MAX_ARTIFACT_TEXT: usize = 1_600_000;
 /// Versions kept per artifact on this device, oldest dropped first (the latest always stays).
 const MAX_KEPT_BYTES: usize = 6 * 1024 * 1024;
 const MAX_VERSIONS: usize = 100;

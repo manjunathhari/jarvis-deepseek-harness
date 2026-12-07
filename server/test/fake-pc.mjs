@@ -377,6 +377,25 @@ await check('artifact: a panel closed by hand reopens with its earlier versions'
   await turn(c, 'clear the screen')
 })
 
+await check('artifact: a big page from a file (an Archify diagram) opens in the panel', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const ws = process.env.JARVIS_WORKSPACE ?? join(process.env.DSH_HOME, 'jarvis-workspace')
+  mkdirSync(join(ws, '.archify', 'e2e'), { recursive: true })
+  const page = `<!doctype html><html><head><title>d</title></head><body>${'<div class="node">"voice"</div>'.repeat(30_000)}<p>end of diagram</p></body></html>`
+  writeFileSync(join(ws, '.archify', 'e2e', 'diagram.html'), page)
+  c.drain()
+  const t = await turn(c, 'show the diagram file')
+  const open = await c.next(f => f.type === 'window.open' && f.kind === 'artifact' && f.artifact?.type === 'html', 5_000)
+  assert.equal(open.content.length, page.length)
+  assert.ok(open.content.length > 300_000, 'bigger than a typed artifact may be')
+  assert.match(open.content, /end of diagram/)
+  assert.match(t.reply, /Showing \.archify\/e2e\/diagram\.html/)
+  c.send({ type: 'window.closed', windowId: open.windowId })
+  c.windows.delete(open.windowId)
+  return `${open.content.length} chars in ${open.windowId}`
+})
+
 if (process.env.EXPECT_MEMORY === '1') {
   const sleep = ms => new Promise(r => setTimeout(r, ms))
   await check('memory: remember saves a fact', async () => {

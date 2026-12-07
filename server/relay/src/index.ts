@@ -237,7 +237,7 @@ export function apply(ctx: Context): void {
     process.env.JARVIS_ARTIFACTS_DIR ?? join(settings.dshHome, 'jarvis-artifacts'),
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
-  registerArtifactTools(ctx, bridge, artifacts)
+  registerArtifactTools(ctx, bridge, artifacts, settings.workspace)
 
   // ── Morning Room: news, weather and YouTube from the jarvis-morning service ─
   const morning = new MorningClient(process.env.JARVIS_MORNING_URL ?? 'http://morning:8796', process.env.JARVIS_MORNING_TOKEN ?? '')

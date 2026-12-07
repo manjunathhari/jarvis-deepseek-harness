@@ -74,13 +74,21 @@ dsh plugin --profile jarvis add /opt/jarvis/jarvis-dsh-relay.tgz >/dev/null
 SHIPPED="$(tar -xOzf /opt/jarvis/jarvis-dsh-relay.tgz package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
 INSTALLED="$(node -p "require('$PROFILE_DIR/node_modules/jarvis-dsh-relay/package.json').version" 2>/dev/null || echo none)"
 echo "relay: shipped $SHIPPED, installed $INSTALLED"
+# Archify (Dan's diagram skill, docs/archify.md), pinned in the image. JARVIS_ARCHIFY=0 leaves it out.
+BUNDLES='["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay"]'
+if [ "${JARVIS_ARCHIFY:-1}" != 0 ] && [ -f /opt/jarvis/archify-dsh.tgz ]; then
+  dsh plugin --profile jarvis add /opt/jarvis/archify-dsh.tgz >/dev/null
+  BUNDLES='["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay", "@tt-a1i/archify-dsh"]'
+  echo "archify: $(node -p "require('$PROFILE_DIR/node_modules/@tt-a1i/archify-dsh/package.json').version" 2>/dev/null || echo 'not installed'), browser $(/usr/bin/chromium --version 2>/dev/null || echo missing)"
+else
+  echo "archify: off"
+fi
 node -e '
   const f = process.argv[1]; const fs = require("fs");
   const p = JSON.parse(fs.readFileSync(f, "utf8"));
-  p.dsh = { ...(p.dsh ?? {}), profile: { ...(p.dsh?.profile ?? {}),
-    bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay"] } };
+  p.dsh = { ...(p.dsh ?? {}), profile: { ...(p.dsh?.profile ?? {}), bundles: JSON.parse(process.argv[2]) } };
   fs.writeFileSync(f, JSON.stringify(p, null, 2));
-' "$PROFILE_DIR/package.json"
+' "$PROFILE_DIR/package.json" "$BUNDLES"
 
 # The relay inside DSH accepts only the gate.
 export JARVIS_RELAY_HOST=127.0.0.1 JARVIS_RELAY_PORT=8791

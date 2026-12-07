@@ -23,6 +23,7 @@
 //                            "bin the shopping note" calls fs_delete (they run on the PC);
 //                            "make a folder called manjunath" calls fs_mkdir, on the phone's folder when
 //                            the line says "phone"
+//   artifact from a file  -> "show the diagram file" calls open_artifact_from_file (.archify/e2e/diagram.html, written by fake-pc)
 //   artifacts             -> "make me a calculator" calls open_artifact (react); "make the calculator purple"
 //                            calls update_artifact on the last artifact id in the history (the next version)
 //   helpers               -> "gravity review, sketch and quiz" starts writer + builder + writer helpers in one step;
@@ -414,6 +415,8 @@ createServer((req, res) => {
         streamToolCall(res, 'fs_mkdir', { path: 'Manjunath', ...(lower.includes('phone') ? { target: 'phone' } : {}) })
       } else if (lower.includes('bin the shopping note')) {
         streamToolCall(res, 'fs_delete', { path: 'notes/shopping.md' })
+      } else if (lower.includes('show the diagram file')) {
+        streamToolCall(res, 'open_artifact_from_file', { path: '.archify/e2e/diagram.html', title: 'Voice path' })
       } else if (lower.includes('make me a calculator')) {
         streamToolCall(res, 'open_artifact', { type: 'react', title: 'Calculator', content: 'export default function App() { return <div className="p-4">calculator v1</div> }' })
       } else if (lower.includes('make the calculator purple')) {

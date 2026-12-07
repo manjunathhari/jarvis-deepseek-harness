@@ -91,6 +91,7 @@ services:
       # The Morning Room (the `morning` service below). Off until JARVIS_MORNING_TOKEN is set.
       JARVIS_MORNING_URL: ${JARVIS_MORNING_URL-http://morning:8796}
       JARVIS_MORNING_TOKEN: ${JARVIS_MORNING_TOKEN:-}
+      JARVIS_ARCHIFY: ${JARVIS_ARCHIFY:-1}
     volumes:
       - jarvis-data:/data
       - ts-socket:/var/run/tailscale:ro
