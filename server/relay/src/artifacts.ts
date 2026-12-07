@@ -12,8 +12,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ArtifactType, ServerFrame } from './protocol.js'
@@ -24,6 +24,15 @@ export const ARTIFACT_TYPES = ['html', 'react', 'markdown', 'svg', 'mermaid', 'c
 
 /** Most characters in one version (the app refuses more too). */
 export const MAX_ARTIFACT_CHARS = 300_000
+/**
+ * Most characters in a version that comes from a file (open_artifact_from_file): an
+ * Archify diagram page is about 0.9 MB. Still checked against the frame size below.
+ */
+export const MAX_FILE_ARTIFACT_CHARS = 1_600_000
+/** get_artifact reads back at most this much; a bigger version gets a short note instead. */
+export const MAX_READBACK_CHARS = 60_000
+/** File types open_artifact_from_file accepts, by extension. */
+export const FILE_ARTIFACT_TYPES: Record<string, ArtifactType> = { '.html': 'html', '.htm': 'html', '.svg': 'svg', '.md': 'markdown', '.markdown': 'markdown' }
 /** Versions kept per artifact. */
 export const MAX_VERSIONS = 100
 /** A window frame must fit through the gate (2 MB from the brain), with room to spare. */
@@ -38,6 +47,8 @@ export interface ArtifactRecord {
   title: string
   language?: string
   versions: ArtifactVersion[]
+  /** The file the latest version was read from (open_artifact_from_file), relative to the workspace. */
+  source?: string
   /** The window showing it now, if any. */
   windowId?: string
   updated: number
@@ -48,6 +59,7 @@ export const ARTIFACT_RULES = `Artifacts: for anything the user will look at, us
 - html: a whole page with its CSS and JavaScript inline; no external scripts, fonts or images from the internet.
 - markdown: a formatted document (headings, tables, lists, code blocks; a \`\`\`mermaid block draws a diagram).
 - svg: one <svg> picture. mermaid: diagram source only. code: one file, with language set.
+For a polished diagram (architecture, workflow, sequence, data flow, lifecycle, database tables, timeline) or a one-page explainer, use the archify skill: it writes a checked HTML page under .archify/ in your working folder. Then show that file with open_artifact_from_file (never paste a big page into open_artifact; files up to 1.6 MB are fine). To revise it, repair the candidate, run archify finalize again, and call open_artifact_from_file with the same artifactId so it becomes the next version.
 To revise, call update_artifact with the whole new content: it becomes v2, v3 and so on, and the user can flip back to earlier versions. If the current content is not in front of you, read it with get_artifact first. list_artifacts finds earlier ones; get_artifact with show true reopens one. Say in one sentence what you made or changed; never paste the artifact's content into the chat or a note.`
 
 function isType(t: unknown): t is ArtifactType {
@@ -93,9 +105,9 @@ export function updateFrame(r: ArtifactRecord, windowId: string): Extract<Server
 }
 
 /** Check content before it becomes a version. Returns a reason to refuse, or undefined. */
-export function refuse(content: string): string | undefined {
+export function refuse(content: string, max = MAX_ARTIFACT_CHARS): string | undefined {
   if (content.trim() === '') return 'The artifact is empty.'
-  if (content.length > MAX_ARTIFACT_CHARS) return `That is more than ${MAX_ARTIFACT_CHARS.toLocaleString('en')} characters; make it smaller.`
+  if (content.length > max) return `That is more than ${max.toLocaleString('en')} characters; make it smaller.`
   if (Buffer.byteLength(JSON.stringify(content)) > MAX_FRAME_BYTES - 4_096) return 'That is too large to send to the screen; make it smaller.'
   return undefined
 }
@@ -113,12 +125,13 @@ export class ArtifactStore {
 
   private file(id: string): string { return join(this.dir, `${id}.json`) }
 
-  create(type: ArtifactType, title: string, content: string, language?: string): ArtifactRecord {
+  create(type: ArtifactType, title: string, content: string, language?: string, source?: string): ArtifactRecord {
     const now = Date.now()
     const r: ArtifactRecord = {
       artifactId: `art-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
       type, title: title.trim().slice(0, MAX_TITLE) || 'Artifact',
       ...(type === 'code' && cleanLanguage(language) ? { language: cleanLanguage(language) } : {}),
+      ...(source ? { source } : {}),
       versions: [{ version: 1, content, at: now }], updated: now,
     }
     this.save(r)
@@ -140,11 +153,13 @@ export class ArtifactStore {
   }
 
   /** Add a version (the whole new content). */
-  update(id: string, content: string, title?: string): ArtifactRecord | undefined {
+  update(id: string, content: string, title?: string, source?: string): ArtifactRecord | undefined {
     const r = this.get(id)
     if (!r) return undefined
     const now = Date.now()
     r.versions.push({ version: latest(r).version + 1, content, at: now })
+    if (source) r.source = source
+    else delete r.source
     if (r.versions.length > MAX_VERSIONS) r.versions.splice(0, r.versions.length - MAX_VERSIONS)
     if (title?.trim()) r.title = title.trim().slice(0, MAX_TITLE)
     r.updated = now
@@ -231,6 +246,47 @@ function ago(ms: number): string {
 }
 
 /**
+ * What get_artifact hands back for one version: the content, or (for a page too big to
+ * read back, such as an Archify diagram) a short note on where it came from.
+ */
+export function readBack(r: ArtifactRecord, v: ArtifactVersion): string {
+  if (v.content.length <= MAX_READBACK_CHARS) return v.content
+  const from = r.source && v.version === latest(r).version ? ` It was shown from the file ${r.source}; to revise it, change that file's source (for Archify, the candidate next to it), rebuild it and call open_artifact_from_file with this artifactId.` : ''
+  return `(This version is ${v.content.length.toLocaleString('en')} characters, too big to read back here.${from} Its first lines:)\n${v.content.slice(0, 2_000)}`
+}
+
+/**
+ * Find a file Dan wants to show, inside his working folder only (links that lead
+ * out of it are refused too). Returns the real path and the path relative to the
+ * folder, or a reason to refuse.
+ */
+export function resolveWorkspaceFile(workspace: string, path: string): { real: string; rel: string; type: ArtifactType } | { error: string } {
+  if (typeof path !== 'string' || path.trim() === '' || path.includes('\0')) return { error: 'Give the path of the file to show.' }
+  const type = FILE_ARTIFACT_TYPES[extname(path).toLowerCase()]
+  if (!type) return { error: 'Only .html, .svg and .md files can be shown as an artifact.' }
+  let root: string
+  let real: string
+  try {
+    root = realpathSync(workspace)
+    real = realpathSync(isAbsolute(path) ? path : resolve(root, path))
+  } catch {
+    return { error: `There is no file ${path} in your working folder.` }
+  }
+  const rel = relative(root, real)
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || rel.split(sep).includes('..')) return { error: 'Only files inside your working folder can be shown.' }
+  let size: number
+  try {
+    const st = statSync(real)
+    if (!st.isFile()) return { error: `${path} is not a file.` }
+    size = st.size
+  } catch {
+    return { error: `There is no file ${path} in your working folder.` }
+  }
+  if (size > MAX_FILE_ARTIFACT_CHARS * 4) return { error: `${path} is too big to show (${Math.round(size / 1_000_000)} MB).` }
+  return { real, rel: rel.split(sep).join('/'), type }
+}
+
+/**
  * Show an artifact: update its open window, or open a new one with its history.
  * With onlyIfOpen, a closed one stays closed (a live refresh never pops a window up).
  */
@@ -249,7 +305,7 @@ export async function showArtifact(bridge: WindowBridge, store: ArtifactStore, r
   return result.ok ? { ok: true, windowId } : { ok: false, ...(result.error ? { error: result.error } : {}) }
 }
 
-export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store: ArtifactStore): void {
+export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store: ArtifactStore, workspace?: string): void {
   const isOpen = (r: ArtifactRecord) => r.windowId !== undefined && bridge.openWindows().some(w => w.windowId === r.windowId)
   const show = (r: ArtifactRecord) => showArtifact(bridge, store, r)
 
@@ -319,9 +375,41 @@ export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store:
         note = shown.ok ? ' It is open on the screen.' : ` Could not show it: ${shown.error ?? 'no device is connected'}.`
       }
       const head = `${r.artifactId} "${r.title}" (${r.type}${r.language ? `, ${r.language}` : ''}), v${v.version} of ${latest(r).version}.${note}`
-      return { ok: true, artifactId: r.artifactId, version: v.version, message: `${head}\n\n${v.content}` }
+      return { ok: true, artifactId: r.artifactId, version: v.version, message: `${head}\n\n${readBack(r, v)}` }
     },
   }))
+
+  if (workspace !== undefined) {
+    ctx.tools.register(defineTool({
+      name: 'open_artifact_from_file',
+      description: 'Show a page you made as a file (an Archify diagram, or any .html, .svg or .md file in your working folder) in the artifact panel, '
+        + 'without pasting it. With artifactId, it becomes the next version of that artifact. Files up to 1.6 MB.',
+      parameters: {
+        path: { type: 'string', required: true, description: 'The file, relative to your working folder (e.g. .archify/architecture-voice-20261207-140000/voice.html).' },
+        title: { type: 'string', required: true, description: 'Short title, at most 60 characters.' },
+        artifactId: { type: 'string', description: 'To add a version to an artifact you showed before.' },
+      },
+      output,
+      async execute(args) {
+        const found = resolveWorkspaceFile(workspace, args.path)
+        if ('error' in found) return { ok: false, message: found.error }
+        const before = args.artifactId === undefined ? undefined : store.get(args.artifactId)
+        if (args.artifactId !== undefined && !before) return { ok: false, message: `No artifact ${args.artifactId}. Use list_artifacts to find it.` }
+        if (before && before.type !== found.type) return { ok: false, message: `${before.artifactId} is ${before.type}, but ${args.path} is ${found.type}.` }
+        let content: string
+        try { content = readFileSync(found.real, 'utf8') } catch { return { ok: false, message: `Could not read ${args.path}.` } }
+        const why = refuse(content, MAX_FILE_ARTIFACT_CHARS)
+        if (why) return { ok: false, message: why }
+        const r = before ? store.update(before.artifactId, content, args.title, found.rel)! : store.create(found.type, args.title, content, undefined, found.rel)
+        const version = latest(r).version
+        const shown = await show(r)
+        ctx.logger.info(`jarvis-relay: open_artifact_from_file ${r.artifactId} v${version} (${found.rel}, ${content.length} chars) ${shown.ok ? `in ${shown.windowId}` : `not shown: ${shown.error}`}`)
+        return shown.ok
+          ? { ok: true, artifactId: r.artifactId, version, windowId: shown.windowId!, message: `Showing ${found.rel} as artifact ${r.artifactId} "${r.title}" (v${version}).` }
+          : { ok: false, artifactId: r.artifactId, version, message: `Saved ${found.rel} as ${r.artifactId} (v${version}), but could not show it: ${shown.error ?? 'no device is connected'}.` }
+      },
+    }))
+  }
 
   ctx.tools.register(defineTool({
     name: 'list_artifacts',
@@ -398,7 +486,7 @@ export function helperArtifactTools(store: ArtifactStore, made: Set<string>, not
         if (!r) return { ok: false, message: `No artifact ${args.artifactId}.` }
         const v = args.version === undefined ? latest(r) : r.versions.find(x => x.version === args.version)
         if (!v) return { ok: false, message: `${r.artifactId} has versions ${r.versions[0]!.version} to ${latest(r).version}.` }
-        return { ok: true, artifactId: r.artifactId, version: v.version, message: `${r.artifactId} "${r.title}" (${r.type}), v${v.version} of ${latest(r).version}.\n\n${v.content}` }
+        return { ok: true, artifactId: r.artifactId, version: v.version, message: `${r.artifactId} "${r.title}" (${r.type}), v${v.version} of ${latest(r).version}.\n\n${readBack(r, v)}` }
       },
     }),
   ]

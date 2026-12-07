@@ -1,10 +1,10 @@
 // Unit tests for Dan's artifacts: versions on disk, and the frames that carry them to the screen.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ArtifactStore, MAX_ARTIFACT_CHARS, MAX_FRAME_BYTES, cleanLanguage, openFrame, refuse, updateFrame } from '../src/artifacts.ts'
+import { ArtifactStore, MAX_ARTIFACT_CHARS, MAX_FILE_ARTIFACT_CHARS, MAX_FRAME_BYTES, MAX_READBACK_CHARS, cleanLanguage, openFrame, readBack, refuse, resolveWorkspaceFile, updateFrame } from '../src/artifacts.ts'
 
 const dir = () => mkdtempSync(join(tmpdir(), 'dan-artifacts-'))
 
@@ -58,4 +58,45 @@ test('empty and oversized content is refused', () => {
   assert.match(refuse('  '), /empty/)
   assert.match(refuse('x'.repeat(MAX_ARTIFACT_CHARS + 1)), /more than/)
   assert.equal(refuse('<svg/>'), undefined)
+})
+
+test('a file shown as an artifact must be a page inside the working folder', () => {
+  const ws = dir()
+  const outside = dir()
+  mkdirSync(join(ws, '.archify', 'arch-x'), { recursive: true })
+  writeFileSync(join(ws, '.archify', 'arch-x', 'x.html'), '<html><body>hi</body></html>')
+  writeFileSync(join(ws, 'notes.txt'), 'plain')
+  writeFileSync(join(outside, 'secret.html'), '<p>no</p>')
+  symlinkSync(join(outside, 'secret.html'), join(ws, 'link.html'))
+  const ok = resolveWorkspaceFile(ws, '.archify/arch-x/x.html')
+  assert.equal(ok.rel, '.archify/arch-x/x.html')
+  assert.equal(ok.type, 'html')
+  assert.equal(resolveWorkspaceFile(ws, join(ws, '.archify/arch-x/x.html')).rel, '.archify/arch-x/x.html')
+  assert.match(resolveWorkspaceFile(ws, 'notes.txt').error, /Only .html/)
+  assert.match(resolveWorkspaceFile(ws, '../' + outside.split('/').pop() + '/secret.html').error, /no file|inside your working folder/)
+  assert.match(resolveWorkspaceFile(ws, join(outside, 'secret.html')).error, /inside your working folder/)
+  assert.match(resolveWorkspaceFile(ws, 'link.html').error, /inside your working folder/)
+  assert.match(resolveWorkspaceFile(ws, 'missing.svg').error, /no file/)
+  assert.equal(resolveWorkspaceFile(ws, 'x.md\0.html').error !== undefined, true)
+  rmSync(ws, { recursive: true }); rmSync(outside, { recursive: true })
+})
+
+test('a big page from a file fits one frame, and is not read back whole', () => {
+  const store = new ArtifactStore(dir())
+  const page = `<html><body>${'<div class="n">"node"</div>'.repeat(34_000)}</body></html>`
+  assert.ok(page.length > MAX_ARTIFACT_CHARS && page.length < MAX_FILE_ARTIFACT_CHARS)
+  assert.match(refuse(page), /more than/)
+  assert.equal(refuse(page, MAX_FILE_ARTIFACT_CHARS), undefined)
+  assert.match(refuse('x'.repeat(MAX_FILE_ARTIFACT_CHARS + 1), MAX_FILE_ARTIFACT_CHARS), /more than/)
+  const r = store.create('html', 'Voice path', page, undefined, '.archify/a/voice.html')
+  assert.equal(r.source, '.archify/a/voice.html')
+  const frame = openFrame(r, 'w-1')
+  assert.ok(Buffer.byteLength(JSON.stringify(frame)) <= MAX_FRAME_BYTES)
+  const back = readBack(r, r.versions[0])
+  assert.ok(back.length < MAX_READBACK_CHARS)
+  assert.match(back, /too big to read back/)
+  assert.match(back, /\.archify\/a\/voice\.html/)
+  store.update(r.artifactId, '<p>small</p>')
+  assert.equal(store.get(r.artifactId).source, undefined)
+  assert.equal(readBack(r, r.versions[1]), '<p>small</p>')
 })
