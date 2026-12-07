@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # only the publish step uses it, to create the pre-release
 
 jobs:
   build:
@@ -65,3 +65,15 @@ jobs:
           name: jarvis-windows-portable
           path: app/src-tauri/target/release/jarvis.exe
           if-no-files-found: error
+      - name: Publish as a pre-release (direct download, no GitHub sign-in needed)
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish]'))
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          exe=$(ls app/src-tauri/target/release/bundle/nsis/*.exe | head -1)
+          cp "$exe" Dan-windows-setup.exe
+          gh release create "dan-windows-${{ github.run_number }}" Dan-windows-setup.exe \
+            --prerelease --target "${{ github.sha }}" \
+            --title "Dan for Windows, build ${{ github.run_number }}" \
+            --notes "Test build of Dan for Windows (from ${{ github.ref_name }}). Download Dan-windows-setup.exe and run it; it updates the installed app in place."
