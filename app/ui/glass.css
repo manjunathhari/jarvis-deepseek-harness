@@ -1,27 +1,52 @@
 /* Dan's task windows on the PC (notes, web pages, artifacts, the Morning Room) have no Windows
    title bar. The page is clear; on Windows the app blurs the desktop behind it (Acrylic), and
-   .glass-pane tints that dark navy (~70% solid) with crisp light edges and thin reflections.
-   The background sits on the pane, not on body: a body background spreads to the whole window
-   and ignores the rounded corners. */
+   .glass-pane tints that deep blue satin (~70% solid) with crisp light edges, thin reflections and
+   soft, still satin waves (satin-waves.svg). The background sits on the pane, not on body: a body
+   background spreads to the whole window and ignores the rounded corners. */
 html.glass, html.glass body { background: transparent !important; }
 /* A dark colour scheme on the root paints an opaque canvas behind see-through pages, so the
    root keeps the normal scheme and the page's own content is dark. */
 html.glass { color-scheme: normal !important; }
 html.glass body { color-scheme: dark; }
 html.glass body { margin: 0; height: 100vh; overflow: hidden; }
+html.glass { --glass-accent: #a5b4fc; --glass-line: rgba(165, 180, 252, .22); --glass-muted: #9ea6d6; }
 .glass-pane { position: relative; box-sizing: border-box; height: 100vh; overflow: hidden; border-radius: 10px;
-  border: 1px solid rgba(186, 230, 253, .26);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .32), inset 0 0 0 1px rgba(2, 6, 18, .5), inset 0 -40px 80px rgba(0, 0, 0, .35);
+  border: 1px solid rgba(170, 182, 255, .28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .34), inset 0 0 0 1px rgba(4, 2, 30, .5), inset 0 -40px 80px rgba(2, 0, 24, .38);
   background:
-    linear-gradient(118deg, rgba(255, 255, 255, 0) 36%, rgba(255, 255, 255, .055) 40%, rgba(255, 255, 255, 0) 44%,
-      rgba(255, 255, 255, 0) 47%, rgba(255, 255, 255, .03) 49%, rgba(255, 255, 255, 0) 51%),
-    radial-gradient(ellipse at 40% 0%, rgba(4, 12, 30, .67) 0, rgba(2, 6, 17, .70) 55%, rgba(1, 3, 10, .73) 100%); }
+    linear-gradient(118deg, rgba(255, 255, 255, 0) 36%, rgba(255, 255, 255, .05) 40%, rgba(255, 255, 255, 0) 44%,
+      rgba(255, 255, 255, 0) 47%, rgba(255, 255, 255, .028) 49%, rgba(255, 255, 255, 0) 51%),
+    url("satin-waves.svg") center / 100% 100% no-repeat,
+    radial-gradient(ellipse at 40% 0%, rgba(7, 9, 78, .67) 0, rgba(4, 5, 63, .70) 55%, rgba(8, 1, 44, .73) 100%); }
+
+/* Morning Room tiles in the PC window: the same satin blue, ~42% solid. Kept here (not in
+   morning/morning.css) so the whole glass look lives in one file; the phone keeps its own colours. */
+html.glass .mr-window .mr-room { --accent: var(--glass-accent); --line: var(--glass-line); --muted: var(--glass-muted); }
+html.glass .mr-window .mr-tile { --tile: rgba(9, 12, 82, .42); border-color: rgba(170, 182, 255, .20);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .06) 0, rgba(255, 255, 255, 0) 3px),
+    linear-gradient(160deg, rgba(120, 132, 255, .07) 0, rgba(120, 132, 255, 0) 45%); }
+html.glass .mr-window .mr-tile:not(.mr-focus) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 -1px 0 rgba(0, 0, 0, .4), 0 10px 28px rgba(2, 0, 30, .5); }
+html.glass .mr-window .mr-tile.mr-focus { border-color: rgba(165, 180, 252, .85);
+  box-shadow: 0 0 0 1px rgba(165, 180, 252, .55), 0 0 26px rgba(165, 180, 252, .28), 0 10px 28px rgba(2, 0, 30, .5); }
+html.glass .mr-window .mr-add, html.glass .mr-window .mr-btn { background: rgba(129, 140, 248, .14); }
+html.glass .mr-window .mr-btn:hover, html.glass .mr-window .mr-add:hover { background: rgba(129, 140, 248, .24); }
+html.glass .mr-window .mr-add option { background: #0a0c46; }
+html.glass .mr-window .mr-day { background: rgba(129, 140, 248, .10); }
+html.glass .mr-window .mr-badge { background: rgba(129, 140, 248, .2); }
+html.glass .mr-window .mr-tool:hover { background: rgba(129, 140, 248, .2); }
+html.glass .mr-window .mr-grip { background: linear-gradient(135deg, transparent 50%, rgba(165, 180, 252, .5) 50%); }
+html.glass .mr-window .mr-review { border-color: rgba(165, 180, 252, .35); background: rgba(129, 140, 248, .12); }
+html.glass .mr-window .mr-review-go, html.glass .mr-window .mr-unmute { background: var(--glass-accent); color: #070a33; }
+html.glass .mr-window .mr-list > li.mr-item-focus { background: rgba(129, 140, 248, .16); }
+html.glass .mr-window .mr-ghost-tile { border-color: var(--glass-accent); background: rgba(129, 140, 248, .08); }
+html.glass .mr-toast { background: #0a0c46; border-color: rgba(165, 180, 252, .3); }
 
 /* Minimise / maximise / close, shown at the right end of a window's header on hover. */
 .win-ctl { display: flex; gap: 4px; margin-left: 2px; flex: none; opacity: 0; transition: opacity .15s; }
 .win-head:hover .win-ctl, .win-ctl:focus-within { opacity: 1; }
-.win-btn { width: 32px; height: 28px; border: 0; border-radius: 7px; background: rgba(125, 211, 252, .1); color: #cfe8ff;
+.win-btn { width: 32px; height: 28px; border: 0; border-radius: 7px; background: rgba(129, 140, 248, .12); color: #dfe3ff;
   font: 13px system-ui, "Segoe UI", sans-serif; cursor: pointer; padding: 0; }
-.win-btn:hover { background: rgba(125, 211, 252, .24); }
+.win-btn:hover { background: rgba(129, 140, 248, .26); }
 .win-close:hover { background: #c42b1c; color: #fff; }
 .win-head { cursor: default; user-select: none; }

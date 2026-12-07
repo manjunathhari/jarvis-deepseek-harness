@@ -1,0 +1,15 @@
+<!-- Soft satin highlight bands behind every glass window (ui/glass.css). Static. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="none">
+<defs>
+<filter id="b" filterUnits="userSpaceOnUse" x="-300" y="-300" width="1800" height="1400"><feGaussianBlur stdDeviation="18"/></filter>
+<filter id="s" filterUnits="userSpaceOnUse" x="-300" y="-300" width="1800" height="1400"><feGaussianBlur stdDeviation="3"/></filter>
+<linearGradient id="g" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#6f7cff" stop-opacity="0"/><stop offset=".35" stop-color="#7d88ff" stop-opacity=".9"/><stop offset=".7" stop-color="#5c66f0" stop-opacity=".6"/><stop offset="1" stop-color="#5c66f0" stop-opacity="0"/></linearGradient>
+</defs>
+<g fill="none" stroke="url(#g)">
+<path filter="url(#b)" stroke-width="70" opacity=".29" d="M-50 250 C 250 120, 450 330, 700 230 S 1100 60, 1260 140"/>
+<path filter="url(#s)" stroke-width="4" opacity=".22" d="M-50 222 C 250 92, 450 302, 700 202 S 1100 32, 1260 112"/>
+<path filter="url(#b)" stroke-width="90" opacity=".19" d="M-50 520 C 200 380, 500 600, 760 470 S 1080 330, 1260 420"/>
+<path filter="url(#s)" stroke-width="5" opacity=".24" d="M-50 486 C 200 346, 500 566, 760 436 S 1080 296, 1260 386"/>
+<path filter="url(#b)" stroke-width="60" opacity=".145" d="M-50 760 C 300 640, 600 820, 900 700 S 1150 620, 1260 660"/>
+</g>
+</svg>
