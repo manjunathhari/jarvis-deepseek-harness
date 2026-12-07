@@ -47,6 +47,7 @@ import { ActivityLog, isCorrection } from './activity.js'
 import { ChatLog } from './chat-log.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, type HealthDeps } from './health.js'
+import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { MORNING_RULES, MorningClient, MorningError, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
@@ -106,6 +107,8 @@ interface ActiveTurn {
   reply: string
   endReason: string | undefined
   endError: { code: string; message: string } | undefined
+  /** Dan used the to-do list in this turn: the exchange is not filed in long-term memory. */
+  usedTodo?: boolean
 }
 
 interface PendingApproval {
@@ -148,6 +151,8 @@ export function apply(ctx: Context): void {
     process.env.JARVIS_CHAT_LOG ?? join(settings.dshHome, 'jarvis-chat', 'chat.jsonl'),
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
+  // The to-do list: one file next to the other Dan data, read fresh on every call.
+  const todoStore = new TodoStore(process.env.JARVIS_TODO_FILE ?? join(settings.dshHome, 'jarvis-todo', 'todo.json'))
   let dshVersion = 'unknown'
   let model = 'unknown'
 
@@ -633,11 +638,22 @@ export function apply(ctx: Context): void {
           return (def.execute as (a: unknown, e: unknown) => Promise<never>)(args, real)
         },
       },
+      todo: {
+        summary: () => todoStore.summary(clockOf(morningZone(), Date.now())),
+      },
       devices: () => [...clients.values()].filter(c => isOpen(c)).map(c => c.device),
       turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
     }
   }
   registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })
+
+  // ── todo: the user's list, one JSON file on the server (docs/todo.md) ──
+  registerTodoTool(ctx, {
+    isDan: agent => ownsAgent(agent),
+    store: todoStore,
+    zone: morningZone,
+    onUse: () => { if (turn !== undefined) turn.usedTodo = true },
+  })
 
   // Running badges tick their seconds; finished rows drop off after a minute.
   setInterval(() => {
@@ -770,6 +786,13 @@ export function apply(ctx: Context): void {
         name: 'deployment:health',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
         text: HEALTH_RULES,
+        interpolate: false,
+      })
+      // To-do list: its own section too.
+      agentCtx.systemPrompt.section({
+        name: 'deployment:todo',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
+        text: TODO_RULES,
         interpolate: false,
       })
       if (memoryEnabled(memorySettings)) {
@@ -940,7 +963,7 @@ export function apply(ctx: Context): void {
     // A review Dan started in this reply begins now that the reply is out.
     review.turnEnded()
     // After the reply is out: file the exchange in long-term memory, in the background.
-    if (status === 'completed' && origin === 'user') memory.fileExchange(text, active.reply, via)
+    if (status === 'completed' && origin === 'user' && active.usedTodo !== true) memory.fileExchange(text, active.reply, via)
     rotateIfNeeded()
   }
 

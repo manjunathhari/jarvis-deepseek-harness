@@ -294,3 +294,17 @@ test('the tool: Dan only, always ok, honours scope and extra checks', async () =
   assert.ok(!one.message.includes('later.thing'))
   await assert.rejects(def.execute({ scope: 'nope' }, { agent: 'dan' }), /scope/)
 })
+
+test('relay.todo: counts when readable, warn with set-aside copies, fail when unreadable, skipped without a store', async () => {
+  const summary = s => ({ todo: { summary: async () => ({ ok: true, total: 3, open: 2, done: 1, overdue: 1, backups: [], ...s }) } })
+  assert.equal((await run({}, 'relay'))['relay.todo'].status, 'skipped')
+  const good = (await run(summary({}), 'relay'))['relay.todo']
+  assert.equal(good.status, 'ok')
+  assert.equal(good.detail, '2 open (1 overdue), 1 done')
+  const warned = (await run(summary({ backups: ['todo.json.corrupt-1', 'todo.json.corrupt-2'] }), 'relay'))['relay.todo']
+  assert.equal(warned.status, 'warn')
+  assert.match(warned.detail, /2 unreadable copies set aside \(todo\.json\.corrupt-2\)/)
+  const failed = (await run(summary({ ok: false, error: 'the file cannot be read (wrong content)' }), 'relay'))['relay.todo']
+  assert.equal(failed.status, 'fail')
+  assert.match(failed.detail, /cannot be read/)
+})

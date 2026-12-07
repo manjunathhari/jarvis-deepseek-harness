@@ -35,6 +35,9 @@
 //                            "turn the volume to 30", "pause the news", "what is playing", "stop the news",
 //                            "close the morning room" call the morning tools; the reply repeats the tool's result
 //   health                -> "run a health check" calls health_check; the reply repeats the checklist's summary line
+//   to-do list            -> "add buy milk to my list" calls todo add (home); "what is on my list" calls todo list;
+//                            "tick off buy milk" calls todo done for the number the last list showed (confirmed: true);
+//                            "tick off buy milk unasked" does the same without confirmed; the reply repeats the tool's result
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -230,6 +233,7 @@ createServer((req, res) => {
       const text = String(last.content ?? '')
       if (lastCall.startsWith('alfred_')) await streamText(res, `Alfred tool said: ${text}`)
       else if (lastCall.startsWith('jeeves_')) await streamText(res, `Jeeves tool said: ${text}`)
+      else if (lastCall === 'todo') await streamText(res, `Todo: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'health_check') await streamText(res, `Health check: ${text.split('\n')[0]}`)
       else if (/Morning Room|headlines \(|Most covered story|^Done \(|^Done: |^Playing |^Player |cannot be played inside the room|^Nothing is playing/.test(text)) await streamText(res, `Morning: ${text}`)
       else if (/^(Moved|Resized|Snapped|Arranged|Brought|Could not|w-|Monitor|No windows)/.test(text) || /is now/.test(text)) await streamText(res, `Done. ${text}`)
@@ -318,7 +322,14 @@ createServer((req, res) => {
         [/^resume jeeves/, 'jeeves_settings', { paused: false }],
         [/^skip jeeves on (\d{4}-\d{2}-\d{2})/, 'jeeves_skip', m => ({ date: m[1] })],
       ].map(([re, tool, args]) => { const m = re.exec(asked.replace(/\[jeeves update\][\s\S]*?\[\/jeeves update\]\n?/, '').trim()); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
-      if (morning) {
+      const todoId = () => Number(/(?:^|\n)(\d+)\. buy milk/i.exec(messages.filter(m => m.role === 'tool').map(msgText).filter(t => /to-do items?/.test(t)).at(-1) ?? '')?.[1] ?? 0)
+      if (/^add buy milk to my list/.test(lower)) {
+        streamToolCall(res, 'todo', { action: 'add', text: 'Buy milk', tag: 'home' })
+      } else if (/^what is on my list/.test(lower)) {
+        streamToolCall(res, 'todo', { action: 'list' })
+      } else if (/^tick off buy milk/.test(lower)) {
+        streamToolCall(res, 'todo', { action: 'done', id: todoId(), ...(lower.includes('unasked') ? {} : { confirmed: true }) })
+      } else if (morning) {
         streamToolCall(res, morning[1], morning[2])
       } else if (alfredLine) {
         streamToolCall(res, ...alfredLine)

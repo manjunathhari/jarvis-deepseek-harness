@@ -151,6 +151,8 @@ export interface HealthDeps {
     tool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<{ ok?: boolean; message?: string; data?: unknown }> | undefined
     defaultPlace: string
   }
+  /** The to-do list file (local, no network): readable, counts, backups of unreadable files. */
+  todo?: { summary(): Promise<{ ok: boolean; error?: string; total: number; open: number; done: number; overdue: number; backups: string[] }> }
   devices?: () => string[]
   /** The user's turns (not helper announcements) of the last 24 hours. */
   turns?: () => Array<{ firstTextMs: number | null; status: string }>
@@ -345,6 +347,13 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
     if (deps.devices === undefined) return skipped('not available')
     const names = deps.devices()
     return ok(names.length === 0 ? 'none connected' : names.join(', '))
+  })
+  add('relay.todo', 'To-do list file', async () => {
+    if (deps.todo === undefined) return skipped('not available')
+    const t = await deps.todo.summary()
+    if (!t.ok) return fail(`the to-do file cannot be read: ${t.error ?? 'unknown error'}`)
+    const text = `${t.open} open (${t.overdue} overdue), ${t.done} done`
+    return t.backups.length > 0 ? warn(`${text}; ${t.backups.length} unreadable ${t.backups.length === 1 ? 'copy' : 'copies'} set aside (${t.backups.at(-1)})`) : ok(text)
   })
   add('relay.replies', 'Reply speed (24 h)', () => {
     if (deps.turns === undefined) return skipped('not available')
