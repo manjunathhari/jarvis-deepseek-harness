@@ -309,6 +309,13 @@ createServer((req, res) => {
       const morning = [
         ['run a health check', 'health_check', {}],
         ['open the morning room', 'morning_open', {}],
+        ['make suvarna my default indian channel', 'yt_channel', { action: 'default', slot: 'indian', channel: 'suvarna' }],
+        ['give player two the sound', 'yt_control', { action: 'unmute', player: '2' }],
+        ['unmute both players', 'yt_control', { action: 'unmute', player: 'both' }],
+        ['what is on each player', 'yt_status', {}],
+        ['swap the players', 'yt_control', { action: 'swap' }],
+        ['add another player', 'room_tile', { action: 'add', type: 'player' }],
+        ['remove player three', 'room_tile', { action: 'remove', tile: 't-player-3' }],
         ['close the morning room', 'morning_close', {}],
         ['india headlines', 'news_digest', { scope: 'india', count: 3 }],
         ['world headlines', 'news_digest', { scope: 'world', count: 10 }],

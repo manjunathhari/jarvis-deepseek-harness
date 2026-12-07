@@ -46,6 +46,8 @@ async function openRoom({ device = 'pc', viewport = { width: 1180, height: 780 }
           if (d.event === 'listening') { say({ event: 'onReady' }); say({ event: 'infoDelivery', info: { playerState: 1, volume: 50, muted: true } }); }
           if (d.event === 'command' && d.func === 'pauseVideo') say({ event: 'infoDelivery', info: { playerState: 2 } });
           if (d.event === 'command' && d.func === 'unMute') say({ event: 'infoDelivery', info: { muted: false } });
+          if (d.event === 'command' && d.func === 'mute') say({ event: 'infoDelivery', info: { muted: true } });
+          if (d.event === 'command' && d.func === 'playVideo') say({ event: 'infoDelivery', info: { playerState: 1 } });
         });</script></body>` })
     }
     if (url.origin !== 'http://app.test') return route.abort()
@@ -345,7 +347,104 @@ test('the idle player lists the user\'s own channels, live first; a tap plays on
   const chips = await row.locator('.mr-channel').allTextContents()
   assert.deepEqual(chips, ['● Times Test News', 'Quiet Channel'])
   await row.locator('.mr-channel').first().click()
-  assert.deepEqual((await events()).filter(e => e.event === 'play'), [{ event: 'play', channel: 'timestest' }])
+  assert.deepEqual((await events()).filter(e => e.event === 'play'), [{ event: 'play', channel: 'timestest', player: 't-player' }])
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+/** The room with the default layout (two players) for a device. */
+async function twoPlayers(page, device = 'pc') {
+  await page.evaluate(({ snapshot, device }) => {
+    const data = { ...snapshot, layout: window.MorningCore.call('default', { device }) }
+    if (window.__room) window.__room.update(data)
+    else { window.__snapshot = data; window.__emit('content-updated', {}) }
+  }, { snapshot, device })
+  await page.locator('[data-id="t-player-2"]').waitFor()
+}
+const play = (page, cmd) => page.evaluate((cmd) => (window.__room ? window.__room.command(cmd) : window.__emit('room-cmd', { windowId: 'w-1', cmd })), cmd)
+const lastOf = async (events, player) => (await events()).filter(e => e.event === 'player' && e.player === player).at(-1)
+
+test('two players play side by side, each its own frame; only one has sound', async () => {
+  const { page, errors, events } = await openRoom({ viewport: { width: 1280, height: 1100 } })
+  await twoPlayers(page)
+  await play(page, { action: 'play', player: 't-player', videoId: 'DWlive00001', title: 'DW News live', channel: 'DW News', live: true, muted: true })
+  await play(page, { action: 'play', player: 't-player-2', videoId: 'Republic001', title: 'Republic live', channel: 'Republic World', live: true, muted: true })
+  const one = page.locator('[data-id="t-player"] iframe'), two = page.locator('[data-id="t-player-2"] iframe')
+  assert.match(await one.getAttribute('src'), /DWlive00001/)
+  assert.match(await two.getAttribute('src'), /Republic001/)
+  const a = await one.boundingBox(), b = await two.boundingBox()
+  assert.ok(Math.abs(a.y - b.y) < 2 && b.x > a.x + a.width - 2, 'side by side')
+  await page.waitForFunction(() => ['t-player', 't-player-2'].every(p => window.__calls.some(c => c.args?.event?.player === p && c.args.event.state === 'playing')))
+  // Sound on player 1, then on player 2: player 1 goes quiet by itself.
+  await page.locator('[data-id="t-player"] .mr-unmute').click()
+  await page.waitForFunction(() => window.__calls.some(c => c.args?.event?.player === 't-player' && c.args.event.muted === false))
+  await play(page, { action: 'unmute', player: 't-player-2' })
+  await page.waitForFunction(() => window.__calls.filter(c => c.args?.event?.player === 't-player').at(-1)?.args.event.muted === true)
+  assert.equal((await lastOf(events, 't-player-2')).muted, false)
+  assert.equal(await page.locator('[data-id="t-player"] .mr-unmute').isVisible(), true)
+  // A command without a player goes to the first one.
+  await play(page, { action: 'pause' })
+  await page.waitForFunction(() => window.__calls.filter(c => c.args?.event?.player === 't-player').at(-1)?.args.event.state === 'paused')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('adding a player leaves the others playing; removing one stops it', async () => {
+  const { page, errors, events } = await openRoom({ viewport: { width: 1280, height: 1100 } })
+  await twoPlayers(page)
+  await play(page, { action: 'play', player: 't-player', videoId: 'DWlive00001', title: 'DW', channel: 'DW News', live: true, muted: true })
+  const first = await page.locator('[data-id="t-player"] iframe').elementHandle()
+  await page.selectOption('.mr-add', { label: 'Live TV (another player)' })
+  await page.locator('[data-id="t-player-3"]').waitFor()
+  assert.ok(await first.evaluate(f => f.isConnected), 'player 1 was not reloaded')
+  assert.equal(await page.locator('[data-id="t-player-3"] iframe').count(), 0)
+  assert.equal(await page.locator('[data-id="t-player-3"] .mr-tile-name').textContent(), 'YouTube 3')
+  // A fourth is refused by the core.
+  await page.selectOption('.mr-add', { label: 'Live TV (another player)' })
+  assert.equal(await page.locator('.mr-tile.mr-player').count(), 3)
+  await page.hover('[data-id="t-player"]')
+  await page.click('[data-id="t-player"] [aria-label^="Remove"]')
+  await page.waitForFunction(() => window.__calls.some(c => c.args?.event?.player === 't-player' && c.args.event.state === 'idle'))
+  assert.equal(await page.locator('iframe').count(), 0)
+  assert.ok((await events()).some(e => e.event === 'layout' && !e.layout.tiles.some(t => t.id === 't-player')))
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('a folded player pauses and carries on when shown; the one with sound keeps playing', async () => {
+  const { page, events } = await openRoom({ viewport: { width: 1280, height: 1100 } })
+  await twoPlayers(page)
+  await play(page, { action: 'play', player: 't-player', videoId: 'DWlive00001', channel: 'DW News', live: true, muted: true })
+  await play(page, { action: 'play', player: 't-player-2', videoId: 'Republic001', channel: 'Republic World', live: true, muted: false })
+  await page.waitForFunction(() => ['t-player', 't-player-2'].every(p => window.__calls.some(c => c.args?.event?.player === p && c.args.event.state === 'playing')))
+  await page.click('[data-id="t-player"] [aria-label^="Fold"]')
+  await page.waitForFunction(() => window.__calls.filter(c => c.args?.event?.player === 't-player').at(-1)?.args.event.state === 'paused')
+  await page.click('[data-id="t-player"] [aria-label^="Show"]')
+  await page.waitForFunction(() => window.__calls.filter(c => c.args?.event?.player === 't-player').at(-1)?.args.event.state === 'playing')
+  // Folding the one with sound does not pause it.
+  await page.click('[data-id="t-player-2"] [aria-label^="Fold"]')
+  await page.waitForTimeout(400)
+  assert.equal((await lastOf(events, 't-player-2')).state, 'playing')
+  await page.close()
+})
+
+test('on the phone the player with sound is large, the other a slim strip; a cued player waits for a tap', async () => {
+  const { page, errors, events } = await openRoom({ device: 'phone', viewport: { width: 400, height: 1400 } })
+  await twoPlayers(page, 'phone')
+  await play(page, { action: 'play', player: 't-player', videoId: 'DWlive00001', title: 'DW News live', channel: 'DW News', live: true, muted: true })
+  await play(page, { action: 'cue', player: 't-player-2', videoId: 'Republic001', title: 'Republic live', channel: 'Republic World', live: true })
+  const one = page.locator('.mr-phone [data-id="t-player"]'), two = page.locator('.mr-phone [data-id="t-player-2"]')
+  assert.equal(await two.locator('iframe').count(), 0, 'nothing loads until a tap')
+  assert.ok(await two.evaluate(n => n.classList.contains('mr-slim')))
+  assert.ok((await one.boundingBox()).height > (await two.boundingBox()).height * 2)
+  await page.waitForFunction(() => /Republic World · tap for sound/.test(document.querySelector('.mr-phone [data-id="t-player-2"] .mr-strip').textContent))
+  // The tap gives player 2 the sound and the big place; player 1 goes quiet and slim (paused).
+  await two.locator('.mr-strip').click()
+  await page.waitForFunction(() => window.__calls.some(c => c.args?.event?.player === 't-player-2' && c.args.event.muted === false))
+  await page.waitForFunction(() => document.querySelector('.mr-phone [data-id="t-player"]').classList.contains('mr-slim'))
+  assert.ok(!(await two.evaluate(n => n.classList.contains('mr-slim'))))
+  await page.waitForFunction(() => window.__calls.filter(c => c.args?.event?.player === 't-player').at(-1)?.args.event.state === 'paused')
+  assert.equal((await lastOf(events, 't-player')).muted, true)
   assert.deepEqual(errors, [])
   await page.close()
 })

@@ -675,7 +675,8 @@ function buildMorningCard(id, n) {
     },
     toast,
   });
-  if (n.room?.player) n.roomView.command(n.room.player);
+  // What each player was told while the card was loading.
+  for (const cmd of Object.values(n.room?.players ?? {})) n.roomView.command(cmd);
   window.MorningCore.load('morning/').then(() => n.roomView?.update(n.room?.data ?? {})).catch(() => {});
   pullToClose(card, host.querySelector('.mr-grid'), id);
   return card;

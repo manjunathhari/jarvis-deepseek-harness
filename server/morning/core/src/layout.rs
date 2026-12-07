@@ -17,6 +17,9 @@ use crate::text::clean_text;
 pub const COLS: u32 = 12;
 pub const MAX_ROWS: u32 = 12;
 pub const MAX_TILES: usize = 24;
+/// At most three YouTube players: t-player, t-player-2 and t-player-3.
+pub const MAX_PLAYERS: usize = 3;
+pub const PLAYER_IDS: [&str; MAX_PLAYERS] = ["t-player", "t-player-2", "t-player-3"];
 /// The bottom of the board; nothing is placed below this row.
 pub const MAX_Y: u32 = 200;
 
@@ -61,25 +64,29 @@ fn tile(id: &str, kind: TileKind, scope: &str, title: &str, x: u32, y: u32, w: u
     Tile { id: id.into(), kind, title: title.into(), scope: scope.into(), x, y, w, h, state: TileState::Normal }
 }
 
-/// The starting arrangement, and what "reset" goes back to.
+/// The starting arrangement, and what "reset" goes back to. Two players: one international
+/// (player 1), one Indian (player 2), side by side on the PC.
 pub fn default_layout(device: Device) -> Layout {
     let pc = vec![
-        tile("t-weather", TileKind::Weather, "", "Weather", 0, 0, 4, 4),
-        tile("t-top", TileKind::TopStory, "", "Most covered", 4, 0, 4, 4),
+        tile("t-weather", TileKind::Weather, "", "Weather", 0, 0, 3, 4),
+        tile("t-top", TileKind::TopStory, "", "Most covered", 3, 0, 5, 4),
         tile("t-world", TileKind::Headlines, "world", "World", 8, 0, 4, 4),
-        tile("t-india", TileKind::Headlines, "india", "India", 0, 4, 4, 5),
-        tile("t-local", TileKind::Headlines, "local", "Bengaluru & Karnataka", 4, 4, 4, 5),
-        tile("t-player", TileKind::Player, "", "YouTube", 8, 4, 4, 5),
-        tile("t-ticker", TileKind::Ticker, "", "Latest", 0, 9, 12, 1),
+        tile("t-india", TileKind::Headlines, "india", "India", 0, 4, 6, 4),
+        tile("t-local", TileKind::Headlines, "local", "Bengaluru & Karnataka", 6, 4, 6, 4),
+        tile("t-player", TileKind::Player, "", "YouTube 1", 0, 8, 6, 6),
+        tile("t-player-2", TileKind::Player, "", "YouTube 2", 6, 8, 6, 6),
+        tile("t-ticker", TileKind::Ticker, "", "Latest", 0, 14, 12, 1),
     ];
     match device {
         Device::Pc => Layout { tiles: pc },
         Device::Phone => {
-            // weather, top story, India, local, player; world and the ticker below.
-            let order = ["t-weather", "t-top", "t-india", "t-local", "t-player", "t-world", "t-ticker"];
+            // weather, top story, India, local, the players; world and the ticker below.
+            let order = ["t-weather", "t-top", "t-india", "t-local", "t-player", "t-player-2", "t-world", "t-ticker"];
             let mut tiles: Vec<Tile> = order.iter().filter_map(|id| pc.iter().find(|t| t.id == *id).cloned()).collect();
             for t in &mut tiles {
-                if t.kind == TileKind::Player {
+                if t.id == "t-india" || t.id == "t-local" {
+                    t.h = 5;
+                } else if t.kind != TileKind::Ticker {
                     t.h = 4;
                 }
             }
@@ -87,6 +94,15 @@ pub fn default_layout(device: Device) -> Layout {
             Layout { tiles }
         }
     }
+}
+
+/// An older saved layout with one player gets the second one, once (at the bottom).
+pub fn add_second_player(layout: &Layout, device: Device) -> Option<Layout> {
+    let players = layout.tiles.iter().filter(|t| t.kind == TileKind::Player).count();
+    if players != 1 {
+        return None;
+    }
+    apply(layout, &LayoutOp::Add { kind: TileKind::Player, scope: None, title: None, x: None, y: None, w: None, h: None }, device).ok()
 }
 
 /// Check and tidy a layout from outside (a saved file, a hand change from an app):
@@ -103,6 +119,9 @@ pub fn validate_layout(layout: &Layout, device: Device) -> Result<Layout, String
         let id = clean_id(&t.id);
         if id.is_empty() || !seen.insert(id.clone()) {
             return Err("every tile needs its own id".into());
+        }
+        if t.kind == TileKind::Player && !PLAYER_IDS.contains(&id.as_str()) {
+            return Err(format!("a player tile is {}", PLAYER_IDS.join(", ")));
         }
         let mut t = t.clone();
         t.id = id;
@@ -141,11 +160,17 @@ pub fn apply(layout: &Layout, op: &LayoutOp, device: Device) -> Result<Layout, S
             if tiles.len() >= MAX_TILES {
                 return Err(format!("the room is full ({MAX_TILES} tiles); remove one first"));
             }
+            if *kind == TileKind::Player && tiles.iter().filter(|t| t.kind == TileKind::Player).count() >= MAX_PLAYERS {
+                return Err("the room holds three players; remove one first".into());
+            }
             let scope = if *kind == TileKind::Headlines { clean_scope(scope.as_deref().unwrap_or("world")) } else { String::new() };
             let base = format!("t-{}{}", kind.name(), if scope.is_empty() { String::new() } else { format!("-{}", scope.replace(':', "-")) });
             let id = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|c| !tiles.iter().any(|t| &t.id == c)).unwrap();
             let (dw, dh) = kind.default_size();
-            let title = title.as_deref().map(|t| clean_text(t, 40)).filter(|t| !t.is_empty()).unwrap_or_else(|| default_title(*kind, &scope));
+            let title = title.as_deref().map(|t| clean_text(t, 40)).filter(|t| !t.is_empty()).unwrap_or_else(|| match *kind {
+                TileKind::Player => format!("YouTube {}", PLAYER_IDS.iter().position(|p| *p == id).map_or(1, |n| n + 1)),
+                _ => default_title(*kind, &scope),
+            });
             let bottom = tiles.iter().map(|t| t.y + t.rows()).max().unwrap_or(0);
             let mut t = tile(&id, *kind, &scope, &title, x.unwrap_or(0), y.unwrap_or(bottom), w.unwrap_or(dw), h.unwrap_or(dh));
             clamp(&mut t);
@@ -331,7 +356,63 @@ mod tests {
         let w = get(&l, "t-weather");
         assert_eq!((w.x, w.y), (8, 0));
         assert!(no_overlaps(&l));
-        assert_eq!(l.tiles.len(), 7);
+        assert_eq!(l.tiles.len(), 8);
+    }
+
+    #[test]
+    fn two_players_by_default_side_by_side_on_the_pc() {
+        let pc = default_layout(Device::Pc);
+        let (a, b) = (get(&pc, "t-player"), get(&pc, "t-player-2"));
+        assert_eq!((a.y, b.y, a.w, b.w), (b.y, a.y, 6, 6));
+        assert_eq!((a.x, b.x), (0, 6));
+        assert_eq!((a.title.as_str(), b.title.as_str()), ("YouTube 1", "YouTube 2"));
+        assert!(no_overlaps(&pc));
+        let phone = default_layout(Device::Phone);
+        let ids: Vec<&str> = phone.tiles.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(&ids[4..6], ["t-player", "t-player-2"]);
+        assert!(no_overlaps(&phone));
+    }
+
+    #[test]
+    fn a_third_player_is_added_and_a_fourth_refused() {
+        for device in [Device::Pc, Device::Phone] {
+            let add = LayoutOp::Add { kind: TileKind::Player, scope: None, title: None, x: None, y: None, w: None, h: None };
+            let l = apply(&default_layout(device), &add, device).unwrap();
+            let third = get(&l, "t-player-3");
+            assert_eq!(third.title, "YouTube 3");
+            // The first two are untouched apart from where they sit.
+            assert_eq!(get(&l, "t-player").title, "YouTube 1");
+            let err = apply(&l, &add, device).unwrap_err();
+            assert!(err.contains("three players"), "{err}");
+            // Removing one frees its id for the next.
+            let l = apply(&l, &LayoutOp::Remove { tile: "t-player-2".into() }, device).unwrap();
+            let l = apply(&l, &add, device).unwrap();
+            assert!(l.tiles.iter().any(|t| t.id == "t-player-2"));
+            assert_eq!(validate_layout(&l, device).unwrap(), l);
+        }
+    }
+
+    #[test]
+    fn player_tiles_have_known_ids() {
+        let mut pc = default_layout(Device::Pc);
+        pc.tiles.iter_mut().find(|t| t.id == "t-player-2").unwrap().id = "t-player-9".into();
+        assert!(validate_layout(&pc, Device::Pc).is_err());
+    }
+
+    #[test]
+    fn an_old_one_player_layout_gets_the_second_player_once() {
+        for device in [Device::Pc, Device::Phone] {
+            let mut old = default_layout(device);
+            old.tiles.retain(|t| t.id != "t-player-2");
+            let l = add_second_player(&old, device).unwrap();
+            assert_eq!(l.tiles.iter().filter(|t| t.kind == TileKind::Player).count(), 2);
+            assert!(l.tiles.iter().any(|t| t.id == "t-player-2"));
+            assert!(no_overlaps(&l));
+            assert!(add_second_player(&l, device).is_none());
+            // A layout without any player stays as the user left it.
+            old.tiles.retain(|t| t.kind != TileKind::Player);
+            assert!(add_second_player(&old, device).is_none());
+        }
     }
 
     #[test]

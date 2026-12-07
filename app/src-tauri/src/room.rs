@@ -68,19 +68,22 @@ fn note_unknown(key: &str) {
     }
 }
 /// Player commands, and the morning review's: focus (light up a tile), review (its bar), review_end.
-const ROOM_ACTIONS: &[&str] = &["play", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
+/// cue shows a video ready to play, started by a tap (saves mobile data).
+const ROOM_ACTIONS: &[&str] = &["play", "cue", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
+/// The room's YouTube players (their tile ids); none named means the first.
+const PLAYER_IDS: &[&str] = &["t-player", "t-player-2", "t-player-3"];
 const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review", "play"];
 /// The review bar's buttons.
 const REVIEW_ACTIONS: &[&str] = &["next", "back", "stop", "more", "play", "start", "pause", "resume"];
 const PLAYER_STATES: &[&str] = &["idle", "unstarted", "playing", "paused", "buffering", "cued", "ended", "error"];
 
-/// What a room window keeps: its data, and the last thing the player was told to show
+/// What a room window keeps: its data, and the last thing each player was told to show
 /// (so a window that is still loading when the command arrives picks it up).
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Room {
     data: Map<String, Value>,
-    player: Option<Value>,
+    players: Map<String, Value>,
 }
 
 pub(crate) fn video_id_ok(id: &str) -> bool {
@@ -110,7 +113,7 @@ fn checked_room(frame: &Value) -> Result<Option<Map<String, Value>>, String> {
 impl Room {
     pub(crate) fn from_open(frame: &Value) -> Result<Room, String> {
         let data = checked_room(frame)?.ok_or("a morning window needs its room")?;
-        Ok(Room { data, player: None })
+        Ok(Room { data, players: Map::new() })
     }
 
     /// The parts of the room that changed replace the old ones (e.g. only the layout).
@@ -144,12 +147,16 @@ impl Room {
 fn checked_cmd(frame: &Value) -> Result<Value, String> {
     let action = frame.get("action").and_then(Value::as_str).filter(|a| ROOM_ACTIONS.contains(a)).ok_or("unknown player action")?;
     let mut out = json!({ "action": action });
+    if let Some(p) = frame.get("player") {
+        let p = p.as_str().filter(|p| PLAYER_IDS.contains(p)).ok_or("not a player")?;
+        out["player"] = json!(p);
+    }
     if let Some(id) = frame.get("videoId").and_then(Value::as_str) {
         if !video_id_ok(id) {
             return Err("not a YouTube video id".into());
         }
         out["videoId"] = json!(id);
-    } else if action == "play" || action == "offer" {
+    } else if action == "play" || action == "offer" || action == "cue" {
         return Err("play needs a videoId".into());
     }
     for (key, max) in [("title", 200), ("channel", 100)] {
@@ -194,9 +201,14 @@ pub(crate) fn handle_cmd(app: &AppHandle, frame: &Value) {
         let state = shared(app);
         let mut windows = state.windows.lock().unwrap();
         let Some(room) = windows.get_mut(window_id).and_then(|w| w.room.as_mut()) else { return };
+        let player = cmd["player"].as_str().unwrap_or(PLAYER_IDS[0]).to_string();
         match cmd["action"].as_str() {
-            Some("play" | "offer") => room.player = Some(cmd.clone()),
-            Some("stop") => room.player = None,
+            Some("play" | "offer" | "cue") => {
+                room.players.insert(player, cmd.clone());
+            }
+            Some("stop") => {
+                room.players.remove(&player);
+            }
             _ => {}
         }
     }
@@ -236,6 +248,9 @@ pub(crate) fn room_event(window: tauri::WebviewWindow, app: AppHandle, window_id
     if let Some(s) = event.get("state").and_then(Value::as_str).filter(|s| PLAYER_STATES.contains(s)) {
         frame["state"] = json!(s);
     }
+    if let Some(p) = event.get("player").and_then(Value::as_str).filter(|p| PLAYER_IDS.contains(p)) {
+        frame["player"] = json!(p);
+    }
     if let Some(v) = event.get("videoId").and_then(Value::as_str).filter(|v| video_id_ok(v)) {
         frame["videoId"] = json!(v);
     }
@@ -268,8 +283,9 @@ pub(crate) fn room_event(window: tauri::WebviewWindow, app: AppHandle, window_id
         return Err("nothing to play".into());
     }
     if kind == "player" && event.get("state").and_then(Value::as_str) == Some("idle") {
+        let player = frame["player"].as_str().unwrap_or(PLAYER_IDS[0]).to_string();
         if let Some(room) = shared(&app).windows.lock().unwrap().get_mut(&id).and_then(|w| w.room.as_mut()) {
-            room.player = None;
+            room.players.remove(&player);
         }
     }
     if send_frame(&app, frame) { Ok(()) } else { Err("not connected".into()) }
@@ -327,6 +343,12 @@ mod tests {
         assert!(checked_cmd(&json!({ "action": "play" })).is_err());
         assert!(checked_cmd(&json!({ "action": "play", "videoId": "javascript:" })).is_err());
         assert!(checked_cmd(&json!({ "action": "eval" })).is_err());
+        // Which player: one of the three tile ids, or none (the first).
+        assert_eq!(checked_cmd(&json!({ "action": "mute", "player": "t-player-2" })).unwrap()["player"], "t-player-2");
+        assert!(checked_cmd(&json!({ "action": "mute", "player": "t-weather" })).is_err());
+        assert!(checked_cmd(&json!({ "action": "mute" })).unwrap().get("player").is_none());
+        assert_eq!(checked_cmd(&json!({ "action": "cue", "videoId": "AJElive0001", "player": "t-player-3" })).unwrap()["action"], "cue");
+        assert!(checked_cmd(&json!({ "action": "cue" })).is_err());
         assert_eq!(checked_cmd(&json!({ "action": "volume", "volume": 250 })).unwrap()["volume"], 100);
 
         // The morning review: a tile to light up, the bar's text, nothing else.

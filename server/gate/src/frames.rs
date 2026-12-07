@@ -15,7 +15,10 @@ const MAX_URL: usize = 2_048;
 const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning"];
 /// Player commands for a Morning Room window (`room.cmd`).
 /// focus lights up a tile, review shows the morning review's bar, review_end hides it.
-pub const ROOM_ACTIONS: &[&str] = &["play", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
+/// cue shows a video ready to play (a tap starts it) without loading the player.
+pub const ROOM_ACTIONS: &[&str] = &["play", "cue", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
+/// The room's YouTube players (tile ids); a command or event without one means the first.
+const PLAYER_IDS: &[&str] = &["t-player", "t-player-2", "t-player-3"];
 const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review", "play"];
 /// Buttons on the morning review's bar (`room.event` review).
 const REVIEW_ACTIONS: &[&str] = &["next", "back", "stop", "more", "play", "start", "pause", "resume"];
@@ -365,7 +368,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         }
         // The Morning Room window: it is ready, the player changed, or the user rearranged tiles.
         "room.event" => {
-            only_keys(obj, &["v", "type", "windowId", "event", "state", "videoId", "title", "channel", "volume", "muted", "live", "error", "layout", "action"])?;
+            only_keys(obj, &["v", "type", "windowId", "event", "state", "videoId", "title", "channel", "volume", "muted", "live", "error", "layout", "action", "player"])?;
             id(obj, "windowId")?;
             let event = obj.get("event").and_then(Value::as_str).filter(|e| ROOM_EVENTS.contains(e)).ok_or("room.event event must be ready, player, layout, review or play")?;
             match (event, obj.get("action")) {
@@ -405,6 +408,11 @@ fn video_id_ok(v: &Value) -> bool {
 
 /// Player fields shared by room.cmd and room.event.
 fn check_player_fields(obj: &Map<String, Value>) -> Result<(), String> {
+    if let Some(p) = obj.get("player") {
+        if !p.as_str().is_some_and(|p| PLAYER_IDS.contains(&p)) {
+            return Err("player must be t-player, t-player-2 or t-player-3".into());
+        }
+    }
     if let Some(v) = obj.get("videoId") {
         if !video_id_ok(v) {
             return Err("videoId must be a YouTube video id".into());
@@ -679,7 +687,7 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         // Player commands for a Morning Room window.
         "room.cmd" => {
-            only_keys(obj, &["v", "type", "windowId", "action", "videoId", "title", "channel", "live", "volume", "muted", "tile", "item", "label", "step", "total"])?;
+            only_keys(obj, &["v", "type", "windowId", "action", "videoId", "title", "channel", "live", "volume", "muted", "tile", "item", "label", "step", "total", "player"])?;
             id(obj, "windowId")?;
             let action = obj.get("action").and_then(Value::as_str).filter(|a| ROOM_ACTIONS.contains(a)).ok_or("room.cmd action is not allowed")?;
             check_player_fields(obj)?;
@@ -701,7 +709,7 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             if action == "focus" && !obj.contains_key("tile") {
                 return Err("room.cmd focus needs a tile".into());
             }
-            if (action == "play" || action == "offer") && !obj.contains_key("videoId") {
+            if (action == "play" || action == "offer" || action == "cue") && !obj.contains_key("videoId") {
                 return Err(format!("room.cmd {action} needs a videoId"));
             }
             if action == "volume" && !obj.contains_key("volume") {
@@ -867,6 +875,14 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"play","videoId":"../../etc"}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"volume","volume":300}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"eval","code":"x"}"#).is_err());
+        // Up to three players, named by their tile ids.
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"play","videoId":"AJElive0001","player":"t-player-2"}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"cue","videoId":"AJElive0001","player":"t-player-3"}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"cue"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"mute","player":"t-player-4"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"mute","player":"t-weather"}"#).is_err());
+        assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"player","player":"t-player-2","state":"playing"}"#), Ok(ClientFrame::RoomEvent));
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"player","player":2,"state":"playing"}"#).is_err());
         // Events from the window.
         assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"player","state":"playing","videoId":"AJElive0001","volume":30,"muted":false}"#), Ok(ClientFrame::RoomEvent));
         assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"layout","layout":{"tiles":[{"id":"t-top","type":"top-story","x":0,"y":0,"w":12,"h":4}]}}"#), Ok(ClientFrame::RoomEvent));
