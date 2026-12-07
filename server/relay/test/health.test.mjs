@@ -308,3 +308,25 @@ test('relay.todo: counts when readable, warn with set-aside copies, fail when un
   assert.equal(failed.status, 'fail')
   assert.match(failed.detail, /cannot be read/)
 })
+
+test('video.ytdlp / video.ffmpeg: version when found, fail when the tools are loaded but a program is missing', async () => {
+  assert.equal((await run({}, 'video'))['video.ytdlp'].status, 'skipped')
+  const found = { 'yt-dlp': { ok: true, version: '2026.12.06', path: '/usr/local/bin/yt-dlp' }, ffmpeg: { ok: true, version: '5.1.8-0+deb12u1', path: 'ffmpeg' } }
+  const video = (loaded, answers) => ({ video: { loaded, version: async tool => answers[tool] } })
+  let out = await run(video(true, found), 'video')
+  assert.deepEqual(Object.keys(out).sort(), ['video.ffmpeg', 'video.ytdlp'])
+  assert.equal(out['video.ytdlp'].status, 'ok')
+  assert.equal(out['video.ytdlp'].detail, 'yt-dlp found (2026.12.06) at /usr/local/bin/yt-dlp')
+  assert.equal(out['video.ffmpeg'].detail, 'ffmpeg found (5.1.8-0+deb12u1) at ffmpeg')
+  out = await run(video(true, { ...found, 'yt-dlp': { ok: false, path: 'yt-dlp', error: 'no such program' } }), 'video')
+  assert.equal(out['video.ytdlp'].status, 'fail')
+  assert.match(out['video.ytdlp'].detail, /^yt-dlp not found at yt-dlp \(no such program\): online videos/)
+  assert.equal(out['video.ffmpeg'].status, 'ok')
+  // Video tools not loaded: a missing program is only a warning, a present one says the tools are missing.
+  out = await run(video(false, { ...found, ffmpeg: { ok: false, error: 'no such program' } }), 'video')
+  assert.equal(out['video.ytdlp'].status, 'warn')
+  assert.match(out['video.ytdlp'].detail, /but the video tools are not loaded/)
+  assert.equal(out['video.ffmpeg'].status, 'warn')
+  // A slow yt-dlp (first Python start) gets 8 s, not the run's default.
+  assert.equal(buildChecks({}).find(c => c.id === 'video.ytdlp').timeoutMs, 8000)
+})

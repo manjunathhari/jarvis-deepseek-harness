@@ -37,7 +37,10 @@ FROM node:24.22.3-bookworm-slim
 # "authentication required". Lax still blocks cross-site POSTs. Fails if not found.
 ARG DSH_VERSION=0.2.2-rc.5
 # chromium + fonts: Archify's last check opens each diagram in a real browser before Dan shows it.
+# ffmpeg + python3: Dan's video tools (video_probe, video_storyboard) cut frames with ffmpeg and
+# fetch online videos with yt-dlp, installed below from pinned hashes (docs/video-tools.md).
 RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates git chromium fonts-dejavu-core \
+        ffmpeg python3 python3-venv \
     && rm -rf /var/lib/apt/lists/* \
     && npm install -g --ignore-scripts @deepseek-ai/dsh@${DSH_VERSION} pnpm@10.28.0 \
     && npm cache clean --force \
@@ -45,6 +48,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certifi
     && test -n "$files" \
     && sed -i 's/HttpOnly; SameSite=Strict/HttpOnly; SameSite=Lax/' $files \
     && ! grep -rq --include=index.js 'HttpOnly; SameSite=Strict' /usr/local/lib/node_modules/@deepseek-ai/dsh
+# yt-dlp in its own venv, every package checked against its hash; a new version means a new
+# requirements.txt (the command is at its top). The wrapper adds Node as YouTube's JS runtime.
+COPY yt-dlp/requirements.txt /opt/yt-dlp/requirements.txt
+RUN python3 -m venv /opt/yt-dlp/venv \
+    && /opt/yt-dlp/venv/bin/pip install --no-cache-dir --disable-pip-version-check --require-hashes --only-binary :all: \
+        -r /opt/yt-dlp/requirements.txt
+COPY yt-dlp/yt-dlp.sh /usr/local/bin/yt-dlp
+RUN /usr/local/bin/yt-dlp --version && ffmpeg -hide_banner -version | head -1 && ffprobe -hide_banner -version | head -1
 COPY --from=gate /src/target/release/jarvis-gate /usr/local/bin/jarvis-gate
 COPY --from=relay /out/jarvis-dsh-relay-*.tgz /opt/jarvis/jarvis-dsh-relay.tgz
 COPY --from=archify /out/archify-dsh.tgz /opt/jarvis/archify-dsh.tgz
@@ -59,7 +70,10 @@ ENV DSH_HOME=/data/dsh \
     NODE_ENV=production \
     ARCHIFY_UPDATE_CHECK_DISABLED=1 \
     ARCHIFY_CHROME=/usr/bin/chromium \
-    ARCHIFY_CHROME_NO_SANDBOX=1
+    ARCHIFY_CHROME_NO_SANDBOX=1 \
+    DSH_YTDLP_PATH=/usr/local/bin/yt-dlp \
+    FFMPEG_PATH=/usr/bin/ffmpeg \
+    FFPROBE_PATH=/usr/bin/ffprobe
 # No Chromium sandbox: Docker and Ubuntu 24.04 block the user namespaces it needs. It
 # only ever opens the page Archify just wrote from Dan's diagram, offline.
 VOLUME ["/data"]

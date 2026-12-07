@@ -77,6 +77,29 @@ jobs:
           PLAYWRIGHT_PATH="$RUNNER_TEMP/pw/node_modules/playwright" VOICE_BUDGET_MS=5000 \
           JARVIS_VOICE_MODELS="$RUNNER_TEMP/models" server/test/run-voice-e2e.sh
 
+  # Dan's video tools in the real jarvis-brain image (docs/video-tools.md): yt-dlp and ffmpeg are
+  # there and the video plugin can probe and storyboard a clip. The YouTube step may be refused
+  # as a bot from a CI runner, so it reports without failing the job.
+  brain-video:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the jarvis-brain image
+        uses: docker/build-push-action@v6
+        with:
+          context: server
+          load: true
+          tags: jarvis-brain:video-test
+          cache-from: type=gha,scope=jarvis-brain
+      - name: yt-dlp, ffmpeg, probe and storyboard of a generated clip
+        run: docker run --rm --entrypoint bash -v "$PWD/server/test:/t:ro" jarvis-brain:video-test /t/video-smoke.sh
+      - name: A YouTube link (probe, 30 s storyboard)
+        continue-on-error: true
+        run: |
+          docker run --rm --entrypoint bash -e LIVE_URL=https://www.youtube.com/watch?v=jNQXAC9IVRw \
+            -v "$PWD/server/test:/t:ro" jarvis-brain:video-test /t/video-smoke.sh
+
   # Lookout against the real web (search, BBC, Open-Meteo, feeds, captures).
   # Real sites change and sometimes refuse cloud runners, so this reports
   # without blocking the image.
@@ -177,7 +200,7 @@ jobs:
           docker compose -p memoff -f server/compose.yaml down -v
 
   image:
-    needs: [test, voice-test, alfred-test]
+    needs: [test, voice-test, alfred-test, brain-video]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     strategy:
