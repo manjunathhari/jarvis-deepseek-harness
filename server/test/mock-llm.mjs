@@ -462,7 +462,7 @@ createServer((req, res) => {
         const offered = (request.tools ?? []).map(t => t.function?.name).filter(n => n?.startsWith('video_')).sort()
         // Plain words, not tool names: the reply text must survive any tool-name handling on the way.
         const parts = offered.map(n => n.slice('video_'.length))
-        streamText(res, `Offered ${parts.length} kinds: ${parts.join(' ') || 'none'}. Prompt ${systemText(messages).includes('Video: to watch or read a video') ? 'explains them' : 'lacks them'}.`)
+        await streamText(res, `Offered ${parts.length} kinds: ${parts.join(' ') || 'none'}. Prompt ${systemText(messages).includes('Video: to watch or read a video') ? 'explains them' : 'lacks them'}.`)
       } else if (lower.includes('check the video tools')) {
         streamToolCall(res, 'health_check', { scope: 'video' })
       } else if (lower.includes('probe the test clip')) {
