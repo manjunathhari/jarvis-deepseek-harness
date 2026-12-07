@@ -25,6 +25,19 @@ CACHE_ITEMS = 96             # fillers, greetings and other repeated pieces are 
 # (web-assistant widget.js trimSilence). Kept: at most this much at each end, in seconds.
 LEAD_GAP, TAIL_GAP = 0.03, 0.18
 SILENCE = 0.01 * 32768
+# Kokoro picks a voice's style by how many sounds (phonemes) a piece has: row n for n sounds.
+# The rows for very short pieces sound like a different man (higher, brighter): fillers such
+# as "Certainly." (10 sounds) were a semitone above Dan's answers. Pieces shorter than this
+# use the row for this many sounds, so every piece is said in the same voice.
+STYLE_FLOOR = 60
+
+
+def steady_style(rows: np.ndarray, floor: int = STYLE_FLOOR) -> np.ndarray:
+    """Copy of a Kokoro voice where rows below `floor` sounds use the `floor` row."""
+    out = np.array(rows, copy=True)
+    n = min(floor, len(out))
+    out[: n - 1] = out[n - 1]
+    return out
 
 
 class ModelMissing(Exception):
@@ -70,9 +83,16 @@ class KokoroEngine:
         session = ort.InferenceSession(model_path, options, providers=["CPUExecutionProvider"])
         self._kokoro = Kokoro.from_session(session, voices_path)
         self.voices = sorted(self._kokoro.get_voices())
+        self._styles: dict[str, np.ndarray] = {}
+
+    def style(self, voice: str) -> np.ndarray:
+        """The voice's style rows, with the short-piece rows replaced (see STYLE_FLOOR)."""
+        if voice not in self._styles:
+            self._styles[voice] = steady_style(self._kokoro.get_voice_style(voice))
+        return self._styles[voice]
 
     def synth(self, text: str, voice: str, speed: float) -> np.ndarray:
-        samples, rate = self._kokoro.create(text, voice=voice, speed=speed, lang="en-gb")
+        samples, rate = self._kokoro.create(text, voice=self.style(voice), speed=speed, lang="en-gb")
         if rate != SAMPLE_RATE:
             raise RuntimeError(f"Kokoro answered at {rate} Hz, expected {SAMPLE_RATE}")
         return (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")

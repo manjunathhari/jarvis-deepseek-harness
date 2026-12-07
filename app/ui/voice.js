@@ -14,7 +14,7 @@
   const $ = (id) => document.getElementById(id);
 
   // ── tuning ───────────────────────────────────────────────────────────────
-  const FILLER_AT_MS = 1200;      // after the user stops talking, if George has not started
+  const Filler = window.DanFiller;   // filler.js: when a filler may play, and which one
   // From the user's last word to the heard text arriving: the server's 600 ms pause
   // (JARVIS_END_OF_TURN_MS) plus the speech detector's lag, measured at about 750 ms.
   const HEARD_AFTER_MS = 750;
@@ -23,7 +23,7 @@
   // longer, so the next piece is made while this one plays (web-assistant widget.js).
   const PIECE_WORDS = [6, 9, 13, 18, 24, 32];
   const FIRST_PIECE_MAX = 8;      // a first sentence longer than this is cut at a comma (Kokoro on the VPS makes ~35 chars/s)
-  const FILLERS = ['Right.', 'One moment.', 'Let me see.', 'Certainly.', 'Just a moment, sir.'];
+  const FILLERS = Filler.PHRASES;
   const STOP_WORDS = /^(stop|wait|cancel|hold on|pause|quiet|enough|shut up)$/;
   // Said while George talks, these mean "go on", not a new request (dsh-voice-mode's
   // backchannelYield idea): George dips, then carries on.
@@ -44,6 +44,7 @@
   const fillerBufs = [];        // decoded filler AudioBuffers
   let fillerTimer = null, fillerLast = -1;
   let awaitingReply = false;    // the user asked by voice and George has not spoken yet
+  let replyTextSeen = false;    // this reply's first words have arrived: no filler may start now
   let playing = new Set();      // AudioBufferSourceNodes scheduled
   let playEnd = 0;              // outCtx time the last scheduled piece ends
   let spokenRecently = [];      // words George said lately (own-voice guard)
@@ -189,10 +190,13 @@
     showHeard('');
     const heardAt = performance.now();
     awaitingReply = true;
+    replyTextSeen = false;
     orb.say(text, { via: 'voice' });
-    // George's first word is due 2 s after the user stopped; a filler covers the wait.
+    // A filler covers a long wait only (Settings > Fillers, filler.js). The user stopped
+    // talking about HEARD_AFTER_MS before the heard text arrived.
     clearTimeout(fillerTimer);
-    fillerTimer = setTimeout(playFiller, Math.max(0, FILLER_AT_MS - HEARD_AFTER_MS - (performance.now() - heardAt)));
+    const wait = Filler.delayMs(Filler.settings(localStorage), HEARD_AFTER_MS + (performance.now() - heardAt));
+    if (wait !== null) fillerTimer = setTimeout(playFiller, wait);
   }
 
   // ── microphone ───────────────────────────────────────────────────────────
@@ -297,14 +301,23 @@
     }
     return buf;
   }
-  function schedule(buf, { filler = false } = {}) {
+  function schedule(buf, { filler = false, which = -1 } = {}) {
     const ctx = out();
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(outGain);
+    if (filler) {
+      // Its own volume, so it can fade out alone when the answer is ready (cutFillers).
+      src.fade = ctx.createGain();
+      src.connect(src.fade);
+      src.fade.connect(outGain);
+    } else {
+      src.connect(outGain);
+    }
     const at = Math.max(ctx.currentTime + 0.02, playEnd);
     playEnd = at + buf.duration;
+    src.endAt = playEnd;
     src.filler = filler;
+    src.which = which;
     playing.add(src);
     src.onended = () => { playing.delete(src); refreshState(); if (!filler) roomDone(); };
     src.start(at);
@@ -317,6 +330,7 @@
     if (!turn || !id.startsWith(turn.prefix)) return;   // an old turn's piece
     clearTimeout(fillerTimer);
     awaitingReply = false;
+    cutFillers();
     schedule(buf);
     turn.got++;
     roomDone();
@@ -325,11 +339,29 @@
     FILLERS.forEach((text, k) => { if (!fillerBufs[k]) control({ type: 'speak', id: `filler-${k}`, text }); });
   }
   function playFiller() {
-    if (!enabled || isSpeaking() || !awaitingReply) return;
-    const ready = fillerBufs.map((b, k) => (b && k !== fillerLast ? k : -1)).filter((k) => k >= 0);
-    if (!ready.length) return;
-    fillerLast = ready[Math.floor(Math.random() * ready.length)];
-    schedule(fillerBufs[fillerLast], { filler: true });
+    if (!Filler.mayStart({ on: enabled, awaitingReply, speaking: isSpeaking(), replyTextSeen })) return;
+    const k = Filler.pick(FILLERS.map((_, i) => !!fillerBufs[i]), fillerLast);
+    if (k < 0) return;
+    fillerLast = k;
+    schedule(fillerBufs[k], { filler: true, which: k });
+  }
+  // Dan's answer is ready: a filler still playing fades out at once, and the answer
+  // starts where the filler stopped instead of waiting for it to finish.
+  function cutFillers() {
+    if (!outCtx) return;
+    const t = outCtx.currentTime;
+    const end = t + Filler.FADE_MS / 1000;
+    let cut = false;
+    for (const src of playing) {
+      if (!src.filler) continue;
+      cut = true;
+      src.fade.gain.setValueAtTime(src.fade.gain.value, t);
+      src.fade.gain.linearRampToValueAtTime(0, end);
+      try { src.stop(end); } catch (e) { /* already ended */ }
+      src.endAt = Math.min(src.endAt, end);
+    }
+    if (!cut) return;
+    playEnd = Math.max(t, ...[...playing].map((src) => src.endAt));
   }
   function duck(on) {
     if (!outGain) return;
@@ -452,12 +484,14 @@
       // Settings > "Speak updates with the screen off" off: a helper's or Alfred's news
       // waits in the chat instead of being read out to a dark room.
       if (f.origin === 'helper' && document.hidden && localStorage.getItem('dan.speakUpdates') === 'off') return;
-      // A new reply: stop the last one, but let a filler finish (the answer queues behind it).
+      // A new reply: stop the last one, but leave a filler (it fades out when the answer is ready).
       if ([...playing].some((src) => !src.filler)) hush();
       turn = { requestId: f.requestId, text: '', sentChars: 0, pieces: 0, got: 0, carry: [], ended: false, prefix: `t${pieceSeq++}-`, room: f.origin === 'room' };
       if (turn.room) roomAt = Date.now();
       refreshState();
     } else if (f.type === 'text' && turn && f.requestId === turn.requestId) {
+      // Dan's first words are here; his sound follows in about a second, so no filler now.
+      if (f.delta && /\S/.test(f.delta)) { replyTextSeen = true; clearTimeout(fillerTimer); }
       turn.text += f.delta;
       flushPieces(false);
     } else if ((f.type === 'turn.end' || (f.type === 'error' && f.requestId)) && turn && f.requestId === turn.requestId) {
@@ -468,6 +502,26 @@
       refreshState();
     }
   });
+
+  // ── Settings > Fillers (on this device; read again at every request) ────────
+  (function fillerSettings() {
+    const box = $('filler-on'), after = $('filler-after');
+    if (!box || !after) return;
+    for (const v of Filler.CHOICES_S) after.add(new Option(`${v} s`, String(v)));
+    const show = () => {
+      const s = Filler.settings(localStorage);
+      box.checked = s.on;
+      after.value = String(Filler.CHOICES_S.includes(s.afterS) ? s.afterS : Filler.DEFAULT_AFTER_S);
+      after.disabled = !s.on;
+    };
+    box.addEventListener('change', () => {
+      localStorage.setItem('dan.fillers', box.checked ? 'on' : 'off');
+      if (box.checked && localStorage.getItem('dan.fillerAfter') === '0') localStorage.removeItem('dan.fillerAfter');
+      show();
+    });
+    after.addEventListener('change', () => { localStorage.setItem('dan.fillerAfter', after.value); show(); });
+    show();
+  })();
 
   // ── on and off ───────────────────────────────────────────────────────────
   // One change at a time: a click and the "online" event at start-up must not open two

@@ -45,7 +45,7 @@ The spike proves the go/no-go points of the design:
 - [x] Approvals: the brain asks, the orb shows a card, and only "Approve" lets the action run
 - [x] Refusals: wrong token, unknown frames and stray approval answers are stopped at the gate
 - [x] Offline state on the orb, with automatic reconnect
-- [x] Voice: talk to the orb and George answers out loud (filler at 1.2 s, talk-over, stop words)
+- [x] Voice: talk to the orb and George answers out loud (filler only when slow, Settings on/off, talk-over, stop words)
 - [x] The orb moves and remembers where it was left; orb only, normal and maximized views with a dockable chat panel ([docs/orb-ui.md](docs/orb-ui.md))
 - [x] Timings logged on both ends (`timings.log` in the app's log folder)
 - [x] Dan's folder on the PC: read freely, every change approved on the orb and checked by the PC ([docs/pc-folder.md](docs/pc-folder.md))

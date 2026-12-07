@@ -161,6 +161,13 @@
         <div class="card-buttons"><button type="button" class="no" id="chat-clear">Clear chat on this phone</button></div>
         <div class="setup-note" id="chat-clear-note"></div>
 
+        <div class="card-title sub">Fillers</div>
+        <div class="setup-note">When Dan is slow to start, he can say "One moment.", "Let me see." or "Just a second." first. He never says one once his answer has begun.</div>
+        <label class="check"><input type="checkbox" id="filler-on"> Say a filler while Dan thinks</label>
+        <label class="field">Filler after
+          <select id="filler-after" aria-label="Filler after"></select>
+        </label>
+
         <fieldset class="brain" id="brain" disabled>
           <div class="card-title sub">Brain</div>
           <label class="field">Spoken requests
@@ -244,6 +251,7 @@
   <script src="phone.js"></script>
   <script src="jeeves.js"></script>
   <script src="morning-settings.js"></script>
+  <script src="filler.js"></script>
   <script src="voice.js"></script>
   <script src="awake.js"></script>
 </body>

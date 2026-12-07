@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from jarvis_voice.speech import SAMPLE_RATE, Speaker, trim_silence
+from jarvis_voice.speech import SAMPLE_RATE, STYLE_FLOOR, Speaker, steady_style, trim_silence
 
 
 def test_trim_keeps_short_gaps():
@@ -26,3 +26,12 @@ def test_speaks_caches_and_checks(fake_engine):
 def test_unknown_default_voice(fake_engine):
     with pytest.raises(ValueError):
         Speaker(fake_engine, "af_nobody")
+
+
+def test_short_pieces_use_the_same_style_as_long_ones():
+    rows = np.arange(510 * 4, dtype=np.float32).reshape(510, 1, 4)
+    before = rows.copy()
+    out = steady_style(rows)
+    assert (out[0] == rows[STYLE_FLOOR - 1]).all() and (out[STYLE_FLOOR - 2] == rows[STYLE_FLOOR - 1]).all()
+    assert (out[STYLE_FLOOR - 1:] == rows[STYLE_FLOOR - 1:]).all()
+    assert (rows == before).all()   # the voice itself is left alone

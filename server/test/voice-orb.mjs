@@ -5,8 +5,9 @@
 //   GATE_URL=ws://127.0.0.1:8790/v1/voice JARVIS_TOKEN=... MIC_WAV=/tmp/req.wav \
 //   SPEECH_END_S=3.1 node server/test/voice-orb.mjs     (or run server/test/run-voice-e2e.sh)
 //
-// Prints a timeline from the moment the user stops talking, and fails if George's first
-// word (filler or answer) is later than the 2 s budget.
+// Prints a timeline from the moment the user stops talking, and fails if Dan's first
+// word (filler or answer) is later than the budget (VOICE_BUDGET_MS; CI uses 5 s). Fillers
+// wait 1.5 s and never start once the reply's text has arrived (app/ui/filler.js).
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
