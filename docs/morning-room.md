@@ -215,6 +215,21 @@ More regions and topics (G7, continents), a queue and history for the player, tr
 saved views, and dashboard presets from the wish list. Tiles already use the wish list's block shape (`id`, `type`, `title`, size, payload),
 so they can join those dashboards later.
 
+## Gotcha: a new room field must not block older apps
+
+Phase 2B added the `search` and `quota` fields to the room. The gate and the relay knew them,
+but the apps' own check (`app/src-tauri/src/room.rs`) refused any field it didn't know, so after
+the server update the room wouldn't open ("unknown room field quota") until a new app was
+installed. Now:
+
+- The apps ignore a field they don't know (it's logged once) and still refuse a known field of
+  the wrong type.
+- The relay resends a refused room with only the fields every app knows (`BASE_ROOM_FIELDS` in
+  `server/relay/src/morning.ts`), without a Search tile.
+- `server/relay/test/morning.test.mjs` checks that the core's `Snapshot`, the gate's
+  `check_room` and the app's `ROOM_KEYS` list the same fields, so they can't drift apart again.
+- The gate stays strict (exact list): it ships with the server, so it can't fall behind it.
+
 ## Gotcha: Tauri's freezePrototype breaks the player on Windows
 
 WebView2 runs Tauri's start-up scripts in every frame (wry: "on Windows scripts are always

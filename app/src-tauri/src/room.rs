@@ -14,7 +14,59 @@ use crate::{send_frame, shared, valid_window_id};
 
 /// One window's data, whole, as JSON text (the gate allows 2 MB frames; a room is far smaller).
 const MAX_ROOM_BYTES: usize = 1_000_000;
-const ROOM_KEYS: &[&str] = &["layout", "view", "weather", "top", "feeds", "ticker", "channels", "youtube", "asOf"];
+/// The room's fields (the Morning core's `Snapshot`, checked against the gate's list and the
+/// core by server/relay/test/morning.test.mjs), with the JSON kind each must be.
+const ROOM_KEYS: &[&str] = &["layout", "view", "weather", "top", "feeds", "ticker", "channels", "youtube", "search", "quota", "asOf"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Object,
+    String,
+    Array,
+    Bool,
+    Number,
+}
+
+fn field_kind(key: &str) -> Option<(Kind, bool)> {
+    // (kind, may be null)
+    if !ROOM_KEYS.contains(&key) {
+        return None;
+    }
+    Some(match key {
+        "layout" => (Kind::Object, false),
+        "view" => (Kind::String, false),
+        "weather" | "top" | "search" | "quota" => (Kind::Object, true),
+        "feeds" | "ticker" | "channels" => (Kind::Array, false),
+        "youtube" => (Kind::Bool, false),
+        "asOf" => (Kind::Number, false),
+        _ => return None,
+    })
+}
+
+fn kind_ok(v: &Value, kind: Kind, nullable: bool) -> bool {
+    match v {
+        Value::Null => nullable,
+        Value::Object(_) => kind == Kind::Object,
+        Value::String(_) => kind == Kind::String,
+        Value::Array(_) => kind == Kind::Array,
+        Value::Bool(_) => kind == Kind::Bool,
+        Value::Number(_) => kind == Kind::Number,
+    }
+}
+
+/// A field this app does not know yet (a newer server): dropped, and noted once per name,
+/// so a server update can never block the whole room again.
+fn note_unknown(key: &str) {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let name: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect();
+    if let Ok(mut seen) = SEEN.lock() {
+        if !seen.contains(&name) && seen.len() < 32 {
+            eprintln!("morning room: ignoring room field {name} (a newer server; update the app to show it)");
+            seen.push(name);
+        }
+    }
+}
 /// Player commands, and the morning review's: focus (light up a tile), review (its bar), review_end.
 const ROOM_ACTIONS: &[&str] = &["play", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
 const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review", "play"];
@@ -38,13 +90,21 @@ pub(crate) fn video_id_ok(id: &str) -> bool {
 fn checked_room(frame: &Value) -> Result<Option<Map<String, Value>>, String> {
     let Some(room) = frame.get("room") else { return Ok(None) };
     let obj = room.as_object().ok_or("room must be an object")?;
-    if let Some(k) = obj.keys().find(|k| !ROOM_KEYS.contains(&k.as_str())) {
-        return Err(format!("unknown room field {}", k.chars().take(40).collect::<String>()));
-    }
     if room.to_string().len() > MAX_ROOM_BYTES {
         return Err("the room's data is too large".into());
     }
-    Ok(Some(obj.clone()))
+    let mut out = Map::new();
+    for (k, v) in obj {
+        let Some((kind, nullable)) = field_kind(k) else {
+            note_unknown(k);
+            continue;
+        };
+        if !kind_ok(v, kind, nullable) {
+            return Err(format!("room field {k} has the wrong type"));
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Ok(Some(out))
 }
 
 impl Room {
@@ -246,7 +306,18 @@ mod tests {
         assert!(room.shows_link("https://bbc.co.uk/1"));
         assert!(!room.shows_link("https://evil.example/"));
         assert!(Room::from_open(&json!({})).is_err());
-        assert!(Room::from_open(&json!({ "room": { "script": "x" } })).is_err());
+        // A field from a newer server is dropped, not fatal; a known field of the wrong type is refused.
+        let newer = Room::from_open(&json!({ "room": { "layout": { "tiles": [] }, "script": "x" } })).unwrap();
+        assert!(!newer.data.contains_key("script"));
+        assert_eq!(Room::from_open(&json!({ "room": { "layout": "tiles" } })).err().unwrap(), "room field layout has the wrong type");
+        assert!(Room::from_open(&json!({ "room": { "youtube": "yes" } })).is_err());
+        assert!(Room::from_open(&json!({ "room": [] })).is_err());
+        // Phase 2B's fields: the Search tile's results and today's quota.
+        let b = Room::from_open(&json!({ "room": { "layout": { "tiles": [] }, "search": { "query": "x", "items": [] },
+            "quota": { "units": 102, "cap": 9000, "searches": 1, "searchCap": 50 }, "weather": null } }))
+        .unwrap();
+        assert_eq!(b.data["quota"]["units"], 102);
+        assert!(b.data.contains_key("search"));
         room.apply_update(&json!({ "room": { "layout": { "tiles": [{ "id": "t-top" }] } } })).unwrap();
         assert_eq!(room.data["layout"]["tiles"][0]["id"], "t-top");
         assert!(room.shows_link("https://bbc.co.uk/1"), "an update keeps the other parts");

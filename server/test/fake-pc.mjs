@@ -85,9 +85,17 @@ function makeClient(ws) {
   // Every frame as it arrived, to check nothing secret ever reaches a device.
   const seen = []
   let approvalAnswer = 'allowed-once'
+  // Set to the room fields an older app build knows: it refuses a room with any other one,
+  // as the phase 2A apps did ("unknown room field quota").
+  let roomKeys = null
   ws.on('message', (data) => {
     seen.push(data.toString())
     const frame = JSON.parse(data.toString())
+    const unknownRoomKey = roomKeys && frame.room && Object.keys(frame.room).find(k => !roomKeys.includes(k))
+    if (unknownRoomKey && (frame.type === 'window.open' || frame.type === 'window.update')) {
+      ws.send(JSON.stringify({ v: 1, type: 'window.ack', windowId: frame.windowId, ok: false, error: `unknown room field ${unknownRoomKey}` }))
+      return
+    }
     // Behave like the app: open/close windows and answer approvals.
     if (frame.type === 'window.open') windows.set(frame.windowId, { ...frame, rect: { x: 680, y: 286, width: 560, height: 460 }, state: 'normal' })
     if (frame.type === 'desk.command') {
@@ -144,6 +152,7 @@ function makeClient(ws) {
     fsLog,
     syncAsks,
     setApprovalAnswer(a) { approvalAnswer = a },
+    setRoomKeys(keys) { roomKeys = keys },
     send(frame) { ws.send(JSON.stringify({ v: 1, ...frame })) },
     async next(pred, timeoutMs = 20_000) {
       const deadline = Date.now() + timeoutMs
@@ -589,6 +598,7 @@ if (process.env.EXPECT_MORNING) {
     assert.ok(room, 'a morning window opened')
     assert.equal(room.room.layout.tiles.length, 7)
     assert.equal(room.room.weather.place, 'Bengaluru')
+    assert.ok(room.room.quota && typeof room.room.quota.cap === 'number', 'a current app gets the quota field')
     assert.match(t.reply, /Opened the Morning Room on the PC \(7 tiles\)\. Weather in Bengaluru: 24°C/)
     assert.match(t.reply, /Most covered: Magnitude 7\.1 earthquake strikes off Japan coast \(5 outlets\)/)
     assert.match(t.reply, /NDTV feed is down/)
@@ -1117,6 +1127,22 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.ok(phone.syncAsks.includes('sync_manifest'), `phone asks: ${phone.syncAsks}`)
     assert.ok([...c.syncAsks, ...phone.syncAsks].every(op => op === 'sync_manifest'), 'nothing is copied while sync is off')
   })
+
+  if (process.env.EXPECT_MORNING) {
+    await check('morning: an app older than the quota field still opens the room (fields it knows only)', async () => {
+      phone.setRoomKeys(['layout', 'view', 'weather', 'top', 'feeds', 'ticker', 'channels', 'youtube', 'asOf'])
+      try {
+        const t = await turn(phone, 'open the morning room')
+        assert.match(t.reply, /Opened the Morning Room on the phone/)
+        const room = [...phone.windows.values()].find(w => w.kind === 'morning')
+        assert.ok(room, 'the room opened')
+        assert.equal(room.room.quota, undefined)
+        assert.equal(room.room.weather.place, 'Bengaluru')
+        assert.ok(room.room.layout.tiles.length >= 5)
+        await turn(phone, 'close the morning room')
+      } finally { phone.setRoomKeys(null) }
+    })
+  }
 
   if (process.env.EXPECT_MORNING) {
     await check('morning: the phone gets its own one-column layout; the PC\'s stays as it was', async () => {
