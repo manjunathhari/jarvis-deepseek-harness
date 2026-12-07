@@ -47,6 +47,7 @@ import { ActivityLog, TurnLog, isCorrection } from './activity.js'
 import { ChatLog } from './chat-log.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, type HealthDeps } from './health.js'
+import { programVersion } from './video-tools.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { MORNING_RULES, MorningClient, MorningError, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
@@ -656,6 +657,10 @@ export function apply(ctx: Context): void {
           const real = typeof exec === 'object' && exec !== null ? { ...exec, signal: joined } : { signal: joined }
           return (def.execute as (a: unknown, e: unknown) => Promise<never>)(args, real)
         },
+      },
+      video: {
+        loaded: ctx.tools.get('video_probe') !== undefined || ctx.tools.get('video_storyboard') !== undefined,
+        version: (tool, signal) => programVersion(tool, signal),
       },
       todo: {
         summary: () => todoStore.summary(clockOf(morningZone(), Date.now())),
