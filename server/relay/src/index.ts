@@ -43,7 +43,7 @@ import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
 import { startAlfred } from './alfred-link.js'
-import { ActivityLog, isCorrection } from './activity.js'
+import { ActivityLog, TurnLog, isCorrection } from './activity.js'
 import { ChatLog } from './chat-log.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, type HealthDeps } from './health.js'
@@ -471,6 +471,11 @@ export function apply(ctx: Context): void {
     process.env.JARVIS_ACTIVITY_DIR ?? join(settings.dshHome, 'jarvis-activity'), Date.now,
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
+  // Short redacted excerpts of the user's requests and Dan's replies, for Jeeves's reflection (14 days).
+  const turnLog = new TurnLog(
+    process.env.JARVIS_ACTIVITY_DIR ?? join(settings.dshHome, 'jarvis-activity'), Date.now,
+    message => ctx.logger.warn(`jarvis-relay: ${message}`),
+  )
   /** Lines for Dan's next request from the user: Jeeves never starts a turn of his own. */
   const jeevesNotices: string[] = []
   const jeeves = process.env.JARVIS_JEEVES === 'disabled' ? undefined : startJeeves({
@@ -478,7 +483,7 @@ export function apply(ctx: Context): void {
     danSession: () => sessionName,
     isDan: agent => ownsAgent(agent),
     asker: () => turn?.client,
-    activity, artifacts, alfred,
+    activity, turns: turnLog, artifacts, alfred,
     helperAudit: process.env.JARVIS_HELPER_AUDIT ?? join(settings.dshHome, 'jarvis-helpers', 'audit.log'),
     notify: (line) => { jeevesNotices.push(line); ctx.logger.info(`jarvis-relay: ${line}`) },
     changed: () => sendJeeves(),
@@ -966,6 +971,7 @@ export function apply(ctx: Context): void {
       firstTextMs: active.firstText === null ? null : active.firstText - active.received, ...(origin === 'user' ? {} : { origin }),
     })
     if (origin === 'user' && isCorrection(text)) activity.record({ kind: 'correction', text, device: client.device })
+    if (origin === 'user') turnLog.record({ device: client.device, via, status, said: text, reply: active.reply })
     // The reply as the device showed it (after the turn.end, off the live path).
     if (active.reply.trim() !== '' || status !== 'completed') {
       chat.add({

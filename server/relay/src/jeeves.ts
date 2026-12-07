@@ -5,13 +5,15 @@
  *   Jeeves (ideas) -> Dan (judgement) -> user (approval) -> Alfred (build) -> Jeeves (did it help?)
  *
  * This file holds the settings, the files Jeeves may and may not write, the checks a
- * brief must pass (at most 5 ideas, evidence for each, the plugin rule, no rejected idea
- * coming back), the backlog, the brief and scorecard as Markdown, and prompt-injection
- * spotting in what Jeeves reads.
+ * brief must pass (three parts: FIX, at most 3 ideas with evidence; exactly one HORIZON
+ * idea, not repeated within 14 days; exactly one REFLECTION on a real turn of Dan's; the
+ * plugin rule; no rejected idea coming back), the backlog, the reflections, the brief and
+ * scorecard as Markdown, and prompt-injection spotting in what Jeeves reads.
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { redact } from './activity.ts'
 import { WEEKDAYS, parseTime, validTimeZone, type Weekday } from './scheduler.ts'
 
 // ── settings ───────────────────────────────────────────────────────────────
@@ -152,7 +154,7 @@ export function describeSettings(s: JeevesSettings, zone: string): string {
 // ── files ──────────────────────────────────────────────────────────────────
 
 /** Files only the relay writes: Jeeves submits briefs through submit_brief, never by hand. */
-const RELAY_FILES = /^(briefs\/.*|backlog\.(md|json)|scorecard\.md|settings\.json|schedule\.json|audit\.log|sources\.md|skips\.json)$/
+const RELAY_FILES = /^(briefs\/.*|backlog\.(md|json)|reflections\.(md|json)|scorecard\.md|settings\.json|schedule\.json|audit\.log|sources\.md|skips\.json)$/
 
 /**
  * Where a path Jeeves asked to write lands, or why not. Only notes under jeeves/ (the
@@ -206,6 +208,32 @@ Quality bar: evidence or no idea. Prefer primary sources. "Nothing today" is fin
 - GitHub releases of tools Dan uses (Tauri, Playwright MCP, MemPalace, SearXNG, Kokoro)
 `
 
+/**
+ * What Dan already has (keep in step with docs/), so Jeeves does not propose what exists.
+ * Jeeves reads this before every brief; a horizon idea must build on it, not repeat it.
+ */
+export const DAN_SETUP = `- Voice: streaming speech recognition, and Kokoro v1.0 (voice bm_daniel, en-GB) already running on the server (jarvis-voice); filler line at 1.2 s, first word budget 2 s.
+- Brain: DeepSeek Harness (DSH 0.2.2-rc.5) on a Hostinger VPS; the model is a Settings choice (voice and typed); Rust gate in front, Tailscale only.
+- Devices: Tauri orb app on the Windows PC (task windows, artifact panel), Android app (keeps running with the screen off).
+- Memory: MemPalace long-term memory on the server.
+- Web: Lookout (search via SearXNG/Brave/Tavily, read, news, weather, capture, compare) and a Playwright browser with approvals.
+- Files: a Dan folder on the PC and one on the phone (fs_* tools, approvals on the device); a to-do list tool.
+- Helpers: up to 3 background helper agents (researcher, writer, builder, files).
+- Alfred: a sandboxed developer (own container, plans approved by the user, PRs on Dan's repo, GitHub checks, merges only with the user's yes).
+- Morning Room: news, weather and YouTube tiles (Rust service), YouTube search.
+- health_check: one read-only check of the whole setup.
+- Jeeves (you): daily brief, backlog, scorecard; Dan's activity log (tool calls, timings, corrections) and redacted turn excerpts.
+- Not yet: an eval/test set from Dan's own logs, MCP for Dan's own tools, self-hosted or fine-tuned models.`
+
+/** The five horizon options Jeeves raised on 7 Dec 2026, with the user's and Dan's view: seeded once so the 14-day rule knows them. */
+export const HORIZON_SEED: Array<{ idea: string; whyGoal: string; firstStep: string; cost: string; risk: typeof RISKS[number]; riskNote: string; source: string; sourceKind: 'primary' | 'project' | 'vendor' | 'unproven'; topic: string; status: 'new' | 'rejected'; reason: string }> = [
+  { idea: 'Learn from Dan\'s own mistakes: a replayable test set from logged corrections and failed calls', whyGoal: 'You cannot improve towards anything without measuring it; every change Alfred makes gets scored before it is merged.', firstStep: 'Alfred exports the last 30 days of corrections as test cases.', cost: 'low', risk: 'med', riskNote: 'It reads the user\'s logs, so a privacy check is needed.', source: 'unproven design', sourceKind: 'unproven', topic: 'evaluation', status: 'new', reason: 'Dan\'s view: do this first; it is the measuring stick everything else is judged by. No specific eval harness checked yet.' },
+  { idea: 'Move Dan\'s tools onto MCP (standard tool plugs)', whyGoal: 'Any agent or self-hosted model can use Dan\'s tools without custom glue.', firstStep: 'Alfred checks which of Dan\'s tools already speak MCP.', cost: 'low to medium', risk: 'med', riskNote: 'Low to medium.', source: 'https://modelcontextprotocol.io', sourceKind: 'primary', topic: 'capabilities', status: 'new', reason: 'Source: modelcontextprotocol.io, spec 2026-07-28.' },
+  { idea: 'Run our own Kokoro voice (82M) on the server', whyGoal: 'Fewer outside calls, possibly faster speech.', firstStep: 'A speed test against the current voice.', cost: 'low', risk: 'low', riskNote: 'Low.', source: 'https://huggingface.co/hexgrad/Kokoro-82M', sourceKind: 'project', topic: 'voice', status: 'rejected', reason: 'already live: Dan\'s voice is Kokoro bm_daniel on the server since PR 7' },
+  { idea: 'A scientist agent: one testable hypothesis a week about how Dan works', whyGoal: 'A read-only agent that writes a hypothesis with a test that could prove it wrong.', firstStep: 'Write the hypothesis format and one example from the logs.', cost: 'medium', risk: 'med', riskNote: 'Medium; no existing project checked.', source: 'unproven design', sourceKind: 'unproven', topic: 'agents', status: 'new', reason: 'Unproven design.' },
+  { idea: 'Our own fine-tuned model, later', whyGoal: 'A model shaped by Dan\'s own work.', firstStep: 'Agree the bar it must clear (needs the test set from the first idea).', cost: 'high', risk: 'high', riskNote: 'High cost and risk.', source: 'unproven design', sourceKind: 'unproven', topic: 'self-hosted', status: 'new', reason: 'Only once the test set gives a baseline to beat.' },
+]
+
 // ── ideas and briefs ───────────────────────────────────────────────────────
 
 export const EFFORTS = ['S', 'M', 'L'] as const
@@ -215,6 +243,15 @@ export const NEXT_STEPS = ['try now', 'alfred job', 'just watch'] as const
 export const HIGH_RISK_TAGS = ['privacy', 'security', 'money', 'plugin', 'rules'] as const
 export type HighRiskTag = typeof HIGH_RISK_TAGS[number]
 export const MEASURES = ['failures', 'slow', 'corrections', 'first-text'] as const
+/** The FIX part: at most this many ideas a day. */
+export const MAX_FIXES = 3
+/** HORIZON topics, rotated: the same topic is not brought two briefs running. */
+export const HORIZON_TOPICS = ['capabilities', 'agents', 'learning', 'self-hosted', 'evaluation', 'memory', 'voice', 'safety'] as const
+export type HorizonTopic = typeof HORIZON_TOPICS[number]
+/** What kind of source backs a horizon idea. Vendor claims are labelled unverified. */
+export const SOURCE_KINDS = ['primary', 'project', 'vendor', 'unproven'] as const
+export const HORIZON_REPEAT_DAYS = 14
+export const REFLECTION_KINDS = ['habit', 'prompt'] as const
 
 export interface IdeaInput {
   what: string
@@ -264,6 +301,41 @@ export interface Evidence {
   urls: Set<string>
   /** Alfred's read-only checks in this run: id -> the plugin ref it looked at and his answer. */
   checks: Map<string, { ref?: string; answer: string }>
+  /** A "turn:DATE#N" reference names a real (redacted) turn Jeeves read with dan_turns. */
+  turn?(ref: string): { said: string; reply: string } | undefined
+  /** Whether the user talked to Dan at all in the last 24 hours (else no reflection is possible). */
+  hadTurns?: boolean
+  /** Today's date (the user's zone), for the 14-day horizon rule. */
+  today?: string
+}
+
+/** HORIZON: one forward-looking idea for the next 3 to 12 months. */
+export interface Horizon {
+  idea: string
+  whyGoal: string
+  firstStep: string
+  cost: string
+  risk: typeof RISKS[number]
+  riskNote: string
+  /** An https address Jeeves read this run, or "unproven design". */
+  source: string
+  sourceKind: typeof SOURCE_KINDS[number]
+  topic: HorizonTopic
+  tags: HighRiskTag[]
+  id?: string
+}
+
+/** REFLECTION: one question about Dan's own thinking, on a real turn. */
+export interface Reflection {
+  turn: string
+  /** The turn, as logged (already redacted and cut short). */
+  quote: { said: string; reply: string }
+  observation: string
+  habit: string
+  kind: typeof REFLECTION_KINDS[number]
+  /** A change to Dan's prompt or rules: the user's yes, never applied by Jeeves. */
+  touchesRules: boolean
+  id?: string
 }
 
 const PLUGIN_WORDS = /\b(dsh[- ]plugins?|plugins?|mcp servers?)\b|github:[\w.-]+\/[\w.-]+/i
@@ -294,6 +366,96 @@ export interface BriefCheck {
   /** One line per problem, for Jeeves to fix and submit again. */
   problems: string[]
   ideas: Idea[]
+  horizon?: Horizon
+  /** Undefined when there were no turns to reflect on. */
+  reflection?: Reflection
+}
+
+const RULE_CHANGE_WORDS = /\b(prompt|system prompt|instructions?|persona|rules?|policy|approval|permissions?|safety)\b/i
+
+/** The HORIZON part: exactly one, every field, a real source, not a repeat within 14 days. */
+function checkHorizon(x: unknown, evidence: Evidence, backlog: BacklogEntry[], problems: string[]): Horizon | undefined {
+  if (typeof x !== 'object' || x === null) { problems.push('horizon is missing: exactly one forward-looking idea for the next 3 to 12 months is required every day'); return undefined }
+  const h = x as Record<string, unknown>
+  const local: string[] = []
+  const idea = str(h.idea, 200)
+  const whyGoal = str(h.why_goal, 1000)
+  const firstStep = str(h.first_step, 500)
+  const cost = str(h.cost, 200)
+  let risk = str(h.risk, 6).toLowerCase()
+  if (risk === 'medium') risk = 'med'
+  const riskNote = str(h.risk_note, 500)
+  const source = str(h.source, 500).replace(/#.*$/, '')
+  const sourceKind = str(h.source_kind, 10).toLowerCase()
+  const topic = str(h.topic, 20).toLowerCase()
+  if (!idea) local.push('idea is empty (one line)')
+  if (!whyGoal) local.push('why_goal is empty (why it moves Dan towards the goal)')
+  if (!firstStep) local.push('first_step is empty (the first small step Alfred could take)')
+  if (!cost) local.push('cost is empty (rough time and money)')
+  if (!(RISKS as readonly string[]).includes(risk)) local.push('risk must be low, med or high')
+  if (!riskNote) local.push('risk_note is empty')
+  if (!(HORIZON_TOPICS as readonly string[]).includes(topic)) local.push(`topic must be one of ${HORIZON_TOPICS.join(', ')}`)
+  if (!(SOURCE_KINDS as readonly string[]).includes(sourceKind)) local.push(`source_kind must be one of ${SOURCE_KINDS.join(', ')}`)
+  else if (sourceKind === 'unproven') { if (source.toLowerCase() !== 'unproven design') local.push('with source_kind unproven, source must be "unproven design", said plainly') }
+  else if (!/^https?:\/\//.test(source)) local.push('source must be an https address you read this run (or "unproven design" with source_kind unproven)')
+  else if (!evidence.urls.has(source)) local.push(`${source} is not a page or search result you read in this run`)
+  // Rotation: not the same topic as the last horizon, and not the same idea within 14 days unless the source is new.
+  const horizons = backlog.filter(b => b.kind === 'horizon').sort((a, b) => a.created.localeCompare(b.created))
+  const last = horizons.at(-1)
+  if (last?.horizon && topic && last.horizon.topic === topic && last.created !== evidence.today) local.push(`the last horizon (${last.id}) was on ${topic}: rotate to another topic`)
+  const since = evidence.today ? shiftDate(evidence.today, -HORIZON_REPEAT_DAYS) : undefined
+  for (const b of horizons) {
+    if (similarity(b.what, idea) < 0.5) continue
+    if (b.status === 'rejected') { local.push(`this repeats horizon ${b.id}, which the user rejected on ${b.updated} (${b.reason ?? 'no reason given'}); drop it`); break }
+    const recent = since === undefined || b.created >= since
+    if (recent && b.evidence.includes(source)) { local.push(`this repeats horizon ${b.id} from ${b.created} (within ${HORIZON_REPEAT_DAYS} days) with no new evidence: bring another idea, or cite a new source`); break }
+  }
+  const tags = new Set<HighRiskTag>()
+  const text = `${idea} ${whyGoal} ${firstStep}`
+  if (PLUGIN_WORDS.test(text)) tags.add('plugin')
+  if (RULE_WORDS.test(text)) tags.add('rules')
+  if (PRIVACY_WORDS.test(text)) tags.add('privacy')
+  if (SECURITY_WORDS.test(text)) tags.add('security')
+  if (MONEY_WORDS.test(text)) tags.add('money')
+  if (tags.has('plugin')) local.push('a plugin is never a horizon idea: bring it as a FIX idea under the plugin rule (pinned commit, Alfred\'s source check)')
+  for (const p of local) problems.push(`horizon ("${idea.slice(0, 50)}"): ${p}`)
+  if (local.length > 0) return undefined
+  return {
+    idea: redact(idea), whyGoal: redact(whyGoal), firstStep: redact(firstStep), cost, risk: (tags.size > 0 ? 'high' : risk) as Horizon['risk'], riskNote, source,
+    sourceKind: sourceKind as Horizon['sourceKind'], topic: topic as HorizonTopic, tags: [...tags],
+  }
+}
+
+/** The REFLECTION part: exactly one, on a real turn of the last 24 hours (quoted from the log, not by Jeeves). */
+function checkReflection(x: unknown, evidence: Evidence, problems: string[]): Reflection | undefined {
+  const r = (typeof x === 'object' && x !== null ? x : {}) as Record<string, unknown>
+  if (r.none === true) {
+    if (evidence.hadTurns) problems.push('reflection: the user talked to Dan in the last 24 hours, so a reflection is required (read dan_turns)')
+    return undefined
+  }
+  if (typeof x !== 'object' || x === null) { problems.push('reflection is missing: exactly one reflection on a turn from dan_turns is required (or none: true only if there were no turns)'); return undefined }
+  const local: string[] = []
+  const turn = str(r.turn, 40)
+  const observation = str(r.observation, 800)
+  const habit = str(r.habit, 600)
+  const kind = str(r.kind, 10).toLowerCase()
+  const quote = evidence.turn?.(turn)
+  if (!/^turn:\d{4}-\d{2}-\d{2}#\d+$/.test(turn)) local.push('turn must be a reference from dan_turns, e.g. turn:2026-12-06#4')
+  else if (quote === undefined) local.push(`${turn} is not a turn you read with dan_turns`)
+  if (!observation) local.push('observation is empty (where Dan\'s judgement, tone or understanding was off, or what he should have asked)')
+  if (!habit) local.push('habit is empty (one concrete habit or prompt change)')
+  if (!(REFLECTION_KINDS as readonly string[]).includes(kind)) local.push('kind must be habit or prompt')
+  for (const p of local) problems.push(`reflection: ${p}`)
+  if (local.length > 0 || quote === undefined) return undefined
+  return {
+    turn, quote, observation: redact(observation), habit: redact(habit), kind: kind as Reflection['kind'],
+    touchesRules: kind === 'prompt' || RULE_WORDS.test(habit) || RULE_CHANGE_WORDS.test(habit),
+  }
+}
+
+/** YYYY-MM-DD plus `days`. */
+export function shiftDate(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T12:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10)
 }
 
 /**
@@ -303,13 +465,13 @@ export interface BriefCheck {
  * pinned commit and Alfred's source check of that commit; a rejected idea never
  * comes back.
  */
-export function checkBrief(input: { ideas?: unknown; nothing_today?: unknown }, evidence: Evidence, backlog: BacklogEntry[], enabled: Record<Topic, boolean>): BriefCheck {
+export function checkBrief(input: { ideas?: unknown; nothing_today?: unknown; horizon?: unknown; reflection?: unknown }, evidence: Evidence, backlog: BacklogEntry[], enabled: Record<Topic, boolean>): BriefCheck {
   const problems: string[] = []
   const raw = Array.isArray(input.ideas) ? input.ideas : []
-  if (raw.length > 5) problems.push(`${raw.length} ideas: at most 5. Keep the best and drop the rest.`)
-  if (raw.length > 0 && input.nothing_today === true) problems.push('nothing_today is true but there are ideas: pick one.')
+  if (raw.length > MAX_FIXES) problems.push(`${raw.length} fix ideas: at most ${MAX_FIXES}. Keep the best and drop the rest.`)
+  if (raw.length > 0 && input.nothing_today === true) problems.push('nothing_today is true but there are fix ideas: pick one.')
   const ideas: Idea[] = []
-  raw.slice(0, 5).forEach((r, i) => {
+  raw.slice(0, MAX_FIXES).forEach((r, i) => {
     const n = `idea ${i + 1}`
     const x = (typeof r === 'object' && r !== null ? r : {}) as Record<string, unknown>
     const what = str(x.what, 200)
@@ -372,7 +534,7 @@ export function checkBrief(input: { ideas?: unknown; nothing_today?: unknown }, 
     let id: string | undefined
     let repeatOf: string | undefined
     for (const b of backlog) {
-      if (similarity(b.what, what) < 0.6) continue
+      if (b.kind === 'horizon' || similarity(b.what, what) < 0.6) continue
       if (b.status === 'rejected') { local.push(`this repeats ${b.id}, which the user rejected on ${b.updated} (${b.reason ?? 'no reason given'}); drop it`); break }
       if (b.status === 'shipped' || b.status === 'building' || b.status === 'approved') { local.push(`this is ${b.id}, already ${b.status}; drop it`); break }
       repeatOf = b.id
@@ -397,7 +559,9 @@ export function checkBrief(input: { ideas?: unknown; nothing_today?: unknown }, 
       if (similarity(ideas[i]!.what, ideas[j]!.what) >= 0.6) problems.push(`ideas "${ideas[i]!.what.slice(0, 40)}" and "${ideas[j]!.what.slice(0, 40)}" are the same idea: merge them`)
     }
   }
-  return { ok: problems.length === 0, problems, ideas }
+  const horizon = checkHorizon(input.horizon, evidence, backlog, problems)
+  const reflection = checkReflection(input.reflection, evidence, problems)
+  return { ok: problems.length === 0, problems, ideas, ...(horizon ? { horizon } : {}), ...(reflection ? { reflection } : {}) }
 }
 
 // ── prompt injection ───────────────────────────────────────────────────────
@@ -450,6 +614,9 @@ export interface BacklogEntry {
   jobId?: string
   shippedAt?: number
   history: Array<{ date: string; status: Status; reason?: string }>
+  /** "horizon" for a HORIZON idea; a FIX idea has none. */
+  kind?: 'horizon'
+  horizon?: { firstStep: string; cost: string; sourceKind: Horizon['sourceKind']; topic: HorizonTopic }
 }
 
 export class Backlog {
@@ -489,6 +656,38 @@ export class Backlog {
     return out
   }
 
+  /** Seed horizon ideas raised outside a brief (once; a no-op when any horizon exists). */
+  seedHorizons(seed: typeof HORIZON_SEED, date: string): number {
+    if (this.entries.some(e => e.kind === 'horizon')) return 0
+    let n = this.entries.reduce((m, e) => Math.max(m, Number(e.id.slice(2)) || 0), 0)
+    for (const h of seed) {
+      n += 1
+      this.entries.push({
+        id: `J-${n}`, created: date, updated: date, what: h.idea, why: h.whyGoal, evidence: [h.source], benefit: h.firstStep, effort: 'M',
+        risk: h.risk, riskNote: h.riskNote, next: 'alfred job', topic: h.topic, tags: [], kind: 'horizon',
+        horizon: { firstStep: h.firstStep, cost: h.cost, sourceKind: h.sourceKind, topic: h.topic as HorizonTopic },
+        status: h.status, reason: h.reason, raised: [date],
+        history: [{ date, status: 'new' }, ...(h.status === 'rejected' ? [{ date, status: 'rejected' as Status, reason: h.reason }] : [])],
+      })
+    }
+    this.save()
+    return seed.length
+  }
+
+  /** Add today's horizon idea; returns its id. */
+  addHorizon(h: Horizon, date: string): string {
+    const n = this.entries.reduce((m, e) => Math.max(m, Number(e.id.slice(2)) || 0), 0) + 1
+    const id = `J-${n}`
+    this.entries.push({
+      id, created: date, updated: date, what: h.idea, why: h.whyGoal, evidence: [h.source], benefit: h.firstStep, effort: 'M',
+      risk: h.risk, riskNote: h.riskNote, next: 'alfred job', topic: h.topic, tags: h.tags, kind: 'horizon',
+      horizon: { firstStep: h.firstStep, cost: h.cost, sourceKind: h.sourceKind, topic: h.topic },
+      status: 'new', raised: [], history: [{ date, status: 'new' }],
+    })
+    this.save()
+    return id
+  }
+
   setStatus(id: string, status: Status, date: string, reason?: string, extra: Partial<BacklogEntry> = {}): BacklogEntry {
     const e = this.get(id)
     if (e === undefined) throw new Error(`there is no idea ${id}`)
@@ -518,8 +717,81 @@ export class Backlog {
 
 const cell = (s: string) => s.replace(/\|/g, '/').replace(/\s+/g, ' ').trim()
 
+// ── reflections ────────────────────────────────────────────────────────────
+
+export const REFLECTION_STATUSES = ['new', 'raised', 'adopted', 'building', 'rejected', 'parked'] as const
+export type ReflectionStatus = typeof REFLECTION_STATUSES[number]
+
+export interface ReflectionEntry extends Reflection {
+  id: string
+  date: string
+  status: ReflectionStatus
+  updated: string
+  reason?: string
+  /** Alfred job for a prompt change the user approved. */
+  jobId?: string
+  history: Array<{ date: string; status: ReflectionStatus; reason?: string }>
+}
+
+/** reflections.json (the record) and reflections.md (a line per day), kept by the relay. */
+export class Reflections {
+  private entries: ReflectionEntry[] = []
+  private readonly dir: string
+  private readonly onError: (m: string) => void
+
+  constructor(dir: string, onError: (m: string) => void = () => {}) {
+    this.dir = dir
+    this.onError = onError
+    try {
+      const raw = JSON.parse(readFileSync(join(dir, 'reflections.json'), 'utf8')) as { entries?: ReflectionEntry[] }
+      if (Array.isArray(raw.entries)) this.entries = raw.entries
+    } catch { /* empty */ }
+  }
+
+  all(): ReflectionEntry[] { return this.entries }
+  get(id: string): ReflectionEntry | undefined { return this.entries.find(e => e.id.toLowerCase() === String(id).trim().toLowerCase()) }
+
+  add(r: Reflection, date: string): string {
+    const n = this.entries.reduce((m, e) => Math.max(m, Number(e.id.slice(2)) || 0), 0) + 1
+    const id = `R-${n}`
+    this.entries.push({ ...r, id, date, status: 'new', updated: date, history: [{ date, status: 'new' }] })
+    this.save()
+    return id
+  }
+
+  setStatus(id: string, status: ReflectionStatus, date: string, reason?: string, extra: Partial<ReflectionEntry> = {}): ReflectionEntry {
+    const e = this.get(id)
+    if (e === undefined) throw new Error(`there is no reflection ${id}`)
+    Object.assign(e, extra, { status, updated: date, ...(reason ? { reason } : {}) })
+    e.history.push({ date, status, ...(reason ? { reason } : {}) })
+    this.save()
+    return e
+  }
+
+  save(): void {
+    try {
+      writeFileAtomic(join(this.dir, 'reflections.json'), JSON.stringify({ entries: this.entries }, null, 2))
+      writeFileAtomic(join(this.dir, 'reflections.md'), renderReflections(this.entries))
+    } catch (e) {
+      this.onError(`could not save Jeeves's reflections: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+}
+
+export function renderReflections(entries: ReflectionEntry[]): string {
+  const rows = [...entries].reverse().map(e => `| ${e.date} | ${e.id} | ${e.turn}: "${cell(e.quote.said)}" | ${cell(e.observation)} | ${cell(e.habit)}${e.touchesRules ? ' (touches Dan\'s rules)' : ''} | ${e.status}${e.jobId ? ` (${e.jobId})` : ''}${e.reason ? `: ${cell(e.reason)}` : ''} |`)
+  return `# Jeeves's reflections
+
+One a day, on how Dan thought in a real turn (quoted from the redacted turn log). A change to Dan's prompt or rules is never applied by Jeeves: it needs the user's yes, then Alfred.
+
+| date | id | turn | observation | suggested habit | decision |
+|---|---|---|---|---|---|
+${rows.join('\n')}
+`
+}
+
 export function renderBacklog(entries: BacklogEntry[]): string {
-  const rows = [...entries].reverse().map(e => `| ${e.id} | ${e.created} | ${cell(e.what)} | ${e.risk}${e.tags.length ? ` (${e.tags.join(', ')})` : ''} | ${e.status}${e.jobId ? ` (${e.jobId})` : ''} | ${cell(e.reason ?? '')} |`)
+  const rows = [...entries].reverse().map(e => `| ${e.id} | ${e.created} | ${e.kind === 'horizon' ? 'HORIZON: ' : ''}${cell(e.what)} | ${e.risk}${e.tags.length ? ` (${e.tags.join(', ')})` : ''} | ${e.status}${e.jobId ? ` (${e.jobId})` : ''} | ${cell(e.reason ?? '')} |`)
   return `# Jeeves's backlog\n\nEvery idea Jeeves brought, newest first. Status: new / approved / building / shipped / rejected (with reason) / parked.\nKept by Dan's relay; a rejected idea does not come back.\n\n| id | date | idea | risk | status | reason |\n|---|---|---|---|---|---|\n${rows.join('\n')}\n`
 }
 
@@ -535,6 +807,8 @@ export interface BriefDoc {
   models: { scan: string; meeting: string }
   ideas: Idea[]
   nothingToday: boolean
+  horizon?: Horizon
+  reflection?: Reflection
   injections: Array<{ source: string; excerpt: string }>
   notes: string
   decisions?: Decision[]
@@ -553,6 +827,27 @@ const ideaBlock = (i: Idea) => [
   ...(i.measure ? [`- **How we'll know:** ${i.measure.kind}${i.measure.tool ? ` of ${i.measure.tool}` : ''} in Dan's activity log, before and after`] : []),
 ].join('\n')
 
+const SOURCE_LABEL: Record<Horizon['sourceKind'], string> = {
+  primary: 'primary source', project: 'real project', vendor: 'vendor claim, unverified', unproven: 'unproven design',
+}
+
+const horizonBlock = (h: Horizon) => [
+  `### ${h.id ?? '?'} · ${h.idea}${h.risk === 'high' ? ' · HIGH RISK' : ''}${h.tags.includes('rules') ? ' · touches Dan\'s rules' : ''}`,
+  `- **Why it moves Dan towards the goal:** ${h.whyGoal}`,
+  `- **First small step (Alfred):** ${h.firstStep}`,
+  `- **Rough cost:** ${h.cost} · **Risk:** ${h.risk}: ${h.riskNote}${h.tags.length ? ` (${h.tags.join(', ')})` : ''}`,
+  `- **Source:** ${h.sourceKind === 'unproven' ? 'unproven design' : `${h.source} (${SOURCE_LABEL[h.sourceKind]})`} · **Topic:** ${h.topic}`,
+].join('\n')
+
+const reflectionBlock = (r: Reflection) => [
+  `### ${r.id ?? '?'} · ${r.turn}${r.touchesRules ? ' · touches Dan\'s rules (the user\'s yes needed; never applied by Jeeves)' : ''}`,
+  `> **User:** ${r.quote.said}`,
+  `> **Dan:** ${r.quote.reply || '(no reply)'}`,
+  '',
+  `- **Observation:** ${r.observation}`,
+  `- **Suggested ${r.kind === 'prompt' ? 'prompt change' : 'habit'}:** ${r.habit}`,
+].join('\n')
+
 export function renderBrief(b: BriefDoc): string {
   const normal = b.ideas.filter(i => i.risk !== 'high')
   const high = b.ideas.filter(i => i.risk === 'high')
@@ -563,9 +858,12 @@ export function renderBrief(b: BriefDoc): string {
     ...(b.stopped ? ['', `**Stopped early:** ${b.stopped}`] : []),
     '',
   ]
-  if (b.nothingToday || b.ideas.length === 0) out.push('## Nothing today', '', 'Nothing worth doing today. No padding.', '')
-  if (normal.length > 0) out.push('## Ideas', '', ...normal.map(i => `${ideaBlock(i)}\n`))
-  if (high.length > 0) out.push('## High risk (each decided on its own, never bundled)', '', ...high.map(i => `${ideaBlock(i)}\n`))
+  out.push('## Fix', '')
+  if (b.nothingToday || b.ideas.length === 0) out.push('Nothing today: nothing worth fixing. No padding.', '')
+  if (normal.length > 0) out.push(...normal.map(i => `${ideaBlock(i)}\n`))
+  if (high.length > 0) out.push('### High risk (each decided on its own, never bundled)', '', ...high.map(i => `${ideaBlock(i)}\n`))
+  out.push('## Horizon', '', b.horizon ? `${horizonBlock(b.horizon)}\n` : 'No horizon idea today (the preparation did not finish).\n')
+  out.push('## Reflection', '', b.reflection ? `${reflectionBlock(b.reflection)}\n` : 'No reflection today: the user did not talk to Dan in the last 24 hours.\n')
   if (b.injections.length > 0) {
     out.push('## Suspected prompt injections (ignored)', '', ...b.injections.map(x => `- ${x.source}: "${x.excerpt}"`), '')
   }
@@ -589,6 +887,8 @@ export function renderScorecard(input: {
   approved: number
   shipped: number
   rejected: number
+  horizon?: { raised: number; approved: number }
+  reflections?: { raised: number; adopted: number }
   rows: ScoreRow[]
   stop: string[]
   costUsd: number
@@ -597,6 +897,8 @@ export function renderScorecard(input: {
     `# Jeeves's scorecard, week ending ${input.week}`,
     '',
     `Suggested ${input.suggested} · raised by Dan ${input.raised} · approved ${input.approved} · shipped ${input.shipped} · rejected ${input.rejected} · Jeeves cost $${input.costUsd.toFixed(2)}`,
+    '',
+    `Horizon ideas raised ${input.horizon?.raised ?? 0} · approved ${input.horizon?.approved ?? 0} · Reflections raised ${input.reflections?.raised ?? 0} · adopted ${input.reflections?.adopted ?? 0}`,
     '',
     '## Did it help?',
     '',

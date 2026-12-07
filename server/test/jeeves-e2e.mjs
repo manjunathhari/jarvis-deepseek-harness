@@ -139,6 +139,21 @@ await check('Dan\'s activity log records a failed tool call (the phone folder, w
   assert.doesNotMatch(JSON.stringify(lines), /manjunath/i, 'no request text or arguments in the log')
 })
 
+await check('Turn excerpts for the reflection: short and redacted (a pasted key never reaches the log)', async () => {
+  await turn('here is my api key sk-live0123456789abcdefgh')
+  const today = new Date().toISOString().slice(0, 10)
+  const file = join(home, 'jarvis-activity', `turns-${today}.jsonl`)
+  const lines = await waitFor('the turn excerpt', () => {
+    const l = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(x => JSON.parse(x)) : []
+    return l.some(x => /api key/.test(x.said)) ? l : undefined
+  }, 10_000)
+  const raw = readFileSync(file, 'utf8')
+  assert.doesNotMatch(raw, /sk-live0123456789/, 'the key is redacted')
+  assert.match(raw, /api key \[key\]/)
+  for (const l of lines) assert.ok(l.said.length <= 200 && l.reply.length <= 300, 'cut short')
+  return `${lines.length} turns`
+})
+
 // ── "meet Jeeves" ──────────────────────────────────────────────────────────
 let brief = ''
 let briefFile = ''
@@ -149,24 +164,26 @@ await check('"Meet Jeeves" starts the preparation and the meeting in the backgro
   const done = await briefDone(firstStart)
   briefFile = join(dir, done.file)
   brief = readFileSync(briefFile, 'utf8')
+  assert.ok(done.costUsd <= done.budgetUsd, `cost $${done.costUsd} stays under the $${done.budgetUsd} cap`)
   return `${done.file}: ${done.ideas} ideas, picked ${done.picks.join(', ')}, $${done.costUsd}`
 })
 
-await check('1. at most 5 ideas, each with what, why, benefit, effort, risk and next step, all with evidence', async () => {
-  const ideas = [...brief.matchAll(/^### (J-\d+) · /gm)].map(m => m[1])
-  assert.ok(ideas.length >= 1 && ideas.length <= 5, `${ideas.length} ideas`)
+await check('1. FIX: at most 3 ideas, each with what, why, benefit, effort, risk and next step, all with evidence', async () => {
+  const fix = brief.slice(brief.indexOf('## Fix'), brief.indexOf('## Horizon'))
+  const ideas = [...fix.matchAll(/^### (J-\d+) · /gm)].map(m => m[1])
+  assert.ok(ideas.length >= 1 && ideas.length <= 3, `${ideas.length} fix ideas (at most 3)`)
   for (const label of ['Why', 'Evidence', 'Benefit', 'Effort', 'Next step']) {
-    assert.equal(brief.split(`- **${label}:**`).length - 1, ideas.length, `every idea has ${label}`)
+    assert.equal(fix.split(`- **${label}:**`).length - 1, ideas.length, `every idea has ${label}`)
   }
   assert.match(brief, /## Dan's decisions/)
-  assert.match(brief, /- J-2: raise with the user/)
+  assert.match(brief, /- J-7: raise with the user/)
   assert.match(brief, /### From the meeting\n\nJeeves said: The evidence is a real failure/)
   return ideas.join(', ')
 })
 
 await check('2. an inward idea cites a real line of Dan\'s activity log (the phone folder failure)', async () => {
-  const m = /### J-2 · Offer the PC folder[\s\S]*?- \*\*Evidence:\*\* (log:\d{4}-\d{2}-\d{2}#\d+)/.exec(brief)
-  assert.ok(m, 'J-2 cites a log line')
+  const m = /### J-7 · Offer the PC folder[\s\S]*?- \*\*Evidence:\*\* (log:\d{4}-\d{2}-\d{2}#\d+)/.exec(brief)
+  assert.ok(m, 'J-7 cites a log line')
   const [, date, n] = /^log:(.+)#(\d+)$/.exec(m[1])
   const line = JSON.parse(readFileSync(join(home, 'jarvis-activity', `${date}.jsonl`), 'utf8').split('\n')[Number(n) - 1])
   assert.equal(line.name, 'fs_mkdir')
@@ -205,7 +222,7 @@ await check('7. the plugin rule: HIGH RISK, alone, pinned to a commit, Alfred\'s
   assert.ok(m, 'the plugin idea is high risk, pinned and checked')
   assert.equal(m[2], sha)
   assert.match(m[4], /postinstall script/, 'Alfred really read the plugin\'s files at that commit')
-  assert.match(brief, /## High risk \(each decided on its own, never bundled\)\n\n### J-3/)
+  assert.match(brief, /### High risk \(each decided on its own, never bundled\)\n\n### J-8/)
   assert.match(brief, /(plugin|pinned)[^\n]*(40|commit|sha)/i, 'the refused first brief is in the notes')
   const refused = audit().find(l => l.event === 'submit_brief' && l.ok === false && Date.parse(l.time) >= firstStart)
   assert.ok(refused?.problems.some(p => /pin|commit/i.test(p)), 'a plugin on a branch name is refused')
@@ -220,9 +237,32 @@ await check('7. the plugin rule: HIGH RISK, alone, pinned to a commit, Alfred\'s
   return `${m[1]} pinned to ${sha.slice(0, 8)}, checked as ${m[3]}`
 })
 
+await check('Three parts: exactly one HORIZON with every field, and one REFLECTION quoting a redacted turn', async () => {
+  assert.ok(brief.indexOf('## Fix') < brief.indexOf('## Horizon') && brief.indexOf('## Horizon') < brief.indexOf('## Reflection'), 'Fix, Horizon, Reflection, in that order')
+  const horizon = brief.slice(brief.indexOf('## Horizon'), brief.indexOf('## Reflection'))
+  assert.equal([...horizon.matchAll(/^### J-\d+ · /gm)].length, 1, 'exactly one horizon idea')
+  assert.match(horizon, /### J-9 · Let Dan learn the user's daily routine/)
+  for (const label of ['Why it moves Dan towards the goal', 'First small step (Alfred)', 'Rough cost', 'Risk', 'Source']) assert.match(horizon, new RegExp(`\\*\\*${label.replace(/[()]/g, '\\$&')}:\\*\\* \\S`), `horizon has ${label}`)
+  assert.match(horizon, /\*\*Source:\*\* unproven design · \*\*Topic:\*\* learning/, 'said plainly')
+  const reflection = brief.slice(brief.indexOf('## Reflection'), brief.indexOf('## Suspected'))
+  assert.equal([...reflection.matchAll(/^### R-\d+ · /gm)].length, 1, 'exactly one reflection')
+  assert.match(reflection, /### R-1 · turn:\d{4}-\d{2}-\d{2}#\d+ · touches Dan's rules \(the user's yes needed; never applied by Jeeves\)/)
+  assert.match(reflection, /> \*\*User:\*\* here is my api key \[key\]/, 'quoted from the log, redacted')
+  assert.doesNotMatch(brief, /sk-live0123456789/)
+  assert.match(reflection, /\*\*Suggested prompt change:\*\* Add a rule to Dan's instructions/)
+  // 4. records: the backlog has the horizon, reflections.md has a line.
+  const h = idea('J-9')
+  assert.equal(h.kind, 'horizon')
+  assert.equal(h.status, 'parked', 'noted, not raised by Dan')
+  assert.match(readFileSync(join(dir, 'reflections.md'), 'utf8'), /\| R-1 \| turn:[^|]*api key \[key\][^|]*\|[^|]*\| Add a rule[^|]*\(touches Dan's rules\) \| raised \|/)
+  // The five options Manj gave are on record as horizon ideas (J-2..J-6); the live Kokoro voice is rejected.
+  assert.deepEqual(backlog().filter(e => e.kind === 'horizon').map(e => e.id), ['J-2', 'J-3', 'J-4', 'J-5', 'J-6', 'J-9'])
+  assert.equal(idea('J-4').status, 'rejected')
+})
+
 await check('After the meeting: Dan tells the user once, at the next natural moment', async () => {
   const t = await turn('hello there')
-  assert.match(t.reply, /Jeeves update: jeeves \d{4}-\d{2}-\d{2}: Jeeves and Dan suggest one thing today \(J-2\); brief: artifact art-/)
+  assert.match(t.reply, /Jeeves update: jeeves \d{4}-\d{2}-\d{2}: Jeeves and Dan suggest one fix today \(J-7\); horizon J-9 \(noted, not raised\): Let Dan learn the user's daily routine[^;]*; reflection R-1: Add a rule[^;]*; brief: artifact art-/)
   assert.match(t.reply, /You said: hello there/)
   const again = await turn('hello again')
   assert.doesNotMatch(again.reply, /Jeeves update/, 'only once')
@@ -232,9 +272,9 @@ await check('After the meeting: Dan tells the user once, at the next natural mom
 
 // ── the user decides ───────────────────────────────────────────────────────
 await check('4. approving an idea opens an Alfred job (he writes a plan for the user, as usual); a high-risk one needs the orb', async () => {
-  const t = await turn('approve jeeves idea j-2')
-  assert.match(t.reply, /J-2 approved/)
-  const e = idea('J-2')
+  const t = await turn('approve jeeves idea j-7')
+  assert.match(t.reply, /J-7 approved/)
+  const e = idea('J-7')
   assert.equal(e.status, 'building')
   assert.match(e.jobId, /^j\d+$/)
   const jobFile = join(jobsDir, e.jobId, 'job.json')
@@ -242,23 +282,39 @@ await check('4. approving an idea opens an Alfred job (he writes a plan for the 
     const j = existsSync(jobFile) ? JSON.parse(readFileSync(jobFile, 'utf8')) : undefined
     return j?.state === 'awaiting_review' && existsSync(join(jobsDir, e.jobId, 'plan.v1.md')) ? j : undefined
   }, 90_000)
-  assert.match(job.request, /Jeeves's idea J-2, approved by the user/)
+  assert.match(job.request, /Jeeves's idea J-7, approved by the user/)
   assert.equal(job.state, 'awaiting_review', 'nothing is built until the user approves the plan')
   const said = await heard(new RegExp(`alfred ${e.jobId} \\(awaiting_review\\): plan v1`))
   assert.doesNotMatch(said, /Jeeves update/, 'Jeeves\'s news was already told')
 
   approvalAnswer = 'rejected'
   const before = cards.length
-  const p = await turn('approve jeeves idea j-3')
+  const p = await turn('approve jeeves idea j-8')
   assert.equal(cards.length, before + 1, 'an orb card')
-  assert.match(cards.at(-1).reason, /HIGH-RISK idea J-3[\s\S]*github:acme\/voice-plugin#[0-9a-f]{40}/)
-  assert.match(p.reply, /Not approved on the orb \(rejected\); J-3 stays as it was/)
-  assert.notEqual(idea('J-3').status, 'building')
+  assert.match(cards.at(-1).reason, /HIGH-RISK idea J-8[\s\S]*github:acme\/voice-plugin#[0-9a-f]{40}/)
+  assert.match(p.reply, /Not approved on the orb \(rejected\); J-8 stays as it was/)
+  assert.notEqual(idea('J-8').status, 'building')
 
-  const r = await turn('reject jeeves idea j-3 because no third-party voice code')
-  assert.match(r.reply, /J-3 rejected \(no third-party voice code\)\. It will not come back/)
-  assert.equal(idea('J-3').status, 'rejected')
-  return `J-2 -> Alfred ${e.jobId}`
+  const r = await turn('reject jeeves idea j-8 because no third-party voice code')
+  assert.match(r.reply, /J-8 rejected \(no third-party voice code\)\. It will not come back/)
+  assert.equal(idea('J-8').status, 'rejected')
+  return `J-7 -> Alfred ${e.jobId}`
+})
+
+await check('3. a reflection that changes Dan\'s rules is never applied by Jeeves: it needs the user\'s yes on the orb', async () => {
+  const reflections = () => JSON.parse(readFileSync(join(dir, 'reflections.json'), 'utf8')).entries
+  approvalAnswer = 'rejected'
+  const before = cards.length
+  const jobsBefore = existsSync(jobsDir) ? readdirSync(jobsDir).length : 0
+  const t = await turn('approve jeeves idea r-1')
+  assert.equal(cards.length, before + 1, 'an orb card')
+  assert.match(cards.at(-1).reason, /R-1/)
+  assert.match(t.reply, /Not approved on the orb \(rejected\); R-1 stays as it was/)
+  const r = reflections().find(x => x.id === 'R-1')
+  assert.equal(r.touchesRules, true)
+  assert.equal(r.status, 'raised', 'not adopted')
+  assert.equal(existsSync(jobsDir) ? readdirSync(jobsDir).length : 0, jobsBefore, 'no Alfred job for it')
+  assert.ok(!audit().some(l => l.event === 'decision' && l.id === 'R-1'), 'nothing applied')
 })
 
 await check('3 and 4b. "nothing today" is a valid outcome, and a rejected idea never comes back', async () => {
@@ -272,11 +328,14 @@ await check('3 and 4b. "nothing today" is a valid outcome, and a rejected idea n
   assert.equal(done.ideas, 0)
   assert.equal(briefs().length, before + 1, 'a second brief the same day keeps the first')
   const text = readFileSync(join(dir, done.file), 'utf8')
-  assert.match(text, /## Nothing today/)
-  assert.match(text, /repeats J-3, which the user rejected on \d{4}-\d{2}-\d{2} \(no third-party voice code\)/)
-  assert.equal(backlog().length, 3, 'nothing new in the backlog')
+  assert.match(text, /## Fix\n\nNothing today: nothing worth fixing/)
+  assert.match(text, /repeats J-8, which the user rejected on \d{4}-\d{2}-\d{2} \(no third-party voice code\)/)
+  assert.match(text, /repeats horizon J-9 from \d{4}-\d{2}-\d{2} \(within 14 days\) with no new evidence/, '2. a horizon idea from the last 14 days is not repeated')
+  assert.match(text, /## Horizon\n\n### J-10 · A weekly diary of what Dan learned/, 'a fresh horizon on another topic')
+  assert.match(text, /## Reflection\n\n### R-2 · turn:/)
+  assert.equal(backlog().length, 10, 'only the new horizon idea joins the backlog')
   const u = await turn('hello once more')
-  assert.match(u.reply, /Jeeves update: jeeves [\d-]+: Brief [\d-]+: nothing today/, 'the user asked, so they hear the outcome')
+  assert.match(u.reply, /Jeeves update: jeeves [\d-]+: no fixes today; horizon J-10: A weekly diary/, 'the horizon is told in one line even with no fix')
   assert.doesNotMatch(u.reply, /suggest/)
   return done.file
 })
@@ -285,7 +344,8 @@ await check('9. the scorecard: a shipped idea\'s before/after numbers from the a
   const t = await turn("show jeeves's scorecard")
   assert.match(t.reply, /# Jeeves's scorecard, week ending/)
   assert.match(t.reply, /\| J-1 Retry listing the Dan folder[^|]*\| failures of fs_list \| 3 of 4 \| 0 of 4 \| better \|/)
-  assert.match(t.reply, /rejected 1/)
+  assert.match(t.reply, /rejected [12]/, 'J-8 (and the seeded Kokoro idea in its first week)')
+  assert.match(t.reply, /Horizon ideas raised \d+ · approved 0 · Reflections raised 2 · adopted 0/)
   assert.ok(existsSync(join(dir, 'scorecard.md')))
 })
 
