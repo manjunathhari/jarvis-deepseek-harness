@@ -23,6 +23,8 @@
 //                            "bin the shopping note" calls fs_delete (they run on the PC);
 //                            "make a folder called manjunath" calls fs_mkdir, on the phone's folder when
 //                            the line says "phone"
+//   Archify               -> "draw with archify" calls archify_guide then archify_draw; "redraw with archify" adds the phone as v2;
+//                            "break with archify" draws an invalid diagram (ARCHIFY_E2E)
 //   artifact from a file  -> "show the diagram file" calls open_artifact_from_file (.archify/e2e/diagram.html, written by fake-pc)
 //   artifacts             -> "make me a calculator" calls open_artifact (react); "make the calculator purple"
 //                            calls update_artifact on the last artifact id in the history (the next version)
@@ -204,6 +206,29 @@ async function meetingReply(res, messages) {
   return streamText(res, 'Decided.')
 }
 
+/** Dan drawing a diagram with the real Archify skill: load it, run finalize with bash, show the page. */
+const ARCHIFY_CANDIDATE = {
+  schema_version: 1, diagram_type: 'architecture',
+  meta: { title: 'Voice path', output: '.archify/e2e-arch/voice.html', quality_profile: 'showcase' },
+  layout: { mode: 'auto' },
+  components: [
+    { id: 'orb', type: 'frontend', label: 'Orb app', sublabel: 'Tauri on the PC' },
+    { id: 'gate', type: 'security', label: 'jarvis-gate', sublabel: 'tailnet only' },
+    { id: 'dsh', type: 'backend', label: 'DeepSeek Harness', sublabel: 'brain' },
+  ],
+  connections: [
+    { id: 'orb-gate', from: 'orb', to: 'gate', label: 'WebSocket' },
+    { id: 'gate-dsh', from: 'gate', to: 'dsh', label: 'turns' },
+  ],
+}
+async function archifyStep(res, messages, lastCall, text) {
+  if (lastCall === 'archify_guide') {
+    if (!/Example \(/.test(text)) return streamText(res, `Archify: no guide. ${text.slice(0, 300)}`)
+    return streamToolCall(res, 'archify_draw', { type: 'architecture', title: 'Voice path', diagram: JSON.stringify(ARCHIFY_CANDIDATE) })
+  }
+  return streamText(res, `Archify: ${text.split('\n').slice(0, 3).join(' ')}`)
+}
+
 function streamToolCall(res, name, args) {
   chunk(res, { role: 'assistant', content: null, tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: { name, arguments: '' } }] })
   chunk(res, { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] })
@@ -239,6 +264,9 @@ createServer((req, res) => {
       await alfredReply(res, messages, { streamText, streamToolCall, lastUserText })
     } else if (last?.role === 'tool') {
       const text = String(last.content ?? '')
+      if (/(draw|redraw|break) with archify/.test(lastUserText(messages).toLowerCase()) && lastCall.startsWith('archify_')) {
+        await archifyStep(res, messages, lastCall, text)
+      } else
       if (lastCall.startsWith('alfred_')) await streamText(res, `Alfred tool said: ${text}`)
       else if (lastCall.startsWith('jeeves_')) await streamText(res, `Jeeves tool said: ${text}`)
       else if (lastCall === 'todo') await streamText(res, `Todo: ${text.replace(/\n/g, ' | ')}`)
@@ -415,6 +443,15 @@ createServer((req, res) => {
         streamToolCall(res, 'fs_mkdir', { path: 'Manjunath', ...(lower.includes('phone') ? { target: 'phone' } : {}) })
       } else if (lower.includes('bin the shopping note')) {
         streamToolCall(res, 'fs_delete', { path: 'notes/shopping.md' })
+      } else if (lower.includes('redraw with archify')) {
+        const id = /as (art-[a-z0-9]+) v1/.exec(messages.filter(m => m.role === 'tool').map(msgText).join('\n'))?.[1] ?? 'art-none'
+        const two = { ...ARCHIFY_CANDIDATE, components: [...ARCHIFY_CANDIDATE.components, { id: 'phone', type: 'frontend', label: 'Phone app', sublabel: 'Android' }],
+          connections: [...ARCHIFY_CANDIDATE.connections, { id: 'phone-gate', from: 'phone', to: 'gate', label: 'WebSocket' }] }
+        streamToolCall(res, 'archify_draw', { type: 'architecture', title: 'Voice path', diagram: JSON.stringify(two), artifactId: id })
+      } else if (lower.includes('break with archify')) {
+        streamToolCall(res, 'archify_draw', { type: 'architecture', title: 'Broken', diagram: JSON.stringify({ components: [{ id: 'a', type: 'nonsense' }], connections: [{ id: 'x', from: 'a', to: 'missing' }] }) })
+      } else if (lower.includes('draw with archify')) {
+        streamToolCall(res, 'archify_guide', { type: 'architecture' })
       } else if (lower.includes('show the diagram file')) {
         streamToolCall(res, 'open_artifact_from_file', { path: '.archify/e2e/diagram.html', title: 'Voice path' })
       } else if (lower.includes('make me a calculator')) {

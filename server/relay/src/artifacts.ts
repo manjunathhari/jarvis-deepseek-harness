@@ -13,7 +13,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ArtifactType, ServerFrame } from './protocol.js'
@@ -59,7 +59,7 @@ export const ARTIFACT_RULES = `Artifacts: for anything the user will look at, us
 - html: a whole page with its CSS and JavaScript inline; no external scripts, fonts or images from the internet.
 - markdown: a formatted document (headings, tables, lists, code blocks; a \`\`\`mermaid block draws a diagram).
 - svg: one <svg> picture. mermaid: diagram source only. code: one file, with language set.
-For a polished diagram (architecture, workflow, sequence, data flow, lifecycle, database tables, timeline) or a one-page explainer, use the archify skill: it writes a checked HTML page under .archify/ in your working folder. Then show that file with open_artifact_from_file (never paste a big page into open_artifact; files up to 1.6 MB are fine). To revise it, repair the candidate, run archify finalize again, and call open_artifact_from_file with the same artifactId so it becomes the next version.
+An .html, .svg or .md file already in your working folder can be shown with open_artifact_from_file (up to 1.6 MB) instead of pasting it.
 To revise, call update_artifact with the whole new content: it becomes v2, v3 and so on, and the user can flip back to earlier versions. If the current content is not in front of you, read it with get_artifact first. list_artifacts finds earlier ones; get_artifact with show true reopens one. Say in one sentence what you made or changed; never paste the artifact's content into the chat or a note.`
 
 function isType(t: unknown): t is ArtifactType {
@@ -251,8 +251,14 @@ function ago(ms: number): string {
  */
 export function readBack(r: ArtifactRecord, v: ArtifactVersion): string {
   if (v.content.length <= MAX_READBACK_CHARS) return v.content
-  const from = r.source && v.version === latest(r).version ? ` It was shown from the file ${r.source}; to revise it, change that file's source (for Archify, the candidate next to it), rebuild it and call open_artifact_from_file with this artifactId.` : ''
+  const from = r.source && v.version === latest(r).version ? ` It was shown from the file ${r.source}; to revise it, change that file and call open_artifact_from_file with this artifactId.` : ''
   return `(This version is ${v.content.length.toLocaleString('en')} characters, too big to read back here.${from} Its first lines:)\n${v.content.slice(0, 2_000)}`
+}
+
+/** The diagram JSON behind an Archify artifact (archify.ts), for get_artifact. */
+export function candidateFor(workspace: string, source: string | undefined): string | undefined {
+  if (!source || !source.startsWith('.archify/')) return undefined
+  try { return readFileSync(join(workspace, dirname(source), 'candidate.json'), 'utf8') } catch { return undefined }
 }
 
 /**
@@ -375,6 +381,8 @@ export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store:
         note = shown.ok ? ' It is open on the screen.' : ` Could not show it: ${shown.error ?? 'no device is connected'}.`
       }
       const head = `${r.artifactId} "${r.title}" (${r.type}${r.language ? `, ${r.language}` : ''}), v${v.version} of ${latest(r).version}.${note}`
+      const diagram = workspace !== undefined && v.version === latest(r).version ? candidateFor(workspace, r.source) : undefined
+      if (diagram !== undefined) return { ok: true, artifactId: r.artifactId, version: v.version, message: `${head} An Archify diagram; its diagram JSON (change it and call archify_draw with artifactId ${r.artifactId}):\n\n${diagram}` }
       return { ok: true, artifactId: r.artifactId, version: v.version, message: `${head}\n\n${readBack(r, v)}` }
     },
   }))
