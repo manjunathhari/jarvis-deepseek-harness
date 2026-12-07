@@ -89,7 +89,8 @@ if [ "${ARCHIFY_E2E:-1}" = 1 ]; then
     p.dsh.profile.bundles = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay", "@tt-a1i/archify-dsh"];
     fs.writeFileSync(f, JSON.stringify(p, null, 2));' "$DSH_HOME/profiles/jarvis/package.json"
   ARCHIFY_CHROME="${ARCHIFY_CHROME:-${BROWSER_EXECUTABLE:-$(find "$HOME/.cache/ms-playwright" /opt/pw-browsers -path '*chrome-linux*/chrome' -type f 2>/dev/null | head -1 || true)}}"
-  export ARCHIFY_CHROME ARCHIFY_UPDATE_CHECK_DISABLED=1 EXPECT_ARCHIFY=1
+  # Same as the image: CI runners (Ubuntu 24.04) block the Chrome sandbox's user namespaces.
+  export ARCHIFY_CHROME ARCHIFY_CHROME_NO_SANDBOX=1 ARCHIFY_UPDATE_CHECK_DISABLED=1 EXPECT_ARCHIFY=1
 fi
 
 node "$ROOT/server/test/mock-llm.mjs" &
