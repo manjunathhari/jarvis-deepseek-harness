@@ -8,7 +8,7 @@ was installed there. This repo only ships the programs it runs:
 | program | why | where in the image |
 |---|---|---|
 | `yt-dlp` | fetch online videos (YouTube links): probe, download, subtitles | `/usr/local/bin/yt-dlp` (wrapper) → `/opt/yt-dlp/venv`; `DSH_YTDLP_PATH` points at the wrapper |
-| `ffmpeg`, `ffprobe` | read the video, cut frames, draw the storyboard, read embedded subtitles | Debian's `ffmpeg` package, on PATH |
+| `ffmpeg`, `ffprobe` | read the video, cut frames, draw the storyboard, read embedded subtitles | Debian's `ffmpeg` package; `FFMPEG_PATH`/`FFPROBE_PATH` give the full paths, which the plugin hands to yt-dlp (found only by name, yt-dlp saves videos without sound) |
 
 ## How yt-dlp is installed
 
@@ -38,6 +38,7 @@ set. Neither is set up for Dan, so a video without captions gets a storyboard wi
 
 ## Known limits
 
+- CI result (7 Dec): from a GitHub runner, YouTube asked for a signed-in session, as expected for cloud IPs. The VPS is untested until deploy.
 - YouTube may ask a server's IP to sign in ("confirm you're not a bot"). Then the plugin needs a
   `cookies.txt` (`DSH_VIDEO_COOKIES`); none is set up. Try the link first.
 - The plugin itself is unreviewed and unpinned (it lives on the server's data volume, not in this

@@ -24,6 +24,8 @@ echo "== doctor"
 node "$P/bin/doctor.mjs" | tee doctor.txt || true
 if grep -qi 'yt-dlp' doctor.txt && grep -i 'yt-dlp' doctor.txt | grep -q '❌'; then echo "doctor: yt-dlp missing"; exit 1; fi
 if grep -i 'ffmpeg\|ffprobe' doctor.txt | grep -q '❌'; then echo "doctor: ffmpeg missing"; exit 1; fi
+# An ffmpeg found only by name is not passed to yt-dlp, which then saves videos without sound.
+if grep -i 'ffmpeg' doctor.txt | grep -q '⚠'; then echo "doctor: ffmpeg has no absolute path (set FFMPEG_PATH)"; exit 1; fi
 
 echo "== offline clip"
 ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=12:size=640x360:rate=25 \

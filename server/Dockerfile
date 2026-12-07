@@ -71,7 +71,9 @@ ENV DSH_HOME=/data/dsh \
     ARCHIFY_UPDATE_CHECK_DISABLED=1 \
     ARCHIFY_CHROME=/usr/bin/chromium \
     ARCHIFY_CHROME_NO_SANDBOX=1 \
-    DSH_YTDLP_PATH=/usr/local/bin/yt-dlp
+    DSH_YTDLP_PATH=/usr/local/bin/yt-dlp \
+    FFMPEG_PATH=/usr/bin/ffmpeg \
+    FFPROBE_PATH=/usr/bin/ffprobe
 # No Chromium sandbox: Docker and Ubuntu 24.04 block the user namespaces it needs. It
 # only ever opens the page Archify just wrote from Dan's diagram, offline.
 VOLUME ["/data"]
