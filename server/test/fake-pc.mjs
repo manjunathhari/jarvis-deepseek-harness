@@ -1010,6 +1010,25 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(t.reply, /Created Manjunath/)
   })
 
+  await check('health check: Dan runs one checklist; each device gets exactly one read-only listing marked "Health check", and no card appears', async () => {
+    c.drain()
+    phone.drain()
+    const before = { pc: c.fsLog.length, phone: phone.fsLog.length }
+    const t = await turn(c, 'run a health check')
+    assert.equal(t.status, 'completed')
+    assert.match(t.reply, /^Health check: Health: \d+ (fail|warn|ok|skipped)/)
+    for (const [name, device] of [['PC', c], ['phone', phone]]) {
+      // The relay's own sync listings (every 30 s) are not the Health check's.
+      const got = device.fsLog.slice(before[name === 'PC' ? 'pc' : 'phone']).filter(f => f.actor === 'Health check')
+      assert.equal(got.length, 1, `the ${name} got ${got.length} Health check commands`)
+      assert.equal(got[0].op, 'list')
+      assert.equal(got[0].actor, 'Health check')
+      assert.equal(got[0].approvalId, undefined)
+    }
+    assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+    assert.equal(await phone.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+  })
+
   await check('sync: with both devices connected the relay asks both for their folders, and a device with sync off stops it', async () => {
     // The relay asks a few seconds after a device connects (the phone did, above).
     const deadline = Date.now() + 8_000

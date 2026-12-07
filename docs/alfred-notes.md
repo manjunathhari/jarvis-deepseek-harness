@@ -23,3 +23,4 @@ every job and updates them in his own pull requests. Keep each line short and tr
 - A stray service on a test port makes an end-to-end run talk to the wrong process: check `ss -ltnp` first.
 - The mock model (`server/test/mock-llm.mjs`) streams text word by word: match accumulated text.
 - `lookout-live` and `morning-live` on GitHub read live websites and may fail for reasons outside the code.
+- health_check (server/relay/src/health.ts): the folder listing is shared by the link and folder checks through ctx.memo; the e2e row filters fs commands by actor 'Health check' because the relay's sync also lists folders. `BROWSER_E2E=0 MEMORY_E2E=0 bash server/test/run-e2e.sh` gives 65 checks and takes about 5 min.

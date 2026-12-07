@@ -46,6 +46,7 @@ import { startAlfred } from './alfred-link.js'
 import { ActivityLog, isCorrection } from './activity.js'
 import { ChatLog } from './chat-log.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
+import { HEALTH_RULES, registerHealthTool, type HealthDeps } from './health.js'
 import { MORNING_RULES, MorningClient, MorningError, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
@@ -266,16 +267,20 @@ export function apply(ctx: Context): void {
   const fileApprovals = new FileApprovals()
   const fileBridge: FileBridge = {
     connected: target => fileDevice(target) !== undefined,
-    async files(target, op, args, approvalId, timeoutMs = 20_000) {
+    async files(target, op, args, approvalId, timeoutMs = 20_000, signal) {
       const requestId = randomUUID()
       const device = fileDevice(target)
       const name = target === 'phone' ? 'the phone' : 'the PC'
       if (device === undefined) return { ok: false, error: `${name} is offline` }
+      if (signal?.aborted) return { ok: false, error: `${name} did not answer in time` }
       const answer = new Promise<DeskAnswer>((resolve) => {
-        fsWaiters.set(requestId, { ws: device.ws, resolve })
-        setTimeout(() => {
-          if (fsWaiters.delete(requestId)) resolve({ ok: false, error: `${name} did not answer in time` })
-        }, timeoutMs).unref()
+        // However the wait ends (answer, timeout, abort), the timer and the abort listener go.
+        const done = (a: DeskAnswer) => { clearTimeout(timer); signal?.removeEventListener('abort', giveUp); resolve(a) }
+        const giveUp = () => { if (fsWaiters.delete(requestId)) done({ ok: false, error: `${name} did not answer in time` }) }
+        const timer = setTimeout(giveUp, timeoutMs)
+        timer.unref()
+        signal?.addEventListener('abort', giveUp, { once: true })
+        fsWaiters.set(requestId, { ws: device.ws, resolve: done })
       })
       // A helper's file command names the helper, so the device's audit log says who did it.
       const actor = actorStore.getStore()
@@ -283,6 +288,8 @@ export function apply(ctx: Context): void {
         v: 1, type: 'fs.command', requestId, op, args,
         ...(approvalId === undefined ? {} : { approvalId }), ...(actor === undefined ? {} : { actor }),
       })) {
+        // Resolving it clears the timer and the abort listener; nobody awaits the promise.
+        fsWaiters.get(requestId)?.resolve({ ok: false, error: `${name} is offline` })
         fsWaiters.delete(requestId)
         return { ok: false, error: `${name} is offline` }
       }
@@ -559,6 +566,79 @@ export function apply(ctx: Context): void {
     return result
   }, { global: true })
 
+  // ── health_check: one read-only checklist for the whole setup (docs/health-check.md) ─
+  const alfredPing = async (which: 'worker' | 'gate', signal: AbortSignal): Promise<{ ok: boolean; error?: string }> => {
+    if (alfred === undefined) return { ok: false, error: 'Alfred is off' }
+    const url = which === 'worker' ? alfred.settings.workerUrl : alfred.settings.gateUrl
+    try {
+      const res = await fetch(`${url}/health`, { signal })
+      return res.ok ? { ok: true } : { ok: false, error: `HTTP ${res.status}` }
+    } catch {
+      return { ok: false, error: `the ${which} is not answering` }
+    }
+  }
+  const healthDeps = (exec: unknown): HealthDeps => {
+    const jeevesFrame = jeeves?.frame()
+    const jeevesLast = jeeves?.scheduler.status('jeeves-daily')?.last
+    return {
+      files: {
+        connected: target => fileBridge.connected(target),
+        // Read-only listing, marked in the device's audit log as the Health check.
+        list: async (target, timeoutMs, signal) => {
+          const answer = await actorStore.run('Health check', () => fileBridge.files(target, 'list', { path: '.', depth: 1 }, undefined, timeoutMs, signal))
+          const entries = answer.data?.entries
+          return { ok: answer.ok, ...(answer.error === undefined ? {} : { error: answer.error }), ...(Array.isArray(entries) ? { entries: entries.length } : {}) }
+        },
+      },
+      morning: {
+        configured: morning.configured,
+        health: () => morning.call('GET', '/health'),
+        digest: scope => morning.digest(scope, 10),
+        top: () => morning.top(),
+        channels: () => morning.channels(),
+      },
+      room: {
+        openOn: () => [...room.windows].filter(([, id]) => openWindows.get(id)?.kind === 'morning').map(([device]) => device),
+        player: () => room.player,
+      },
+      ...(alfred === undefined ? {} : {
+        alfred: {
+          ping: alfredPing,
+          jobs: () => ({ open: alfred.store.open().length, recent: alfred.store.all().slice(0, 3).map(j => ({ id: j.id, state: j.state })) }),
+        },
+      }),
+      // JARVIS_JEEVES=off keeps Jeeves's tools but never starts his schedule: nothing to check.
+      ...(jeeves === undefined || jeevesFrame === undefined || process.env.JARVIS_JEEVES === 'off' ? {} : {
+        jeeves: {
+          paused: jeevesFrame.paused,
+          ...(jeevesFrame.next === undefined ? {} : { next: jeevesFrame.next }),
+          ...(jeevesLast === undefined ? {} : { last: { outcome: jeevesLast.outcome, at: jeevesLast.at } }),
+        },
+      }),
+      ...(memory.probe === undefined ? {} : { memory: { probe: signal => memory.probe!(signal) } }),
+      helpers: {
+        running: helpers.manager.running().length, queued: helpers.manager.queued().length,
+        maxRunning: helpers.manager.limits.maxRunning, maxQueued: helpers.manager.limits.maxQueued,
+      },
+      web: {
+        defaultPlace: (process.env.LOOKOUT_DEFAULT_PLACE ?? '').trim(),
+        // Lookout is its own plugin: ask the tool registry, so a missing one is "not loaded", not an error.
+        // It gets health_check's own execution context, with the check's signal (aborted at its timeout) joined to the turn's.
+        tool: (name, args, signal) => {
+          const def = ctx.tools.get(name)
+          if (def === undefined) return undefined
+          const turnSignal = (exec as { signal?: AbortSignal } | undefined)?.signal
+          const joined = turnSignal === undefined ? signal : AbortSignal.any([signal, turnSignal])
+          const real = typeof exec === 'object' && exec !== null ? { ...exec, signal: joined } : { signal: joined }
+          return (def.execute as (a: unknown, e: unknown) => Promise<never>)(args, real)
+        },
+      },
+      devices: () => [...clients.values()].filter(c => isOpen(c)).map(c => c.device),
+      turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
+    }
+  }
+  registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })
+
   // Running badges tick their seconds; finished rows drop off after a minute.
   setInterval(() => {
     if (helpers.manager.all().some(h => h.state === 'running' || (h.endedAt !== undefined && Date.now() - h.endedAt < 70_000))) sendHelpers()
@@ -685,6 +765,13 @@ export function apply(ctx: Context): void {
           interpolate: false,
         })
       }
+      // Health check: its own section too.
+      agentCtx.systemPrompt.section({
+        name: 'deployment:health',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+        text: HEALTH_RULES,
+        interpolate: false,
+      })
       if (memoryEnabled(memorySettings)) {
         agentCtx.systemPrompt.section({
           name: 'deployment:memory',

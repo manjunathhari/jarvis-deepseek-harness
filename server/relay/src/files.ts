@@ -25,7 +25,8 @@ export interface FileBridge {
   /** True when that device is connected. */
   connected(target: FsTarget): boolean
   /** Send one fs.command to that device and wait for its fs.result. */
-  files(target: FsTarget, op: FsOp, args: Record<string, unknown>, approvalId?: string, timeoutMs?: number): Promise<DeskAnswer>
+  /** An aborted signal ends the wait at once (the device may still answer; its answer is dropped). */
+  files(target: FsTarget, op: FsOp, args: Record<string, unknown>, approvalId?: string, timeoutMs?: number, signal?: AbortSignal): Promise<DeskAnswer>
 }
 
 /**

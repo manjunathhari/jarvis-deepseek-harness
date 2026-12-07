@@ -39,6 +39,8 @@ const outputSchema = {
 export interface Memory {
   /** File a finished exchange in the background. Never throws, never waits for the server. */
   fileExchange(user: string, reply: string, via: 'voice' | 'text'): void
+  /** Read-only health probe (health_check): one search, reporting only whether it worked and how many hits. Absent when memory is off. */
+  probe?(signal?: AbortSignal): Promise<{ ok: boolean; count?: number; error?: string }>
 }
 
 const OFF: Memory = { fileExchange() {} }
@@ -102,6 +104,10 @@ export function registerMemoryTools(ctx: Context, settings: MemorySettings): Mem
       if (queue.length >= 50) queue.shift() // the server is down: keep the newest
       queue.push({ user, reply, via, at: new Date() })
       void drain()
+    },
+    async probe(signal) {
+      const found = await call('mempalace_search', { query: 'health check', limit: 1, wing }, signal).catch((error: unknown) => ({ ok: false, text: String(error) }))
+      return found.ok ? { ok: true, count: parseSearch(found.text).length } : { ok: false, error: `memory server: ${found.text.slice(0, 120)}` }
     },
   }
 
