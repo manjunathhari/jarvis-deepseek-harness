@@ -14,6 +14,7 @@ fn main() {
             "cancel",
             "answer_approval",
             "link_status",
+            "link_kick",
             "save_settings",
             "brain_settings",
             "jeeves_settings",

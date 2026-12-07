@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test test/render.test.mjs test/morning-room.test.mjs test/voice-review.test.mjs test/chat-store.test.mjs test/phone-chat.test.mjs"
+    "test": "node --test test/render.test.mjs test/morning-room.test.mjs test/voice-review.test.mjs test/chat-store.test.mjs test/phone-chat.test.mjs test/phone-awake.test.mjs"
   },
   "devDependencies": {
     "@highlightjs/cdn-assets": "11.12.0",

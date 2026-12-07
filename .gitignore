@@ -16,3 +16,6 @@ server/morning/target/
 app/morning-wasm/target/
 app/ui/morning/morning.wasm
 server/alfred-gate/target/
+app/android/awake-test/build/
+app/android/awake-test/.gradle/
+app/android/awake-test/.kotlin/

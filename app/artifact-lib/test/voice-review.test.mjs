@@ -120,3 +120,64 @@ test('"stop" with no review running stays on the device, as before', async () =>
   assert.deepEqual(await page.evaluate(() => window.__said), [])
   await page.close()
 })
+
+// ── keeping Dan running with the screen off (the phone's DanService talks to voice.js) ──
+
+test('a call pauses the review line; it is reported only after the call ends', async () => {
+  const { page, errors, spoken, line } = await openVoice()
+  await line('room-1', 'Story A, from BBC. One of five outlets on it.')
+  // The phone loses audio focus to a call as soon as the sound is scheduled.
+  await page.waitForFunction(() => window.jarvisVoice.speaking(), null, { timeout: 3000 })
+  await page.evaluate(() => window.jarvisVoice.native('pause'))
+  await page.waitForTimeout(1500)
+  assert.deepEqual(await spoken(), [], 'not reported while paused for the call')
+  await page.evaluate(() => window.jarvisVoice.native('resume'))
+  await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'review_spoken'), null, { timeout: 5000 })
+  assert.deepEqual(await spoken(), ['room-1'])
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('Stop speaking from the notification ends this reply\'s voice; the rest is not spoken', async () => {
+  const { page, errors } = await openVoice()
+  await page.evaluate(() => {
+    window.__frame({ v: 1, type: 'turn.start', requestId: 'r-1' })
+    window.__frame({ v: 1, type: 'text', requestId: 'r-1', delta: 'The first sentence is here. ' })
+  })
+  await page.waitForFunction(() => window.jarvisVoice.speaking(), null, { timeout: 3000 })
+  const before = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !c.args.frame.id.startsWith('filler')).length)
+  await page.evaluate(() => window.jarvisVoice.stopTurn())
+  assert.equal(await page.evaluate(() => window.jarvisVoice.speaking()), false)
+  await page.evaluate(() => {
+    window.__frame({ v: 1, type: 'text', requestId: 'r-1', delta: 'A second sentence that must stay silent. ' })
+    window.__frame({ v: 1, type: 'turn.end', requestId: 'r-1', status: 'completed' })
+  })
+  await page.waitForTimeout(300)
+  const after = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !c.args.frame.id.startsWith('filler')).length)
+  assert.equal(after, before, 'nothing more sent to be spoken')
+  assert.ok(await page.evaluate(() => window.__calls.some(c => c.cmd === 'voice_control' && c.args.frame.type === 'hush')))
+  assert.deepEqual(await page.evaluate(() => window.__said), [], 'an ordinary reply asks nothing of the brain')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('Stop speaking during the morning review asks the brain to stop the review', async () => {
+  const { page, line } = await openVoice()
+  await line('room-1', 'From around the world.')
+  await page.evaluate(() => window.jarvisVoice.stopTurn())
+  assert.deepEqual(await page.evaluate(() => window.__said), ['Stop the morning review.'])
+  await page.close()
+})
+
+test('resting closes the microphone and waking opens it again', async () => {
+  const { page, errors } = await openVoice()
+  const listens = () => page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'listen').map(c => c.args.frame.on))
+  const start = (await listens()).length
+  await page.evaluate(() => window.jarvisVoice.rest(true))
+  assert.deepEqual((await listens()).slice(start), [false])
+  await page.evaluate(() => window.jarvisVoice.rest(false))
+  assert.deepEqual((await listens()).slice(start), [false, true])
+  assert.equal(await page.evaluate(() => window.jarvisVoice.enabled()), true, 'voice stays on')
+  assert.deepEqual(errors, [])
+  await page.close()
+})

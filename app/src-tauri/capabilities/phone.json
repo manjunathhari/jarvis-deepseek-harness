@@ -16,6 +16,7 @@
     "allow-cancel",
     "allow-answer-approval",
     "allow-link-status",
+    "allow-link-kick",
     "allow-save-settings",
     "allow-brain-settings",
     "allow-jeeves-settings",

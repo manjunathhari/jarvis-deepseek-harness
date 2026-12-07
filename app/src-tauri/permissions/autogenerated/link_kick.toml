@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-link-kick"
+description = "Enables the link_kick command without any pre-configured scope."
+commands.allow = ["link_kick"]
+
+[[permission]]
+identifier = "deny-link-kick"
+description = "Denies the link_kick command without any pre-configured scope."
+commands.deny = ["link_kick"]

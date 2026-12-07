@@ -11,6 +11,7 @@ mod artifact;
 #[cfg(desktop)]
 mod desk;
 mod files;
+mod link_rules;
 #[cfg(desktop)]
 mod orb;
 #[cfg(mobile)]
@@ -131,6 +132,8 @@ pub(crate) struct Shared {
     closing: Mutex<HashSet<String>>,
     timings: Mutex<HashMap<String, Timing>>,
     settings_changed: Notify,
+    /// The phone's network came back or the app came back on screen: retry or probe now.
+    link_kick: Notify,
     /// The admin screen's current login link, as the server last sent it.
     admin_url: Mutex<Option<String>>,
 }
@@ -400,6 +403,13 @@ fn answer_approval(app: AppHandle, approval_id: String, approve: bool) {
 #[tauri::command]
 fn link_status(app: AppHandle) -> String {
     shared(&app).status.lock().unwrap().clone()
+}
+
+/// The phone's network came back, or Dan came back on screen: reconnect now instead of
+/// waiting out the backoff, or check at once that the current link still answers.
+#[tauri::command]
+fn link_kick(app: AppHandle) {
+    shared(&app).link_kick.notify_one();
 }
 
 #[tauri::command]
@@ -724,6 +734,11 @@ async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()>
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     *shared(app).outbox.lock().unwrap() = Some(out_tx);
     let mut ping = tokio::time::interval(Duration::from_secs(15));
+    // A socket left over from before the phone slept or changed network may never error:
+    // check every few seconds that the gate is still answering (link_rules).
+    let mut check = tokio::time::interval(Duration::from_secs(2));
+    let mut last_rx = now_ms();
+    let mut probe_at: Option<u64> = None;
     let state = shared(app);
     let result = loop {
         tokio::select! {
@@ -731,11 +746,25 @@ async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()>
                 Some(text) => if let Err(e) = tx.send(Message::Text(text.into())).await { break Err(e.into()) },
                 None => break Ok(()),
             },
-            incoming = rx.next() => match incoming {
-                Some(Ok(Message::Text(text))) => handle_frame(app, &text),
-                Some(Ok(Message::Close(_))) | None => break Ok(()),
-                Some(Ok(_)) => {}
-                Some(Err(e)) => break Err(e.into()),
+            incoming = rx.next() => {
+                last_rx = now_ms();
+                match incoming {
+                    Some(Ok(Message::Text(text))) => handle_frame(app, &text),
+                    Some(Ok(Message::Close(_))) | None => break Ok(()),
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => break Err(e.into()),
+                }
+            },
+            _ = state.link_kick.notified() => {
+                probe_at = Some(now_ms());
+                let frame = json!({ "v": 1, "type": "ping", "at": now_ms() }).to_string();
+                if let Err(e) = tx.send(Message::Text(frame.into())).await { break Err(e.into()) }
+            },
+            _ = check.tick() => {
+                if link_rules::link_dead(now_ms(), last_rx, probe_at) {
+                    break Err(anyhow::anyhow!("no answer from the server for {} ms", now_ms() - last_rx));
+                }
+                if probe_at.is_some_and(|p| last_rx >= p) { probe_at = None; }
             },
             _ = ping.tick() => {
                 let frame = json!({ "v": 1, "type": "ping", "at": now_ms() }).to_string();
@@ -777,15 +806,15 @@ async fn link_loop(app: AppHandle) {
             }
         }
         set_status(&app, status);
-        if now_ms() - started > 30_000 {
-            backoff = 1;
-        }
+        let (wait, next) = link_rules::retry_wait(backoff, now_ms() - started, false);
+        backoff = next;
         let state = shared(&app);
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}
+            _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
             _ = state.settings_changed.notified() => {}
+            // The network is back (phone): try again now.
+            _ = state.link_kick.notified() => { backoff = 1; }
         }
-        backoff = (backoff * 2).min(15);
     }
 }
 
@@ -832,6 +861,7 @@ fn run_phone() {
             cancel_helper,
             answer_approval,
             link_status,
+            link_kick,
             save_settings,
             brain_settings,
             jeeves_settings,
@@ -943,6 +973,7 @@ fn run_desktop() {
             cancel_helper,
             answer_approval,
             link_status,
+            link_kick,
             save_settings,
             brain_settings,
             jeeves_settings,
