@@ -27,6 +27,7 @@ The reply starts with a summary (`Health: 1 fail, 2 warn, 14 ok, 3 skipped.`), t
 | `memory.recall` | one read-only memory search; skipped when memory is off |
 | `helpers.pool` | running and queued against the limits (warn only when both are full) |
 | `web.search`, `web.weather` | one search result (may be answered from Lookout's cache, so it proves the tool, not always the network); weather for the default place (skipped without one, warn if only a stale cache) |
+| `video.tools` | which of `video_probe`, `video_storyboard`, `video_subtitles`, `video_zoom` are registered, with the plugin version; fail names the missing tools and whether the plugin is not installed or installed but not loaded |
 | `video.ytdlp`, `video.ffmpeg` | the programs Dan's video tools run ([video-tools.md](video-tools.md)): runs `yt-dlp --version` (at `DSH_YTDLP_PATH`, else PATH) and `ffmpeg -version` (at `FFMPEG_PATH`, else PATH) and shows the version and path. Missing while the video tools are loaded = fail; tools not loaded = warn. 8 s limit (yt-dlp is Python) |
 | `relay.todo` | the to-do file is readable (fail if not), with open (overdue) and done counts; warn when an unreadable copy was set aside (`todo.json.corrupt-*`). Local file only |
 | `relay.devices`, `relay.replies` | connected device names; first-word p50/p95 and failed turns over 24 h (warn when p95 is over 2 s) |

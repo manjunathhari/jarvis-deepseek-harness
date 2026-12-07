@@ -426,6 +426,30 @@ if (process.env.EXPECT_ARCHIFY === '1') {
   })
 }
 
+if (process.env.EXPECT_VIDEO === '1') {
+  await check('video: Dan is offered the pinned video tools and his prompt explains them', async () => {
+    c.drain()
+    const t = await turn(c, 'which video tools do you have')
+    assert.match(t.reply, /Video tools offered: .*video_probe.*video_storyboard.*video_subtitles.*video_zoom/, t.reply)
+    assert.match(t.reply, /has video rules/, t.reply)
+  })
+  await check('video: health_check says the video tools are loaded and names yt-dlp and ffmpeg', async () => {
+    c.drain()
+    const t = await turn(c, 'check the video tools')
+    assert.match(t.reply, /\[ok\] video\.tools: video tools loaded \(dsh-video-storyboard 0\.8\.5\)/, t.reply)
+    assert.match(t.reply, /video\.ffmpeg: ffmpeg found/, t.reply)
+    return t.reply.slice(0, 200)
+  })
+  await check('video: video_probe reads a local clip (duration, size)', async () => {
+    c.drain()
+    const t = await turn(c, 'probe the test clip')
+    assert.match(t.reply, /^Video: /, t.reply)
+    assert.match(t.reply, /size="640x360"/, t.reply)
+    assert.match(t.reply, /duration="1[12]\.\d+"/, t.reply)
+    return t.reply.slice(0, 200)
+  })
+}
+
 if (process.env.EXPECT_MEMORY === '1') {
   const sleep = ms => new Promise(r => setTimeout(r, ms))
   await check('memory: remember saves a fact', async () => {

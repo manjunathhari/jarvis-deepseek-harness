@@ -31,6 +31,17 @@ RUN npm pack --silent "@tt-a1i/archify-dsh@${ARCHIFY_DSH_VERSION}" \
     && mv "tt-a1i-archify-dsh-${ARCHIFY_DSH_VERSION}.tgz" archify-dsh.tgz \
     && echo "${ARCHIFY_DSH_SHA256}  archify-dsh.tgz" | sha256sum -c -
 
+# Dan's video tools (video_probe, video_storyboard, ...; docs/video-tools.md): the third-party
+# dsh-video-storyboard plugin, the exact npm package checked against its published checksum.
+# A new version means a new review, a new checksum here, and a new version in entrypoint.sh.
+FROM node:24.22.3-bookworm-slim AS video
+ARG VIDEO_PLUGIN_VERSION=0.8.5
+ARG VIDEO_PLUGIN_SHA256=a2b9d876dc45f4df7440ee0f60814142e8d863b8915aec8c72d9a3508a64257a
+WORKDIR /out
+RUN npm pack --silent "dsh-video-storyboard@${VIDEO_PLUGIN_VERSION}" \
+    && mv "dsh-video-storyboard-${VIDEO_PLUGIN_VERSION}.tgz" video-storyboard.tgz \
+    && echo "${VIDEO_PLUGIN_SHA256}  video-storyboard.tgz" | sha256sum -c -
+
 FROM node:24.22.3-bookworm-slim
 # The DSH patch below: DSH sets its admin cookie SameSite=Strict, so opening the
 # admin link from another site (chat, the orb) arrives without the cookie and shows
@@ -59,6 +70,7 @@ RUN /usr/local/bin/yt-dlp --version && ffmpeg -hide_banner -version | head -1 &&
 COPY --from=gate /src/target/release/jarvis-gate /usr/local/bin/jarvis-gate
 COPY --from=relay /out/jarvis-dsh-relay-*.tgz /opt/jarvis/jarvis-dsh-relay.tgz
 COPY --from=archify /out/archify-dsh.tgz /opt/jarvis/archify-dsh.tgz
+COPY --from=video /out/video-storyboard.tgz /opt/jarvis/video-storyboard.tgz
 COPY profile/ /opt/jarvis/profile/
 COPY entrypoint.sh /usr/local/bin/jarvis-entrypoint
 RUN chmod +x /usr/local/bin/jarvis-entrypoint \
@@ -73,7 +85,9 @@ ENV DSH_HOME=/data/dsh \
     ARCHIFY_CHROME_NO_SANDBOX=1 \
     DSH_YTDLP_PATH=/usr/local/bin/yt-dlp \
     FFMPEG_PATH=/usr/bin/ffmpeg \
-    FFPROBE_PATH=/usr/bin/ffprobe
+    FFPROBE_PATH=/usr/bin/ffprobe \
+    DSH_VIDEO_MEDIA_DIR=/tmp/dsh-video-storyboard/media \
+    DSH_VIDEO_MEDIA_MAX_MB=1024
 # No Chromium sandbox: Docker and Ubuntu 24.04 block the user namespaces it needs. It
 # only ever opens the page Archify just wrote from Dan's diagram, offline.
 VOLUME ["/data"]

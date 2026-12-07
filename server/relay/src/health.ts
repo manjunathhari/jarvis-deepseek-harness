@@ -159,6 +159,10 @@ export interface HealthDeps {
   video?: {
     /** Whether the video tools are loaded at all. */
     loaded: boolean
+    /** The main video tools that are not registered (empty when all are). */
+    missing: string[]
+    /** The plugin's installed version in Dan's profile, or undefined when it is not installed. */
+    plugin?: string
     version(tool: 'yt-dlp' | 'ffmpeg', signal: AbortSignal): Promise<ToolVersion>
   }
   /** The to-do list file (local, no network): readable, counts, backups of unreadable files. */
@@ -181,6 +185,9 @@ export function percentile(values: number[], p: number): number {
   const sorted = [...values].sort((a, b) => a - b)
   return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))]!
 }
+
+/** The video tools Dan is told about; health_check names any that are missing. */
+export const VIDEO_TOOLS = ['video_probe', 'video_storyboard', 'video_subtitles', 'video_zoom'] as const
 
 const MORNING_OFF = skipped('the Morning Room service is not set up')
 const HEADLINE_FRESH_MS = 30 * 60_000
@@ -352,8 +359,17 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
     return d.stale_because !== undefined ? warn(`cached copy; network failed: ${String(d.stale_because)}`) : ok('answered')
   })
 
-  // video tools: the programs they run
+  // video tools: the plugin, then the programs it runs
   const video = deps.video
+  add('video.tools', 'video tools loaded', () => {
+    if (video === undefined) return skipped('not available')
+    const from = video.plugin === undefined ? '' : ` (dsh-video-storyboard ${video.plugin})`
+    if (video.missing.length === 0) return ok(`video tools loaded${from}: ${VIDEO_TOOLS.join(', ')}`)
+    const why = video.plugin === undefined
+      ? 'the dsh-video-storyboard plugin is not installed in Dan\'s profile (off with JARVIS_VIDEO=0, or an image without it)'
+      : `dsh-video-storyboard ${video.plugin} is installed but did not register them (not in DSH's bundles, or it failed to load: see the "video tools:" line in the server log)`
+    return fail(`not loaded: ${video.missing.join(', ')}; ${why}`)
+  })
   const programs = [['ytdlp', 'yt-dlp', 'online videos (YouTube links) cannot be fetched'], ['ffmpeg', 'ffmpeg', 'no frames or storyboards can be made']] as const
   for (const [id, tool, without] of programs) {
     add(`video.${id}`, `video: ${tool} found`, async (ctx) => {

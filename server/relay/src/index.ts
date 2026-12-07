@@ -47,8 +47,8 @@ import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, isCorrection } from './activity.js'
 import { ChatLog } from './chat-log.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
-import { HEALTH_RULES, registerHealthTool, type HealthDeps } from './health.js'
-import { programVersion } from './video-tools.js'
+import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
+import { programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { MORNING_RULES, MorningClient, MorningError, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
@@ -664,7 +664,9 @@ export function apply(ctx: Context): void {
         },
       },
       video: {
-        loaded: ctx.tools.get('video_probe') !== undefined || ctx.tools.get('video_storyboard') !== undefined,
+        loaded: VIDEO_TOOLS.some(name => ctx.tools.get(name) !== undefined),
+        missing: VIDEO_TOOLS.filter(name => ctx.tools.get(name) === undefined),
+        ...videoPluginVersion(),
         version: (tool, signal) => programVersion(tool, signal),
       },
       todo: {
@@ -785,6 +787,16 @@ export function apply(ctx: Context): void {
           name: 'deployment:archify',
           order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
           text: ARCHIFY_RULES,
+          interpolate: false,
+        })
+      }
+      // Video tools (the pinned dsh-video-storyboard plugin): only when they are registered,
+      // so the prompt never names tools Dan lacks.
+      if (VIDEO_TOOLS.some(name => ctx.tools.get(name) !== undefined)) {
+        agentCtx.systemPrompt.section({
+          name: 'deployment:video',
+          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
+          text: VIDEO_RULES,
           interpolate: false,
         })
       }
