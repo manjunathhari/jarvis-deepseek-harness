@@ -430,8 +430,9 @@ if (process.env.EXPECT_VIDEO === '1') {
   await check('video: Dan is offered the pinned video tools and his prompt explains them', async () => {
     c.drain()
     const t = await turn(c, 'which video tools do you have')
-    assert.match(t.reply, /Video tools offered: .*video_probe.*video_storyboard.*video_subtitles.*video_zoom/, t.reply)
-    assert.match(t.reply, /has video rules/, t.reply)
+    assert.match(t.reply, /Offered \d+ kinds: .*\bprobe\b.*\bstoryboard\b.*\bsubtitles\b.*\bzoom\b/, t.reply)
+    assert.match(t.reply, /Prompt explains them/, t.reply)
+    return t.reply
   })
   await check('video: health_check says the video tools are loaded and names yt-dlp and ffmpeg', async () => {
     c.drain()

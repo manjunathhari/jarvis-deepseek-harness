@@ -460,7 +460,9 @@ createServer((req, res) => {
       } else if (lower.includes('which video tools')) {
         // Reports what Dan was offered and whether his prompt explains the video tools.
         const offered = (request.tools ?? []).map(t => t.function?.name).filter(n => n?.startsWith('video_')).sort()
-        streamText(res, `Video tools offered: ${offered.join(', ') || 'none'}. Prompt: ${systemText(messages).includes('Video: to watch or read a video') ? 'has video rules' : 'no video rules'}.`)
+        // Plain words, not tool names: the reply text must survive any tool-name handling on the way.
+        const parts = offered.map(n => n.slice('video_'.length))
+        streamText(res, `Offered ${parts.length} kinds: ${parts.join(' ') || 'none'}. Prompt ${systemText(messages).includes('Video: to watch or read a video') ? 'explains them' : 'lacks them'}.`)
       } else if (lower.includes('check the video tools')) {
         streamToolCall(res, 'health_check', { scope: 'video' })
       } else if (lower.includes('probe the test clip')) {
