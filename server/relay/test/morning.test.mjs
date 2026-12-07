@@ -188,3 +188,60 @@ test('a tap to play and a channel removed in Settings are checked', () => {
   const layout = { tiles: [{ id: 't-search', type: 'search', title: 'YouTube search', scope: '', x: 0, y: 0, w: 4, h: 5, state: 'normal' }] }
   assert.equal(parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'layout', layout })).layout.tiles[0].type, 'search')
 })
+
+test('an app that predates a room field still gets its room (the fields it knows, no Search tile)', async () => {
+  const { makeRoomOps, olderAppRoom, isOlderAppRefusal, BASE_ROOM_FIELDS } = await import('../src/morning.ts')
+  assert.ok(isOlderAppRefusal('unknown room field quota'))
+  assert.ok(!isOlderAppRefusal('the device did not answer'))
+  const snapshot = {
+    layout: { tiles: [{ id: 't-player', type: 'player' }, { id: 't-search', type: 'search' }] },
+    view: 'home', weather: null, top: null, feeds: [], ticker: [], channels: [], youtube: true,
+    search: { query: 'x', items: [] }, quota: { units: 102, cap: 9000, searches: 0, searchCap: 50 }, asOf: 1,
+  }
+  const old = olderAppRoom(snapshot)
+  assert.deepEqual(Object.keys(old).sort(), [...BASE_ROOM_FIELDS].sort())
+  assert.deepEqual(old.layout.tiles.map(t => t.type), ['player'])
+  // A device whose app (like the phase 2A builds) refuses any field it does not know.
+  const sent = []
+  const known = new Set(BASE_ROOM_FIELDS)
+  const bridge = {
+    windows: {
+      async command(frame) {
+        sent.push(frame)
+        const bad = Object.keys(frame.room ?? {}).find(k => !known.has(k))
+        return bad ? { ok: false, error: `unknown room field ${bad}` } : { ok: true }
+      },
+    },
+    askerDevice: () => 'phone', deviceOf: () => 'phone', send: () => true,
+  }
+  const client = { snapshot: async () => snapshot }
+  const room = { windows: new Map() }
+  const ops = makeRoomOps(client, bridge, room)
+  const shown = await ops.show('phone')
+  assert.equal(shown.ok, true)
+  assert.equal(sent.length, 2)
+  assert.ok('quota' in sent[0].room, 'the full room is tried first')
+  assert.ok(!('quota' in sent[1].room) && !('search' in sent[1].room))
+  assert.equal(room.windows.get('phone'), shown.windowId)
+  // A current app takes the whole room in one go.
+  sent.length = 0
+  known.add('search'); known.add('quota')
+  room.windows.clear()
+  assert.equal((await ops.show('phone')).ok, true)
+  assert.equal(sent.length, 1)
+})
+
+test('server, gate and apps agree on the room fields', async () => {
+  const { readFileSync } = await import('node:fs')
+  const root = new URL('../../../', import.meta.url)
+  const read = p => readFileSync(new URL(p, root), 'utf8')
+  const list = (text, re) => [...(text.match(re)?.[1] ?? '').matchAll(/"([A-Za-z]+)"/g)].map(m => m[1])
+  const types = read('server/morning/core/src/types.rs')
+  const body = types.slice(types.indexOf('pub struct Snapshot {'))
+  const fields = [...body.slice(0, body.indexOf('\n}')).matchAll(/pub (\w+):/g)].map(m => m[1].replace(/_(\w)/g, (_, c) => c.toUpperCase()))
+  const gate = list(read('server/gate/src/frames.rs'), /fn check_room[\s\S]*?only_keys\(obj, &\[([^\]]*)\]/)
+  const app = list(read('app/src-tauri/src/room.rs'), /const ROOM_KEYS: &\[&str\] = &\[([^\]]*)\]/)
+  assert.ok(fields.length >= 11, `read the Snapshot fields: ${fields}`)
+  assert.deepEqual([...gate].sort(), [...fields].sort(), 'gate check_room keys = Snapshot fields')
+  assert.deepEqual([...app].sort(), [...fields].sort(), 'app ROOM_KEYS = Snapshot fields')
+})
