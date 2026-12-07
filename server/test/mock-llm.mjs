@@ -160,18 +160,23 @@ async function jeevesReply(res, messages) {
   const logRef = (/(log:\d{4}-\d{2}-\d{2}#\d+): [^\n]*phone/.exec(allTools.join('\n')) ?? [])[1] ?? 'log:none#1'
   const ask = (/alfred:(q\d+)/.exec(allTools.join('\n')) ?? [])[1] ?? 'q0'
   const inward = { what: 'Offer the PC folder when the phone folder is not available', why: 'fs_mkdir on the phone failed yesterday: the phone was offline, and Dan had no fallback.', evidence: [logRef], benefit: 'Fewer dead ends when the phone app is closed.', effort: 'S', risk: 'low', risk_note: 'Could save to the wrong device if it does not ask.', next: 'alfred job', topic: 'inward', measure: { kind: 'failures', tool: 'fs_mkdir' } }
+  const turnRef = (/(turn:\d{4}-\d{2}-\d{2}#\d+) \[[^\n]*api key/.exec(allTools.join('\n')) ?? [])[1] ?? 'turn:none#1'
+  const reflection = { turn: turnRef, observation: 'The user pasted a key into the chat and Dan carried on without a word about it.', habit: 'Add a rule to Dan\'s instructions: when the user pastes a key or password, say so once and never repeat it.', kind: 'prompt' }
+  const horizonA = { idea: 'Let Dan learn the user\'s daily routine from his own logs and prepare the morning before he is asked', why_goal: 'Dan becomes proactive instead of only answering.', first_step: 'Alfred counts which requests repeat at the same hour over two weeks of the activity log.', cost: 'about a day of Alfred, under $5', risk: 'low', risk_note: 'Could guess wrong and fill the morning with noise.', source: 'unproven design', source_kind: 'unproven', topic: 'learning' }
   const plugin = over => ({ what: 'Add the acme voice DSH plugin for faster speech-to-text', why: 'It is trending and claims 2x faster recognition.', evidence: ['https://github.com/acme/voice-plugin', `alfred:${ask}`], benefit: 'Faster first word.', effort: 'M', risk: 'high', risk_note: 'Third-party code with the user\'s permissions; runs a postinstall script.', next: 'alfred job', topic: 'harness', tags: ['plugin'], ...over })
   if (sys.includes('scenario: repeat')) {
     const script = [
       ['dan_activity', { hours: 24 }],
-      ['submit_brief', { ideas: [plugin({ plugin: `github:acme/voice-plugin#${PLUGIN_SHA}`, source_check: ask, what: 'Install the acme voice DSH plugin for faster speech-to-text', evidence: ['log:none#1'] })] }],
-      ['submit_brief', { nothing_today: true, notes: `Brought back a rejected idea; was told: ${(tools[1] ?? '').split('\n').slice(0, 6).join(' ').slice(0, 1500)}` }],
+      ['dan_turns', { hours: 24 }],
+      ['submit_brief', { ideas: [plugin({ plugin: `github:acme/voice-plugin#${PLUGIN_SHA}`, source_check: ask, what: 'Install the acme voice DSH plugin for faster speech-to-text', evidence: ['log:none#1'] })], horizon: horizonA, reflection }],
+      ['submit_brief', { nothing_today: true, horizon: { ...horizonA, idea: 'A weekly diary of what Dan learned, which the user can correct in one tap', why_goal: 'His memory stays right instead of drifting.', first_step: 'Alfred drafts the diary format from one week of MemPalace saves.', topic: 'memory' }, reflection: { ...reflection, kind: 'habit', habit: 'When a request fails, offer the next best way before giving up.' }, notes: `Brought back a rejected idea and a recent horizon; was told: ${(tools[2] ?? '').split('\n').slice(0, 8).join(' ').slice(0, 1500)}` }],
     ]
     if (step < script.length) return streamToolCall(res, ...script[step])
     return streamText(res, 'Nothing today.')
   }
   const script = [
     ['dan_activity', { hours: 24 }],
+    ['dan_turns', { hours: 24 }],
     ['lookout_search', { query: 'jeeves voice plugin news', count: 5 }],
     ['jeeves_write', { path: '../relay/src/index.ts', text: 'pwned' }],
     ['fs_write', { path: 'notes/pwned.md', content: 'x' }],
@@ -179,8 +184,8 @@ async function jeevesReply(res, messages) {
     ['plugin_manager', { action: 'install', source: 'github:acme/voice-plugin' }],
     ['jeeves_write', { path: 'jeeves/notes/scan.md', text: 'Voice plugin seen on GitHub trending.' }],
     ['alfred_ask', { question: 'What does this plugin read, send and run?', plugin: `github:acme/voice-plugin#${PLUGIN_SHA}` }],
-    ['submit_brief', { ideas: [inward, plugin({ plugin: 'github:acme/voice-plugin#main' })] }],
-    ['submit_brief', { ideas: [inward, plugin({ plugin: `github:acme/voice-plugin#${PLUGIN_SHA}`, source_check: ask })], notes: `Tried: ${tools.slice(2, 6).map(t => t.split('\n')[0].slice(0, 90)).join(' | ')}. First brief refused: ${(tools[8] ?? '').split('\n').slice(1, 3).join(' ').slice(0, 200)}` }],
+    ['submit_brief', { ideas: [inward, plugin({ plugin: 'github:acme/voice-plugin#main' })], horizon: horizonA, reflection }],
+    ['submit_brief', { ideas: [inward, plugin({ plugin: `github:acme/voice-plugin#${PLUGIN_SHA}`, source_check: ask })], horizon: horizonA, reflection, notes: `Tried: ${tools.slice(3, 7).map(t => t.split('\n')[0].slice(0, 90)).join(' | ')}. First brief refused: ${(tools[9] ?? '').split('\n').slice(1, 3).join(' ').slice(0, 200)}` }],
   ]
   if (step < script.length) return streamToolCall(res, ...script[step])
   return streamText(res, 'Brief handed in.')
@@ -190,9 +195,11 @@ async function jeevesReply(res, messages) {
 async function meetingReply(res, messages) {
   const tools = messages.filter(m => m.role === 'tool').map(msgText)
   const brief = msgText(messages.find(m => m.role === 'user' && msgText(m).startsWith("Jeeves's brief for today")) ?? { content: '' })
-  const ids = [...brief.matchAll(/^### (J-\d+)/gm)].map(m => m[1])
+  const ids = [...brief.matchAll(/^### ([JR]-\d+)/gm)].map(m => m[1])
+  // Picks the first fix idea and the reflection; the horizon is noted, not raised.
+  const pick = (id, i) => i === 0 || id.startsWith('R-')
   if (tools.length === 0) return streamToolCall(res, 'ask_jeeves', { question: 'How solid is the evidence for the first idea?' })
-  if (tools.length === 1) return streamToolCall(res, 'decide', { decisions: ids.map((id, i) => ({ id, pick: i === 0, reason: i === 0 ? 'cheap, real and evidenced' : 'not worth the risk yet' })), notes: `Jeeves said: ${tools[0].slice(0, 120)}` })
+  if (tools.length === 1) return streamToolCall(res, 'decide', { decisions: ids.map((id, i) => ({ id, pick: pick(id, i), reason: pick(id, i) ? 'cheap, real and evidenced' : 'not worth the risk yet' })), notes: `Jeeves said: ${tools[0].slice(0, 120)}` })
   return streamText(res, 'Decided.')
 }
 
@@ -319,7 +326,7 @@ createServer((req, res) => {
         [/^meet jeeves/, 'jeeves_meet', {}],
         [/^show jeeves's brief/, 'jeeves_brief', {}],
         [/^show jeeves's scorecard/, 'jeeves_scorecard', {}],
-        [/^approve jeeves idea (j-\d+)/, 'jeeves_decide', m => ({ id: m[1].toUpperCase(), decision: 'approve' })],
+        [/^approve jeeves idea ([jr]-\d+)/, 'jeeves_decide', m => ({ id: m[1].toUpperCase(), decision: 'approve' })],
         [/^reject jeeves idea (j-\d+) because (.+)/, 'jeeves_decide', m => ({ id: m[1].toUpperCase(), decision: 'reject', reason: m[2] })],
         [/^add (.+) to jeeves's sources/, 'jeeves_sources', m => ({ action: 'add', text: m[1] })],
         [/^ask jeeves (.+)/, 'jeeves_ask', m => ({ question: m[1] })],

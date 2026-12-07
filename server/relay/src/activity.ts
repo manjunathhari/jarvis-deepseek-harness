@@ -209,3 +209,85 @@ export function metric(events: LoggedEvent[], m: { kind: 'failures' | 'slow' | '
   if (m.kind === 'failures') return { value: calls.filter(c => !c.event.ok).length, of: calls.length }
   return { value: calls.length ? pct(calls.map(c => c.event.ms), 95) : 0, of: calls.length }
 }
+
+// ── turn excerpts (for Jeeves's daily reflection) ──────────────────────────
+
+/** One user request and Dan's reply, cut short and redacted. */
+export interface TurnExcerpt { t: number; device: string; via: string; status: string; said: string; reply: string }
+
+/** A turn Jeeves can quote: "turn:2026-12-06#4". */
+export interface LoggedTurn { ref: string; turn: TurnExcerpt }
+
+export const TURN_SAID_CHARS = 200
+export const TURN_REPLY_CHARS = 300
+
+/**
+ * Short, redacted excerpts of the user's requests and Dan's replies, so Jeeves can reflect
+ * on how Dan thought (not just on what failed). Kept apart from the activity log, in
+ * turns-YYYY-MM-DD.jsonl, for 14 days only, and read only by Jeeves's dan_turns tool.
+ */
+export class TurnLog {
+  readonly dir: string
+  private readonly now: () => number
+  private readonly onError: (message: string) => void
+  private readonly keepDays: number
+
+  constructor(dir: string, now: () => number = Date.now, onError: (message: string) => void = () => {}, keepDays = 14) {
+    this.dir = dir
+    this.now = now
+    this.onError = onError
+    this.keepDays = keepDays
+  }
+
+  record(input: Omit<TurnExcerpt, 't' | 'said' | 'reply'> & { said: string; reply: string; t?: number }): void {
+    const cut = (s: string, n: number) => {
+      const one = redact(s).replace(/\s+/g, ' ').trim()
+      return one.length > n ? `${one.slice(0, n - 1)}…` : one
+    }
+    const turn: TurnExcerpt = { t: input.t ?? this.now(), device: input.device, via: input.via, status: input.status, said: cut(input.said, TURN_SAID_CHARS), reply: cut(input.reply, TURN_REPLY_CHARS) }
+    if (turn.said === '') return
+    try {
+      mkdirSync(this.dir, { recursive: true })
+      appendFileSync(join(this.dir, `turns-${utcDate(turn.t)}.jsonl`), `${JSON.stringify(turn)}\n`)
+    } catch (error) {
+      this.onError(`could not write the turn log: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  read(hours: number): LoggedTurn[] {
+    const since = this.now() - hours * 3_600_000
+    const out: LoggedTurn[] = []
+    for (let d = since - DAY_MS; d <= this.now() + DAY_MS; d += DAY_MS) {
+      const date = utcDate(d)
+      const file = join(this.dir, `turns-${date}.jsonl`)
+      if (!existsSync(file) || out.some(o => o.ref.startsWith(`turn:${date}#`))) continue
+      readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+        if (!line.trim()) return
+        try {
+          const turn = JSON.parse(line) as TurnExcerpt
+          if (turn.t >= since) out.push({ ref: `turn:${date}#${i + 1}`, turn })
+        } catch { /* a torn line */ }
+      })
+    }
+    return out.sort((a, b) => a.turn.t - b.turn.t)
+  }
+
+  /** The turn a "turn:DATE#N" reference names, if it is real. */
+  get(ref: string): TurnExcerpt | undefined {
+    const m = /^turn:(\d{4}-\d{2}-\d{2})#(\d{1,7})$/.exec(ref)
+    if (!m) return undefined
+    const file = join(this.dir, `turns-${m[1]}.jsonl`)
+    if (!existsSync(file)) return undefined
+    const line = readFileSync(file, 'utf8').split('\n')[Number(m[2]) - 1]
+    try { return line ? JSON.parse(line) as TurnExcerpt : undefined } catch { return undefined }
+  }
+
+  prune(): void {
+    if (!existsSync(this.dir)) return
+    const cutoff = utcDate(this.now() - this.keepDays * DAY_MS)
+    for (const f of readdirSync(this.dir)) {
+      const m = /^turns-(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(f)
+      if (m && m[1]! < cutoff) rmSync(join(this.dir, f), { force: true })
+    }
+  }
+}
