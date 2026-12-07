@@ -50,6 +50,8 @@
   let heardEl = null;
   let aecOn = true;             // the web view's echo cancellation is working on the mic
   let roomAt = 0;               // when the morning review last read a line here
+  let nativePaused = false;     // the phone paused Dan for a call (DanService audio focus)
+  let resting = false;          // the phone let Dan rest (screen off, idle): mic closed for now
 
   // ── small helpers ────────────────────────────────────────────────────────
   const words = (t) => t.split(/\s+/).filter(Boolean);
@@ -277,9 +279,10 @@
       outGain.connect(outMeter);
       // A suspended context would leave the last pieces silent: wake it whenever it stops
       // while George still has something to say.
-      outCtx.addEventListener('statechange', () => { if (outCtx.state === 'suspended' && playing.size) outCtx.resume(); });
+      // (Not while the phone has paused him for a call.)
+      outCtx.addEventListener('statechange', () => { if (outCtx.state === 'suspended' && playing.size && !nativePaused) outCtx.resume(); });
     }
-    if (outCtx.state !== 'running') outCtx.resume();
+    if (outCtx.state !== 'running' && !nativePaused) outCtx.resume();
     return outCtx;
   }
   function toBuffer(chunks, rate) {
@@ -303,7 +306,7 @@
     playEnd = at + buf.duration;
     src.filler = filler;
     playing.add(src);
-    src.onended = () => { playing.delete(src); refreshState(); };
+    src.onended = () => { playing.delete(src); refreshState(); if (!filler) roomDone(); };
     src.start(at);
     refreshState();
   }
@@ -346,6 +349,7 @@
     currentPiece = null;
     if (turn) turn.prefix = `x${Math.random()}`;   // late pieces of this turn are ignored
     duck(false);
+    if (nativePaused) { nativePaused = false; outCtx?.resume().catch(() => {}); }
     refreshState();
   }
 
@@ -422,24 +426,32 @@
   // ── the morning review: say when a line has been read out ───────────────
   // The server reads the review a line at a time (turns of origin "room") and moves on
   // when this device says the line is finished: every piece made and played.
+  // Reported when the last piece's sound ends (its "ended" event calls roomDone again), not
+  // on a timer: with the screen off Android slows timers down, and a call can pause the
+  // sound. A timer remains only as a safety net.
   let roomTimer = null;
   function roomDone() {
     if (!turn?.room || turn.reported || !turn.ended || turn.got < turn.pieces) return;
     clearTimeout(roomTimer);
-    // The last piece is scheduled: report once it has played.
-    const wait = Math.max(0, (playEnd - (outCtx?.currentTime ?? 0)) * 1000);
     const t = turn;
-    roomTimer = setTimeout(() => {
+    const report = () => {
       if (t !== turn || t.reported) return;
-      if ([...playing].some((src) => !src.filler)) { roomDone(); return; }
       t.reported = true;
+      clearTimeout(roomTimer);
       invoke('review_spoken', { requestId: t.requestId }).catch(() => {});
-    }, wait + 60);
+    };
+    if (![...playing].some((src) => !src.filler)) { report(); return; }
+    if (nativePaused) return;   // carried on (or stopped) when the call ends
+    const wait = Math.max(0, (playEnd - (outCtx?.currentTime ?? 0)) * 1000);
+    roomTimer = setTimeout(() => { if (![...playing].some((src) => !src.filler)) report(); else roomDone(); }, wait + 3000);
   }
 
   orb.onFrame((f) => {
     if (!enabled) return;
     if (f.type === 'turn.start') {
+      // Settings > "Speak updates with the screen off" off: a helper's or Alfred's news
+      // waits in the chat instead of being read out to a dark room.
+      if (f.origin === 'helper' && document.hidden && localStorage.getItem('dan.speakUpdates') === 'off') return;
       // A new reply: stop the last one, but let a filler finish (the answer queues behind it).
       if ([...playing].some((src) => !src.filler)) hush();
       turn = { requestId: f.requestId, text: '', sentChars: 0, pieces: 0, got: 0, carry: [], ended: false, prefix: `t${pieceSeq++}-`, room: f.origin === 'room' };
@@ -570,7 +582,47 @@
     refreshState();
     return true;
   }
-  window.jarvisVoice = { read: readAloud, stop: () => { hush(); refreshState(); }, speaking: isSpeaking };
+  // Stop speaking this reply (the phone's notification): the rest of it goes to the chat only.
+  function stopTurn() {
+    const room = turn?.room;
+    hush();
+    turn = null;
+    refreshState();
+    // The morning review waits for each line to be spoken: ask the brain to stop it instead.
+    if (room) orb.say('Stop the morning review.', { via: 'voice' });
+  }
+  // What the phone's DanService tells the page (app/ui/awake.js passes it on).
+  function nativeAction(action) {
+    if (action === 'pause') {
+      nativePaused = true;
+      outCtx?.suspend().catch(() => {});
+    } else if (action === 'resume') {
+      nativePaused = false;
+      outCtx?.resume().catch(() => {});
+      roomDone();
+    } else if (action === 'duck' || action === 'unduck') {
+      duck(action === 'duck');
+    }
+  }
+  // Resting (screen off and idle): close the microphone; open it again on waking.
+  async function rest(on) {
+    if (resting === on) return;
+    resting = on;
+    if (!enabled) return;
+    if (on) { control({ type: 'listen', on: false }); stopMic(); }
+    else if (await startMic()) { control({ type: 'listen', on: true }); }
+  }
+  // The network came back: try the voice link now instead of waiting out the retry.
+  function reconnect() {
+    if (!enabled || linked) return;
+    clearTimeout(retryTimer); retryTimer = null;
+    retryMs = 2000;
+    connect();
+  }
+  window.jarvisVoice = {
+    read: readAloud, stop: () => { hush(); refreshState(); }, speaking: isSpeaking,
+    enabled: () => enabled, setEnabled, stopTurn, native: nativeAction, rest, reconnect,
+  };
 
   heardEl = $('heard');
   wireMicButton($('mic'));

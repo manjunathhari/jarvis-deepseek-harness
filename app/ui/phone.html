@@ -37,6 +37,15 @@
     <ol class="log" id="log" aria-live="polite"></ol>
     <button class="jump" id="jump" hidden>Latest ↓</button>
 
+    <section class="card approval" id="battery-ask" hidden>
+      <div class="card-title">Keep Dan going with the screen off?</div>
+      <div class="card-reason">To save battery, Android can stop apps when the screen is off, and Dan would go quiet mid-sentence. On the next screen, tap Allow so he can keep talking and listening. He rests on his own after a while with nothing to do. (On an Oppo, also set Dan to "Allow background activity" under Phone's settings for Dan.)</div>
+      <div class="card-buttons">
+        <button id="battery-ask-yes" class="yes">Continue</button>
+        <button id="battery-ask-no" class="no">Not now</button>
+      </div>
+    </section>
+
     <section class="card approval" id="approval" hidden>
       <div class="card-title">Dan asks permission</div>
       <div class="card-reason" id="approval-reason"></div>
@@ -106,7 +115,26 @@
 
 
         <div class="card-title sub">Voice</div>
-        <label class="check"><input type="checkbox" id="keep-audio"> Keep reading aloud with the screen off</label>
+        <div id="awake-settings" hidden>
+          <label class="check"><input type="checkbox" id="keep-running"> Keep Dan running with the screen off</label>
+          <div id="awake-more">
+            <div class="setup-note">Dan keeps speaking, listening (when the mic is on) and connected with the screen off. A "Dan is here" notification shows while he does, with Stop speaking, Mute and Disconnect.</div>
+            <label class="field">Let Dan rest after nothing happens for
+              <select id="idle-min" aria-label="Rest after">
+                <option value="10">10 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="60">1 hour</option>
+                <option value="120">2 hours</option>
+              </select>
+            </label>
+            <label class="check"><input type="checkbox" id="speak-updates"> Read Alfred's and helpers' updates aloud with the screen off</label>
+            <div class="setup-note" id="battery-ok" hidden>✓ Android lets Dan run in the background.</div>
+            <div class="card-buttons">
+              <button type="button" class="yes" id="battery-allow" hidden>Let Dan run in the background</button>
+              <button type="button" class="no" id="battery-phone">Phone's settings for Dan</button>
+            </div>
+          </div>
+        </div>
         <div class="setup-note">Tap the mic for hands-free, or hold it to talk and let go to send. Tap again (or the orb) to stop Dan talking.</div>
 
         <div class="card-title sub">Location</div>
@@ -217,5 +245,6 @@
   <script src="jeeves.js"></script>
   <script src="morning-settings.js"></script>
   <script src="voice.js"></script>
+  <script src="awake.js"></script>
 </body>
 </html>

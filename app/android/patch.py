@@ -26,17 +26,26 @@ manifest.write_text(xml)
 print("--- AndroidManifest.xml ---")
 print(xml)
 
-# --- Phone step 2 -------------------------------------------------------------------------
+# --- Phone step 2 + "keep Dan running with the screen off" ---------------------------------
 # - Text size follows Android's font-size setting (the web view ignores it by default).
-# - "Keep reading aloud with the screen off": a media-playback foreground service (a quiet
-#   notification) keeps the app alive, and the web view keeps running while the app is in
-#   the background, so Dan's voice is not cut off. The page switches it on and off through
-#   window.DanAndroid.setKeepAudio(true/false) (Settings > Voice).
+# - DanService (app/android/kotlin/DanService.kt, rules in DanAwake.kt): a foreground service
+#   with an ongoing "Dan is here" notification (Stop speaking / Mute / Disconnect), the
+#   media-playback type, plus the microphone type only while voice is on; audio focus (pause
+#   for calls, duck for short sounds); a CPU lock only while the screen is off and Dan is not
+#   resting (idle time from Settings). The page reports what Dan is doing through
+#   window.DanAndroid.report(json) and gets actions back through window.danNative(action).
+# - The web view keeps running in the background and keeps its renderer important, so the
+#   page (Dan's voice) is not paused or killed with the screen off.
+# - Battery: DanAndroid.batteryExempt() / askBatteryExemption() / openAppSettings().
 # - Morning Room: window.DanAndroid.openYouTube(videoId) opens a video in the YouTube app.
 import re
 
+here = pathlib.Path(__file__).resolve().parent
 xml = manifest.read_text()
-extra = ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "POST_NOTIFICATIONS", "WAKE_LOCK"]
+extra = [
+    "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "FOREGROUND_SERVICE_MICROPHONE",
+    "POST_NOTIFICATIONS", "WAKE_LOCK", "ACCESS_NETWORK_STATE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+]
 lines = [
     f'    <uses-permission android:name="android.permission.{p}" />'
     for p in extra
@@ -44,11 +53,11 @@ lines = [
 ]
 if lines:
     xml = xml.replace("<application", "\n".join(lines) + "\n    <application", 1)
-if "DanAudioService" not in xml:
+if "DanService" not in xml:
     xml = xml.replace(
         "</application>",
-        '        <service android:name=".DanAudioService" android:exported="false"'
-        ' android:foregroundServiceType="mediaPlayback" />\n    </application>',
+        '        <service android:name=".DanService" android:exported="false"'
+        ' android:foregroundServiceType="mediaPlayback|microphone" />\n    </application>',
         1,
     )
 manifest.write_text(xml)
@@ -58,77 +67,30 @@ assert len(activities) == 1, f"expected one MainActivity.kt, found {activities}"
 activity = activities[0]
 src = activity.read_text()
 package = re.search(r"^package\s+([\w.]+)", src, re.M).group(1)
-
-(activity.parent / "DanAudioService.kt").write_text(f"""package {package}
-
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.Build
-import android.os.IBinder
-import android.os.PowerManager
-
-/** Keeps Dan's voice going with the screen off: a quiet media notification and a CPU lock. */
-class DanAudioService : Service() {{
-    private var lock: PowerManager.WakeLock? = null
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {{
-        val manager = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-            manager.createNotificationChannel(
-                NotificationChannel("dan-voice", "Dan's voice", NotificationManager.IMPORTANCE_LOW)
-            )
-        }}
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, "dan-voice")
-            else @Suppress("DEPRECATION") Notification.Builder(this)
-        val note = builder
-            .setContentTitle("Dan")
-            .setContentText("Dan can keep talking with the screen off")
-            .setSmallIcon(applicationInfo.icon)
-            .setContentIntent(open)
-            .setOngoing(true)
-            .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
-            startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        }} else {{
-            startForeground(1, note)
-        }}
-        if (lock == null) {{
-            lock = (getSystemService(POWER_SERVICE) as PowerManager)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dan:voice").apply {{ setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) }}
-        }}
-        return START_NOT_STICKY
-    }}
-
-    override fun onDestroy() {{
-        lock?.let {{ if (it.isHeld) it.release() }}
-        lock = null
-        super.onDestroy()
-    }}
-}}
-""")
+for name in ("DanAwake.kt", "DanService.kt"):
+    code = (here / "kotlin" / name).read_text()
+    code = re.sub(r"^package\s+[\w.]+", f"package {package}", code, count=1, flags=re.M)
+    (activity.parent / name).write_text(code)
 
 members = """
     // --- Dan (app/android/patch.py) ---
     private var danWebView: android.webkit.WebView? = null
-    @Volatile private var danKeepAudio = false
+    @Volatile private var danKeepRunning = true
+    private var danAskedNotifications = false
 
     override fun onWebViewCreate(webView: android.webkit.WebView) {
         super.onWebViewCreate(webView)
         danWebView = webView
         // Text follows the phone's font-size setting.
         webView.settings.textZoom = (resources.configuration.fontScale * 100).toInt().coerceIn(80, 200)
+        // Android lowers a hidden web view's renderer, which can then be paused or killed with
+        // the screen off: keep it important while it is not visible too.
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            webView.setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        }
         webView.addJavascriptInterface(DanBridge(), "DanAndroid")
+        DanService.attach(this, webView)
+        danUnmuteFrom(intent)
     }
 
     inner class DanBridge {
@@ -149,33 +111,86 @@ members = """
             }
         }
 
+        /** What Dan is doing: {keep, idleMin, voiceOn, speaking, busy, visible}. */
         @android.webkit.JavascriptInterface
-        fun setKeepAudio(on: Boolean) {
-            danKeepAudio = on
-            runOnUiThread {
-                val service = android.content.Intent(this@MainActivity, DanAudioService::class.java)
-                try {
-                    if (on) {
-                        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-                            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
-                        }
-                        if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
-                    } else {
-                        stopService(service)
+        fun report(json: String) {
+            danKeepRunning = try { org.json.JSONObject(json).optBoolean("keep", true) } catch (e: Exception) { true }
+            if (danKeepRunning && !danAskedNotifications) {
+                danAskedNotifications = true
+                runOnUiThread {
+                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
                     }
+                }
+            }
+            DanService.report(json)
+        }
+
+        /** Something happened that counts as use (a reply arrived, the user spoke). */
+        @android.webkit.JavascriptInterface
+        fun touch() { DanService.touch() }
+
+        /** Whether Android lets Dan run in the background without battery limits. */
+        @android.webkit.JavascriptInterface
+        fun batteryExempt(): Boolean {
+            if (android.os.Build.VERSION.SDK_INT < 23) return true
+            val pm = getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+            return pm.isIgnoringBatteryOptimizations(packageName)
+        }
+
+        /** Android's own "let this app run in the background?" prompt. */
+        @android.webkit.JavascriptInterface
+        fun askBatteryExemption() {
+            if (android.os.Build.VERSION.SDK_INT < 23) return
+            runOnUiThread {
+                try {
+                    startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:" + packageName)))
                 } catch (e: Exception) {
-                    android.util.Log.w("Dan", "keep audio: " + e)
+                    android.util.Log.w("Dan", "battery prompt: " + e)
+                    openAppSettings()
+                }
+            }
+        }
+
+        /** Dan's page in the phone's settings (Oppo/ColorOS keeps "background activity" there). */
+        @android.webkit.JavascriptInterface
+        fun openAppSettings() {
+            runOnUiThread {
+                try {
+                    startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + packageName)))
+                } catch (e: Exception) {
+                    android.util.Log.w("Dan", "app settings: " + e)
                 }
             }
         }
     }
 
+    // The notification's Unmute opens the app (Android 14 lets the microphone start only then).
+    private fun danUnmuteFrom(intent: android.content.Intent?) {
+        if (intent?.getBooleanExtra(DanService.EXTRA_UNMUTE, false) == true) {
+            intent.removeExtra(DanService.EXTRA_UNMUTE)
+            DanService.tellPage("unmute")
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        danUnmuteFrom(intent)
+    }
+
     override fun onPause() {
         super.onPause()
-        // Android pauses the web view in the background; with "keep reading aloud" on, Dan's
-        // voice and the link keep running.
-        if (danKeepAudio) danWebView?.onResume()
+        // Android pauses the web view in the background; with "keep Dan running" on, his
+        // voice and the link keep going.
+        if (danKeepRunning) danWebView?.onResume()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (danKeepRunning) danWebView?.onResume()
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {

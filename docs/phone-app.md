@@ -38,10 +38,85 @@ Settings (server, token, brain models, Dan's prompt) is a sheet.
 - **Voice:** tap the mic for hands-free; hold it to talk and let go to send. Tapping the mic
   or the orb while Dan talks stops him. 🔊 on a window reads it aloud, and "read me the
   report" makes Dan read the window in full.
-- **Screen off:** Settings > Voice > "Keep reading aloud with the screen off" starts a quiet
-  media notification (a foreground service, added by `app/android/patch.py`) and keeps the
-  web view running in the background, so Dan's voice is not cut off. It uses more battery
-  while on. The microphone does not listen in the background.
+- **Screen off:** see [Keeping Dan running with the screen off](#keeping-dan-running-with-the-screen-off).
+
+## Keeping Dan running with the screen off
+
+Settings > Voice > **Keep Dan running with the screen off** (on by default). While the app is
+open, a "Dan is here" notification shows and Dan keeps speaking, listening (when the mic is on)
+and connected with the screen off or locked: a long reply is read to the end, the morning
+review carries on, and an Alfred or helper update is read out and lands in the chat.
+
+- **Notification:** the line says what Dan is doing (Speaking, Thinking, 🎙 Listening, Ready,
+  Resting, Paused for your call). Buttons: **Stop speaking** (stops this reply's voice; the text
+  stays in the chat; during the morning review it asks Dan to stop the review), **Mute** (voice
+  off: mic closed, Dan silent, replies still arrive as text; then **Unmute**, which opens the
+  app because Android 14 lets the microphone start only with the app on screen) and
+  **Disconnect** (voice off, the service and the notification end until the app is opened
+  again). Tapping the notification opens Dan.
+- **Microphone:** listened to with the screen off only while the mic (hands-free) is on, and
+  then the notification says "🎙 listening". Resting closes it.
+- **Calls and other sounds:** Dan takes audio focus while he speaks. A call pauses him; he
+  carries on after it, or stops (the reply stays in the chat) if the call took more than
+  2 minutes. A short sound such as a navigation prompt lowers his voice. Another app starting
+  music stops him.
+- **Battery:** the CPU is kept awake only with the screen off and only while Dan is in use.
+  After **Let Dan rest after nothing happens for** (10 min / 30 min (default) / 1 h / 2 h) with
+  no speech, no reply being written and the app off screen, he rests: the CPU lock is released
+  and the mic closes. The notification stays ("Resting. Open Dan to wake him"); opening the app
+  wakes him and reconnects at once.
+- **Battery saver:** the first time, Dan asks in plain words to be let run in the background
+  (Android's own prompt). Settings shows the state and keeps the button. On an Oppo (ColorOS),
+  also open **Phone's settings for Dan** > Battery and allow background activity; do the same
+  for the **Tailscale** app, or the link to the server drops with the screen off.
+- **Read Alfred's and helpers' updates aloud with the screen off** (on by default): off keeps
+  them in the chat only while the screen is off.
+- **Link:** the link to the server retries 1 s, 2 s, 4 s ... up to 15 s after a drop; when the
+  phone's network comes back or the app comes back on screen it retries (or checks the link)
+  at once. A link that has not answered for 40 s is treated as dead and reopened. A reply being
+  written follows the phone to its new link, and the full reply is in the chat after it ends.
+- **Setting off:** no service, no notification, the old behaviour: Android may pause Dan when
+  the screen goes off.
+
+How it is built: `app/android/kotlin/DanService.kt` (the service, notification, CPU lock, audio
+focus, network watch) and `DanAwake.kt` (its rules, no Android calls), copied into the Android
+project by `app/android/patch.py`, which also keeps the web view running and its renderer
+important in the background. The page side is `app/ui/awake.js` (reports what Dan is doing,
+carries out the notification's actions) plus `pause/resume/duck`, `rest` and `stopTurn` in
+`app/ui/voice.js`. The morning review now reports a line as spoken when its sound ends instead
+of on a timer, which Android slows with the screen off. `link_kick` and `link_rules.rs` are the
+Rust side.
+
+### Tests
+
+Each one separately:
+
+1. `gradle -p app/android/awake-test test` — DanAwake rules: setting off, idle rest, the idle
+   setting, mic only with voice on, Disconnect until reopened, calls pause/resume/stop, ducking.
+2. `rustc --edition 2021 --test app/src-tauri/src/link_rules.rs -o /tmp/link_rules && /tmp/link_rules`
+   — retry backoff and dead-link rules (also run by `cargo test --lib` in the Windows workflow).
+3. `node --check app/ui/awake.js app/ui/voice.js app/ui/phone.js` — syntax.
+4. `bash app/android/emulator-check.sh` (in the Android workflow, emulator API 34) — the
+   service is a foreground service; with the screen off for 50 s the app stays alive, the page's
+   heartbeat keeps coming and the `dan:awake` CPU lock is held; it is released once the screen
+   is back on.
+
+### On a real phone (manual checklist)
+
+Note the phone and Android version when you run it. Tested so far: emulator, Android 14
+(API 34). Real phone: not yet.
+
+1. Ask a long question, press the power button: the whole reply is spoken to the end.
+2. Start the morning review, turn the screen off: it carries on to the end.
+3. Screen off for 10 minutes, then an Alfred update: Dan reads the one line (if the setting is
+   on) and it is in the chat when you wake the screen.
+4. Call the phone while Dan speaks: he pauses; after a short call he carries on; after a call
+   longer than 2 minutes he has stopped and the reply is in the chat.
+5. Notification > Stop speaking: silence at once. Disconnect: the notification goes away.
+6. Leave it idle for 30 minutes with the screen off, then
+   `adb shell dumpsys power | grep dan:awake` shows nothing (Settings > Battery > Dan shows no
+   keep-awake). Open the app and say "Dan": he answers.
+7. Setting off: no notification; the screen going off may pause Dan again (old behaviour).
 
 ## The chat stays when the app closes
 

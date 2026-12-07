@@ -34,6 +34,7 @@ function refreshActivity() {
   app.classList.remove('idle', 'listening', 'thinking', 'speaking', 'offline', 'asking');
   app.classList.add(activity);
   window.jarvisVisuals?.setActivity(activity);
+  window.danAwake?.report();   // the phone's "Dan is here" service follows (awake.js)
 }
 
 let settingsForLink = false;
@@ -880,12 +881,8 @@ $('note-read').addEventListener('click', async () => {
 });
 setInterval(() => { if (window.jarvisVoice && !window.jarvisVoice.speaking()) $('note-read').setAttribute('aria-pressed', 'false'); }, 1000);
 
-// ── keep talking with the screen off (Android: a media notification keeps the app awake) ──
-const keepAudio = () => localStorage.getItem('dan.keepAudio') === 'on';
-function applyKeepAudio() { try { window.DanAndroid?.setKeepAudio(keepAudio()); } catch { /* not on Android */ } }
-$('keep-audio').addEventListener('change', () => { localStorage.setItem('dan.keepAudio', $('keep-audio').checked ? 'on' : 'off'); applyKeepAudio(); });
-$('keep-audio').closest('label').hidden = !window.DanAndroid;
-applyKeepAudio();
+// Keeping Dan running with the screen off (Android) lives in awake.js; it reads this.
+window.danPhoneState = () => ({ busy: currentRequest !== null && currentRequest !== undefined });
 
 // ── screenshot viewer ────────────────────────────────────────────────────
 // A tall screenshot is cut into screen-shaped pages (like photos in a gallery); each page
@@ -962,7 +959,6 @@ function zoomable(page, pic) {
 // ── Settings ─────────────────────────────────────────────────────────────
 function openSettings() {
   $('user-name').value = userName;
-  $('keep-audio').checked = keepAudio();
   showPlaceSettings();
   $('setup').hidden = false;
 }
