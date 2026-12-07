@@ -43,7 +43,7 @@ const PAGE = `<!doctype html><html><body>
   window.jarvisOrb = { setVoiceState() {}, say: (t) => window.__said.push(t), onFrame: (fn) => listeners.add(fn), stop() {}, mode: () => 'normal' };
   window.__frame = (f) => { for (const fn of listeners) fn(f); };
 </script>
-<script src="voice.js"></script></body></html>`
+<script src="filler.js"></script><script src="voice.js"></script></body></html>`
 
 async function openVoice() {
   const page = await browser.newPage()
@@ -63,9 +63,10 @@ async function openVoice() {
           if (cmd === 'voice_start') { channel = args.onEvent; setTimeout(() => channel.onmessage({ type: 'ready', hearing: true }), 0); return null }
           if (cmd === 'voice_control' && args.frame.type === 'speak') {
             const id = args.frame.id
+            window.__spoke = (window.__spoke || []).concat(id)
             setTimeout(() => {
               channel.onmessage({ type: 'audio.start', id, rate: 24000 })
-              channel.onmessage(new Int16Array(4800).buffer)   // 0.2 s of silence
+              channel.onmessage(new Int16Array(id.startsWith('filler') ? 36000 : 4800).buffer)   // filler 1.5 s, else 0.2 s of silence
               channel.onmessage({ type: 'audio.end', id })
             }, 30)
           }
@@ -75,6 +76,10 @@ async function openVoice() {
       event: { listen: async () => () => {} },
     }
     window.__heard = (text) => channel.onmessage({ type: 'heard.final', text })
+    // Which fillers started: voice.js plays them through their own gain node.
+    window.__fillersPlayed = 0
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...a) { if (this.filler) { window.__fillersPlayed++; (window.__fillerOrder ||= []).push(this.which) } window.__last = this; return start.apply(this, a) }
   })
   await page.goto(`${origin}/voice-test.html`)
   await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'voice_start'), null, { timeout: 5000 }).catch((e) => { throw new Error(`no voice link: ${errors.join('; ')}`) })
@@ -179,5 +184,77 @@ test('resting closes the microphone and waking opens it again', async () => {
   assert.deepEqual((await listens()).slice(start), [false, true])
   assert.equal(await page.evaluate(() => window.jarvisVoice.enabled()), true, 'voice stays on')
   assert.deepEqual(errors, [])
+  await page.close()
+})
+
+// ── fillers (app/ui/filler.js rules, played by voice.js) ──────────────────────
+
+async function ask(page, text) { await page.evaluate((t) => window.__heard(t), text) }
+const reply = (page, requestId, text) => page.evaluate(({ requestId, text }) => {
+  window.__frame({ v: 1, type: 'turn.start', requestId })
+  window.__frame({ v: 1, type: 'text', requestId, delta: text })
+  window.__frame({ v: 1, type: 'turn.end', requestId, status: 'completed' })
+}, { requestId, text })
+const fillersReady = (page) => page.waitForFunction(() => (window.__spoke || []).filter(id => id.startsWith('filler')).length === 3, null, { timeout: 3000 })
+
+test('a quick reply ("Yes, sir?") plays with no filler', async () => {
+  const { page, errors } = await openVoice()
+  await fillersReady(page)
+  await ask(page, 'Dan')
+  await page.waitForTimeout(300)   // Dan answers within the threshold
+  await reply(page, 'r-1', 'Yes, sir?')
+  await page.waitForTimeout(1500)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 0)
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('a slow reply gets exactly one filler, cut off when the answer is ready', async () => {
+  const { page, errors } = await openVoice()
+  await fillersReady(page)
+  await ask(page, 'what is the news')
+  await page.waitForFunction(() => window.__fillersPlayed === 1, null, { timeout: 2000 })
+  const filler = await page.evaluateHandle(() => window.__last)
+  await page.waitForTimeout(200)   // the filler (1.5 s) has just started
+  await reply(page, 'r-1', 'Here is the news.')
+  // The answer starts within the fade, not after the filler's 1.5 s.
+  await page.waitForFunction(() => window.__last && !window.__last.filler, null, { timeout: 2000 })
+  const gap = await page.evaluate((f) => f.endAt - f.context.currentTime, filler)
+  assert.ok(gap <= 0.1, `filler ends within 100 ms (${gap})`)
+  await page.waitForTimeout(2500)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 1, 'never two')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('no filler once the first words have arrived, even if their sound is late', async () => {
+  const { page } = await openVoice()
+  await fillersReady(page)
+  await ask(page, 'tell me')
+  await page.evaluate(() => {
+    window.__frame({ v: 1, type: 'turn.start', requestId: 'r-1' })
+    window.__frame({ v: 1, type: 'text', requestId: 'r-1', delta: 'Well' })   // no full piece yet
+  })
+  await page.waitForTimeout(1500)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 0)
+  await page.close()
+})
+
+test('fillers never repeat twice in a row, and Off means none', async () => {
+  const { page } = await openVoice()
+  await fillersReady(page)
+  for (let i = 0; i < 10; i++) {
+    await ask(page, `question ${i}`)
+    await page.waitForFunction((n) => window.__fillersPlayed === n, i + 1, { timeout: 2000 })
+    await reply(page, `r-${i}`, 'Done.')
+    await page.waitForTimeout(150)
+  }
+  const order = await page.evaluate(() => window.__fillerOrder)
+  assert.equal(order.length, 10)
+  for (let i = 1; i < order.length; i++) assert.notEqual(order[i], order[i - 1])
+  await page.evaluate(() => localStorage.setItem('dan.fillers', 'off'))
+  await ask(page, 'one more')
+  await page.waitForTimeout(1500)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 10)
   await page.close()
 })

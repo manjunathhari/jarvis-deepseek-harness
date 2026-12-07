@@ -26,13 +26,33 @@ stored or logged (counts and timings only).
   web-assistant fast.)
 - **Pieces and a filler** (from web-assistant's widget.js). The first piece is the first
   sentence (or its first clause), later pieces grow (8, 10, 14, 18, 24, 32 words) so each is made
-  while the one before plays. If George has not started 1.2 s after the user stopped, a short
-  filler ("One moment.") plays and the answer follows straight after it.
+  while the one before plays.
+- **Fillers** (`app/ui/filler.js`, played by `voice.js`, the same on the PC orb and the phone).
+  If Dan has not started 1.5 s after the user stopped talking, one short filler plays: "One
+  moment.", "Let me see." or "Just a second.", never the same one twice in a row. No filler
+  starts once the reply's first words (text) have arrived, since his sound follows within about
+  a second. If a filler is playing when the answer's first sound is ready, it fades out over
+  80 ms and the answer starts there. Settings > Fillers on each device: on/off (`dan.fillers`)
+  and "Filler after" 1, 1.5, 2 or 3 s (`dan.fillerAfter`, 0 = never). With Opus, Dan's first
+  text usually takes 2.7 to 3.2 s, so most spoken replies still get a filler at 1.5 s; set 3 s
+  or Off for fewer.
 
-Measured with `server/test/run-voice-e2e.sh` (4-CPU container, brain pretending to answer
+Measured before the filler rules above (filler then at 1.2 s, played to the end) with `server/test/run-voice-e2e.sh` (4-CPU container, brain pretending to answer
 800 ms after the request): text final at 0.76 s, filler at 1.23 to 1.36 s, the answer's first
 word right after the filler (about 2.3 s). Kokoro made the 3-word first piece in about 0.6 s and
 a 10-word piece in about 1 s.
+
+### Checking fillers on a real phone (and the PC)
+
+1. Settings > Fillers: the switch is on and "Filler after" shows 1.5 s.
+2. Say "Dan?" If "Yes, sir?" starts within 1.5 s, no filler plays. (With Opus it often starts
+   later; then exactly one filler plays and is cut off as he starts.)
+3. Ask something slow ("What's the news in Bengaluru?"): exactly one filler, then the answer,
+   never both voices at once, and no long filler tail before the answer.
+4. Ask 10 slow questions in a row: the filler line never repeats twice running.
+5. Turn the switch off: ask again, no filler at all. Turn it on, set 3 s: fillers only on
+   replies slower than 3 s.
+6. Repeat 2 to 5 on the PC orb.
 
 ## Connection
 
