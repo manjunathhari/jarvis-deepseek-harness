@@ -24,3 +24,4 @@ every job and updates them in his own pull requests. Keep each line short and tr
 - The mock model (`server/test/mock-llm.mjs`) streams text word by word: match accumulated text.
 - `lookout-live` and `morning-live` on GitHub read live websites and may fail for reasons outside the code.
 - health_check (server/relay/src/health.ts): the folder listing is shared by the link and folder checks through ctx.memo; the e2e row filters fs commands by actor 'Health check' because the relay's sync also lists folders. `BROWSER_E2E=0 MEMORY_E2E=0 bash server/test/run-e2e.sh` gives 65 checks and takes about 5 min.
+- todo (server/relay/src/todo.ts): the data file is `<DSH_HOME>/jarvis-todo/todo.json` (`JARVIS_TODO_FILE`); relay files use `.ts` imports and node's strip-only mode, so no TS parameter properties or enums in files the tests import. A turn that used `todo` is not filed in MemPalace (`usedTodo` in index.ts). The e2e row reads the file from `DSH_HOME`.

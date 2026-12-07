@@ -1068,6 +1068,28 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(await phone.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
   })
 
+  await check('todo: Dan adds, lists and ticks off an item; done without the user\'s say-so is refused; no card; the file holds the result', async () => {
+    c.drain()
+    const file = join(process.env.DSH_HOME, 'jarvis-todo', 'todo.json')
+    const items = () => JSON.parse(readFileSync(file, 'utf8')).items
+    let t = await turn(c, 'add buy milk to my list')
+    assert.equal(t.status, 'completed')
+    assert.match(t.reply, /^Todo: Added 1: Buy milk \[home\]\./)
+    // the other device sees the same list
+    t = await turn(phone, 'what is on my list')
+    assert.match(t.reply, /^Todo: 1 open to-do item \(today is \d{4}-\d{2}-\d{2}\): \| 1\. Buy milk \[home\]$/)
+    t = await turn(c, 'tick off buy milk unasked')
+    assert.match(t.reply, /^Todo: Only the user decides that\. Ask them first/)
+    assert.equal(items()[0].done, undefined, 'nothing was marked done without the user')
+    t = await turn(c, 'tick off buy milk')
+    assert.match(t.reply, /^Todo: Marked 1 done: Buy milk\./)
+    assert.ok(items()[0].done, 'the file records it')
+    t = await turn(phone, 'what is on my list')
+    assert.match(t.reply, /^Todo: No open to-do items\./)
+    assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+    assert.equal(await phone.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+  })
+
   await check('sync: with both devices connected the relay asks both for their folders, and a device with sync off stops it', async () => {
     // The relay asks a few seconds after a device connects (the phone did, above).
     const deadline = Date.now() + 8_000
