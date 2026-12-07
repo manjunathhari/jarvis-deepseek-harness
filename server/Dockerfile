@@ -20,12 +20,24 @@ RUN mkdir -p /out && npm run typecheck && npm run build \
     && npm version --no-git-tag-version --allow-same-version "$v" >/dev/null \
     && npm pack --pack-destination /out
 
+# Archify (diagram skill for Dan, docs/archify.md): the exact npm package, checked against
+# the checksum the author publishes for 1.2.0 (built for DSH 0.2.2-rc.5). A new version
+# means a new review, a new checksum here, and a new version in entrypoint.sh.
+FROM node:24.22.3-bookworm-slim AS archify
+ARG ARCHIFY_DSH_VERSION=1.2.0
+ARG ARCHIFY_DSH_SHA256=6dbe684f5723d7ea07b1d66a0d3b1d4f810f4c58b889d3f2db1ea41d1f4d342a
+WORKDIR /out
+RUN npm pack --silent "@tt-a1i/archify-dsh@${ARCHIFY_DSH_VERSION}" \
+    && mv "tt-a1i-archify-dsh-${ARCHIFY_DSH_VERSION}.tgz" archify-dsh.tgz \
+    && echo "${ARCHIFY_DSH_SHA256}  archify-dsh.tgz" | sha256sum -c -
+
 FROM node:24.22.3-bookworm-slim
 # The DSH patch below: DSH sets its admin cookie SameSite=Strict, so opening the
 # admin link from another site (chat, the orb) arrives without the cookie and shows
 # "authentication required". Lax still blocks cross-site POSTs. Fails if not found.
 ARG DSH_VERSION=0.2.2-rc.5
-RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates git \
+# chromium + fonts: Archify's last check opens each diagram in a real browser before Dan shows it.
+RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates git chromium fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
     && npm install -g --ignore-scripts @deepseek-ai/dsh@${DSH_VERSION} pnpm@10.28.0 \
     && npm cache clean --force \
@@ -35,6 +47,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certifi
     && ! grep -rq --include=index.js 'HttpOnly; SameSite=Strict' /usr/local/lib/node_modules/@deepseek-ai/dsh
 COPY --from=gate /src/target/release/jarvis-gate /usr/local/bin/jarvis-gate
 COPY --from=relay /out/jarvis-dsh-relay-*.tgz /opt/jarvis/jarvis-dsh-relay.tgz
+COPY --from=archify /out/archify-dsh.tgz /opt/jarvis/archify-dsh.tgz
 COPY profile/ /opt/jarvis/profile/
 COPY entrypoint.sh /usr/local/bin/jarvis-entrypoint
 RUN chmod +x /usr/local/bin/jarvis-entrypoint \
@@ -43,7 +56,12 @@ RUN chmod +x /usr/local/bin/jarvis-entrypoint \
 USER jarvis
 ENV DSH_HOME=/data/dsh \
     JARVIS_WORKSPACE=/data/workspace \
-    NODE_ENV=production
+    NODE_ENV=production \
+    ARCHIFY_UPDATE_CHECK_DISABLED=1 \
+    ARCHIFY_CHROME=/usr/bin/chromium \
+    ARCHIFY_CHROME_NO_SANDBOX=1
+# No Chromium sandbox: Docker and Ubuntu 24.04 block the user namespaces it needs. It
+# only ever opens the page Archify just wrote from Dan's diagram, offline.
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD node -e "fetch('http://127.0.0.1:8790/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/jarvis-entrypoint"]
