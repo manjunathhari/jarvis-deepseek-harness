@@ -98,8 +98,63 @@ async fn top(State(api): State<Api>, headers: HeaderMap) -> Response {
 
 async fn channels(State(api): State<Api>, headers: HeaderMap) -> Response {
     guard!(api, headers);
-    let infos = crate::youtube::channel_infos(&api.app.sources, &api.app.yt.lock().unwrap());
-    Json(json!({ "channels": infos, "youtube": api.app.youtube_key.is_some() })).into_response()
+    Json(json!({ "channels": api.app.channel_infos(), "youtube": api.app.youtube_key.is_some(), "quota": api.app.quota() })).into_response()
+}
+
+#[derive(Deserialize)]
+struct ChannelBody {
+    action: String,
+    query: String,
+}
+
+/// Save, or remove, one of the user's channels (built-ins are hidden rather than removed).
+async fn channel_change(State(api): State<Api>, headers: HeaderMap, Json(body): Json<ChannelBody>) -> Response {
+    guard!(api, headers);
+    match body.action.as_str() {
+        "add" => match api.app.add_channel(&body.query).await {
+            Ok(r) => Json(r).into_response(),
+            Err(e) => err(StatusCode::BAD_REQUEST, e),
+        },
+        "remove" => match api.app.remove_channel(&body.query) {
+            Ok(message) => Json(json!({ "result": "removed", "message": message })).into_response(),
+            Err(e) => err(StatusCode::BAD_REQUEST, e),
+        },
+        _ => err(StatusCode::BAD_REQUEST, "action must be add or remove"),
+    }
+}
+
+#[derive(Deserialize)]
+struct SearchQ {
+    q: String,
+    live: Option<u8>,
+    device: Option<String>,
+}
+
+/// A YouTube search for a device's Search tile (cached 6 hours, capped per day).
+async fn search(State(api): State<Api>, headers: HeaderMap, Query(q): Query<SearchQ>) -> Response {
+    guard!(api, headers);
+    match api.app.search_videos(device(q.device.as_deref()), &q.q, q.live == Some(1)).await {
+        Ok(r) => Json(json!({ "results": r, "quota": api.app.quota() })).into_response(),
+        Err(e) => {
+            let limit = e.contains("limit") || e.contains("quota");
+            err(if limit { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::BAD_GATEWAY }, e)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ResultQ {
+    device: Option<String>,
+    n: usize,
+}
+
+/// One of a device's latest search results ("play the second one").
+async fn search_result(State(api): State<Api>, headers: HeaderMap, Query(q): Query<ResultQ>) -> Response {
+    guard!(api, headers);
+    match api.app.search_result(device(q.device.as_deref()), q.n) {
+        Some(item) => Json(item).into_response(),
+        None => err(StatusCode::NOT_FOUND, format!("there is no result number {} in the latest search", q.n)),
+    }
 }
 
 #[derive(Deserialize)]
@@ -177,7 +232,7 @@ async fn health(State(api): State<Api>) -> Json<Value> {
     let (used, cap) = api.app.budget.youtube();
     Json(json!({
         "ok": true, "feedsOk": feeds_ok, "feeds": api.app.sources.feeds.len(), "weather": d.weather.is_some(),
-        "top": d.top.is_some(), "youtube": api.app.youtube_key.is_some(), "youtubeUnits": used, "youtubeCap": cap,
+        "top": d.top.is_some(), "youtube": api.app.youtube_key.is_some(), "youtubeUnits": used, "youtubeCap": cap, "searches": api.app.budget.searches().0,
         "sourcesChecked": api.app.sources.checked,
     }))
 }
@@ -190,6 +245,9 @@ pub fn router(api: Api) -> Router {
         .route("/v1/top", get(top))
         .route("/v1/review", get(review))
         .route("/v1/channels", get(channels))
+        .route("/v1/channels", post(channel_change))
+        .route("/v1/yt/search", get(search))
+        .route("/v1/yt/result", get(search_result))
         .route("/v1/yt/live", get(live))
         .route("/v1/yt/video", get(video))
         .route("/v1/layout", get(layout_get))

@@ -3,19 +3,48 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use morning_core::{Device, Feed, Snapshot, TileKind, TopStory, Video, Weather};
+use morning_core::text::clean_text;
+use morning_core::{ChannelInfo, Device, Feed, LayoutOp, Quota, SearchItem, SearchResults, Snapshot, TileKind, TopStory, Video, Weather, apply, clean_scope};
 
-use crate::config::Sources;
+use crate::config::{ChannelSource, Sources, find_channel, squash};
 use crate::net::Fetcher;
 use crate::news::{self, FeedState, Item};
-use crate::store::{now_s, write_atomic, Budget, LayoutStore};
+use crate::store::{Budget, ChannelStore, LayoutStore, MAX_MY_CHANNELS, MyChannel, now_s, write_atomic};
 use crate::weather::{self, WEATHER_TTL};
-use crate::youtube::{self, ChannelStatus, YtState, LIVE_TTL};
+use crate::youtube::{self, ChannelRef, ChannelStatus, FoundChannel, LIVE_TTL, YtState};
+
+/// The same search within this long is answered from the cache (no quota).
+pub const SEARCH_TTL: i64 = 6 * 3600;
+/// Recent uploads looked at for one of the user's channels (fewer than the built-ins, to save quota).
+const MY_RECENT: usize = 4;
+
+#[derive(Default)]
+pub struct SearchState {
+    /// "live:query" -> (results, when fetched).
+    cache: HashMap<String, (Vec<SearchItem>, i64)>,
+    /// Each device's latest search, for its Search tile.
+    last: HashMap<&'static str, SearchResults>,
+}
+
+/// What adding a channel came to.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase", tag = "result")]
+pub enum ChannelAdd {
+    /// Saved (or a hidden built-in shown again).
+    Added { channel: ChannelInfo, message: String },
+    /// A plain name: these may be it; nothing saved until one is chosen by id.
+    Candidates { candidates: Vec<FoundChannel>, message: String },
+}
+
+fn device_key(d: Device) -> &'static str {
+    if d == Device::Phone { "phone" } else { "pc" }
+}
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -35,6 +64,9 @@ pub struct App {
     pub yt: Mutex<YtState>,
     pub youtube_key: Option<String>,
     pub data_dir: Option<PathBuf>,
+    pub my_channels: ChannelStore,
+    pub search: Mutex<SearchState>,
+    ticks: AtomicU64,
 }
 
 impl App {
@@ -43,7 +75,8 @@ impl App {
             Some(d) => Budget::load(d.join("budget.json"), sources.budgets.default_per_host_per_day, sources.budgets.youtube_units_per_day, sources.budgets.live_searches_per_day),
             None => Budget::in_memory(sources.budgets.default_per_host_per_day, sources.budgets.youtube_units_per_day, sources.budgets.live_searches_per_day),
         });
-        let budget = Arc::new(Arc::try_unwrap(budget).ok().unwrap().with_host_caps(sources.budgets.per_host.clone()));
+        let budget =
+            Arc::new(Arc::try_unwrap(budget).ok().unwrap().with_host_caps(sources.budgets.per_host.clone()).with_search_cap(sources.budgets.searches_per_day));
         let fetcher = Fetcher::new(sources.allowlist(), budget.clone())?;
         // The last good data from before a restart: shown at once, marked stale until refreshed.
         let mut data: Data = data_dir
@@ -61,8 +94,207 @@ impl App {
         for c in &sources.channels {
             yt.channels.insert(c.key.clone(), ChannelStatus { id: c.id.clone(), ..Default::default() });
         }
+        let my_channels = ChannelStore::load(data_dir.as_ref().map(|d| d.join("channels.json")));
+        for c in my_channels.get().mine {
+            yt.channels.insert(c.key.clone(), ChannelStatus { id: c.id.clone(), mine: true, ..Default::default() });
+        }
         let layouts = LayoutStore::load(data_dir.as_ref().map(|d| d.join("layouts.json")));
-        Ok(App { sources, fetcher, budget, layouts, data: RwLock::new(data), yt: Mutex::new(yt), youtube_key, data_dir })
+        Ok(App {
+            sources,
+            fetcher,
+            budget,
+            layouts,
+            data: RwLock::new(data),
+            yt: Mutex::new(yt),
+            youtube_key,
+            data_dir,
+            my_channels,
+            search: Mutex::new(SearchState::default()),
+            ticks: AtomicU64::new(0),
+        })
+    }
+
+    /// The room's channels: the built-ins the user has not hidden, then the user's own.
+    pub fn channel_list(&self) -> Vec<ChannelSource> {
+        let lists = self.my_channels.get();
+        let mut out: Vec<ChannelSource> = self.sources.channels.iter().filter(|c| !lists.hidden.contains(&c.key)).cloned().collect();
+        out.extend(lists.mine.into_iter().map(|m| ChannelSource {
+            key: m.key,
+            name: m.name,
+            handle: m.handle,
+            id: m.id,
+            language: String::new(),
+            all_day: false,
+            mine: true,
+        }));
+        out
+    }
+
+    pub fn channel_infos(&self) -> Vec<ChannelInfo> {
+        youtube::channel_infos(&self.channel_list(), &self.yt.lock().unwrap())
+    }
+
+    pub fn quota(&self) -> Quota {
+        let (units, cap) = self.budget.youtube();
+        let (searches, search_cap) = self.budget.searches();
+        Quota { units, cap, searches, search_cap }
+    }
+
+    /// Search YouTube for a device: the same query within 6 hours comes from the cache.
+    /// The results become that device's Search tile (added to its layout if missing).
+    pub async fn search_videos(&self, device: Device, query: &str, live_only: bool) -> Result<SearchResults, String> {
+        let query = clean_text(query, 100);
+        if query.is_empty() {
+            return Err("say what to search for".into());
+        }
+        let cache_key = format!("{}:{}", if live_only { "live" } else { "any" }, query.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" "));
+        let now = now_s();
+        let cached = self.search.lock().unwrap().cache.get(&cache_key).filter(|(_, at)| now - at < SEARCH_TTL).cloned();
+        let (items, cached, as_of) = match cached {
+            Some((items, at)) => (items, true, at),
+            None => {
+                let key = self.youtube_key.clone().ok_or("no YouTube key is set on the server yet (YOUTUBE_API_KEY)")?;
+                self.budget.spend_search()?;
+                let items = youtube::search_videos(&self.fetcher, &key, &query, live_only).await?;
+                // Playing a result then needs no second lookup.
+                {
+                    let mut yt = self.yt.lock().unwrap();
+                    for i in &items {
+                        let v =
+                            Video { video_id: i.video_id.clone(), title: i.title.clone(), channel: i.channel.clone(), live: i.live, embeddable: i.embeddable };
+                        yt.videos.insert(i.video_id.clone(), (v, now));
+                    }
+                }
+                let mut st = self.search.lock().unwrap();
+                st.cache.retain(|_, (_, at)| now - *at < SEARCH_TTL);
+                st.cache.insert(cache_key, (items.clone(), now));
+                (items, false, now)
+            }
+        };
+        let mut results = SearchResults { query, live_only, items, cached, as_of };
+        results.sanitize();
+        self.search.lock().unwrap().last.insert(device_key(device), results.clone());
+        let layout = self.layouts.get(device);
+        if !layout.tiles.iter().any(|t| t.kind == TileKind::Search)
+            && let Ok(next) = apply(&layout, &LayoutOp::Add { kind: TileKind::Search, scope: None, title: None, x: None, y: Some(0), w: None, h: None }, device)
+        {
+            self.layouts.set(device, next);
+        }
+        Ok(results)
+    }
+
+    /// One of a device's latest search results, counting from 1.
+    pub fn search_result(&self, device: Device, n: usize) -> Option<SearchItem> {
+        let st = self.search.lock().unwrap();
+        n.checked_sub(1).and_then(|i| st.last.get(device_key(device)).and_then(|r| r.items.get(i).cloned()))
+    }
+
+    /// Save a channel by handle, link, id or name. A name only lists candidates.
+    pub async fn add_channel(&self, query: &str) -> Result<ChannelAdd, String> {
+        let r = youtube::parse_channel_ref(query).ok_or("that is not a YouTube channel link, @handle or name")?;
+        let hidden = self.my_channels.get().hidden;
+        // A built-in, by name or handle: show it again if it was hidden.
+        let builtin = match &r {
+            ChannelRef::Id(id) => self.sources.channels.iter().find(|c| &c.id == id),
+            ChannelRef::Handle(h) => self.sources.channels.iter().find(|c| c.handle.eq_ignore_ascii_case(h)),
+            ChannelRef::User(_) => None,
+            ChannelRef::Name(n) => find_channel(&self.sources.channels, n).filter(|c| squash(&c.name) == squash(n) || squash(&c.key) == squash(n)),
+        };
+        if let Some(b) = builtin {
+            return self.unhide(b, &hidden);
+        }
+        let key = self.youtube_key.clone().ok_or("no YouTube key is set on the server yet (YOUTUBE_API_KEY)")?;
+        let found = match &r {
+            ChannelRef::Name(name) => {
+                if let Some(m) = find_channel(&self.channel_list(), name).filter(|c| c.mine && squash(&c.name) == squash(name)) {
+                    return Err(format!("{} is already in your channels", m.name));
+                }
+                self.budget.spend_search()?;
+                let candidates = youtube::search_channels(&self.fetcher, &key, name).await?;
+                if candidates.is_empty() {
+                    return Err(format!("YouTube found no channel called \"{name}\""));
+                }
+                let message = format!(
+                    "{} channel{} match \"{name}\"; nothing is saved until one is chosen",
+                    candidates.len(),
+                    if candidates.len() == 1 { "" } else { "s" }
+                );
+                return Ok(ChannelAdd::Candidates { candidates, message });
+            }
+            other => youtube::channel_lookup(&self.fetcher, &key, other)
+                .await?
+                .ok_or_else(|| format!("YouTube knows no channel {}", query.trim().chars().take(60).collect::<String>()))?,
+        };
+        if let Some(b) = self.sources.channels.iter().find(|c| c.id == found.id) {
+            return self.unhide(b, &hidden);
+        }
+        let mine = self.my_channels.update(|l| {
+            if let Some(m) = l.mine.iter().find(|m| m.id == found.id) {
+                return Err(format!("{} is already in your channels", m.name));
+            }
+            if l.mine.len() >= MAX_MY_CHANNELS {
+                return Err(format!("you have {MAX_MY_CHANNELS} channels saved, the most there can be; remove one first"));
+            }
+            let base = clean_scope(&squash(if found.handle.is_empty() { &found.name } else { &found.handle }));
+            let base: String = if base.is_empty() { "channel".into() } else { base.chars().take(24).collect() };
+            let taken = |k: &str| self.sources.channels.iter().any(|c| c.key == k) || l.mine.iter().any(|m| m.key == k);
+            let key = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|k| !taken(k)).unwrap();
+            let m = MyChannel { key, name: found.name.clone(), handle: found.handle.clone(), id: found.id.clone() };
+            l.mine.push(m.clone());
+            Ok(m)
+        })?;
+        self.yt.lock().unwrap().channels.insert(mine.key.clone(), ChannelStatus { id: mine.id.clone(), mine: true, ..Default::default() });
+        // Look at it now (free feed, 1 unit), so the room can show it at once.
+        if let Ok(recent) = youtube::uploads(&self.fetcher, &mine.id).await {
+            let recent: Vec<String> = recent.into_iter().take(MY_RECENT).collect();
+            let found = youtube::videos(&self.fetcher, &key, &recent).await.unwrap_or_default();
+            let mut yt = self.yt.lock().unwrap();
+            if let Some(s) = yt.channels.get_mut(&mine.key) {
+                s.recent = recent;
+            }
+            youtube::apply_lookup(&mut yt, &found);
+        }
+        let info = self.channel_infos().into_iter().find(|c| c.key == mine.key).unwrap_or_default();
+        let subs = if found.subscribers > 0 { format!(", {} subscribers", people(found.subscribers)) } else { String::new() };
+        Ok(ChannelAdd::Added {
+            message: format!("Saved {}{}{subs}", mine.name, if mine.handle.is_empty() { String::new() } else { format!(" ({})", mine.handle) }),
+            channel: info,
+        })
+    }
+
+    fn unhide(&self, b: &ChannelSource, hidden: &[String]) -> Result<ChannelAdd, String> {
+        if !hidden.contains(&b.key) {
+            return Err(format!("{} is already in the room (it is built in)", b.name));
+        }
+        let k = b.key.clone();
+        self.my_channels.update(|l| {
+            l.hidden.retain(|h| h != &k);
+            Ok(())
+        })?;
+        let info = self.channel_infos().into_iter().find(|c| c.key == b.key).unwrap_or_default();
+        Ok(ChannelAdd::Added { channel: info, message: format!("{} is back in the room", b.name) })
+    }
+
+    /// Remove one of the user's channels, or hide a built-in.
+    pub fn remove_channel(&self, query: &str) -> Result<String, String> {
+        let list = self.channel_list();
+        let c = find_channel(&list, query).ok_or_else(|| format!("no channel matches \"{}\"", query.trim().chars().take(60).collect::<String>()))?.clone();
+        if c.mine {
+            self.my_channels.update(|l| {
+                l.mine.retain(|m| m.key != c.key);
+                Ok(())
+            })?;
+            self.yt.lock().unwrap().channels.remove(&c.key);
+            Ok(format!("Removed {} from your channels", c.name))
+        } else {
+            self.my_channels.update(|l| {
+                if !l.hidden.contains(&c.key) {
+                    l.hidden.push(c.key.clone());
+                }
+                Ok(())
+            })?;
+            Ok(format!("Hid {} (a built-in channel; add it again to bring it back)", c.name))
+        }
     }
 
     fn save_cache(&self) {
@@ -162,12 +394,26 @@ impl App {
 
     /// Check every channel: uploads feeds (free) and one batch lookup (1 unit).
     pub async fn refresh_channels(&self) {
-        let Some(key) = self.youtube_key.clone() else { return };
-        let ids: Vec<(String, String)> = self.yt.lock().unwrap().channels.iter().map(|(k, s)| (k.clone(), s.id.clone())).collect();
+        let Some(key) = self.youtube_key.clone() else {
+            return;
+        };
+        // The user's own channels every other round (10 minutes), hidden built-ins never.
+        let mine_too = self.ticks.fetch_add(1, Ordering::Relaxed).is_multiple_of(2);
+        let hidden = self.my_channels.get().hidden;
+        let ids: Vec<(String, String, bool)> = self
+            .yt
+            .lock()
+            .unwrap()
+            .channels
+            .iter()
+            .filter(|(k, s)| !hidden.contains(k) && (mine_too || !s.mine))
+            .map(|(k, s)| (k.clone(), s.id.clone(), s.mine))
+            .collect();
         let mut all = Vec::new();
-        for (k, id) in ids {
+        for (k, id, mine) in ids {
             match youtube::uploads(&self.fetcher, &id).await {
                 Ok(recent) => {
+                    let recent: Vec<String> = if mine { recent.into_iter().take(MY_RECENT).collect() } else { recent };
                     all.extend(recent.iter().cloned());
                     if let Some(s) = self.yt.lock().unwrap().channels.get_mut(&k) {
                         s.recent = recent;
@@ -194,7 +440,9 @@ impl App {
 
     /// Confirm channel ids by handle once at start (1 unit each).
     pub async fn confirm_channels(&self) {
-        let Some(key) = self.youtube_key.clone() else { return };
+        let Some(key) = self.youtube_key.clone() else {
+            return;
+        };
         for c in &self.sources.channels {
             match youtube::resolve_handle(&self.fetcher, &key, &c.handle).await {
                 Ok(id) if id != c.id => {
@@ -211,9 +459,10 @@ impl App {
 
     /// What a channel would play now: live if possible, else its latest upload.
     pub async fn live(&self, query: &str) -> Result<(String, Video), String> {
-        let c = self.sources.channel(query).ok_or_else(|| {
-            let names: Vec<&str> = self.sources.channels.iter().map(|c| c.name.as_str()).collect();
-            format!("no configured channel matches \"{}\"; the room has {}", query.chars().take(60).collect::<String>(), names.join(", "))
+        let list = self.channel_list();
+        let c = find_channel(&list, query).ok_or_else(|| {
+            let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
+            format!("no channel in the room matches \"{}\"; the room has {}", query.chars().take(60).collect::<String>(), names.join(", "))
         })?;
         let key = self.youtube_key.clone().ok_or("no YouTube key is set on the server yet (YOUTUBE_API_KEY)")?;
         let status = self.yt.lock().unwrap().channels.get(&c.key).cloned().unwrap_or_default();
@@ -261,7 +510,7 @@ impl App {
         }
         let key = self.youtube_key.clone().ok_or("no YouTube key is set on the server yet (YOUTUBE_API_KEY)")?;
         let found = youtube::videos(&self.fetcher, &key, &[id.to_string()]).await?;
-        let (v, _, _) = found.into_iter().next().ok_or("YouTube does not know that video (private or removed)")?;
+        let (v, _, _) = found.into_iter().find(|(v, _, _)| v.video_id == id).ok_or("YouTube does not know that video (private or removed)")?;
         self.yt.lock().unwrap().videos.insert(v.video_id.clone(), (v.clone(), now_s()));
         Ok(v)
     }
@@ -287,11 +536,14 @@ impl App {
             top: d.top.clone(),
             feeds,
             ticker: news::ticker(&d.feeds, 20),
-            channels: youtube::channel_infos(&self.sources, &self.yt.lock().unwrap()),
+            channels: Vec::new(),
             youtube: self.youtube_key.is_some(),
+            search: self.search.lock().unwrap().last.get(device_key(device)).cloned(),
+            quota: Some(self.quota()),
             as_of: now_s(),
         };
         drop(d);
+        snap.channels = self.channel_infos();
         snap.sanitize();
         snap
     }
@@ -331,6 +583,18 @@ impl App {
                 app.refresh_channels().await;
             }
         });
+    }
+}
+
+/// "9.1 million", "250,000"-ish, for reading aloud.
+pub fn people(n: u64) -> String {
+    match n {
+        0..=9_999 => n.to_string(),
+        10_000..=999_999 => format!("{} thousand", n / 1000),
+        _ => {
+            let m = n as f64 / 1e6;
+            if m < 10.0 { format!("{:.1} million", m) } else { format!("{} million", m.round()) }
+        }
     }
 }
 

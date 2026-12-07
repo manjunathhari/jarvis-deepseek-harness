@@ -3,7 +3,8 @@
 //   1. every feed in server/morning/config/sources.json answers with stories;
 //   2. every YouTube channel id is the channel it says it is (its public uploads feed, no key);
 //   3. jarvis-morning itself, started for real, fills its cache: weather, all three regions,
-//      the most-covered story, and (when the YOUTUBE_API_KEY secret is set) a live stream.
+//      the most-covered story, and (when the YOUTUBE_API_KEY secret is set) a live stream,
+//      one search (100 units) and one channel saved by its handle.
 // Real sites change and sometimes refuse cloud runners, so the job reports without blocking.
 //
 // Run: (cd server/morning && cargo build --release --locked) && node server/test/morning-live.mjs
@@ -95,6 +96,18 @@ try {
     report(live.status === 200, 'a live stream (Al Jazeera)', JSON.stringify(live.body))
     const h = (await api('/health')).body
     report((h?.youtubeUnits ?? 1e9) < 200, 'YouTube quota stays small at start-up', `${h?.youtubeUnits} units`)
+    // One real search (100 units) and one handle lookup (1 unit), as Dan would make them.
+    const found = await api('/v1/yt/search?q=lok%20sabha%20debate&device=pc')
+    const items = found.body?.results?.items ?? []
+    report(found.status === 200 && items.length >= 3, 'a YouTube search', items.slice(0, 2).map(v => `${v.channel}: ${v.title}`).join(' | ') || JSON.stringify(found.body))
+    const again = await api('/v1/yt/search?q=Lok%20Sabha%20debate&device=pc')
+    report(again.body?.results?.cached === true, 'the same search again comes from the cache')
+    const res = await fetch(`http://127.0.0.1:${port}/v1/channels`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'add', query: '@BBCNews' }), signal: AbortSignal.timeout(20_000),
+    })
+    const added = await res.json().catch(() => null)
+    report(res.status === 200 && added?.result === 'added', 'a channel saved by its handle (@BBCNews)', JSON.stringify(added))
   } else {
     console.log('SKIP live streams: no YOUTUBE_API_KEY secret')
   }

@@ -33,7 +33,33 @@
     el('morning-device').value = f.device;
     el('morning-when').textContent = f.mode === 'off' ? 'Off: Dan reads it only when you ask ("morning review").'
       : f.next ? `Next: ${f.next} (${f.zone}).` : 'No days chosen.';
+    drawChannels(f.channels);
     if (el('morning-note').textContent === 'Connect to change these.') say('');
+  }
+  // The room's channels: yours first, each with a remove button (a built-in is hidden, not deleted).
+  function drawChannels(list) {
+    const ul = el('morning-channels');
+    if (!ul || !Array.isArray(list)) return;
+    const items = [...list].sort((a, b) => Number(b.mine) - Number(a.mine));
+    ul.replaceChildren(...items.map((c) => {
+      const li = document.createElement('li');
+      const name = document.createElement('span');
+      name.textContent = `${c.name}${c.mine ? '' : ' (built in)'}`;
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'channel-x';
+      x.textContent = '✕';
+      x.title = c.mine ? `Remove ${c.name}` : `Hide ${c.name}`;
+      x.setAttribute('aria-label', x.title);
+      x.addEventListener('click', () => change({ removeChannel: c.key }, c.mine ? `Removed ${c.name}.` : `Hid ${c.name}.`));
+      li.append(name, x);
+      return li;
+    }));
+    if (!items.length) {
+      const li = document.createElement('li');
+      li.textContent = 'No channels.';
+      ul.append(li);
+    }
   }
   async function change(c, done) {
     say('Saving…');

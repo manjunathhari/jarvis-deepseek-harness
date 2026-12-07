@@ -251,7 +251,7 @@ export function apply(ctx: Context): void {
       return owner !== undefined && sendTo(clients.get(owner), frame)
     },
   }
-  const roomOps = registerMorningTools(ctx, morning, roomBridge, room)
+  const roomOps = registerMorningTools(ctx, morning, roomBridge, room, () => morningZone(), () => { void refreshMorningChannels() })
 
   // ── Dan's folders: the PC's, and the phone app's own. fs.command / fs.result ─
   const pcClient = (): Client | undefined => [...clients.values()].find(c => isOpen(c) && !c.phone)
@@ -531,16 +531,30 @@ export function apply(ctx: Context): void {
   const morningDir = process.env.JARVIS_MORNING_DIR ?? join(settings.dshHome, 'jarvis-morning')
   const morningSettings = new MorningSettingsStore(join(morningDir, 'settings.json'))
   setDefaultLength(morningSettings.get().length)
+  // The room's channels for Settings, refreshed when they change (the service owns the list).
+  let morningChannels: Array<{ key: string; name: string; mine: boolean }> | undefined
+  async function refreshMorningChannels(): Promise<void> {
+    if (!morning.configured) return
+    try {
+      const c = await morning.channels()
+      morningChannels = c.channels.map(x => ({ key: x.key, name: plain(x.name, 60), mine: x.mine === true }))
+      sendMorning()
+    } catch (error) {
+      ctx.logger.warn(`jarvis-relay: morning channels: ${errorText(error)}`)
+    }
+  }
   const sendMorning = (to?: Client) => {
     const m = morningSettings.get()
     const next = nextRun(m, morningZone(), Date.now())
     const frame: ServerFrame = {
       v: 1, type: 'morning', ...m, zone: morningZone(), active: review.active,
+      ...(morningChannels === undefined ? {} : { channels: morningChannels }),
       ...(next === undefined ? {} : { next: new Intl.DateTimeFormat('en-GB', { timeZone: morningZone(), weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(next) }),
     }
     if (to === undefined) broadcast(frame)
     else sendTo(to, frame)
   }
+  void refreshMorningChannels()
   if (morning.configured) {
     registerMorningSchedule(ctx, morningSettings, join(morningDir, 'schedule.json'), morningZone, {
       connected: () => [...new Set([...clients.values()].filter(c => isOpen(c)).map(c => (c.phone ? 'phone' : 'pc') as Device))],
@@ -1137,7 +1151,17 @@ export function apply(ctx: Context): void {
           return
         }
         case 'morning.set': {
-          const { v: _v, type: _t, ...change } = frame
+          const { v: _v, type: _t, removeChannel, ...change } = frame
+          if (removeChannel !== undefined) {
+            // The ✕ beside a channel in Settings.
+            void morning.changeChannel('remove', removeChannel).then(async (r) => {
+              ctx.logger.info(`jarvis-relay: morning channel removed from Settings (${r.result})`)
+              await refreshMorningChannels()
+              const device: Device = client.phone ? 'phone' : 'pc'
+              if (roomOps.openOn(device)) await roomOps.show(device)
+            }).catch((error) => send({ v: 1, type: 'error', code: 'BAD_SETTINGS', message: errorText(error) }))
+            if (Object.keys(change).length === 0) return
+          }
           try {
             morningSettings.update(change)
             setDefaultLength(morningSettings.get().length)
@@ -1159,6 +1183,15 @@ export function apply(ctx: Context): void {
           if (w === undefined || w.kind !== 'morning' || w.owner !== ws) return
           if (frame.event === 'review') {
             if (frame.action !== undefined) void review.command(frame.action).then(m => ctx.logger.info(`jarvis-relay: morning review ${frame.action}: ${m}`))
+            return
+          }
+          if (frame.event === 'play') {
+            // A tap on a search result or one of the channels in the room.
+            const device: Device = client.phone ? 'phone' : 'pc'
+            const what = frame.videoId !== undefined ? { videoId: frame.videoId } : { channel: frame.channel! }
+            void roomOps.play(what, device)
+              .then(r => { if (!r.ok) ctx.logger.info(`jarvis-relay: morning play from a tap: ${r.message}`) })
+              .catch(error => ctx.logger.warn(`jarvis-relay: morning play from a tap: ${errorText(error)}`))
             return
           }
           void handleRoomEvent(morning, room, client.phone ? 'phone' : 'pc', frame as RoomEvent, m => ctx.logger.warn(`jarvis-relay: ${m}`))

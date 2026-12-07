@@ -282,6 +282,11 @@ createServer((req, res) => {
         ['stop the news', 'yt_control', { action: 'stop' }],
         ['what is playing', 'yt_status', {}],
         ['start the morning review', 'morning_review', { action: 'start', length: 3 }],
+        ['find the lok sabha debate on youtube', 'yt_search', { query: 'lok sabha debate' }],
+        ['play the second one', 'yt_play', { result: 2 }],
+        ['add times test to my channels', 'yt_channel', { action: 'add', channel: 'Times Test' }],
+        ['add @timestest to my channels', 'yt_channel', { action: 'add', channel: '@timestest' }],
+        ['list my channels', 'yt_channel', { action: 'list' }],
       ].find(([phrase]) => lower.includes(phrase))
       const slow = (n, extra = {}) => Array.from({ length: n }, (_, i) => ['spawn_helper', { task: `slow job ${i + 1}`, role: 'writer', ...extra }])
       // Alfred lines: the job id is the one named, or the last one in the conversation.

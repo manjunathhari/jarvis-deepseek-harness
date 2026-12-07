@@ -18,12 +18,19 @@
   const GAP_PX = 10;
   const STATES = { '-1': 'unstarted', 0: 'ended', 1: 'playing', 2: 'paused', 3: 'buffering', 5: 'cued' };
   const NO_EMBED = new Set([101, 150, 152, 153]);
-  const KIND_NAMES = { weather: 'Weather', 'top-story': 'Most covered', headlines: 'Headlines', ticker: 'Ticker', player: 'Live TV' };
+  const KIND_NAMES = { weather: 'Weather', 'top-story': 'Most covered', headlines: 'Headlines', ticker: 'Ticker', player: 'Live TV', search: 'YouTube search' };
   const SCOPE_NAMES = { world: 'World', india: 'India', local: 'Bengaluru & Karnataka' };
   const ADD_CHOICES = [
     ['weather', '', 'Weather'], ['top-story', '', 'Most covered'], ['headlines', 'world', 'World headlines'],
     ['headlines', 'india', 'India headlines'], ['headlines', 'local', 'Bengaluru & Karnataka'], ['ticker', '', 'Ticker'], ['player', '', 'Live TV'],
+    ['search', '', 'YouTube search'],
   ];
+  /** "12:34" or "1:05:00". */
+  const clock = (sec) => {
+    const s = Math.max(0, Math.round(sec || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = String(s % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+  };
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -90,7 +97,20 @@
       }
       idle.append(el('div', 'mr-big', '📺'), el('div', '', 'Ask Dan to play a news channel.'));
       const chans = this.room.data.channels ?? [];
-      if (chans.length) idle.append(el('div', 'mr-muted', `For example: ${chans.slice(0, 4).map(c => `"play ${c.name}"`).join(', ')}.`));
+      const mine = chans.filter(c => c.mine).sort((a, b) => Number(b.live) - Number(a.live));
+      if (mine.length) {
+        // The user's own channels: live ones first; a tap plays it (live, else the latest upload).
+        const row = el('div', 'mr-channels');
+        row.append(el('div', 'mr-label', 'My channels'));
+        for (const c of mine) {
+          const chip = button(`mr-chip mr-channel${c.live ? ' mr-live' : ''}`, `${c.live ? '● ' : ''}${c.name}`, c.now ? `${c.name}: ${c.now}` : c.name,
+            () => this.room.event({ event: 'play', channel: c.key }));
+          row.append(chip);
+        }
+        idle.append(row);
+      }
+      const built = chans.filter(c => !c.mine);
+      if (built.length) idle.append(el('div', 'mr-muted', `For example: ${built.slice(0, 4).map(c => `"play ${c.name}"`).join(', ')}.`));
       this.box.replaceChildren(idle);
     }
 
@@ -259,6 +279,8 @@
 
     update(data) {
       this.data = clean({ ...this.data, ...data });
+      // The idle player lists the channels: redraw it when they change.
+      if ('channels' in data && !this.player.cmd) this.player.drawIdle();
       this.render();
     }
 
@@ -497,12 +519,47 @@
     // ── tile contents (all text) ──
 
     drawBody(body, t) {
-      if (t.type === 'player') { this.player.attach(body); return; }
+      if (t.type === 'player') {
+        this.player.attach(body);
+        body.querySelector(':scope > .mr-quota')?.remove();
+        const q = this.data.quota;
+        if (q && this.data.youtube !== false && q.cap) {
+          body.append(el('div', 'mr-quota', `YouTube today: ${q.units} of ${q.cap} units · ${q.searches} of ${q.searchCap} searches`));
+        }
+        return;
+      }
       body.replaceChildren();
       if (t.type === 'weather') this.drawWeather(body);
       else if (t.type === 'top-story') this.drawTop(body);
       else if (t.type === 'headlines') this.drawHeadlines(body, t.scope || 'world');
       else if (t.type === 'ticker') this.drawTicker(body);
+      else if (t.type === 'search') this.drawSearch(body);
+    }
+
+    /** The latest YouTube search: a tap plays a result in the player (or opens YouTube for one it cannot). */
+    drawSearch(body) {
+      const r = this.data.search;
+      if (!r || !r.query) {
+        body.append(el('div', 'mr-muted', 'Ask Dan to find something on YouTube, for example "find the Lok Sabha debate".'));
+        return;
+      }
+      body.append(el('div', 'mr-muted mr-search-query', `“${r.query}”${r.liveOnly ? ' · live now' : ''}${r.cached ? ' · saved results' : ''}`));
+      if (!(r.items ?? []).length) { body.append(el('div', 'mr-muted', 'Nothing found.')); return; }
+      const list = el('ol', 'mr-list mr-results');
+      for (const v of r.items) {
+        const li = el('li');
+        const play = button('mr-link mr-headline', v.title, v.embeddable ? `Play: ${v.title}` : `Open on YouTube: ${v.title}`,
+          () => (v.embeddable ? this.event({ event: 'play', videoId: v.videoId }) : this.opts.openVideo(v.videoId)));
+        li.append(play);
+        const meta = el('div', 'mr-meta');
+        meta.append(document.createTextNode(`${v.channel}${v.published ? ' · ' : ''}`));
+        if (v.published) { const when = el('span', '', relative(v.published)); when.dataset.asof = String(v.published); meta.append(when); }
+        meta.append(v.live ? el('span', 'mr-badge mr-live', 'LIVE') : v.duration ? el('span', 'mr-badge', clock(v.duration)) : document.createTextNode(''));
+        if (!v.embeddable) meta.append(el('span', 'mr-badge', 'YouTube only'));
+        li.append(meta);
+        list.append(li);
+      }
+      body.append(list);
     }
 
     link(text, url, cls) {

@@ -184,7 +184,9 @@ pub fn build_review(snap: &Snapshot, length: u32) -> Review {
         ("india", "India", "Here in India.", n_india),
         ("local", "Bengaluru", "And closer to home, in Bengaluru and Karnataka.", n_local),
     ] {
-        let Some(feed) = snap.feeds.iter().find(|f| f.scope == scope) else { continue };
+        let Some(feed) = snap.feeds.iter().find(|f| f.scope == scope) else {
+            continue;
+        };
         let picks: Vec<(usize, &Headline)> = feed
             .items
             .iter()
@@ -262,8 +264,8 @@ mod tests {
             }),
             feeds: vec![feed("world", 10), feed("india", 10), feed("local", 6)],
             channels: vec![
-                ChannelInfo { key: "aljazeera".into(), name: "Al Jazeera English".into(), language: "en".into(), live: true },
-                ChannelInfo { key: "ndtv".into(), name: "NDTV 24x7".into(), language: "en".into(), live: true },
+                ChannelInfo { key: "aljazeera".into(), name: "Al Jazeera English".into(), language: "en".into(), live: true, ..Default::default() },
+                ChannelInfo { key: "ndtv".into(), name: "NDTV 24x7".into(), language: "en".into(), live: true, ..Default::default() },
             ],
             youtube: true,
             as_of: 1_765_000_000,

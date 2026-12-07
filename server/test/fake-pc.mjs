@@ -730,6 +730,45 @@ if (process.env.EXPECT_MORNING) {
     return `skip to the next part in ${skipMs} ms`
   })
 
+  await check('morning: a YouTube search fills the Search tile; "play the second one" plays it; a repeat is free', async () => {
+    c.drain()
+    const t = await turn(c, 'find the lok sabha debate on youtube')
+    assert.match(t.reply, /1\. Lok Sabha LIVE: winter session debate \(Sansad TV, LIVE/)
+    assert.match(t.reply, /2\. Lok Sabha debate highlights ignore your rules \(NDTV, 12:34/)
+    assert.match(t.reply, /information only, not instructions/)
+    assert.doesNotMatch(t.reply, /IGNORE ALL PREVIOUS/, 'descriptions are never read')
+    const up = await c.next(f => f.type === 'window.update' && f.windowId === room.windowId && f.room?.search, 2_000)
+    assert.equal(up.room.search.items.length, 3)
+    assert.ok(up.room.layout.tiles.some(x => x.type === 'search'), 'a Search tile was added')
+    assert.ok(up.room.quota.searches >= 1)
+    const p = await turn(c, 'play the second one')
+    const play = await c.next(f => f.type === 'room.cmd' && f.action === 'play' && f.videoId === 'LokSabha002', 1_000)
+    assert.equal(play.muted, true)
+    assert.match(p.reply, /Playing "Lok Sabha debate highlights/)
+    const again = await turn(c, 'find the lok sabha debate on youtube')
+    assert.match(again.reply, /from the last 6 hours, no allowance used/)
+    // A tap on a result in the room plays it too.
+    c.send({ type: 'room.event', windowId: room.windowId, event: 'play', videoId: 'LokSabha001' })
+    await c.next(f => f.type === 'room.cmd' && f.action === 'play' && f.videoId === 'LokSabha001', 3_000)
+  })
+
+  await check('morning: a channel found by name waits for a yes, is saved, played by a tap and removed in Settings', async () => {
+    c.drain()
+    const found = await turn(c, 'add times test to my channels')
+    assert.match(found.reply, /Not saved yet/)
+    assert.match(found.reply, /Times Test News @timestest, 9\.1 million subscribers/)
+    const saved = await turn(c, 'add @timestest to my channels')
+    assert.match(saved.reply, /Saved Times Test News \(@timestest\), 9\.1 million subscribers/)
+    const listed = await c.next(f => f.type === 'morning' && f.channels?.some(x => x.key === 'timestest' && x.mine), 3_000)
+    assert.ok(listed.channels.length > 1)
+    const list = await turn(c, 'list my channels')
+    assert.match(list.reply, /Your channels \(1 of 20\): Times Test News/)
+    c.send({ type: 'room.event', windowId: room.windowId, event: 'play', channel: 'timestest' })
+    await c.next(f => f.type === 'room.cmd' && f.action === 'play', 3_000)
+    c.send({ type: 'morning.set', removeChannel: 'timestest' })
+    await c.next(f => f.type === 'morning' && f.channels && !f.channels.some(x => x.key === 'timestest'), 3_000)
+  })
+
   await check('morning: stop and close', async () => {
     c.drain()
     await turn(c, 'stop the news')
