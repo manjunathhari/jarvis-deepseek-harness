@@ -38,7 +38,8 @@ import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
-import { ARTIFACT_RULES, ArtifactStore, registerArtifactTools, showArtifact } from './artifacts.js'
+import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, refuse, registerArtifactTools, showArtifact } from './artifacts.js'
+import { ARCHIFY_RULES, findArchify, registerArchifyTools } from './archify.js'
 import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
@@ -239,6 +240,10 @@ export function apply(ctx: Context): void {
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
   registerArtifactTools(ctx, bridge, artifacts, settings.workspace)
+  // Archify diagrams (docs/archify.md), only when the bundle is installed in this profile.
+  const archifyDir = process.env.JARVIS_ARCHIFY === '0' ? undefined : findArchify(settings.dshHome)
+  if (archifyDir) registerArchifyTools(ctx, { store: artifacts, show: r => showArtifact(bridge, artifacts, r), refuse: c => refuse(c, MAX_FILE_ARTIFACT_CHARS) }, settings.workspace, archifyDir)
+  process.stdout.write(`jarvis-relay: archify ${archifyDir ? `on (${archifyDir})` : 'off'}\n`)
 
   // ── Morning Room: news, weather and YouTube from the jarvis-morning service ─
   const morning = new MorningClient(process.env.JARVIS_MORNING_URL ?? 'http://morning:8796', process.env.JARVIS_MORNING_TOKEN ?? '')
@@ -774,6 +779,15 @@ export function apply(ctx: Context): void {
         text: ARTIFACT_RULES,
         interpolate: false,
       })
+      // Archify: only when its tools exist, so the prompt never names tools Dan lacks.
+      if (archifyDir) {
+        agentCtx.systemPrompt.section({
+          name: 'deployment:archify',
+          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
+          text: ARCHIFY_RULES,
+          interpolate: false,
+        })
+      }
       // Morning Room: its own section too.
       agentCtx.systemPrompt.section({
         name: 'deployment:morning',

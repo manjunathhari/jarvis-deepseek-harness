@@ -78,6 +78,20 @@ node -e '
   p.dsh.profile.bundles = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay"];
   fs.writeFileSync(f, JSON.stringify(p, null, 2));' "$DSH_HOME/profiles/jarvis/package.json"
 cp "$ROOT/server/profile/cordis.patch.yml" "$DSH_HOME/profiles/jarvis/"
+# Archify (docs/archify.md), the same pinned package as the image (ARCHIFY_E2E=0 skips it).
+# Needs Chromium: ARCHIFY_CHROME, or BROWSER_EXECUTABLE, or the Playwright one installed above.
+if [ "${ARCHIFY_E2E:-1}" = 1 ]; then
+  (cd "$WORK" && npm pack --silent @tt-a1i/archify-dsh@1.2.0 >/dev/null \
+    && echo "6dbe684f5723d7ea07b1d66a0d3b1d4f810f4c58b889d3f2db1ea41d1f4d342a  tt-a1i-archify-dsh-1.2.0.tgz" | sha256sum -c - >/dev/null)
+  "$DSH" plugin --profile jarvis add "$WORK/tt-a1i-archify-dsh-1.2.0.tgz" >/dev/null
+  node -e '
+    const f = process.argv[1]; const fs = require("fs"); const p = JSON.parse(fs.readFileSync(f, "utf8"));
+    p.dsh.profile.bundles = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay", "@tt-a1i/archify-dsh"];
+    fs.writeFileSync(f, JSON.stringify(p, null, 2));' "$DSH_HOME/profiles/jarvis/package.json"
+  ARCHIFY_CHROME="${ARCHIFY_CHROME:-${BROWSER_EXECUTABLE:-$(find "$HOME/.cache/ms-playwright" /opt/pw-browsers -path '*chrome-linux*/chrome' -type f 2>/dev/null | head -1 || true)}}"
+  # Same as the image: CI runners (Ubuntu 24.04) block the Chrome sandbox's user namespaces.
+  export ARCHIFY_CHROME ARCHIFY_CHROME_NO_SANDBOX=1 ARCHIFY_UPDATE_CHECK_DISABLED=1 EXPECT_ARCHIFY=1
+fi
 
 node "$ROOT/server/test/mock-llm.mjs" &
 JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" JARVIS_MODEL_CHOICES="mock-george,mock-fast" \

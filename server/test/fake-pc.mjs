@@ -396,6 +396,36 @@ await check('artifact: a big page from a file (an Archify diagram) opens in the 
   return `${open.content.length} chars in ${open.windowId}`
 })
 
+if (process.env.EXPECT_ARCHIFY === '1') {
+  let drawn
+  await check('archify: Dan draws a checked diagram and it opens in the panel', async () => {
+    c.drain()
+    const t = await turn(c, 'draw with archify')
+    assert.match(t.reply, /^Archify: Drew "Voice path" with Archify \(all checks passed\) and showed it as art-[a-z0-9]+ v1/, t.reply)
+    drawn = [...c.windows.values()].find(w => w.kind === 'artifact' && w.title === 'Voice path')
+    assert.ok(drawn, 'a panel opened')
+    assert.ok(drawn.content.length > 300_000)
+    assert.match(drawn.content, /Orb app/)
+    return `${drawn.artifact.artifactId}, ${drawn.content.length} chars`
+  })
+  await check('archify: a revision is v2 of the same diagram', async () => {
+    c.drain()
+    const t = await turn(c, 'redraw with archify')
+    assert.match(t.reply, /all checks passed\) and showed it as art-[a-z0-9]+ v2/, t.reply)
+    const update = await c.next(f => f.type === 'window.update' && f.windowId === drawn.windowId, 2_000)
+    assert.deepEqual(update.artifact, { version: 2 })
+    assert.match(update.content, /Phone app/)
+  })
+  await check('archify: a diagram that fails its checks is reported and not shown', async () => {
+    c.drain()
+    const before = c.windows.size
+    const t = await turn(c, 'break with archify')
+    assert.match(t.reply, /^Archify: Archify did not pass .*Nothing was shown/, t.reply)
+    assert.equal(c.windows.size, before)
+    await turn(c, 'clear the screen')
+  })
+}
+
 if (process.env.EXPECT_MEMORY === '1') {
   const sleep = ms => new Promise(r => setTimeout(r, ms))
   await check('memory: remember saves a fact', async () => {

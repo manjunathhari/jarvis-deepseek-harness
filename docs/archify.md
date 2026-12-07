@@ -24,29 +24,42 @@ Review: project files `jarvis-dsh/reviews/archify-dsh-review.md` (7 Dec 2026).
 
 ## How Dan uses it
 
-1. Dan loads the `archify` skill, writes a `candidate.json` under
-   `.archify/<type>-<slug>-<time>/` in his working folder, and runs
-   `node …/archify.mjs finalize …` with his `bash` tool (about 4 s per diagram).
-2. He shows the result with **`open_artifact_from_file`** (relay, `artifacts.ts`):
-   it reads an `.html`, `.svg` or `.md` file inside the working folder (links out of it
-   are refused), up to 1.6 MB, and opens it in the artifact panel. With `artifactId`
-   it adds a version. A diagram page is about 0.9 MB, so it never passes through the
-   model.
-3. `get_artifact` reads back at most 60,000 characters; for a bigger version it says
-   which file it came from instead, so Dan repairs the candidate and re-runs finalize.
+DSH's web profile switches its generic `skill` and `bash` tools off for Dan's session (only
+the admin screen's coding presets have them), so Dan cannot run the skill himself. The relay
+runs it for him (`server/relay/src/archify.ts`), only when the bundle is installed
+(`jarvis-relay: archify on (...)` in the DSH log), and only then is the prompt section added:
+
+1. **`archify_guide(type, part?)`**: the skill's own example and JSON schema for that type
+   (`part: common` for shared definitions, `defaults` for layout advice).
+2. **`archify_draw(type, title, diagram, artifactId?)`**: writes the diagram JSON to
+   `.archify/<type>-<slug>-<time>/candidate.json` in the working folder (the output path is
+   always set there), runs `archify finalize … --json` (validate, render, check, real-browser
+   check; one at a time, 3 min limit, with no API keys in its environment) and, only when every
+   gate passes, shows the page as an artifact. With `artifactId` it becomes the next version.
+   A failure returns Archify's diagnostics and shows nothing.
+3. **`get_artifact`** on an Archify artifact returns its diagram JSON, so a revision is
+   "change it, archify_draw with the same artifactId".
+
+Any other `.html`, `.svg` or `.md` file in the working folder can be shown with
+**`open_artifact_from_file`** (inside the working folder only, up to 1.6 MB).
+`get_artifact` reads back at most 60,000 characters of a big page.
 
 The app's artifact limit is 1.6 M characters (was 300,000; `app/src-tauri/src/artifact.rs`).
 An older app refuses a diagram page, so the Windows app and the APK need a new build.
 
 ## Checked
 
+- Lesson (7 Dec): the first trial used DSH's headless profile, where `skill` and `bash` are on,
+  so it missed that Dan's web-profile session has neither. The e2e row below uses Dan's real setup.
 - Trial (7 Dec 2026, throwaway profile, DSH 0.2.2-rc.5): the skill is listed and loads;
   an architecture diagram passed all four finalize gates (validate, deliver, check,
   browser-check), also when run through DSH's own `bash` tool; the page rendered with no
   errors and no outside requests under the artifact panel's exact CSP in a
   `sandbox="allow-scripts"` frame.
 - `server/test/fake-pc.mjs`: "a big page from a file (an Archify diagram) opens in the
-  panel" sends a 0.93 MB page through relay and gate.
+  panel" sends a 0.93 MB page through relay and gate; with the real Archify installed in the
+  e2e profile (`ARCHIFY_E2E=1`, the default) Dan draws a diagram, revises it to v2, and a
+  diagram that fails its checks is reported and not shown.
 
 ## Upgrading
 
