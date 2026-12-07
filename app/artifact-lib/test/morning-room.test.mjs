@@ -61,7 +61,7 @@ async function openRoom({ device = 'pc', viewport = { width: 1180, height: 780 }
       core: {
         invoke: async (cmd, args) => {
           window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) })
-          if (cmd === 'window_content') return { title: 'Morning Room', kind: 'morning', room: { data: snapshot, player: null } }
+          if (cmd === 'window_content') return { title: 'Morning Room', kind: 'morning', room: { data: window.__snapshot ?? snapshot, player: null } }
           return null
         },
       },
@@ -285,5 +285,67 @@ test('on the phone the review bar fits the width', async () => {
   const box = await bar.boundingBox()
   assert.ok(box.width <= 400, `bar ${box.width}px wide`)
   assert.ok(await page.locator('.mr-phone [data-id="t-india"]').evaluate(n => n.classList.contains('mr-focus')))
+  await page.close()
+})
+
+test('YouTube search results fill the Search tile; a tap plays one, or opens YouTube for one that cannot', async () => {
+  const { page, errors, events } = await openRoom()
+  const layout = { tiles: [...snapshot.layout.tiles.map(t => ({ ...t, y: t.y + 5 })), { id: 't-search', type: 'search', title: 'YouTube search', scope: '', x: 0, y: 0, w: 4, h: 5, state: 'normal' }] }
+  await page.evaluate(({ snapshot, layout }) => {
+    window.__snapshot = {
+      ...snapshot, layout,
+      search: {
+        query: 'lok sabha debate', liveOnly: false, cached: true, asOf: 1,
+        items: [
+          { videoId: 'LokSabha001', title: 'Lok Sabha LIVE', channel: 'Sansad TV', live: true, duration: 0, published: 0, embeddable: true },
+          { videoId: 'LokSabha002', title: '<img src=x onerror=alert(1)> highlights', channel: 'NDTV', live: false, duration: 754, published: 0, embeddable: true },
+          { videoId: 'LokSabha003', title: 'Full debate', channel: 'India Today', live: false, duration: 3900, published: 0, embeddable: false },
+          { videoId: 'not-an-id', title: 'Dropped by the core', channel: 'x', live: false, duration: 1, published: 0, embeddable: true },
+        ],
+      },
+      quota: { units: 312, cap: 9000, searches: 3, searchCap: 50 },
+    }
+    window.__emit('content-updated', {})
+  }, { snapshot, layout })
+  const tile = page.locator('[data-id="t-search"]')
+  await tile.locator('.mr-results li').first().waitFor()
+  const text = await tile.innerText()
+  assert.match(text, /“lok sabha debate” · saved results/)
+  assert.match(text, /Lok Sabha LIVE[\s\S]*Sansad TV[\s\S]*LIVE/)
+  assert.match(text, /12:34/)
+  assert.match(text, /1:05:00[\s\S]*YouTube only/)
+  assert.doesNotMatch(text, /Dropped by the core/)
+  assert.equal(await tile.locator('img').count(), 0, 'a title is text, never markup')
+  await tile.locator('.mr-results li').nth(1).locator('button').click()
+  await tile.locator('.mr-results li').nth(2).locator('button').click()
+  const plays = (await events()).filter(e => e.event === 'play')
+  assert.deepEqual(plays, [{ event: 'play', videoId: 'LokSabha002' }], 'the one that cannot embed opens YouTube instead')
+  assert.ok((await page.evaluate(() => window.__calls)).some(c => c.cmd === 'room_open_link' && c.args.videoId === 'LokSabha003'))
+  // The player tile's footer shows today's quota.
+  assert.equal(await page.locator('[data-id="t-player"] .mr-quota').textContent(), 'YouTube today: 312 of 9000 units · 3 of 50 searches')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('the idle player lists the user\'s own channels, live first; a tap plays one', async () => {
+  const { page, errors, events } = await openRoom()
+  await page.evaluate((snapshot) => {
+    window.__snapshot = {
+      ...snapshot,
+      channels: [
+        ...(snapshot.channels ?? []),
+        { key: 'quiet', name: 'Quiet Channel', language: '', live: false, mine: true, now: 'Last week\'s show' },
+        { key: 'timestest', name: 'Times Test News', language: '', live: true, mine: true, now: 'Live now' },
+      ],
+    }
+    window.__emit('content-updated', {})
+  }, snapshot)
+  const row = page.locator('[data-id="t-player"] .mr-channels')
+  await row.waitFor()
+  const chips = await row.locator('.mr-channel').allTextContents()
+  assert.deepEqual(chips, ['● Times Test News', 'Quiet Channel'])
+  await row.locator('.mr-channel').first().click()
+  assert.deepEqual((await events()).filter(e => e.event === 'play'), [{ event: 'play', channel: 'timestest' }])
+  assert.deepEqual(errors, [])
   await page.close()
 })

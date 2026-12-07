@@ -221,6 +221,7 @@ fn default_title(kind: TileKind, scope: &str) -> String {
         TileKind::TopStory => "Most covered".into(),
         TileKind::Ticker => "Latest".into(),
         TileKind::Player => "YouTube".into(),
+        TileKind::Search => "YouTube search".into(),
         TileKind::Headlines => match scope {
             "world" => "World".into(),
             "india" => "India".into(),
@@ -307,6 +308,20 @@ mod tests {
         let order: Vec<&str> = phone.tiles.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(&order[..5], ["t-weather", "t-top", "t-india", "t-local", "t-player"]);
         assert!(phone.tiles.iter().all(|t| t.w == COLS && t.x == 0));
+    }
+
+    #[test]
+    fn search_tile_can_be_added_on_both_boards() {
+        for device in [Device::Pc, Device::Phone] {
+            let base = default_layout(device);
+            let op = LayoutOp::Add { kind: TileKind::Search, scope: None, title: None, x: Some(0), y: Some(0), w: None, h: None };
+            let l = apply(&base, &op, device).unwrap();
+            let t = get(&l, "t-search");
+            assert_eq!(t.kind, TileKind::Search);
+            assert_eq!(t.title, "YouTube search");
+            assert!(no_overlaps(&l));
+            assert_eq!(validate_layout(&l, device).unwrap(), l);
+        }
     }
 
     #[test]

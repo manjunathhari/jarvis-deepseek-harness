@@ -46,6 +46,7 @@ struct BudgetState {
     pacific_day: String,
     youtube_units: u32,
     live_searches: u32,
+    searches: u32,
 }
 
 /// Daily limits with a hard stop. Kept on disk so a restart does not reset them.
@@ -56,16 +57,23 @@ pub struct Budget {
     host_caps: HashMap<String, u32>,
     youtube_units: u32,
     live_searches: u32,
+    searches: u32,
 }
 
 impl Budget {
     pub fn load(path: PathBuf, per_host: u32, youtube_units: u32, live_searches: u32) -> Budget {
         let state = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        Budget { state: Mutex::new(state), path: Some(path), per_host, host_caps: HashMap::new(), youtube_units, live_searches }
+        Budget { state: Mutex::new(state), path: Some(path), per_host, host_caps: HashMap::new(), youtube_units, live_searches, searches: 50 }
     }
 
     pub fn in_memory(per_host: u32, youtube_units: u32, live_searches: u32) -> Budget {
-        Budget { state: Mutex::new(BudgetState::default()), path: None, per_host, host_caps: HashMap::new(), youtube_units, live_searches }
+        Budget { state: Mutex::new(BudgetState::default()), path: None, per_host, host_caps: HashMap::new(), youtube_units, live_searches, searches: 50 }
+    }
+
+    /// The daily cap on the user's searches.
+    pub fn with_search_cap(mut self, searches: u32) -> Budget {
+        self.searches = searches;
+        self
     }
 
     /// Raise (or lower) the daily cap for particular hosts.
@@ -86,6 +94,7 @@ impl Budget {
             state.pacific_day = pday;
             state.youtube_units = 0;
             state.live_searches = 0;
+            state.searches = 0;
         }
     }
 
@@ -129,11 +138,91 @@ impl Budget {
         Ok(())
     }
 
+    /// Count one of the user's searches (checked before the 100-unit call), or refuse it.
+    pub fn spend_search(&self) -> Result<(), String> {
+        let mut s = self.state.lock().unwrap();
+        Self::roll(&mut s);
+        if s.searches >= self.searches {
+            return Err(format!("today's YouTube search limit ({}) is used up", self.searches));
+        }
+        // Leave room for the search itself in the unit cap, so the refusal comes here, clearly.
+        if s.youtube_units + 101 > self.youtube_units {
+            return Err("today's YouTube quota is used up".into());
+        }
+        s.searches += 1;
+        let snapshot = s.clone();
+        drop(s);
+        self.save(&snapshot);
+        Ok(())
+    }
+
+    /// (searches today, the cap).
+    pub fn searches(&self) -> (u32, u32) {
+        let mut s = self.state.lock().unwrap();
+        Self::roll(&mut s);
+        (s.searches, self.searches)
+    }
+
     /// (YouTube units used today, the cap).
     pub fn youtube(&self) -> (u32, u32) {
         let mut s = self.state.lock().unwrap();
         Self::roll(&mut s);
         (s.youtube_units, self.youtube_units)
+    }
+}
+
+/// The most channels the user may save.
+pub const MAX_MY_CHANNELS: usize = 20;
+
+/// A channel the user saved.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MyChannel {
+    pub key: String,
+    pub name: String,
+    pub handle: String,
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+pub struct ChannelLists {
+    pub mine: Vec<MyChannel>,
+    /// Built-in channels the user removed.
+    pub hidden: Vec<String>,
+}
+
+/// The user's own channels and the built-ins they hid, on the volume (PC and phone share them).
+pub struct ChannelStore {
+    path: Option<PathBuf>,
+    lists: Mutex<ChannelLists>,
+}
+
+impl ChannelStore {
+    pub fn load(path: Option<PathBuf>) -> ChannelStore {
+        let mut lists: ChannelLists =
+            path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        lists.mine.retain(|c| crate::youtube::valid_channel_id(&c.id) && !c.key.is_empty());
+        lists.mine.truncate(MAX_MY_CHANNELS);
+        ChannelStore { path, lists: Mutex::new(lists) }
+    }
+
+    pub fn get(&self) -> ChannelLists {
+        self.lists.lock().unwrap().clone()
+    }
+
+    /// Change the lists and save them; `f` returns its answer or a refusal.
+    pub fn update<T>(&self, f: impl FnOnce(&mut ChannelLists) -> Result<T, String>) -> Result<T, String> {
+        let mut l = self.lists.lock().unwrap();
+        let mut next = l.clone();
+        let out = f(&mut next)?;
+        if let (Some(path), Ok(text)) = (&self.path, serde_json::to_vec_pretty(&next))
+            && let Err(e) = write_atomic(path, &text)
+        {
+            println!("channels: could not save: {e}");
+        }
+        *l = next;
+        Ok(out)
     }
 }
 
@@ -210,5 +299,21 @@ mod tests {
         assert_eq!(again.youtube().0, 100);
         assert!(again.spend_live_search().is_ok());
         assert!(again.spend_live_search().is_err());
+    }
+
+    #[test]
+    fn search_cap_is_hard_and_kept() {
+        let dir = std::env::temp_dir().join(format!("morning-search-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("budget.json");
+        let b = Budget::load(path.clone(), 100, 9000, 1).with_search_cap(2);
+        assert!(b.spend_search().is_ok());
+        assert!(b.spend_search().is_ok());
+        assert!(b.spend_search().unwrap_err().contains("limit (2)"));
+        let again = Budget::load(path, 100, 9000, 1).with_search_cap(2);
+        assert_eq!(again.searches(), (2, 2));
+        let tight = Budget::in_memory(100, 150, 1).with_search_cap(50);
+        tight.spend("www.googleapis.com", 100).unwrap();
+        assert!(tight.spend_search().unwrap_err().contains("quota"));
     }
 }

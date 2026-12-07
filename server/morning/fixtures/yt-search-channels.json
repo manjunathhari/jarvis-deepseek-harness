@@ -1,0 +1,10 @@
+{
+ "items": [
+  {
+   "id": {
+    "kind": "youtube#channel",
+    "channelId": "UCtestChannel0000000000a"
+   }
+  }
+ ]
+}

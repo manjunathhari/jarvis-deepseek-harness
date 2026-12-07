@@ -326,3 +326,8 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .waiting .wait { display: flex; gap: 8px; align-items: center; padding: 6px 9px; border-radius: 9px; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); font-size: 13px; }
 .waiting .wait span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .waiting .wait button { flex: none; padding: 4px 10px; border: 0; border-radius: 7px; background: rgba(56,189,248,.3); color: inherit; font-size: 12px; cursor: pointer; }
+.channel-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow: auto; }
+.channel-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; padding: 2px 4px; border-radius: 6px; }
+.channel-list li:hover { background: rgba(255, 255, 255, .05); }
+.channel-x { background: none; border: none; color: inherit; opacity: .6; cursor: pointer; font-size: 12px; padding: 2px 6px; }
+.channel-x:hover { opacity: 1; color: #f87171; }

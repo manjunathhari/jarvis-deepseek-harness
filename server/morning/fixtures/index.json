@@ -18,5 +18,10 @@
  "https://www.youtube.com/feeds/videos.xml?channel_id=UCjElJyiXmQXnWmceQ1JyKrA": "yt-suvarna.xml",
  "https://www.googleapis.com/youtube/v3/videos": "yt-videos.json",
  "https://www.googleapis.com/youtube/v3/search": "yt-search.json",
- "https://www.googleapis.com/youtube/v3/channels": "yt-channels-missing.json"
+ "https://www.googleapis.com/youtube/v3/channels": "yt-channels-missing.json",
+ "https://www.googleapis.com/youtube/v3/search?part=id&type=video": "yt-search-videos.json",
+ "https://www.googleapis.com/youtube/v3/search?part=id&type=channel": "yt-search-channels.json",
+ "https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails": "yt-search-details.json",
+ "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics": "yt-channels-found.json",
+ "https://www.youtube.com/feeds/videos.xml?channel_id=UCtestChannel0000000000a": "yt-dw.xml"
 }

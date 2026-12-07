@@ -17,7 +17,7 @@ const MAX_ROOM_BYTES: usize = 1_000_000;
 const ROOM_KEYS: &[&str] = &["layout", "view", "weather", "top", "feeds", "ticker", "channels", "youtube", "asOf"];
 /// Player commands, and the morning review's: focus (light up a tile), review (its bar), review_end.
 const ROOM_ACTIONS: &[&str] = &["play", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
-const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review"];
+const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review", "play"];
 /// The review bar's buttons.
 const REVIEW_ACTIONS: &[&str] = &["next", "back", "stop", "more", "play", "start", "pause", "resume"];
 const PLAYER_STATES: &[&str] = &["idle", "unstarted", "playing", "paused", "buffering", "cued", "ended", "error"];
@@ -202,6 +202,10 @@ pub(crate) fn room_event(window: tauri::WebviewWindow, app: AppHandle, window_id
         if let Some(room) = shared(&app).windows.lock().unwrap().get_mut(&id).and_then(|w| w.room.as_mut()) {
             room.data.insert("layout".into(), layout.clone());
         }
+    }
+    // A tap on a search result or a channel: the server plays it.
+    if kind == "play" && frame.get("videoId").is_none() && !frame.get("channel").and_then(Value::as_str).is_some_and(|c| !c.is_empty()) {
+        return Err("nothing to play".into());
     }
     if kind == "player" && event.get("state").and_then(Value::as_str) == Some("idle") {
         if let Some(room) = shared(&app).windows.lock().unwrap().get_mut(&id).and_then(|w| w.room.as_mut()) {

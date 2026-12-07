@@ -18,7 +18,7 @@ export type ClientFrame =
   | { v: 1; type: 'ping'; at?: number }
   | { v: 1; type: 'helper.cancel'; helperId: string }
   | ({ v: 1; type: 'jeeves.set' } & JeevesChange)
-  | ({ v: 1; type: 'morning.set' } & MorningChange)
+  | ({ v: 1; type: 'morning.set'; removeChannel?: string } & MorningChange)
   /** The device finished saying a line of the morning review (its voice queue ran dry). */
   | { v: 1; type: 'spoken'; requestId: string }
   /** The chat lines after `afterSeq` (or the newest `limit`), and what is waiting for the user. */
@@ -56,7 +56,7 @@ export const JEEVES_TOPICS = ['models', 'harness', 'voice', 'memory', 'safety'] 
 
 /** The Morning Room window reports: it is ready, the player changed, or the user rearranged its tiles. */
 export interface RoomEventFrame {
-  v: 1; type: 'room.event'; windowId: string; event: 'ready' | 'player' | 'layout' | 'review'
+  v: 1; type: 'room.event'; windowId: string; event: 'ready' | 'player' | 'layout' | 'review' | 'play'
   /** For event review: a button on the review bar. */
   action?: ReviewAction
   state?: string; videoId?: string; title?: string; channel?: string
@@ -237,6 +237,8 @@ export type ServerFrame =
   | {
     v: 1; type: 'morning'; time: string; days: number[]; length: number; mode: 'speak' | 'quiet' | 'off'
     device: 'auto' | 'pc' | 'phone'; zone: string; next?: string; active: boolean
+    /** The room's YouTube channels, for Settings (the user's own can be removed, built-ins hidden). */
+    channels?: Array<{ key: string; name: string; mine: boolean }>
   }
 
 const MAX_TEXT = 8_000
@@ -344,9 +346,10 @@ export function parseClientFrame(raw: string): ClientFrame {
       return out
     }
     case 'morning.set': {
-      const out: { v: 1; type: 'morning.set' } & MorningChange = { v: 1, type: 'morning.set' }
+      const out: { v: 1; type: 'morning.set'; removeChannel?: string } & MorningChange = { v: 1, type: 'morning.set' }
       const bad = () => { throw new Error('invalid morning.set') }
-      for (const k of Object.keys(f)) if (!['v', 'type', 'time', 'days', 'length', 'mode', 'device'].includes(k)) bad()
+      for (const k of Object.keys(f)) if (!['v', 'type', 'time', 'days', 'length', 'mode', 'device', 'removeChannel'].includes(k)) bad()
+      if (f.removeChannel !== undefined) { if (typeof f.removeChannel !== 'string' || !/^[a-z0-9:-]{1,32}$/.test(f.removeChannel)) bad(); out.removeChannel = f.removeChannel as string }
       if (f.time !== undefined) { if (typeof f.time !== 'string' || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(f.time)) bad(); out.time = f.time as string }
       if (f.days !== undefined) {
         if (!Array.isArray(f.days) || f.days.length > 7 || !f.days.every(d => Number.isInteger(d) && d >= 0 && d <= 6)) bad()
@@ -378,11 +381,11 @@ export function parseClientFrame(raw: string): ClientFrame {
 }
 
 const PLAYER_STATES = ['idle', 'unstarted', 'playing', 'paused', 'buffering', 'cued', 'ended', 'error']
-const TILE_TYPES = ['weather', 'top-story', 'headlines', 'ticker', 'player']
+const TILE_TYPES = ['weather', 'top-story', 'headlines', 'ticker', 'player', 'search']
 
 function parseRoomEvent(f: Record<string, unknown>): RoomEventFrame {
   const bad = () => new Error('invalid room.event')
-  if (!str(f.windowId) || (f.event !== 'ready' && f.event !== 'player' && f.event !== 'layout' && f.event !== 'review')) throw bad()
+  if (!str(f.windowId) || (f.event !== 'ready' && f.event !== 'player' && f.event !== 'layout' && f.event !== 'review' && f.event !== 'play')) throw bad()
   const out: RoomEventFrame = { v: 1, type: 'room.event', windowId: f.windowId, event: f.event }
   if (f.event === 'review') {
     if (!(REVIEW_ACTIONS as readonly unknown[]).includes(f.action)) throw bad()
@@ -434,5 +437,7 @@ function parseRoomEvent(f: Record<string, unknown>): RoomEventFrame {
     })
     out.layout = { tiles }
   }
+  // A tap on a search result or a channel in the room: something to play.
+  if (f.event === 'play' && out.videoId === undefined && !out.channel) throw bad()
   return out
 }

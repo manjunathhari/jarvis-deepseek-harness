@@ -42,7 +42,9 @@ This is Phase 1. The plan, with the later phases, is the Claude Doc "Morning Roo
 | `news_digest` | Headlines for `world`, `india` or `local`, with how many outlets carry each story. |
 | `top_story` | The story most outlets are covering, and which outlets. |
 | `yt_live` | Lists the channels, or finds one channel's live stream. |
-| `yt_play` | Plays a live stream (or a video id) in the room's player, muted unless asked. |
+| `yt_play` | Plays a live stream (or a video id, or result N of the last search) in the room's player, muted unless asked. |
+| `yt_search` | Searches YouTube (`query`, `liveOnly?`) and shows up to 8 results in the room's Search tile. Same search within 6 h comes from the cache. Capped at 50 searches a day. |
+| `yt_channel` | `add`, `remove` or `list` the user's own channels (up to 20). A plain name returns candidates and saves nothing; a handle, link or channel id saves it. |
 | `yt_control` | `pause`, `resume`, `stop`, `mute`, `unmute`, `volume`. |
 | `yt_status` | What the player is doing, as the device last reported it. |
 | `morning_review` | `start` (begins once Dan's reply ends), `next`, `back`, `stop`, `pause`, `resume`, `more`, `play`, `status`. See Phase 2 below. |
@@ -175,10 +177,41 @@ of a live channel ("Shall I put on NDTV 24x7 live?"; "yes" plays it).
   `morning_schedule` tool change it; `JARVIS_MORNING_SCHEDULE=off` stops the timer.
 - Files: settings and schedule state in `$DSH_HOME/jarvis-morning/` (`JARVIS_MORNING_DIR`).
 
+## Phase 2B: YouTube search and your own channels
+
+- **Search** (`yt_search`, "find the Lok Sabha debate on YouTube"): the service calls
+  `search.list` (type video, 8 results, safeSearch moderate, `eventType=live` when asked for
+  live only), then `videos.list` for length, live and embeddable. One search costs about 101
+  units. The same query (case and spaces ignored) within 6 hours is answered from the cache
+  with no quota. Each device keeps its last search; the first one adds a Search tile at the
+  top of that device's room. Tapping a result plays it (or offers "Open on YouTube" when its
+  owner does not allow embedding); "play the second one" is `yt_play result=2`.
+- **Daily caps**: the existing 9000-unit budget (resets at midnight Pacific, which Dan says in
+  the user's time) plus a hard 50 searches a day (`budgets.searches_per_day`), covering video
+  searches and channel look-ups by name. At the cap the tool says so and when it resets. The
+  player tile's footer shows "YouTube today: X of Y units, S of C searches".
+- **Your channels** (`yt_channel`, "add WION to my channels"): a handle (`@wionews`), a
+  YouTube channel link or a `UC...` id is looked up with `channels.list` (1 unit) and saved;
+  a plain name runs a channel search and returns up to 3 candidates (name, handle,
+  subscribers) for Dan to confirm, then he adds the chosen one by id. Up to 20, stored in
+  `$MORNING_DATA/channels.json`. Removing a built-in hides it (adding it again brings it back).
+  Saved channels are checked every other 5-minute round, looking at their 4 newest uploads.
+  The idle player lists "My channels" (live first; tap to play), and Settings > Morning review
+  lists them with a remove button (`morning.set removeChannel`).
+- **API**: `GET /v1/yt/search?q=&live=&device=` (`{results, quota}`, 429 at the cap),
+  `GET /v1/yt/result?device=&n=`, `POST /v1/channels {action: add|remove, query}`,
+  `GET /v1/channels` (now with `quota`). The key stays in the service; titles reach the model
+  as information only.
+- Tests: core (`search_tile_can_be_added_on_both_boards`, `search_results_drop_bad_items_and_cap`),
+  service (durations, channel refs, search parsing, the search cap), relay (`yt_search`,
+  `yt_channel`, the reset time), gate (`play` event, `removeChannel`), browser (Search tile,
+  My channels row), e2e (search, cached repeat, play result 2, tap a result, add by name and
+  by handle, list, tap a channel, remove in Settings), and `morning-live` with a key (one real
+  search, the cache, adding @BBCNews).
+
 ## Not yet
 
-More regions and topics (G7, continents), a queue and history for the player, YouTube search
-and your own channels (phase 2, second PR), transcripts, Dan remembering news preferences,
+More regions and topics (G7, continents), a queue and history for the player, transcripts, Dan remembering news preferences,
 saved views, and dashboard presets from the wish list. Tiles already use the wish list's block shape (`id`, `type`, `title`, size, payload),
 so they can join those dashboards later.
 

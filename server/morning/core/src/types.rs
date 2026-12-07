@@ -192,6 +192,67 @@ pub struct ChannelInfo {
     pub name: String,
     pub language: String,
     pub live: bool,
+    /// One the user saved ("add WION to my channels"), not a built-in.
+    pub mine: bool,
+    /// What it would play now: its live stream's title, else its latest upload's; may be empty.
+    pub now: String,
+}
+
+/// One YouTube search result.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SearchItem {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    pub live: bool,
+    /// Length in seconds; 0 for a live stream or when YouTube did not say.
+    pub duration: u32,
+    /// Unix seconds it was published; 0 when unknown.
+    pub published: i64,
+    pub embeddable: bool,
+}
+
+impl SearchItem {
+    pub fn sanitize(&mut self) -> bool {
+        self.title = clean_text(&self.title, MAX_TITLE);
+        self.channel = clean_text(&self.channel, 100);
+        self.duration = self.duration.min(100 * 3600);
+        valid_video_id(&self.video_id) && !self.title.is_empty()
+    }
+}
+
+/// The latest YouTube search for a device, as the Search tile shows it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SearchResults {
+    pub query: String,
+    pub live_only: bool,
+    pub items: Vec<SearchItem>,
+    /// Answered from the 6-hour cache (no quota spent).
+    pub cached: bool,
+    pub as_of: i64,
+}
+
+impl SearchResults {
+    pub fn sanitize(&mut self) {
+        self.query = clean_text(&self.query, 100);
+        self.items.truncate(MAX_SEARCH);
+        self.items.retain_mut(SearchItem::sanitize);
+    }
+}
+
+/// The most results a search returns.
+pub const MAX_SEARCH: usize = 8;
+
+/// Today's YouTube quota, for the player tile's footer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Quota {
+    pub units: u32,
+    pub cap: u32,
+    pub searches: u32,
+    pub search_cap: u32,
 }
 
 /// What a tile shows.
@@ -203,6 +264,7 @@ pub enum TileKind {
     Headlines,
     Ticker,
     Player,
+    Search,
 }
 
 impl TileKind {
@@ -213,6 +275,7 @@ impl TileKind {
             TileKind::Headlines => "headlines",
             TileKind::Ticker => "ticker",
             TileKind::Player => "player",
+            TileKind::Search => "search",
         }
     }
     /// Size a new tile of this kind gets on the PC (columns, rows).
@@ -223,6 +286,7 @@ impl TileKind {
             TileKind::Headlines => (4, 5),
             TileKind::Ticker => (12, 1),
             TileKind::Player => (4, 5),
+            TileKind::Search => (4, 5),
         }
     }
 }
@@ -285,6 +349,10 @@ pub struct Snapshot {
     pub channels: Vec<ChannelInfo>,
     /// A YouTube key is configured on the server.
     pub youtube: bool,
+    /// This device's latest YouTube search, for the Search tile.
+    pub search: Option<SearchResults>,
+    /// Today's YouTube quota use.
+    pub quota: Option<Quota>,
     pub as_of: i64,
 }
 
@@ -304,13 +372,17 @@ impl Snapshot {
         self.feeds.iter_mut().for_each(Feed::sanitize);
         self.ticker.retain_mut(Headline::sanitize);
         self.ticker.truncate(30);
-        self.channels.truncate(20);
+        self.channels.truncate(32);
         self.channels.retain_mut(|c| {
             c.key = clean_scope(&c.key);
             c.name = clean_text(&c.name, 60);
             c.language = clean_scope(&c.language);
+            c.now = clean_text(&c.now, 120);
             !c.key.is_empty()
         });
+        if let Some(s) = self.search.as_mut() {
+            s.sanitize();
+        }
     }
 }
 
@@ -321,4 +393,30 @@ pub fn clean_scope(s: &str) -> String {
         .take(32)
         .collect::<String>()
         .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str, title: &str) -> SearchItem {
+        SearchItem { video_id: id.into(), title: title.into(), channel: "Ch".into(), duration: 999_999_999, ..Default::default() }
+    }
+
+    #[test]
+    fn search_results_drop_bad_items_and_cap() {
+        let mut r = SearchResults { query: "  lok\u{0}  sabha ".into(), ..Default::default() };
+        r.items.push(item("bad", "Not an id"));
+        r.items.push(item("LokSabha001", ""));
+        r.items.push(item("LokSabha002", "Debate"));
+        for n in 0..10 {
+            r.items.push(item(&format!("Video{n:06}"), "x"));
+        }
+        r.sanitize();
+        assert!(r.items.len() <= MAX_SEARCH);
+        assert!(r.items.iter().all(|i| valid_video_id(&i.video_id) && !i.title.is_empty()));
+        assert_eq!(r.items[0].video_id, "LokSabha002");
+        assert_eq!(r.items[0].duration, 100 * 3600);
+        assert!(!r.query.contains('\u{0}'));
+    }
 }

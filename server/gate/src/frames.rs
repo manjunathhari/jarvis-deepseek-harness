@@ -16,11 +16,11 @@ const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning"];
 /// Player commands for a Morning Room window (`room.cmd`).
 /// focus lights up a tile, review shows the morning review's bar, review_end hides it.
 pub const ROOM_ACTIONS: &[&str] = &["play", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
-const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review"];
+const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review", "play"];
 /// Buttons on the morning review's bar (`room.event` review).
 const REVIEW_ACTIONS: &[&str] = &["next", "back", "stop", "more", "play", "start", "pause", "resume"];
 const PLAYER_STATES: &[&str] = &["idle", "unstarted", "playing", "paused", "buffering", "cued", "ended", "error"];
-const TILE_TYPES: &[&str] = &["weather", "top-story", "headlines", "ticker", "player"];
+const TILE_TYPES: &[&str] = &["weather", "top-story", "headlines", "ticker", "player", "search"];
 /// What an artifact can be; the app renders each in a sandboxed frame.
 const ARTIFACT_TYPES: &[&str] = &["html", "react", "markdown", "svg", "mermaid", "code"];
 const MAX_ARTIFACT_VERSIONS: usize = 100;
@@ -241,7 +241,15 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         }
         // The morning review's schedule from the Settings panel; the relay checks it again.
         "morning.set" => {
-            only_keys(obj, &["v", "type", "time", "days", "length", "mode", "device"])?;
+            only_keys(obj, &["v", "type", "time", "days", "length", "mode", "device", "removeChannel"])?;
+            if let Some(k) = obj.get("removeChannel") {
+                let ok = k
+                    .as_str()
+                    .is_some_and(|s| (1..=32).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b':' || c == b'-'));
+                if !ok {
+                    return Err("removeChannel must be a channel key".into());
+                }
+            }
             if let Some(t) = obj.get("time") {
                 let ok = t.as_str().is_some_and(|s| {
                     let mut parts = s.split(':');
@@ -359,7 +367,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         "room.event" => {
             only_keys(obj, &["v", "type", "windowId", "event", "state", "videoId", "title", "channel", "volume", "muted", "live", "error", "layout", "action"])?;
             id(obj, "windowId")?;
-            let event = obj.get("event").and_then(Value::as_str).filter(|e| ROOM_EVENTS.contains(e)).ok_or("room.event event must be ready, player, layout or review")?;
+            let event = obj.get("event").and_then(Value::as_str).filter(|e| ROOM_EVENTS.contains(e)).ok_or("room.event event must be ready, player, layout, review or play")?;
             match (event, obj.get("action")) {
                 ("review", Some(a)) if a.as_str().is_some_and(|a| REVIEW_ACTIONS.contains(&a)) => {}
                 ("review", _) => return Err("room.event review needs a known action".into()),
@@ -379,6 +387,10 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             }
             if let Some(layout) = obj.get("layout") {
                 check_layout(layout)?;
+            }
+            // A tap on a search result or a channel: a video id or a channel key to play.
+            if event == "play" && obj.get("videoId").is_none() && !obj.get("channel").and_then(Value::as_str).is_some_and(|c| !c.is_empty()) {
+                return Err("room.event play needs a videoId or a channel".into());
             }
             Ok(ClientFrame::RoomEvent)
         }
@@ -455,7 +467,7 @@ fn check_layout(layout: &Value) -> Result<(), String> {
 /// valid video ids, bounded lists and depth. The app cleans it again before drawing.
 fn check_room(room: &Value) -> Result<(), String> {
     let obj = room.as_object().ok_or("room must be an object")?;
-    only_keys(obj, &["layout", "view", "weather", "top", "feeds", "ticker", "channels", "youtube", "asOf"])?;
+    only_keys(obj, &["layout", "view", "weather", "top", "feeds", "ticker", "channels", "youtube", "search", "quota", "asOf"])?;
     if let Some(layout) = obj.get("layout") {
         check_layout(layout)?;
     }
@@ -643,15 +655,23 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             check_window_extras(obj)?;
             match (kind, window_kind, obj.get("room")) {
                 ("window.open", Some("morning"), Some(r)) => check_room(r)?,
-                ("window.open", Some("morning"), None) => return Err("a Morning Room window needs its room data".into()),
-                ("window.open", _, Some(_)) => return Err("only Morning Room windows carry room data".into()),
+                ("window.open", Some("morning"), None) => {
+                    return Err("a Morning Room window needs its room data".into());
+                }
+                ("window.open", _, Some(_)) => {
+                    return Err("only Morning Room windows carry room data".into());
+                }
                 ("window.update", _, Some(r)) => check_room(r)?,
                 _ => {}
             }
             match (kind, window_kind, obj.get("artifact")) {
                 ("window.open", Some("artifact"), Some(a)) => check_artifact_open(a)?,
-                ("window.open", Some("artifact"), None) => return Err("an artifact window needs its artifact details".into()),
-                ("window.open", _, Some(_)) => return Err("only artifact windows carry artifact details".into()),
+                ("window.open", Some("artifact"), None) => {
+                    return Err("an artifact window needs its artifact details".into());
+                }
+                ("window.open", _, Some(_)) => {
+                    return Err("only artifact windows carry artifact details".into());
+                }
                 ("window.update", _, Some(a)) => check_artifact_update(a)?,
                 _ => {}
             }
@@ -942,6 +962,14 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"morning.set","length":4}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"morning.set","mode":"loud"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"morning.set","script":"x"}"#).is_err());
+        assert_eq!(check_client(r#"{"v":1,"type":"morning.set","removeChannel":"timestest"}"#), Ok(ClientFrame::MorningSet));
+        assert!(check_client(r#"{"v":1,"type":"morning.set","removeChannel":"Bad Key"}"#).is_err());
+        assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"play","videoId":"LokSabha002"}"#), Ok(ClientFrame::RoomEvent));
+        assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"play","channel":"timestest"}"#), Ok(ClientFrame::RoomEvent));
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"play"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"play","videoId":"x"}"#).is_err());
+        let search = r#"{"v":1,"type":"window.update","windowId":"w-1","room":{"layout":{"tiles":[{"id":"t-search","type":"search","title":"YouTube search","scope":"","x":0,"y":0,"w":4,"h":5,"state":"normal"}]},"search":{"query":"lok sabha","liveOnly":false,"cached":false,"asOf":1,"items":[{"videoId":"LokSabha001","title":"Live","channel":"Sansad TV","live":true,"duration":0,"published":1,"embeddable":true}]},"quota":{"units":9,"cap":9000,"searches":1,"searchCap":50}}}"#;
+        assert_eq!(check_server(search), Ok(ServerFrame::Other));
         assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"review","action":"more"}"#), Ok(ClientFrame::RoomEvent));
         assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"review"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"review","action":"delete"}"#).is_err());
