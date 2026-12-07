@@ -132,3 +132,35 @@
 .mr-phone .mr-tile.mr-slim .mr-tile-body > .mr-player,
 .mr-phone .mr-tile.mr-slim .mr-tile-body > .mr-quota { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 .mr-cued .mr-strong { max-width: 90%; }
+
+/* Tiles out in their own windows (double-click the room's header), and the band left behind. */
+.mr-band-bar { display: flex; align-items: center; gap: 10px; height: 100%; padding: 0 14px; cursor: default; user-select: none; }
+.mr-band-bar[hidden] { display: none; }
+.mr-band-text { flex: 1; font-weight: 600; letter-spacing: .01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #dbeafe; }
+.mr-room.mr-band > .mr-head, .mr-room.mr-band > .mr-review, .mr-room.mr-band > .mr-grid { display: none; }
+.mr-room.mr-band { display: flex; flex-direction: column; background: repeating-linear-gradient(135deg, rgba(200, 230, 255, .07) 0 6px, transparent 6px 12px); border-radius: 14px; }
+/* 1: the ice cracks (the tiles lift, frost over, thin light lines run across them). */
+.mr-room.mr-bursting .mr-tile { animation: mr-frost 170ms ease-out forwards; }
+.mr-room.mr-bursting .mr-tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background:
+    linear-gradient(115deg, transparent 47%, rgba(225, 245, 255, .85) 48%, transparent 49%),
+    linear-gradient(62deg, transparent 58%, rgba(225, 245, 255, .7) 59%, transparent 60%),
+    linear-gradient(160deg, transparent 30%, rgba(225, 245, 255, .6) 31%, transparent 32%),
+    rgba(200, 235, 255, .12);
+  animation: mr-crack 170ms ease-out forwards; }
+@keyframes mr-frost { to { transform: scale(1.03); box-shadow: 0 0 0 2px rgba(200, 235, 255, .8), 0 0 26px rgba(160, 220, 255, .7); } }
+@keyframes mr-crack { from { opacity: 0; } to { opacity: 1; } }
+/* 2: a tile window breaks out of the ice. */
+.mr-single .mr-grid { display: flex; height: 100%; padding: 0; }
+.mr-single .mr-tile { flex: 1; grid-column: auto !important; grid-row: auto !important; margin: 0; }
+.mr-single .mr-tile-bar { cursor: grab; }
+.mr-single .mr-tile-bar .win-ctl { margin-left: auto; }
+body.mr-window:has(.mr-single) #room { padding: 6px; }
+.mr-single .mr-tile { animation: mr-break-out 260ms cubic-bezier(.2, .9, .3, 1.2) both; }
+@keyframes mr-break-out { from { transform: scale(.94); opacity: .55; filter: blur(3px) brightness(1.4); } to { transform: none; opacity: 1; filter: none; } }
+/* 3: back into the room. */
+body.mr-fly-back .mr-tile { animation: mr-fly 220ms ease-in forwards; }
+@keyframes mr-fly { to { transform: scale(.82); opacity: 0; filter: blur(2px) brightness(1.3); } }
+.mr-room.mr-gathered .mr-tile { animation: mr-settle 380ms cubic-bezier(.2, .9, .3, 1.35) both; }
+@keyframes mr-settle { from { transform: scale(.9); opacity: .4; filter: blur(2px); } to { transform: none; opacity: 1; filter: none; } }
+@media (prefers-reduced-motion: reduce) { .mr-tile, .mr-tile::after { animation: none !important; } }

@@ -8,7 +8,7 @@
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{send_frame, shared, valid_window_id};
 
@@ -84,6 +84,41 @@ const PLAYER_STATES: &[&str] = &["idle", "unstarted", "playing", "paused", "buff
 pub(crate) struct Room {
     data: Map<String, Value>,
     players: Map<String, Value>,
+    /// The tiles are out in their own windows and the room is a small band.
+    burst: bool,
+    /// Where the room window was (outer position, inner size, physical px) before it became a band.
+    #[serde(skip)]
+    before: Option<(i32, i32, u32, u32)>,
+}
+
+/// A tile in its own window has the label "<room id>--<tile id>".
+const TILE_SEP: &str = "--";
+
+/// The room a window belongs to: itself, or for a tile window the room it came out of.
+pub(crate) fn room_of(label: &str) -> &str {
+    label.split(TILE_SEP).next().unwrap_or(label)
+}
+
+#[cfg_attr(mobile, allow(dead_code))]
+pub(crate) fn is_tile_window(label: &str) -> bool {
+    label.contains(TILE_SEP)
+}
+
+#[cfg_attr(mobile, allow(dead_code))]
+fn tile_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.starts_with("t-") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !id.contains(TILE_SEP)
+}
+
+/// The windows a room's tiles are out in.
+#[cfg_attr(mobile, allow(dead_code))]
+pub(crate) fn tile_windows(app: &AppHandle, room: &str) -> Vec<tauri::WebviewWindow> {
+    let prefix = format!("{room}{TILE_SEP}");
+    app.webview_windows().into_iter().filter(|(label, _)| label.starts_with(&prefix)).map(|(_, w)| w).collect()
+}
+
+#[cfg_attr(mobile, allow(dead_code))]
+pub(crate) fn is_burst(app: &AppHandle, label: &str) -> bool {
+    shared(app).windows.lock().unwrap().get(label).and_then(|w| w.room.as_ref()).is_some_and(|r| r.burst)
 }
 
 pub(crate) fn video_id_ok(id: &str) -> bool {
@@ -113,7 +148,7 @@ fn checked_room(frame: &Value) -> Result<Option<Map<String, Value>>, String> {
 impl Room {
     pub(crate) fn from_open(frame: &Value) -> Result<Room, String> {
         let data = checked_room(frame)?.ok_or("a morning window needs its room")?;
-        Ok(Room { data, players: Map::new() })
+        Ok(Room { data, players: Map::new(), burst: false, before: None })
     }
 
     /// The parts of the room that changed replace the old ones (e.g. only the layout).
@@ -214,7 +249,12 @@ pub(crate) fn handle_cmd(app: &AppHandle, frame: &Value) {
     }
     let payload = json!({ "windowId": window_id, "cmd": cmd });
     #[cfg(desktop)]
-    let _ = app.emit_to(window_id, "room-cmd", payload);
+    {
+        for tile in tile_windows(app, window_id) {
+            let _ = tile.emit("room-cmd", payload.clone());
+        }
+        let _ = app.emit_to(window_id, "room-cmd", payload);
+    }
     #[cfg(mobile)]
     let _ = app.emit_to("orb", "phone-room-cmd", payload);
 }
@@ -223,7 +263,7 @@ pub(crate) fn handle_cmd(app: &AppHandle, frame: &Value) {
 /// with every card), the card it names.
 fn room_window(window: &tauri::WebviewWindow, app: &AppHandle, window_id: Option<String>) -> Result<String, String> {
     let id = if window.label().starts_with("w-") {
-        window.label().to_string()
+        room_of(window.label()).to_string()
     } else if cfg!(mobile) {
         window_id.filter(|id| valid_window_id(id)).ok_or("which room?")?
     } else {
@@ -291,6 +331,130 @@ pub(crate) fn room_event(window: tauri::WebviewWindow, app: AppHandle, window_id
     if send_frame(&app, frame) { Ok(()) } else { Err("not connected".into()) }
 }
 
+/// Where a tile sits in the room window, in CSS px from the window's top left.
+#[cfg(desktop)]
+#[derive(serde::Deserialize)]
+pub(crate) struct TileRect {
+    id: String,
+    title: Option<String>,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// The size of the room's band while its tiles are out (logical px).
+#[cfg(desktop)]
+const BAND: (f64, f64) = (460.0, 64.0);
+
+/// Double-click on the room: every tile goes out into its own window, at the same spot on
+/// screen and the same size, and the room shrinks to a small band. Each tile window draws
+/// only its tile from the room's own data (so it stays live) and can be moved and resized.
+#[cfg(desktop)]
+#[tauri::command]
+pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Vec<TileRect>) -> Result<usize, String> {
+    use tauri::{LogicalPosition, LogicalSize, WebviewUrl, WebviewWindowBuilder};
+    let id = room_window(&window, &app, None)?;
+    if window.label() != id {
+        return Err("only the room itself can send its tiles out".into());
+    }
+    if tiles.is_empty() || tiles.len() > 24 {
+        return Err("no tiles to send out".into());
+    }
+    let known: Vec<String> = {
+        let state = shared(&app);
+        let windows = state.windows.lock().unwrap();
+        let room = windows.get(&id).and_then(|w| w.room.as_ref()).ok_or("that is not a Morning Room window")?;
+        room.data.get("layout").and_then(|l| l.get("tiles")).and_then(Value::as_array).map(|t| t.iter().filter_map(|t| t.get("id")?.as_str().map(String::from)).collect()).unwrap_or_default()
+    };
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let inner = window.inner_position().map_err(|e| e.to_string())?;
+    let outer = window.outer_position().map_err(|e| e.to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    let (left, top) = (inner.x as f64 / scale, inner.y as f64 / scale);
+    let mut opened = 0;
+    for t in tiles.iter().filter(|t| tile_id_ok(&t.id) && known.contains(&t.id)) {
+        let label = format!("{id}{TILE_SEP}{}", t.id);
+        if app.get_webview_window(&label).is_some() {
+            continue;
+        }
+        let title: String = t.title.as_deref().unwrap_or("Tile").chars().filter(|c| !c.is_control()).take(40).collect();
+        let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("morning/morning.html".into()))
+            .title(format!("Jarvis · {title}"))
+            .inner_size(t.w.clamp(120.0, 4000.0), t.h.clamp(60.0, 4000.0))
+            .min_inner_size(160.0, 90.0)
+            .position(left + t.x.clamp(-4000.0, 8000.0), top + t.y.clamp(-4000.0, 8000.0))
+            .decorations(false)
+            .transparent(true)
+            .skip_taskbar(true);
+        #[cfg(target_os = "windows")]
+        let builder = {
+            use tauri::window::{Effect, EffectsBuilder};
+            builder.shadow(true).effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
+        };
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        let builder = builder.shadow(false);
+        if builder.build().is_ok() {
+            opened += 1;
+        }
+    }
+    if opened == 0 {
+        return Err("no tile window opened".into());
+    }
+    {
+        let state = shared(&app);
+        let mut windows = state.windows.lock().unwrap();
+        if let Some(room) = windows.get_mut(&id).and_then(|w| w.room.as_mut()) {
+            if !room.burst {
+                room.before = Some((outer.x, outer.y, size.width, size.height));
+            }
+            room.burst = true;
+        }
+    }
+    let _ = window.set_size(LogicalSize::new(BAND.0, BAND.1));
+    let _ = window.set_position(LogicalPosition::new(left + (size.width as f64 / scale - BAND.0) / 2.0, top));
+    let _ = window.set_always_on_top(true);
+    Ok(opened)
+}
+
+/// Double-click on the band (or on any tile window's header): the tiles fly back and the
+/// room is whole again, where it was.
+#[cfg(desktop)]
+#[tauri::command]
+pub(crate) fn room_gather(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    use tauri::{PhysicalPosition, PhysicalSize};
+    let id = room_window(&window, &app, None)?;
+    for tile in tile_windows(&app, &id) {
+        let _ = tile.emit("room-gather", ());
+    }
+    // The tiles play their fly-back (about 220 ms), then go.
+    let app2 = app.clone();
+    let id2 = id.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(240));
+        for tile in tile_windows(&app2, &id2) {
+            let _ = tile.destroy();
+        }
+    });
+    let before = {
+        let state = shared(&app);
+        let mut windows = state.windows.lock().unwrap();
+        let room = windows.get_mut(&id).and_then(|w| w.room.as_mut()).ok_or("that is not a Morning Room window")?;
+        room.burst = false;
+        room.before.take()
+    };
+    if let Some(main) = app.get_webview_window(&id) {
+        let _ = main.set_always_on_top(false);
+        if let Some((x, y, w, h)) = before {
+            let _ = main.set_size(PhysicalSize::new(w, h));
+            let _ = main.set_position(PhysicalPosition::new(x, y));
+        }
+        let _ = main.emit("room-gathered", ());
+        let _ = main.set_focus();
+    }
+    Ok(())
+}
+
 /// Open a headline, an outlet, or a video on YouTube in the default browser (PC only).
 /// Only a link the room is showing, or the YouTube page of a valid video id.
 #[cfg(desktop)]
@@ -349,6 +513,11 @@ mod tests {
         assert!(checked_cmd(&json!({ "action": "mute" })).unwrap().get("player").is_none());
         assert_eq!(checked_cmd(&json!({ "action": "cue", "videoId": "AJElive0001", "player": "t-player-3" })).unwrap()["action"], "cue");
         assert!(checked_cmd(&json!({ "action": "cue" })).is_err());
+        // Tile windows: "<room>--<tile>" belongs to its room; tile ids are checked.
+        assert_eq!(room_of("w-ab12cd34--t-player-2"), "w-ab12cd34");
+        assert_eq!(room_of("w-ab12cd34"), "w-ab12cd34");
+        assert!(is_tile_window("w-ab12cd34--t-weather") && !is_tile_window("w-ab12cd34"));
+        assert!(tile_id_ok("t-headlines-region-jp") && !tile_id_ok("t-a--b") && !tile_id_ok("orb") && !tile_id_ok("t-<x>"));
         assert_eq!(checked_cmd(&json!({ "action": "volume", "volume": 250 })).unwrap()["volume"], 100);
 
         // The morning review: a tile to light up, the bar's text, nothing else.

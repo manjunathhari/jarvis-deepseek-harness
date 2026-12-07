@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-room-gather"
+description = "Enables the room_gather command without any pre-configured scope."
+commands.allow = ["room_gather"]
+
+[[permission]]
+identifier = "deny-room-gather"
+description = "Denies the room_gather command without any pre-configured scope."
+commands.deny = ["room_gather"]

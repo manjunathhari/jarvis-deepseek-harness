@@ -238,6 +238,25 @@ frame: `t-player`, `t-player-2` and `t-player-3` (shown as YouTube 1, 2 and 3).
   plus a 1-unit video lookup, cached), so no new searches. The review's "play that" uses
   player 1.
 
+## Tiles out in their own windows (PC)
+
+Double-click the room's header: the tiles frost over, crack free, and each goes out into
+its own frameless glass window at the same spot and size (`room_burst`), and the room
+shrinks to a small band ("7 tiles out · double-click to bring them back"). Every tile
+window can be moved (by its bar), resized and put on another screen; it draws only its
+tile from the room's own data, so headlines stay live and a player keeps taking commands.
+Double-click the band, or any tile window's bar, and they fly back (`room_gather`): the room
+returns to its old place and size.
+
+- A tile window's label is `<room id>--<tile id>`. It reads its room's content, its events
+  count as the room's (`room_of`), it sends no layout, and it gets the room's `room-cmd`
+  and `content-updated` too. Closing the room (or its band) closes them.
+- A player reloads when it moves window (a second or two of black; live streams rejoin
+  live). While the tiles are out the room's own players are silent; on gathering they
+  replay what each player was last told.
+- The double click replaces "maximise" on the room's header. The phone has no separate
+  windows, so it keeps its stack.
+
 ## Not yet
 
 More regions and topics (G7, continents), a queue and history for the player, transcripts, Dan remembering news preferences,

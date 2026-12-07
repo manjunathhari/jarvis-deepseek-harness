@@ -5,6 +5,8 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 let room = null;
+// A tile out in its own window has the label "<room>--<tile>"; it draws only that tile.
+const tileId = (window.DanWindow?.label ?? '').split('--')[1] || null;
 const lastPlayer = new Map();   // player id -> the play/offer/cue command it shows
 
 function toast(text) {
@@ -20,6 +22,9 @@ function toast(text) {
 const opts = {
   headTools: () => window.DanWindow.controls(),
   device: 'pc',
+  single: tileId,
+  // A tile window: its bar moves it; a double click brings every tile back into the room.
+  tileBar: (bar) => { window.DanWindow.moveBy(bar, gather); bar.append(window.DanWindow.controls() ?? ''); },
   send: (event) => invoke('room_event', { event }),
   openLink: (url) => invoke('room_open_link', { url }).catch((e) => toast(String(e))),
   openVideo: (videoId) => invoke('room_open_link', { videoId }).catch((e) => toast(String(e))),
@@ -31,7 +36,12 @@ async function load() {
   try { w = await invoke('window_content'); } catch { toast('This window has no content.'); return; }
   const data = w.room?.data ?? {};
   if (room) room.update(data);
-  else { room = window.MorningRoom.mount(document.getElementById('room'), data, opts); window.DanWindow.moveBy(room.head); }
+  else {
+    room = window.MorningRoom.mount(document.getElementById('room'), data, opts);
+    if (!tileId) { window.DanWindow.moveBy(room.head, burst); window.DanWindow.moveBy(room.bandBar, gather); }
+    else requestAnimationFrame(() => document.body.classList.add('mr-broke-out'));
+  }
+  if (!tileId && Boolean(w.room?.burst) !== Boolean(room.band)) room.setBand(w.room?.burst ? { count: room.band?.count ?? 0 } : null);
   // Play commands that came while this window was still loading.
   for (const [id, cmd] of Object.entries(w.room?.players ?? {})) {
     if (JSON.stringify(cmd) === lastPlayer.get(id)) continue;
@@ -39,6 +49,34 @@ async function load() {
     room.command(cmd);
   }
 }
+
+/** Double-click on the room: the tiles frost, crack free and go out into their own windows. */
+async function burst() {
+  if (!room || room.band) return;
+  const tiles = room.tileRects();
+  if (!tiles.length) return;
+  room.root.classList.add('mr-bursting');
+  await new Promise(r => setTimeout(r, 170));
+  try {
+    const count = await invoke('room_burst', { tiles });
+    room.setBand({ count });
+  } catch (e) {
+    room.root.classList.remove('mr-bursting');
+    toast(String(e));
+  }
+}
+
+/** Double-click on the band (or a tile window's bar): every tile flies back. */
+function gather() { invoke('room_gather').catch((e) => toast(String(e))); }
+
+listen('room-gather', () => document.body.classList.add('mr-fly-back'));
+listen('room-gathered', () => {
+  if (!room) return;
+  room.setBand(null);
+  // The players come back here: play what each was last told.
+  lastPlayer.clear();
+  load();
+});
 
 listen('content-updated', load);
 listen('room-cmd', ({ payload }) => {

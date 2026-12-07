@@ -24,14 +24,14 @@ window.DanWindow = (() => {
     add('win-close', '✕', 'Close', () => appWindow.close());
     return ctl;
   }
-  /** Dragging `head` (not its buttons or fields) moves the window. */
-  function moveBy(head) {
+  /** Dragging `head` (not its buttons or fields) moves the window; a double click maximises, or calls onDouble. */
+  function moveBy(head, onDouble) {
     head.classList.add('win-head');
     head.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || !appWindow || e.target.closest('button, select, input, textarea, a, [role="tab"], .win-ctl')) return;
-      if (e.detail === 2) { appWindow.toggleMaximize().catch(() => {}); return; }
+      if (e.detail === 2) { if (onDouble) onDouble(); else appWindow.toggleMaximize().catch(() => {}); return; }
       appWindow.startDragging().catch(() => {});
     });
   }
-  return { controls, moveBy, available: !!appWindow };
+  return { controls, moveBy, available: !!appWindow, label: appWindow?.label ?? '' };
 })();

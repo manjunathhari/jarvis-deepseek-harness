@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-room-burst"
+description = "Enables the room_burst command without any pre-configured scope."
+commands.allow = ["room_burst"]
+
+[[permission]]
+identifier = "deny-room-burst"
+description = "Denies the room_burst command without any pre-configured scope."
+commands.deny = ["room_burst"]
