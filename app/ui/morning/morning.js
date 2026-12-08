@@ -3,6 +3,11 @@
 // and room_open_link (a headline or outlet the room shows, or a video on YouTube).
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
+// Tauri's event.listen hears an event sent to ANY window (emit_to only picks who it is meant
+// for). Events about this window alone (fly back, tiles home, room commands) are heard on this
+// window's own listener, or every room and tile window would act on every other one's.
+const here = window.__TAURI__.webviewWindow?.getCurrentWebviewWindow?.();
+const listenHere = (name, fn) => (here ? here.listen(name, fn) : listen(name, fn));
 
 let room = null;
 // A tile out in its own window has the label "<room>--<tile>"; it draws only that tile.
@@ -66,6 +71,30 @@ async function load() {
     lastPlayer.set(id, JSON.stringify(cmd));
     room.command(cmd);
   }
+  watchForBlank();
+}
+
+/**
+ * Safety net: a room that holds tiles in it but shows none of them (no size, or see-through)
+ * two seconds after drawing reloads itself once, as closing and opening it would. Never in a
+ * loop (once a minute at most), and not while it is a band or every tile is out.
+ */
+let blankTimer = 0;
+function watchForBlank() {
+  if (tileId) return;
+  clearTimeout(blankTimer);
+  blankTimer = setTimeout(() => {
+    if (!room || room.band || document.visibilityState === 'hidden') return;
+    const home = [...document.querySelectorAll('.mr-grid > .mr-tile:not([hidden]):not(.mr-out)')];
+    if (!home.length) return;
+    const shown = home.some((n) => { const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0 && Number(getComputedStyle(n).opacity) > 0.5; });
+    if (shown) return;
+    const last = Number(sessionStorage.getItem('mr-blank-reload') || 0);
+    if (Date.now() - last < 60_000) return;
+    sessionStorage.setItem('mr-blank-reload', String(Date.now()));
+    console.warn('morning room: tiles in the room but none drawn; reloading once');
+    location.reload();
+  }, 2000);
 }
 
 /** Double-click on the room: the tiles frost, crack free and go out into their own windows. */
@@ -100,16 +129,19 @@ function gather(tile) {
   invoke('room_gather', tile ? { tile } : {}).catch((e) => toast(String(e)));
 }
 
-listen('room-gather', () => document.body.classList.add('mr-fly-back'));
-listen('room-gathered', () => {
+// Only a tile window flies back. (The room heard this too once, turned every tile see-through
+// and stayed blank until it was closed and opened again.)
+listenHere('room-gather', () => { if (tileId) document.body.classList.add('mr-fly-back'); });
+listenHere('room-gathered', () => {
   if (!room || tileId) return;
+  document.body.classList.remove('mr-fly-back');
   // The players that came back play here again: what each was last told.
   lastPlayer.clear();
   load();
 });
 
 listen('content-updated', load);
-listen('room-cmd', ({ payload }) => {
+listenHere('room-cmd', ({ payload }) => {
   if (!room || !payload?.cmd) return;
   // Dan sends tiles out into their own windows, or brings them back: the room does it.
   const { action, tile } = payload.cmd;

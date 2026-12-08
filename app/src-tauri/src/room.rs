@@ -254,7 +254,7 @@ pub(crate) fn handle_cmd(app: &AppHandle, frame: &Value) {
     #[cfg(desktop)]
     {
         for tile in tile_windows(app, window_id) {
-            let _ = tile.emit("room-cmd", payload.clone());
+            let _ = app.emit_to(tile.label(), "room-cmd", payload.clone());
         }
         let _ = app.emit_to(window_id, "room-cmd", payload);
     }
@@ -470,7 +470,8 @@ pub(crate) async fn room_gather(window: tauri::WebviewWindow, app: AppHandle, ti
     let tile = tile.filter(|t| tile_id_ok(t));
     let leaving: Vec<tauri::WebviewWindow> = tile_windows(&app, &id).into_iter().filter(|w| tile.as_deref().is_none_or(|t| w.label() == format!("{id}{TILE_SEP}{t}"))).collect();
     for w in &leaving {
-        let _ = w.emit("room-gather", ());
+        // To that tile window only (`emit` goes to every window, the room included).
+        let _ = app.emit_to(w.label(), "room-gather", ());
     }
     // The tiles play their fly-back (about 220 ms), then go.
     let labels: Vec<String> = leaving.iter().map(|w| w.label().to_string()).collect();
@@ -516,7 +517,7 @@ pub(crate) fn tiles_back(app: &AppHandle, id: &str, tile: Option<&str>) {
             }
             let _ = main.set_focus();
         }
-        let _ = main.emit("room-gathered", ());
+        let _ = app.emit_to(id, "room-gathered", ());
     }
     report_tiles(app, id);
 }
