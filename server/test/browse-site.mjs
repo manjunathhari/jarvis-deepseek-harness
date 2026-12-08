@@ -29,6 +29,13 @@ createServer((req, res) => {
   if (url.pathname === '/search') {
     const q = url.searchParams.get('q') ?? ''
     res.end(page('Search results', `<h1>Results for ${q.replace(/[<>&"]/g, '')}</h1><a href="/">Otter facts - the best otter site</a>`))
+  } else if (url.pathname === '/form') {
+    // For browse_fill, browse_scroll and the live view: a form, and a page long enough to scroll.
+    res.end(page('Booking form', `<h1>Booking form</h1>
+      <label>Search flights <input type="search" name="q"></label>
+      <label>Full name <input type="text" name="name"></label>
+      <label><input type="checkbox" name="terms"> I agree to the terms</label>
+      <div style="height: 3000px"></div><p>The end of the form page.</p>`))
   } else if (url.pathname === '/two') {
     res.end(page('Page two', '<h1>Page two</h1><p>Sea otters hold hands while sleeping.</p>'))
   } else {

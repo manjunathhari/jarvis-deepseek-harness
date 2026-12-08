@@ -502,6 +502,27 @@ createServer((req, res) => {
         streamToolCall(res, 'browse_click', { ref: refFor(messages, /link "Next page" \[ref=(\w+)\]/), element: 'Next page link' })
       } else if (lower.includes('click buy now')) {
         streamToolCall(res, 'browse_click', { ref: refFor(messages, /button "Buy now" \[ref=(\w+)\]/), element: 'the button' })
+      } else if (lower.includes('open the form page')) {
+        streamToolCall(res, 'browse_open', { url: 'http://site.test/form' })
+      } else if (lower.includes('fill my name in the form')) {
+        streamToolCall(res, 'browse_fill', { fields: [
+          { ref: refFor(messages, /textbox "Full name" \[ref=(\w+)\]/), element: 'Full name', value: 'Dan Butler' },
+          { ref: refFor(messages, /checkbox "I agree to the terms" \[ref=(\w+)\]/), element: 'Terms', kind: 'checkbox', value: 'true' },
+        ] })
+      } else if (lower.includes('scroll to the bottom')) {
+        streamToolCall(res, 'browse_scroll', { to: 'bottom' })
+      } else if (lower.includes('look at the page yourself')) {
+        streamToolCall(res, 'browse_look', {})
+      } else if (lower.includes('give me the live view')) {
+        streamToolCall(res, 'browse_live', {})
+      } else if (lower.includes('index my document library')) {
+        streamToolCall(res, 'documents_scan', {})
+      } else if (lower.includes('index the server root')) {
+        streamToolCall(res, 'documents_scan', { folder: '/' })
+      } else if (lower.includes('find my electricity bill')) {
+        streamToolCall(res, 'documents_find', { query: 'electricity bill' })
+      } else if (lower.includes('am i slower than last week')) {
+        streamToolCall(res, 'performance', { days: 7 })
       } else if (lower.includes('show me the page')) {
         streamToolCall(res, 'browse_show', {})
       } else if (lower.includes('list my dan folder')) {
