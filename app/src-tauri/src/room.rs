@@ -355,9 +355,13 @@ const BAND: (f64, f64) = (460.0, 64.0);
 /// Double-click on one tile: only that tile goes out, and the room stays as it is.
 /// Each tile window draws only its tile from the room's own data (so it stays live) and can
 /// be moved and resized.
+///
+/// `async`, so it runs off the main thread: on Windows, building a webview window (or moving
+/// the room) inside a synchronous command, which WebView2 calls from its own message
+/// handler, can lock up the whole app.
 #[cfg(desktop)]
 #[tauri::command]
-pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Vec<TileRect>, whole: Option<bool>) -> Result<usize, String> {
+pub(crate) async fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Vec<TileRect>, whole: Option<bool>) -> Result<usize, String> {
     use tauri::{LogicalPosition, LogicalSize, WebviewUrl, WebviewWindowBuilder};
     let whole = whole.unwrap_or(true);
     let id = room_window(&window, &app, None)?;
@@ -379,29 +383,50 @@ pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Ve
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let (left, top) = (inner.x as f64 / scale, inner.y as f64 / scale);
     let mut opened = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     for t in tiles.iter().filter(|t| tile_id_ok(&t.id) && known.contains(&t.id)) {
         let label = format!("{id}{TILE_SEP}{}", t.id);
         if app.get_webview_window(&label).is_some() {
             continue;
         }
         let title: String = t.title.as_deref().unwrap_or("Tile").chars().filter(|c| !c.is_control()).take(40).collect();
-        let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("morning/morning.html".into()))
-            .title(format!("Jarvis · {title}"))
-            .inner_size(t.w.clamp(120.0, 4000.0), t.h.clamp(60.0, 4000.0))
-            .min_inner_size(160.0, 90.0)
-            .position(left + t.x.clamp(-4000.0, 8000.0), top + t.y.clamp(-4000.0, 8000.0))
-            .decorations(false)
-            .transparent(true)
-            .skip_taskbar(true);
-        #[cfg(target_os = "windows")]
-        let builder = {
-            use tauri::window::{Effect, EffectsBuilder};
-            builder.shadow(true).effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
+        // Built hidden and shown once it exists; if the glass effect will not build, try once
+        // without it. A window that still fails is logged and named in the reply.
+        let build = |glass: bool| {
+            let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("morning/morning.html".into()))
+                .title(format!("Jarvis · {title}"))
+                .inner_size(t.w.clamp(120.0, 4000.0), t.h.clamp(60.0, 4000.0))
+                .min_inner_size(160.0, 90.0)
+                .position(left + t.x.clamp(-4000.0, 8000.0), top + t.y.clamp(-4000.0, 8000.0))
+                .decorations(false)
+                .transparent(true)
+                .skip_taskbar(true)
+                .visible(false);
+            #[cfg(target_os = "windows")]
+            let builder = {
+                use tauri::window::{Effect, EffectsBuilder};
+                let builder = builder.shadow(true);
+                if glass { builder.effects(EffectsBuilder::new().effect(Effect::Acrylic).build()) } else { builder }
+            };
+            #[cfg(not(target_os = "windows"))]
+            let _ = glass;
+            #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+            let builder = builder.shadow(false);
+            builder.build()
         };
-        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-        let builder = builder.shadow(false);
-        if builder.build().is_ok() {
-            opened.push(t.id.clone());
+        let built = build(true).or_else(|e| {
+            crate::log_line(&app, &format!("room: tile window {} with glass failed: {e}", t.id));
+            build(false)
+        });
+        match built {
+            Ok(w) => {
+                let _ = w.show();
+                opened.push(t.id.clone());
+            }
+            Err(e) => {
+                crate::log_line(&app, &format!("room: tile window {} failed: {e}", t.id));
+                failed.push(format!("{}: {e}", t.id));
+            }
         }
     }
     let band = {
@@ -414,7 +439,7 @@ pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Ve
             }
         }
         if room.out.is_empty() {
-            return Err("no tile window opened".into());
+            return Err(if failed.is_empty() { "no tile window opened".into() } else { format!("no tile window opened ({})", failed.join("; ")) });
         }
         if whole && !room.burst {
             room.before = Some((outer.x, outer.y, size.width, size.height));
@@ -437,9 +462,10 @@ pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Ve
 
 /// "Bring back" (or a double-click on the band or a tile window's bar): the tiles fly back
 /// into the room, which is whole again where it was. With `tile`, only that one comes back.
+/// `async` for the same reason as `room_burst`.
 #[cfg(desktop)]
 #[tauri::command]
-pub(crate) fn room_gather(window: tauri::WebviewWindow, app: AppHandle, tile: Option<String>) -> Result<(), String> {
+pub(crate) async fn room_gather(window: tauri::WebviewWindow, app: AppHandle, tile: Option<String>) -> Result<(), String> {
     let id = room_window(&window, &app, None)?;
     let tile = tile.filter(|t| tile_id_ok(t));
     let leaving: Vec<tauri::WebviewWindow> = tile_windows(&app, &id).into_iter().filter(|w| tile.as_deref().is_none_or(|t| w.label() == format!("{id}{TILE_SEP}{t}"))).collect();
@@ -511,7 +537,10 @@ pub(crate) fn tile_closed(app: &AppHandle, label: &str) {
     if let Some((room, tile)) = label.split_once(TILE_SEP) {
         let out = shared(app).windows.lock().unwrap().get(room).and_then(|w| w.room.as_ref()).is_some_and(|r| r.out.iter().any(|o| o == tile));
         if out {
-            tiles_back(app, room, Some(tile));
+            // This runs inside the window event handler on the main thread: resizing and
+            // focusing the room from here can lock up WebView2, so do it from another thread.
+            let (app, room, tile) = (app.clone(), room.to_string(), tile.to_string());
+            std::thread::spawn(move || tiles_back(&app, &room, Some(&tile)));
         }
     }
 }
