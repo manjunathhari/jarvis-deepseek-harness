@@ -96,8 +96,22 @@ interface CommonsPage {
 }
 interface CommonsAnswer { query?: { pages?: CommonsPage[] }; error?: { info?: string } }
 
+/**
+ * Commons' resized-copy address for an original on upload.wikimedia.org, at a standard width:
+ * .../commons/a/ab/Name.png -> .../commons/thumb/a/ab/Name.png/250px-Name.png. Used when the API
+ * answer leaves thumburl out (it does for some files in a search).
+ */
+export function thumbOf(original: string | undefined, width: number): string | undefined {
+  if (original === undefined) return undefined
+  let u: URL
+  try { u = new URL(original) } catch { return undefined }
+  const m = /^\/wikipedia\/commons\/([0-9a-f])\/([0-9a-f]{2})\/([^/]+)$/.exec(u.pathname)
+  if (u.hostname !== UPLOAD_HOST || m === null) return undefined
+  return `https://${UPLOAD_HOST}/wikipedia/commons/thumb/${m[1]}/${m[2]}/${m[3]}/${width}px-${m[3]}`
+}
+
 /** Turn a Commons page into a drawing Dan may use, or undefined (not Servier's, not reusable, not a picture). */
-export function toImage(p: CommonsPage): ServierImage | undefined {
+export function toImage(p: CommonsPage, width = PREVIEW_WIDTH): ServierImage | undefined {
   const info = p.imageinfo?.[0]
   if (p.missing === true || info === undefined || !/^image\/(png|jpeg)$/.test(info.mime ?? '')) return undefined
   const meta = info.extmetadata ?? {}
@@ -106,7 +120,9 @@ export function toImage(p: CommonsPage): ServierImage | undefined {
   const author = plainText(v('Artist'), 120)
   const credit = plainText(v('Credit'), 200)
   if (!isServier(p.title, author, credit) || !reusable(licence)) return undefined
-  const thumb = info.thumburl !== undefined && new URL(info.thumburl).hostname === UPLOAD_HOST ? info.thumburl : undefined
+  const given = info.thumburl !== undefined && new URL(info.thumburl).hostname === UPLOAD_HOST ? info.thumburl : undefined
+  // A picture narrower than the width asked for is used as it is.
+  const thumb = (info.width ?? 0) > 0 && (info.width ?? 0) <= width ? info.url : given ?? thumbOf(info.url, width)
   return {
     id: p.title,
     title: plainText(v('ObjectName'), MAX_TITLE) || nameOf(p.title),
@@ -249,7 +265,7 @@ export function createServier(deps: ServierDeps = {}) {
       try {
         // Ask for extra: some hits are not Servier's own or carry a licence Dan may not use.
         const c = await cache.get(`servier:${q.toLowerCase()}`, SEARCH_TTL, async () =>
-          (await lookup(searchUrl(q, Math.min(50, MAX_RESULTS * 2), PREVIEW_WIDTH), signal)).map(toImage).filter((i): i is ServierImage => i !== undefined))
+          (await lookup(searchUrl(q, Math.min(50, MAX_RESULTS * 2), PREVIEW_WIDTH), signal)).map(p => toImage(p, PREVIEW_WIDTH)).filter((i): i is ServierImage => i !== undefined))
         found = c.value.slice(0, n)
       } catch (error) {
         return { ok: false, message: `Could not search Servier Medical Art on Wikimedia Commons: ${why(error)}.` }
@@ -302,7 +318,7 @@ export function createServier(deps: ServierDeps = {}) {
         skipped.length = 0
         for (const id of list) {
           const page = byTitle.get(id)
-          const img = page === undefined ? undefined : toImage(page)
+          const img = page === undefined ? undefined : toImage(page, width)
           if (img === undefined) { skipped.push(`${id} (not found, not Servier's, or its licence does not allow reuse)`); continue }
           if (img.thumbUrl === undefined) { skipped.push(`${id} (no resized copy)`); continue }
           try {

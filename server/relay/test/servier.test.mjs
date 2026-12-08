@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { ArtifactStore, refuse } from '../src/artifacts.ts'
 import {
   cleanId, createServier, creditText, filesUrl, isServier, nameOf, pageHtml, plainText, registerServierTools, reusable, searchUrl,
-  SERVIER_RULES, toImage, widthFor,
+  SERVIER_RULES, thumbOf, toImage, widthFor,
 } from '../src/servier.ts'
 
 // A 1x1 PNG.
@@ -159,6 +159,14 @@ test('page: pictures too big for the panel are fetched smaller, then refused', a
   const widths = net.asked.filter(a => a.includes('api.php')).map(a => new URL(a).searchParams.get('iiurlwidth'))
   assert.deepEqual(widths, ['960', '500', '330', '250'])
   assert.equal(widthFor(1), 960); assert.equal(widthFor(4), 500); assert.equal(widthFor(6), 330)
+})
+
+test('a resized copy is built from the original when Commons leaves it out', () => {
+  assert.equal(thumbOf('https://upload.wikimedia.org/wikipedia/commons/a/ab/Heart_1_--_Smart-Servier.png', 250),
+    'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Heart_1_--_Smart-Servier.png/250px-Heart_1_--_Smart-Servier.png')
+  assert.equal(thumbOf('https://example.com/wikipedia/commons/a/ab/x.png', 250), undefined)
+  const img = toImage(page('File:Heart 1 -- Smart-Servier.png', { thumb: false }), 500)
+  assert.match(img.thumbUrl, /\/thumb\/a\/ab\/Heart_1_--_Smart-Servier\.png\/500px-/)
 })
 
 test('the page escapes titles', () => {
