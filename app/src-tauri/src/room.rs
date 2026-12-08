@@ -383,29 +383,50 @@ pub(crate) async fn room_burst(window: tauri::WebviewWindow, app: AppHandle, til
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let (left, top) = (inner.x as f64 / scale, inner.y as f64 / scale);
     let mut opened = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     for t in tiles.iter().filter(|t| tile_id_ok(&t.id) && known.contains(&t.id)) {
         let label = format!("{id}{TILE_SEP}{}", t.id);
         if app.get_webview_window(&label).is_some() {
             continue;
         }
         let title: String = t.title.as_deref().unwrap_or("Tile").chars().filter(|c| !c.is_control()).take(40).collect();
-        let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("morning/morning.html".into()))
-            .title(format!("Jarvis · {title}"))
-            .inner_size(t.w.clamp(120.0, 4000.0), t.h.clamp(60.0, 4000.0))
-            .min_inner_size(160.0, 90.0)
-            .position(left + t.x.clamp(-4000.0, 8000.0), top + t.y.clamp(-4000.0, 8000.0))
-            .decorations(false)
-            .transparent(true)
-            .skip_taskbar(true);
-        #[cfg(target_os = "windows")]
-        let builder = {
-            use tauri::window::{Effect, EffectsBuilder};
-            builder.shadow(true).effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
+        // Built hidden and shown once it exists; if the glass effect will not build, try once
+        // without it. A window that still fails is logged and named in the reply.
+        let build = |glass: bool| {
+            let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("morning/morning.html".into()))
+                .title(format!("Jarvis · {title}"))
+                .inner_size(t.w.clamp(120.0, 4000.0), t.h.clamp(60.0, 4000.0))
+                .min_inner_size(160.0, 90.0)
+                .position(left + t.x.clamp(-4000.0, 8000.0), top + t.y.clamp(-4000.0, 8000.0))
+                .decorations(false)
+                .transparent(true)
+                .skip_taskbar(true)
+                .visible(false);
+            #[cfg(target_os = "windows")]
+            let builder = {
+                use tauri::window::{Effect, EffectsBuilder};
+                let builder = builder.shadow(true);
+                if glass { builder.effects(EffectsBuilder::new().effect(Effect::Acrylic).build()) } else { builder }
+            };
+            #[cfg(not(target_os = "windows"))]
+            let _ = glass;
+            #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+            let builder = builder.shadow(false);
+            builder.build()
         };
-        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-        let builder = builder.shadow(false);
-        if builder.build().is_ok() {
-            opened.push(t.id.clone());
+        let built = build(true).or_else(|e| {
+            crate::log_line(&app, &format!("room: tile window {} with glass failed: {e}", t.id));
+            build(false)
+        });
+        match built {
+            Ok(w) => {
+                let _ = w.show();
+                opened.push(t.id.clone());
+            }
+            Err(e) => {
+                crate::log_line(&app, &format!("room: tile window {} failed: {e}", t.id));
+                failed.push(format!("{}: {e}", t.id));
+            }
         }
     }
     let band = {
@@ -418,7 +439,7 @@ pub(crate) async fn room_burst(window: tauri::WebviewWindow, app: AppHandle, til
             }
         }
         if room.out.is_empty() {
-            return Err("no tile window opened".into());
+            return Err(if failed.is_empty() { "no tile window opened".into() } else { format!("no tile window opened ({})", failed.join("; ")) });
         }
         if whole && !room.burst {
             room.before = Some((outer.x, outer.y, size.width, size.height));
