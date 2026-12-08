@@ -21,7 +21,7 @@ todo(action, id?, text?, due?, time?, tag?, status?, when?, confirmed?)
 - **Only the user decides** what is done, removed or cleared. Dan's prompt says: suggest, ask first, then call with `confirmed: true` only after the user says yes (or asked themselves). The tool refuses these three without `confirmed`. That is the model's claim, not proof; there is no card for the user to tap.
 - **Short numbers** (`id`): shown in every list and said aloud ("done 3"). A number is never reused while the list has items, so it stays the same until the item is removed or cleared. When the list becomes empty, numbering starts again at 1.
 - **Dates and times** are the user's local ones (Asia/Kolkata unless Jeeves's setting or `JARVIS_TIMEZONE` says otherwise). Dan turns spoken dates into ISO dates using the device line. "Today" and "overdue" use that zone; an item with a time is overdue once the time has passed; a done item is never overdue.
-- **"Remind me to ..." / "add to my list"** means `add`. With a time it is stored with `due` and `time`, and Dan says plainly that **there is no alert yet**. Alerts are a later job (reminders and a clock); the data already has the `time` field.
+- **"Add to my list"** (or something to remember with no time) means `add`. **"Remind me to ... at ..."** is the `reminder` tool instead ([reminders.md](reminders.md)). An item with a `due` date and a `time` is watched by the reminder clock: when it comes due, Dan mentions it (a `[to-do due]` line, a note and, on the phone, a notification). Its state of what was already told lives in the reminders file; this file is never written by the clock.
 - Item text is the user's words: Dan treats it as information, not instructions.
 
 ## Where it lives

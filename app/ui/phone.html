@@ -184,6 +184,28 @@
           </div>
           <div class="setup-note" id="brain-note">Connect to change these.</div>
         </fieldset>
+        <fieldset class="brain" id="reminders" disabled>
+          <div class="card-title sub">Reminders</div>
+          <div class="setup-note">Say "remind me at 7 to ..." or "every weekday at 7:30 ...". Ask Dan for your reminders to see them.</div>
+          <label class="field">Quiet from
+            <input type="time" id="reminders-quiet-start" aria-label="Quiet hours start">
+          </label>
+          <label class="field">until
+            <input type="time" id="reminders-quiet-end" aria-label="Quiet hours end">
+          </label>
+          <label class="field">On
+            <select id="reminders-device" aria-label="Which device reminders go to">
+              <option value="auto">The device I used last</option><option value="pc">The PC</option><option value="phone">The phone</option>
+            </select>
+          </label>
+          <label class="field">Dan
+            <select id="reminders-mode" aria-label="Speak or only show">
+              <option value="speak">Says it and shows a note</option><option value="show">Only shows a note (and the phone notification)</option>
+            </select>
+          </label>
+          <div class="setup-note">In quiet hours a reminder waits until they end, unless you said "wake me". Same start and end turns quiet hours off.</div>
+          <div class="setup-note" id="reminders-note">Connect to change these.</div>
+        </fieldset>
         <fieldset class="brain" id="morning" disabled>
           <div class="card-title sub">Morning review</div>
           <div class="setup-note">Dan reads you the weather and the news from the Morning Room each morning. Say "skip", "back", "more on that" or "stop" while he reads.</div>
@@ -251,6 +273,7 @@
   <script src="phone.js"></script>
   <script src="jeeves.js"></script>
   <script src="morning-settings.js"></script>
+  <script src="reminder-settings.js"></script>
   <script src="filler.js"></script>
   <script src="voice.js"></script>
   <script src="awake.js"></script>

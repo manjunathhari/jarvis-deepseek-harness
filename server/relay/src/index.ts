@@ -54,6 +54,7 @@ import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
 import { programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
+import { REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
 import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
 import type { TaskStatus } from './scheduler.js'
 import { WORK_MAP_RULES, WorkMapStore, registerWorkMapTools, scheduleCheck, type WorkMapHost } from './work-map.js'
@@ -574,6 +575,8 @@ export function apply(ctx: Context): void {
   // ── the spoken morning review and its schedule (docs/morning-room.md, phase 2) ─
   /** When the user last asked Dan something (a scheduled review keeps quiet right after). */
   let lastUserTurn = 0
+  /** The device the user last talked to Dan on: reminders go there (Settings: auto). */
+  let lastUserDevice: string | undefined
   /** The connected device of a kind, preferring the one that has the room open. */
   const deviceClient = (device: Device): Client | undefined => {
     const owner = review?.windowId === undefined ? undefined : openWindows.get(review.windowId)?.owner
@@ -766,6 +769,74 @@ export function apply(ctx: Context): void {
     onUse: () => { if (turn !== undefined) turn.usedTodo = true },
   })
 
+  // ── reminders: the user's own, fired by the relay's clock (docs/reminders.md) ──
+  /** Reminders that came due: one line each for Dan, with the device they went to. */
+  const reminderNotices: Array<{ line: string; owner: unknown }> = []
+  const reminderDir = process.env.JARVIS_REMINDERS_DIR ?? join(settings.dshHome, 'jarvis-reminders')
+  const reminderStore = new ReminderStore(join(reminderDir, 'reminders.json'))
+  const reminderSettings = new ReminderSettingsStore(join(reminderDir, 'settings.json'), m => ctx.logger.warn(`jarvis-relay: ${m}`))
+  /** Where a reminder goes: the chosen device if it is connected, else the one used last, else the PC, else a phone. */
+  const reminderTarget = (): Client | undefined => {
+    const open = [...clients.values()].filter(c => isOpen(c))
+    const pc = open.find(c => !c.phone)
+    const phone = open.find(c => c.phone)
+    const last = open.find(c => c.device === lastUserDevice)
+    const choice = reminderSettings.get().device
+    if (choice === 'pc') return pc ?? last ?? phone
+    if (choice === 'phone') return phone ?? last ?? pc
+    return last ?? pc ?? phone
+  }
+  const reminderClock = new ReminderClock({
+    store: reminderStore,
+    settings: reminderSettings,
+    zone: morningZone,
+    async todo() { const got = await todoStore.read(); return got.ok ? got.data : undefined },
+    log: m => ctx.logger.warn(`jarvis-relay: ${m}`),
+    async deliver(due: Due[]) {
+      const target = reminderTarget()
+      if (target === undefined) return false
+      // The note window and the phone's notification come from here, not from the model, so
+      // they show even when the brain is slow or busy.
+      // The apps take only ids that start with w- (valid_window_id in app/src-tauri/src/lib.rs).
+      const windowId = `w-rem-${randomUUID().slice(0, 8)}`
+      const title = due.length > 1 ? `${due.length} reminders` : due[0]!.kind === 'todo' ? 'To-do due' : 'Reminder'
+      const content = due.map(d => `${d.time}  ${d.kind === 'todo' ? `${d.id}: ` : ''}${d.text}${d.late === undefined ? '' : ` (late, ${d.late})`}${d.task === undefined ? '' : `\nthen: ${d.task}`}`).join('\n')
+      const ack = windowAcks.wait(windowId, 5_000)
+      if (!sendTo(target, { v: 1, type: 'window.open', windowId, kind: 'note', title, content })) { ack.drop(); return false }
+      // Delivered only when the device showed the note; otherwise it stays waiting and is tried again.
+      const shown = await ack.done
+      if (!shown.ok) {
+        ctx.logger.warn(`jarvis-relay: reminder note on ${target.device} not shown: ${shown.error ?? 'no answer'}`)
+        return false
+      }
+      openWindows.set(windowId, { kind: 'note', title, owner: target.ws })
+      if (target.phone) {
+        sendTo(target, { v: 1, type: 'reminder', items: due.slice(0, 10).map(d => ({ id: d.id, kind: d.kind, time: d.time, text: d.text.slice(0, 300), ...(d.late === undefined ? {} : { late: d.late }) })) })
+      }
+      ctx.logger.info(`jarvis-relay: ${due.length} reminder(s) to ${target.device}`)
+      // Dan says it (and does any task) in a short turn of his own, or in the user's next one.
+      if (reminderSettings.get().mode === 'speak' || due.some(d => d.task !== undefined)) {
+        reminderNotices.push(...due.map(d => ({ line: dueLine(d), owner: target })))
+        scheduleAnnounce(300)
+      }
+      return true
+    },
+  })
+  registerReminderTool(ctx, {
+    isDan: agent => ownsAgent(agent),
+    store: reminderStore,
+    settings: reminderSettings,
+    zone: morningZone,
+    onUse: () => { if (turn !== undefined) turn.usedTodo = true },
+    changed: () => { void reminderClock.check(); sendReminders() },
+  })
+  const sendReminders = (to?: Client) => {
+    const frame: ServerFrame = { v: 1, type: 'reminders', ...reminderSettings.get(), zone: morningZone() }
+    if (to === undefined) broadcast(frame)
+    else sendTo(to, frame)
+  }
+  reminderClock.start(Number(process.env.JARVIS_REMINDER_TICK_MS ?? 5_000))
+
   // ── the work map: where the user's work lives, checked every night (docs/work-map.md) ──
   const workDir = process.env.JARVIS_WORK_DIR ?? join(settings.dshHome, 'jarvis-work')
   const workMap: WorkMapHost = {
@@ -856,7 +927,9 @@ export function apply(ctx: Context): void {
     const alfred = alfredNotices.splice(0)
     const evidenceLines = evidenceNotices.splice(0)
     const jeevesLines = jeevesNotices.splice(0)
+    const reminderLines = reminderNotices.splice(0).map(n => n.line)
     const parts: string[] = []
+    if (reminderLines.length > 0) parts.push(reminderLines.join('\n'))
     if (jeevesLines.length > 0) parts.push(`[jeeves update]\n${jeevesLines.join('\n')}\n[/jeeves update]`)
     if (fresh.length > 0) parts.push(`[helper update]\n${fresh.map(h => helpers.manager.noticeLine(h)).join('\n')}\n[/helper update]`)
     if (alfred.length > 0) parts.push(`[alfred update]\n${alfred.map(n => n.line).join('\n')}\n[/alfred update]`)
@@ -867,10 +940,10 @@ export function apply(ctx: Context): void {
     if (announceTimer !== undefined) return
     announceTimer = setTimeout(() => {
       announceTimer = undefined
-      if (!notices.some(h => !h.delivered) && alfredNotices.length === 0 && evidenceNotices.length === 0) return
+      if (!notices.some(h => !h.delivered) && alfredNotices.length === 0 && evidenceNotices.length === 0 && reminderNotices.length === 0) return
       // Busy (a turn, a card on the orb, or no device): try again shortly; a user turn takes them first.
       if (turn !== undefined || approval !== undefined || rotating !== undefined) { scheduleAnnounce(1_500); return }
-      const owner = [...notices.map(h => h.owner), ...alfredNotices.map(n => n.owner), ...evidenceNotices.map(n => n.owner)].map(o => o as Client | undefined).find(c => isOpen(c))
+      const owner = [...reminderNotices.map(n => n.owner), ...notices.map(h => h.owner), ...alfredNotices.map(n => n.owner), ...evidenceNotices.map(n => n.owner)].map(o => o as Client | undefined).find(c => isOpen(c))
       const target = owner ?? deskTarget()
       if (target === undefined) { scheduleAnnounce(5_000); return }
       const text = takeNotices()
@@ -1003,6 +1076,13 @@ export function apply(ctx: Context): void {
         name: 'deployment:health',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
         text: HEALTH_RULES,
+        interpolate: false,
+      })
+      // Reminders: their own section.
+      agentCtx.systemPrompt.section({
+        name: 'deployment:reminders',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
+        text: REMINDER_RULES,
         interpolate: false,
       })
       // To-do list: its own section too.
@@ -1187,7 +1267,7 @@ export function apply(ctx: Context): void {
     const active = turn
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
-    if (origin === 'user') { lastUserTurn = Date.now(); review.interrupt() }
+    if (origin === 'user') { lastUserTurn = Date.now(); lastUserDevice = client.device; review.interrupt() }
     sendTo(client, { v: 1, type: 'turn.start', requestId, ...(origin === 'helper' ? { origin } : {}) })
     if (origin === 'user') chat.add({ id: `${requestId}:me`, who: 'me', text, device: client.device })
     try {
@@ -1328,10 +1408,13 @@ export function apply(ctx: Context): void {
       sendHelpers(client)
       sendJeeves(client)
       sendMorning(client)
+      sendReminders(client)
+      // Reminders that came due while no device was connected go out now, marked late.
+      void reminderClock.check(true)
       // An approval card still open for this device (it went away while the card was up).
       if (approval !== undefined && approval.client === client) send(approval.frame)
       // Helpers that finished while no device was connected.
-      if (notices.length > 0 || alfredNotices.length > 0) scheduleAnnounce(1_500)
+      if (notices.length > 0 || alfredNotices.length > 0 || reminderNotices.length > 0) scheduleAnnounce(1_500)
     })().catch((error) => {
       send({ v: 1, type: 'error', code: 'SESSION_UNAVAILABLE', message: errorText(error) })
     })
@@ -1468,6 +1551,18 @@ export function apply(ctx: Context): void {
             send({ v: 1, type: 'error', code: 'BAD_SETTINGS', message: errorText(error) })
           }
           sendMorning()
+          return
+        }
+        case 'reminders.set': {
+          const { v: _v, type: _t, ...change } = frame
+          try {
+            reminderSettings.set(change)
+            ctx.logger.info(`jarvis-relay: reminder settings changed (${Object.keys(change).join(', ')})`)
+          } catch (error) {
+            send({ v: 1, type: 'error', code: 'BAD_SETTINGS', message: errorText(error) })
+          }
+          sendReminders()
+          void reminderClock.check()
           return
         }
         case 'window.closed':
