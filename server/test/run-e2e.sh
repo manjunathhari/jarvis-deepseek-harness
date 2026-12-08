@@ -93,6 +93,23 @@ if [ "${ARCHIFY_E2E:-1}" = 1 ]; then
   export ARCHIFY_CHROME ARCHIFY_CHROME_NO_SANDBOX=1 ARCHIFY_UPDATE_CHECK_DISABLED=1 EXPECT_ARCHIFY=1
 fi
 
+# Dan's video tools (docs/video-tools.md): the same pinned plugin as the image, probing a clip made
+# here with ffmpeg (VIDEO_E2E=0 skips it; skipped without ffmpeg). No network: a local file.
+if [ "${VIDEO_E2E:-1}" = 1 ] && command -v ffmpeg >/dev/null; then
+  (cd "$WORK" && npm pack --silent dsh-video-storyboard@0.8.5 >/dev/null \
+    && echo "a2b9d876dc45f4df7440ee0f60814142e8d863b8915aec8c72d9a3508a64257a  dsh-video-storyboard-0.8.5.tgz" | sha256sum -c - >/dev/null)
+  "$DSH" plugin --profile jarvis add "$WORK/dsh-video-storyboard-0.8.5.tgz" >/dev/null
+  node -e '
+    const f = process.argv[1]; const fs = require("fs"); const p = JSON.parse(fs.readFileSync(f, "utf8"));
+    p.dsh.profile.bundles = [...p.dsh.profile.bundles.filter(b => b !== "dsh-video-storyboard"), "dsh-video-storyboard"];
+    fs.writeFileSync(f, JSON.stringify(p, null, 2));' "$DSH_HOME/profiles/jarvis/package.json"
+  ffmpeg -loglevel error -y -f lavfi -i testsrc2=duration=12:size=640x360:rate=25 \
+    -f lavfi -i sine=frequency=440:duration=12 -shortest -c:v libx264 -pix_fmt yuv420p "$WORK/clip.mp4"
+  export VIDEO_TEST_CLIP="$WORK/clip.mp4" DSH_VIDEO_MEDIA_DIR="$WORK/video-media" EXPECT_VIDEO=1
+elif [ "${VIDEO_E2E:-1}" = 1 ]; then
+  echo "SKIP video tools: no ffmpeg on this machine"
+fi
+
 node "$ROOT/server/test/mock-llm.mjs" &
 JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" JARVIS_MODEL_CHOICES="mock-george,mock-fast" \
   "$DSH" --profile jarvis --patch "$ROOT/server/test/mock-llm.patch.yml" --no-open --port 3080 > "$WORK/dsh.log" 2>&1 &

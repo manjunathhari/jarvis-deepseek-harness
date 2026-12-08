@@ -1,10 +1,11 @@
 // Unit tests for the video tools' program lookup (health_check's video.* checks), with fake programs.
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { programPath, programVersion } from '../src/video-tools.ts'
+import { programPath, programVersion, VIDEO_RULES, videoPluginVersion } from '../src/video-tools.ts'
+import { VIDEO_TOOLS } from '../src/health.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'video-tools-'))
 const script = (name, body) => {
@@ -42,4 +43,21 @@ test('missing, failing, silent and hanging programs are answers, not throws', as
   const r = await programVersion('yt-dlp', AbortSignal.timeout(200), { DSH_YTDLP_PATH: hang })
   assert.equal(r.error, 'timed out')
   assert.ok(Date.now() - t < 2000)
+})
+
+test('the plugin version is read from Dan\'s profile; missing or unreadable is no version', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-home-'))
+  assert.deepEqual(videoPluginVersion({ DSH_HOME: home }), {})
+  assert.deepEqual(videoPluginVersion({}), {})
+  const pkg = join(home, 'profiles', 'jarvis', 'node_modules', 'dsh-video-storyboard')
+  mkdirSync(pkg, { recursive: true })
+  writeFileSync(join(pkg, 'package.json'), 'not json')
+  assert.deepEqual(videoPluginVersion({ DSH_HOME: home }), {})
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'dsh-video-storyboard', version: '0.8.5' }))
+  assert.deepEqual(videoPluginVersion({ DSH_HOME: home }), { plugin: '0.8.5' })
+})
+
+test('the prompt names only the video tools health_check checks', () => {
+  const named = [...new Set(VIDEO_RULES.match(/\bvideo_[a-z]+/g))].sort()
+  assert.deepEqual(named, [...VIDEO_TOOLS].sort())
 })

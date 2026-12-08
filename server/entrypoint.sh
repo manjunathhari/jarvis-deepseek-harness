@@ -74,19 +74,34 @@ dsh plugin --profile jarvis add /opt/jarvis/jarvis-dsh-relay.tgz >/dev/null
 SHIPPED="$(tar -xOzf /opt/jarvis/jarvis-dsh-relay.tgz package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
 INSTALLED="$(node -p "require('$PROFILE_DIR/node_modules/jarvis-dsh-relay/package.json').version" 2>/dev/null || echo none)"
 echo "relay: shipped $SHIPPED, installed $INSTALLED"
+# Bundles DSH loads, in order. Anything added at runtime (`dsh plugin add`, the admin screen)
+# is dropped here on the next start: a plugin Dan needs must be pinned in the image and listed here.
+BUNDLES='"@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay"'
 # Archify (Dan's diagram skill, docs/archify.md), pinned in the image. JARVIS_ARCHIFY=0 leaves it out.
-BUNDLES='["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay"]'
 if [ "${JARVIS_ARCHIFY:-1}" != 0 ] && [ -f /opt/jarvis/archify-dsh.tgz ]; then
   dsh plugin --profile jarvis add /opt/jarvis/archify-dsh.tgz >/dev/null
-  BUNDLES='["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay", "@tt-a1i/archify-dsh"]'
+  BUNDLES="$BUNDLES, \"@tt-a1i/archify-dsh\""
   echo "archify: $(node -p "require('$PROFILE_DIR/node_modules/@tt-a1i/archify-dsh/package.json').version" 2>/dev/null || echo 'not installed'), browser $(/usr/bin/chromium --version 2>/dev/null || echo missing)"
 else
   echo "archify: off"
 fi
+# Dan's video tools (docs/video-tools.md): dsh-video-storyboard, pinned in the image, with the
+# yt-dlp and ffmpeg it runs. JARVIS_VIDEO=0 leaves it out.
+if [ "${JARVIS_VIDEO:-1}" != 0 ] && [ -f /opt/jarvis/video-storyboard.tgz ]; then
+  dsh plugin --profile jarvis add /opt/jarvis/video-storyboard.tgz >/dev/null
+  BUNDLES="$BUNDLES, \"dsh-video-storyboard\""
+  echo "video tools: dsh-video-storyboard $(node -p "require('$PROFILE_DIR/node_modules/dsh-video-storyboard/package.json').version" 2>/dev/null || echo 'not installed'), yt-dlp $("${DSH_YTDLP_PATH:-yt-dlp}" --version 2>/dev/null || echo missing), $(ffmpeg -hide_banner -version 2>/dev/null | head -1 | cut -d' ' -f1-3 || echo 'ffmpeg missing')"
+else
+  echo "video tools: off"
+fi
+BUNDLES="[$BUNDLES]"
 node -e '
   const f = process.argv[1]; const fs = require("fs");
   const p = JSON.parse(fs.readFileSync(f, "utf8"));
-  p.dsh = { ...(p.dsh ?? {}), profile: { ...(p.dsh?.profile ?? {}), bundles: JSON.parse(process.argv[2]) } };
+  const next = JSON.parse(process.argv[2]);
+  const dropped = (p.dsh?.profile?.bundles ?? []).filter(b => !next.includes(b));
+  if (dropped.length) console.log("bundles: not loading " + dropped.join(", ") + " (added at runtime, not pinned in the image)");
+  p.dsh = { ...(p.dsh ?? {}), profile: { ...(p.dsh?.profile ?? {}), bundles: next } };
   fs.writeFileSync(f, JSON.stringify(p, null, 2));
 ' "$PROFILE_DIR/package.json" "$BUNDLES"
 

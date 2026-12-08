@@ -25,6 +25,9 @@
 //                            the line says "phone"
 //   Archify               -> "draw with archify" calls archify_guide then archify_draw; "redraw with archify" adds the phone as v2;
 //                            "break with archify" draws an invalid diagram (ARCHIFY_E2E)
+//   video tools           -> "which video tools" reports the video_* tools offered and the prompt's video rules;
+//                            "check the video tools" calls health_check scope video; "probe the test clip" calls
+//                            video_probe on VIDEO_TEST_CLIP (EXPECT_VIDEO)
 //   artifact from a file  -> "show the diagram file" calls open_artifact_from_file (.archify/e2e/diagram.html, written by fake-pc)
 //   artifacts             -> "make me a calculator" calls open_artifact (react); "make the calculator purple"
 //                            calls update_artifact on the last artifact id in the history (the next version)
@@ -270,7 +273,9 @@ createServer((req, res) => {
       if (lastCall.startsWith('alfred_')) await streamText(res, `Alfred tool said: ${text}`)
       else if (lastCall.startsWith('jeeves_')) await streamText(res, `Jeeves tool said: ${text}`)
       else if (lastCall === 'todo') await streamText(res, `Todo: ${text.replace(/\n/g, ' | ')}`)
+      else if (lastCall === 'health_check' && /video tools/.test(lastUserText(messages))) await streamText(res, `Health check: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'health_check') await streamText(res, `Health check: ${text.split('\n')[0]}`)
+      else if (lastCall.startsWith('video_')) await streamText(res, `Video: ${text.replace(/\n/g, ' | ').slice(0, 1500)}`)
       else if (/Morning Room|headlines \(|Most covered story|^Done \(|^Done: |^Playing |^Player |cannot be played inside the room|^Nothing is playing/.test(text)) await streamText(res, `Morning: ${text}`)
       else if (/^(Moved|Resized|Snapped|Arranged|Brought|Could not|w-|Monitor|No windows)/.test(text) || /is now/.test(text)) await streamText(res, `Done. ${text}`)
       else if (/Approved/.test(text)) await streamText(res, 'Approved and done, sir.')
@@ -459,6 +464,16 @@ createServer((req, res) => {
         streamToolCall(res, 'archify_draw', { type: 'architecture', title: 'Broken', diagram: JSON.stringify({ components: [{ id: 'a', type: 'nonsense' }], connections: [{ id: 'x', from: 'a', to: 'missing' }] }) })
       } else if (lower.includes('draw with archify')) {
         streamToolCall(res, 'archify_guide', { type: 'architecture' })
+      } else if (lower.includes('which video tools')) {
+        // Reports what Dan was offered and whether his prompt explains the video tools.
+        const offered = (request.tools ?? []).map(t => t.function?.name).filter(n => n?.startsWith('video_')).sort()
+        // Plain words, not tool names: the reply text must survive any tool-name handling on the way.
+        const parts = offered.map(n => n.slice('video_'.length))
+        await streamText(res, `Offered ${parts.length} kinds: ${parts.join(' ') || 'none'}. Prompt ${systemText(messages).includes('Video: to watch or read a video') ? 'explains them' : 'lacks them'}.`)
+      } else if (lower.includes('check the video tools')) {
+        streamToolCall(res, 'health_check', { scope: 'video' })
+      } else if (lower.includes('probe the test clip')) {
+        streamToolCall(res, 'video_probe', { input: process.env.VIDEO_TEST_CLIP ?? '/nonexistent.mp4' })
       } else if (lower.includes('show the diagram file')) {
         streamToolCall(res, 'open_artifact_from_file', { path: '.archify/e2e/diagram.html', title: 'Voice path' })
       } else if (lower.includes('make me a calculator')) {
