@@ -58,26 +58,98 @@ const KNOWN_LABELS: Record<string, string> = {
   'claude-sonnet-5-5': 'Sonnet 5.5 (balanced)',
   'claude-opus-5-5': 'Opus 5.5 (smartest, slowest)',
   'claude-fable-5-2': 'Fable 5.2',
+  'deepseek-official/deepseek-flash': 'DeepSeek Flash (cheap, fast)',
+  'deepseek-official/deepseek-v4-pro': 'DeepSeek V4 Pro (cheap, smarter)',
+  'google/gemini-3.8-flash': 'Gemini 3.8 Flash (free tier)',
+  'google/gemini-3.8-flash-lite': 'Gemini 3.8 Flash Lite (free tier)',
+  'groq/openai/gpt-oss-120b': 'GPT-OSS 120B on Groq (free tier)',
+}
+
+/**
+ * Model routes DSH can send a request to, and the environment variable that holds
+ * each one's key. A choice written "provider/model" (for example
+ * "deepseek-official/deepseek-flash" or "openrouter/google/gemma-4-31b-it:free")
+ * goes to that route; a bare id ("claude-sonnet-5-5") goes to the default route.
+ * deepseek-official is DSH's own DeepSeek adapter (in dsh-base); google, openrouter
+ * and groq are routes of the pi-ai adapter, added to the profile by entrypoint.sh.
+ */
+export const PROVIDER_KEYS: Record<string, string> = {
+  'anthropic': 'ANTHROPIC_API_KEY',
+  'deepseek-official': 'DEEPSEEK_API_KEY',
+  'google': 'GEMINI_API_KEY',
+  'openrouter': 'OPENROUTER_API_KEY',
+  'groq': 'GROQ_API_KEY',
+  // Ollama on the VPS needs no real key (compose sets a placeholder); its models come
+  // from JARVIS_OLLAMA_MODELS (see ollamaChoices).
+  'ollama': 'OLLAMA_API_KEY',
+}
+
+/** "ollama/<model>" choices for the models in JARVIS_OLLAMA_MODELS. */
+export function ollamaChoices(raw: string | undefined): string[] {
+  return (raw ?? '').split(',').map(s => s.trim()).filter(s => /^[A-Za-z0-9._:/-]{1,80}$/.test(s)).map(m => `ollama/${m}`)
+}
+
+export interface ModelRoute { provider: string; model: string }
+
+/** Where a model choice goes: its own "provider/" prefix, or the default route. */
+export function routeOf(id: string, defaultProvider: string): ModelRoute {
+  const slash = id.indexOf('/')
+  if (slash > 0 && Object.hasOwn(PROVIDER_KEYS, id.slice(0, slash))) {
+    return { provider: id.slice(0, slash), model: id.slice(slash + 1) }
+  }
+  return { provider: defaultProvider, model: id }
+}
+
+/** True for a Claude model (bare or "anthropic/..."): helpers then keep their Haiku/Sonnet/Opus mapping. */
+export function isClaude(id: string): boolean {
+  return /^claude-/.test(routeOf(id, 'anthropic').model)
 }
 
 /** Turn "claude-haiku-5-5" into "Haiku 5.5" for ids without a known label. */
 function labelOf(id: string): string {
   if (KNOWN_LABELS[id]) return KNOWN_LABELS[id]
-  const m = /^claude-([a-z]+)-(\d+)-(\d+)$/.exec(id)
+  const { provider, model } = routeOf(id, '')
+  const m = /^claude-([a-z]+)-(\d+)-(\d+)$/.exec(model)
   if (m) return `${m[1]![0]!.toUpperCase()}${m[1]!.slice(1)} ${m[2]}.${m[3]}`
-  return id
+  if (provider === '') return id
+  const free = model.endsWith(':free')
+  const name = model.replace(/:free$/, '').replace(/^[^/]+\//, '')
+  if (provider === 'ollama') return `${model} (on the server, free, slow)`
+  return `${name} (${provider === 'openrouter' ? 'OpenRouter' : provider}${free ? ', free' : ''})`
 }
 
-export function parseChoices(raw: string | undefined, fallback: string): ModelChoice[] {
-  const ids = (raw ?? 'claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5')
+/**
+ * The models on offer, from JARVIS_MODEL_CHOICES. A choice whose route needs a key
+ * that the server does not have is left out (pass `env` to check), so Settings
+ * never offers a brain that cannot answer. The default model always stays.
+ */
+/** The brains on offer when JARVIS_MODEL_CHOICES is empty (those without a key are hidden). */
+export const DEFAULT_CHOICES = [
+  'deepseek-official/deepseek-flash', 'deepseek-official/deepseek-v4-pro',
+  'google/gemini-3.8-flash', 'google/gemini-3.8-flash-lite',
+  'openrouter/google/gemma-4-31b-it:free', 'groq/openai/gpt-oss-120b',
+  'claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5',
+].join(',')
+
+export function parseChoices(raw: string | undefined, fallback: string, env?: Record<string, string | undefined>): ModelChoice[] {
+  const ids = ((raw ?? '').trim() || DEFAULT_CHOICES)
     .split(',').map(s => s.trim()).filter(s => /^[A-Za-z0-9._:/-]{1,80}$/.test(s))
+    .filter((id) => {
+      if (env === undefined || id === fallback) return true
+      const slash = id.indexOf('/')
+      const key = slash > 0 ? PROVIDER_KEYS[id.slice(0, slash)] : undefined
+      return key === undefined || (env[key] ?? '').trim() !== ''
+    })
   if (!ids.includes(fallback)) ids.push(fallback)
   return [...new Set(ids)].map(id => ({ id, label: labelOf(id) }))
 }
 
+const tokens = (s: string): string[] => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean)
+
 /**
  * Find the model a spoken or typed name means: "haiku", "Opus 5", "sonnet 5.5",
- * or an exact id. Returns undefined when nothing (or more than one) fits.
+ * "DeepSeek Flash", "Gemini", or an exact id. Returns undefined when nothing
+ * (or more than one) fits.
  */
 export function matchModel(name: string, choices: ModelChoice[]): string | undefined {
   const wanted = name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
@@ -85,16 +157,35 @@ export function matchModel(name: string, choices: ModelChoice[]): string | undef
   const exact = choices.find(c => c.id.toLowerCase() === name.toLowerCase().trim())
   if (exact) return exact.id
   const words = wanted.split(' ')
-  const hits = choices.filter((c) => {
+  const major = words.find(w => /^\d+$/.test(w))
+  const claudeHit = (c: ModelChoice): boolean => {
+    const family = /^claude-([a-z]+)-/.exec(routeOf(c.id, '').model)?.[1]
+    if (family === undefined || !words.includes(family)) return false
     const hay = ` ${`${c.id} ${c.label}`.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `
-    // The family name ("haiku", "opus") anywhere in the phrase, so "switch to opus" works too.
-    const family = /^claude-([a-z]+)-/.exec(c.id)?.[1] ?? c.id.toLowerCase()
-    if (!words.includes(family)) return false
     // "opus 5" matches opus-5-5; "opus 4" must not.
-    const major = words.find(w => /^\d+$/.test(w))
     return major === undefined || hay.includes(` ${major} `)
+  }
+  // Other models by their label's name: "deepseek flash", "gemini 3.8 flash", "gpt oss 120b".
+  const nameOf = (c: ModelChoice): string[] => tokens(c.label.split('(')[0]!)
+  const others = choices.filter(c => !isClaude(c.id))
+  const hits = [
+    ...choices.filter(c => isClaude(c.id) && claudeHit(c)),
+    ...others.filter(c => { const n = nameOf(c); return n.length > 0 && n.every(t => words.includes(t)) }),
+  ]
+  if (hits.length === 1) return hits[0]!.id
+  if (hits.length > 1) {
+    // "gemini 3.8 flash lite" also contains all of "gemini 3.8 flash": the longer full name wins.
+    const best = Math.max(...hits.map(c => nameOf(c).length))
+    const top = hits.filter(c => !isClaude(c.id) && nameOf(c).length === best)
+    return top.length === 1 && hits.every(c => !isClaude(c.id)) ? top[0]!.id : undefined
+  }
+  // Just the family word ("switch to gemini"), when only one model has it.
+  // A word may be the start of the family name too: "qwen" for "qwen3.5:4b".
+  const family = others.filter((c) => {
+    const first = nameOf(c)[0] ?? ''
+    return first !== '' && words.some(w => w === first || (w.length >= 4 && first.startsWith(w)))
   })
-  return hits.length === 1 ? hits[0]!.id : undefined
+  return family.length === 1 ? family[0]!.id : undefined
 }
 
 export class BrainStore {

@@ -21,6 +21,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { routeOf } from './brain.js'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { metric, redact, summarize, type ActivityLog, type TurnLog } from './activity.js'
@@ -451,7 +452,7 @@ export function startJeeves(host: JeevesHost): JeevesRuntime {
     const handle = await ctx.agents.create({
       sessionId: SessionId(sessionId),
       meta: { cwd: host.workspace, parentSession: SessionId(host.danSession()), delegationDepth: 1 },
-      agentOptions: { provider: host.provider, model },
+      agentOptions: routeOf(model, host.provider),
       setup,
     })
     agents.set(handle.agent, { role, model, run })

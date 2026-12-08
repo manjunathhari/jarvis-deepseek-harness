@@ -48,6 +48,10 @@ identity_check || true
 if [ ! -f "$PROFILE_DIR/cordis.patch.yml" ]; then
   cp /opt/jarvis/profile/cordis.patch.yml "$PROFILE_DIR/cordis.patch.yml"
 fi
+# Extra brains (docs/brain-models.md): Gemini/OpenRouter/Groq routes when their key is set,
+# and the Ollama route from JARVIS_OLLAMA_MODELS. Missing Ollama models download in the background.
+node /opt/jarvis/profile/model-routes.mjs merge "$PROFILE_DIR/cordis.patch.yml" || echo "brains: route merge failed"
+if [ -n "${JARVIS_OLLAMA_MODELS:-}" ]; then node /opt/jarvis/profile/model-routes.mjs pull & fi
 # George's original persona ("You are Jarvis, voiced as George: ...") was copied
 # into DSH's saved settings at some point and is still sent to the model. Find it
 # in any settings file under $DSH_HOME (not chats, not credentials), say where,

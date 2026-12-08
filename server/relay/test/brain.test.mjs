@@ -4,11 +4,11 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { BrainStore, DEFAULT_PERSONA, matchModel, parseChoices } from '../src/brain.ts'
+import { BrainStore, DEFAULT_PERSONA, isClaude, matchModel, ollamaChoices, parseChoices, routeOf } from '../src/brain.ts'
 
-const choices = parseChoices(undefined, 'claude-sonnet-5-5')
+const choices = parseChoices('claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5', 'claude-sonnet-5-5')
 
-test('default choices are Haiku, Sonnet and Opus 5.5 with plain labels', () => {
+test('Claude choices have plain labels', () => {
   assert.deepEqual(choices.map(c => c.id), ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'])
   assert.equal(choices[0].label, 'Haiku 5.5 (fastest)')
   assert.deepEqual(parseChoices('mock-george, bad id!', 'mock-fast').map(c => c.id), ['mock-george', 'mock-fast'])
@@ -67,4 +67,47 @@ test('a new persona starts a new conversation; model changes do not', () => {
   a.update({ persona: 'You are Dan, briefer.' })
   assert.equal(a.sessionGeneration(), 2, 'saving the same prompt again keeps the conversation')
   assert.equal(new BrainStore(file, choices, 'claude-sonnet-5-5').sessionGeneration(), 2, 'a restart keeps it too')
+})
+
+test('a choice names its route: "provider/model", or the default route when bare', () => {
+  assert.deepEqual(routeOf('claude-sonnet-5-5', 'anthropic'), { provider: 'anthropic', model: 'claude-sonnet-5-5' })
+  assert.deepEqual(routeOf('deepseek-official/deepseek-flash', 'anthropic'), { provider: 'deepseek-official', model: 'deepseek-flash' })
+  assert.deepEqual(routeOf('openrouter/google/gemma-4-31b-it:free', 'anthropic'), { provider: 'openrouter', model: 'google/gemma-4-31b-it:free' })
+  assert.deepEqual(routeOf('ollama/qwen3.5:4b', 'anthropic'), { provider: 'ollama', model: 'qwen3.5:4b' })
+  // An unknown prefix is part of the model id (e.g. mock routes in tests).
+  assert.deepEqual(routeOf('acme/x', 'mock'), { provider: 'mock', model: 'acme/x' })
+  assert.ok(isClaude('claude-haiku-5-5') && isClaude('anthropic/claude-opus-5-5'))
+  assert.ok(!isClaude('deepseek-official/deepseek-flash') && !isClaude('mock-george'))
+})
+
+test('the default list offers only brains whose key the server has', () => {
+  const none = parseChoices(undefined, 'claude-sonnet-5-5', {})
+  assert.deepEqual(none.map(c => c.id), ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'])
+  const ds = parseChoices('', 'claude-sonnet-5-5', { DEEPSEEK_API_KEY: 'k', GEMINI_API_KEY: ' ' })
+  assert.deepEqual(ds.slice(0, 2).map(c => c.label), ['DeepSeek Flash (cheap, fast)', 'DeepSeek V4 Pro (cheap, smarter)'])
+  assert.ok(!ds.some(c => c.id.startsWith('google/')), 'a blank key hides the route')
+  // The default model always stays, key or not.
+  assert.ok(parseChoices('', 'deepseek-official/deepseek-flash', {}).some(c => c.id === 'deepseek-official/deepseek-flash'))
+})
+
+test('Ollama models become "ollama/..." choices with a plain label', () => {
+  assert.deepEqual(ollamaChoices(' qwen3.5:4b, gemma4:e4b ,bad id!'), ['ollama/qwen3.5:4b', 'ollama/gemma4:e4b'])
+  assert.deepEqual(ollamaChoices(undefined), [])
+  const c = parseChoices('ollama/qwen3.5:4b', 'claude-sonnet-5-5', { OLLAMA_API_KEY: 'ollama' })
+  assert.equal(c[0].label, 'qwen3.5:4b (on the server, free, slow)')
+})
+
+test('spoken names find the cheap and local brains', () => {
+  const all = parseChoices(
+    'deepseek-official/deepseek-flash,deepseek-official/deepseek-v4-pro,google/gemini-3.8-flash,google/gemini-3.8-flash-lite,groq/openai/gpt-oss-120b,ollama/qwen3.5:4b,claude-haiku-5-5,claude-opus-5-5',
+    'claude-haiku-5-5')
+  assert.equal(matchModel('switch to DeepSeek Flash', all), 'deepseek-official/deepseek-flash')
+  assert.equal(matchModel('deepseek v4 pro', all), 'deepseek-official/deepseek-v4-pro')
+  assert.equal(matchModel('deepseek', all), undefined, 'two DeepSeeks: ask which')
+  assert.equal(matchModel('gemini 3.8 flash', all), 'google/gemini-3.8-flash')
+  assert.equal(matchModel('gemini 3.8 flash lite', all), 'google/gemini-3.8-flash-lite')
+  assert.equal(matchModel('qwen', all), 'ollama/qwen3.5:4b')
+  assert.equal(matchModel('gpt oss 120b', all), 'groq/openai/gpt-oss-120b')
+  assert.equal(matchModel('haiku', all), 'claude-haiku-5-5')
+  assert.equal(matchModel('opus 5', all), 'claude-opus-5-5')
 })
