@@ -9,6 +9,8 @@ const $ = (id) => document.getElementById(id);
 const app = $('app'), statusEl = $('status'), log = $('log');
 
 let currentRequest = null;
+// The reply Dan is busy with when it is not this phone's own (the PC, a helper, a reload).
+let blockedBy = null;
 let pendingApproval = null;
 let linkStatus = 'connecting';
 let voiceState = null;          // set by voice.js: listening / speaking / null
@@ -280,7 +282,11 @@ $('files-sync').addEventListener('change', async () => {
 listen('files-changed', ({ payload }) => showFiles(payload));
 invoke('files_settings').then(showFiles).catch(() => {});
 
-function stop() { if (currentRequest) invoke('cancel', { requestId: currentRequest }); }
+function stop() {
+  const target = currentRequest ?? blockedBy;
+  if (target) invoke('cancel', { requestId: target });
+  blockedBy = null;
+}
 
 function answer(approve) {
   if (!pendingApproval) return;
@@ -352,6 +358,7 @@ listen('jarvis-frame', ({ payload: f }) => {
       refreshActivity();
       break;
     case 'turn.end':
+      if (f.requestId === blockedBy) blockedBy = null;
       if (m) {
         if (f.status === 'failed') finishMessage(m, `Something went wrong: ${f.error?.message ?? 'unknown error'}`, true, 'failed');
         else if (f.status === 'cancelled') finishMessage(m, 'Stopped', false, 'cancelled');
@@ -387,9 +394,21 @@ listen('jarvis-frame', ({ payload: f }) => {
         refreshActivity();
       }
       break;
-    case 'busy':
-      addMessage('jarvis', 'Still working on the last request. Tap the orb or say "stop" to stop it.').el.classList.add('error');
+    case 'busy': {
+      blockedBy = f.activeRequestId ?? null;
+      const note = addMessage('jarvis', 'Dan is still busy with the last request. ', { keep: false }).el;
+      note.classList.add('error');
+      if (blockedBy || currentRequest) {
+        // Force stop: ends whatever reply Dan is stuck on, whichever device asked for it.
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'force-stop';
+        b.textContent = 'Force stop';
+        b.addEventListener('click', () => { stop(); b.disabled = true; b.textContent = 'Stopping…'; });
+        note.querySelector('.bubble').append(b);
+      }
       break;
+    }
     case 'error':
       if (f.code === 'BAD_SETTINGS') { note(`Not saved: ${f.message}`, true); break; }
       if (m) { finishMessage(m, f.message, true); byRequest.delete(f.requestId); }

@@ -331,3 +331,8 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .channel-list li:hover { background: rgba(255, 255, 255, .05); }
 .channel-x { background: none; border: none; color: inherit; opacity: .6; cursor: pointer; font-size: 12px; padding: 2px 6px; }
 .channel-x:hover { opacity: 1; color: #f87171; }
+
+/* Force stop, shown when Dan is stuck on a reply (busy). */
+.reply .force-stop { margin-left: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid rgba(255,120,120,.6);
+  background: rgba(255,80,80,.18); color: #ffd7d7; font: inherit; font-size: 12px; cursor: pointer; }
+.reply .force-stop:hover { background: rgba(255,80,80,.32); }

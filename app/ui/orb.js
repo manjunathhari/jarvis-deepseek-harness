@@ -11,6 +11,8 @@ const app = $('app'), reply = $('reply'), statusEl = $('status'), orbEl = $('orb
 const chat = $('chat'), body = $('body'), log = $('log');
 
 let currentRequest = null;
+// The reply Dan is busy with when it is not this page's own (another device, a helper, a reload).
+let blockedBy = null;
 let pendingApproval = null;
 let linkStatus = 'connecting';
 let voiceState = null;         // set by the voice layer: listening / speaking / null
@@ -285,7 +287,19 @@ $('chat-box').addEventListener('submit', (event) => {
 });
 
 function stop() {
-  if (currentRequest) invoke('cancel', { requestId: currentRequest });
+  const target = currentRequest ?? blockedBy;
+  if (target) invoke('cancel', { requestId: target });
+  blockedBy = null;
+}
+
+// Force stop: ends whatever reply Dan is stuck on, whichever device asked for it.
+function forceStopButton() {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'force-stop';
+  b.textContent = 'Force stop';
+  b.addEventListener('click', () => { stop(); reply.textContent = 'Stopping Dan’s last reply…'; });
+  return b;
 }
 
 function answer(approve) {
@@ -335,6 +349,7 @@ listen('jarvis-frame', ({ payload: f }) => {
       refreshActivity();
       break;
     case 'turn.end':
+      if (f.requestId === blockedBy) { blockedBy = null; if (!currentRequest) reply.textContent = 'Stopped. You can talk to Dan again.'; }
       if (m) {
         if (f.status === 'failed') finishMessage(m, `Something went wrong: ${f.error?.message ?? 'unknown error'}`, true, 'failed');
         else if (f.status === 'cancelled') finishMessage(m, 'Stopped', false, 'cancelled');
@@ -369,7 +384,9 @@ listen('jarvis-frame', ({ payload: f }) => {
       }
       break;
     case 'busy':
-      reply.textContent = 'Still working on the last request. Press Esc to stop it.';
+      blockedBy = f.activeRequestId ?? null;
+      reply.textContent = 'Dan is still busy with the last request. ';
+      if (blockedBy || currentRequest) reply.append(forceStopButton());
       break;
     case 'error':
       if (f.code === 'BAD_SETTINGS') { note(`Not saved: ${f.message}`, true); break; }
@@ -647,7 +664,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (!$('confirm').hidden) return closeConfirm(null);
     if (!$('dockmenu').hidden) { $('dockmenu').hidden = true; return; }
-    if (currentRequest) return stop();
+    if (currentRequest || blockedBy) return stop();
     if (mode !== 'mini') goMode('mini');
   } else if (event.ctrlKey && event.shiftKey && (event.key === 'M' || event.key === 'm')) {
     event.preventDefault();

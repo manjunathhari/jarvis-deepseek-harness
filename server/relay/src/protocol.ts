@@ -224,7 +224,8 @@ export type ServerFrame =
   /** Answer to history.get: lines in order; reset when the device's afterSeq was unknown here. */
   | { v: 1; type: 'history'; lines: HistoryLine[]; latestSeq: number; reset: boolean; pending: PendingItem[] }
   | { v: 1; type: 'window.close'; windowId: string }
-  | { v: 1; type: 'busy'; requestId: string }
+  /** activeRequestId: the reply Dan is busy with, so any device can stop it (cancel with that id). */
+  | { v: 1; type: 'busy'; requestId: string; activeRequestId?: string }
   | { v: 1; type: 'error'; code: string; message: string; requestId?: string }
   | { v: 1; type: 'pong'; at: number }
   | {
