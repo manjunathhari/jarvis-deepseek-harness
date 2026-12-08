@@ -355,9 +355,13 @@ const BAND: (f64, f64) = (460.0, 64.0);
 /// Double-click on one tile: only that tile goes out, and the room stays as it is.
 /// Each tile window draws only its tile from the room's own data (so it stays live) and can
 /// be moved and resized.
+///
+/// `async`, so it runs off the main thread: on Windows, building a webview window (or moving
+/// the room) inside a synchronous command, which WebView2 calls from its own message
+/// handler, can lock up the whole app.
 #[cfg(desktop)]
 #[tauri::command]
-pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Vec<TileRect>, whole: Option<bool>) -> Result<usize, String> {
+pub(crate) async fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Vec<TileRect>, whole: Option<bool>) -> Result<usize, String> {
     use tauri::{LogicalPosition, LogicalSize, WebviewUrl, WebviewWindowBuilder};
     let whole = whole.unwrap_or(true);
     let id = room_window(&window, &app, None)?;
@@ -437,9 +441,10 @@ pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Ve
 
 /// "Bring back" (or a double-click on the band or a tile window's bar): the tiles fly back
 /// into the room, which is whole again where it was. With `tile`, only that one comes back.
+/// `async` for the same reason as `room_burst`.
 #[cfg(desktop)]
 #[tauri::command]
-pub(crate) fn room_gather(window: tauri::WebviewWindow, app: AppHandle, tile: Option<String>) -> Result<(), String> {
+pub(crate) async fn room_gather(window: tauri::WebviewWindow, app: AppHandle, tile: Option<String>) -> Result<(), String> {
     let id = room_window(&window, &app, None)?;
     let tile = tile.filter(|t| tile_id_ok(t));
     let leaving: Vec<tauri::WebviewWindow> = tile_windows(&app, &id).into_iter().filter(|w| tile.as_deref().is_none_or(|t| w.label() == format!("{id}{TILE_SEP}{t}"))).collect();
@@ -511,7 +516,10 @@ pub(crate) fn tile_closed(app: &AppHandle, label: &str) {
     if let Some((room, tile)) = label.split_once(TILE_SEP) {
         let out = shared(app).windows.lock().unwrap().get(room).and_then(|w| w.room.as_ref()).is_some_and(|r| r.out.iter().any(|o| o == tile));
         if out {
-            tiles_back(app, room, Some(tile));
+            // This runs inside the window event handler on the main thread: resizing and
+            // focusing the room from here can lock up WebView2, so do it from another thread.
+            let (app, room, tile) = (app.clone(), room.to_string(), tile.to_string());
+            std::thread::spawn(move || tiles_back(&app, &room, Some(&tile)));
         }
     }
 }
