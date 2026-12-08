@@ -340,15 +340,32 @@ export class ErrorBook {
     }
   }
 
-  /** Classes' counts from their day counts; a class with none left is removed. */
+  /**
+   * Classes from what is left: the count from the day counts; first and last seen and the
+   * sample from the surviving entries, else kept inside the surviving days. A class with
+   * nothing left is removed.
+   */
   private recountClasses(keys: string[]): void {
-    const sum = this.db.prepare('SELECT SUM(count) AS n FROM book_days WHERE key = ?')
-    const set = this.db.prepare('UPDATE book_classes SET count = ? WHERE key = ?')
+    const days = this.db.prepare('SELECT SUM(count) AS n, MIN(day) AS first, MAX(day) AS last FROM book_days WHERE key = ?')
+    const rows = this.db.prepare('SELECT MIN(at) AS first, MAX(at) AS last FROM book_entries WHERE key = ?')
+    const latest = this.db.prepare('SELECT message FROM book_entries WHERE key = ? ORDER BY at DESC LIMIT 1')
+    const old = this.db.prepare('SELECT first_at, last_at, sample FROM book_classes WHERE key = ?')
+    const set = this.db.prepare('UPDATE book_classes SET count = ?, first_at = ?, last_at = ?, sample = ? WHERE key = ?')
     const drop = this.db.prepare('DELETE FROM book_classes WHERE key = ?')
     for (const key of keys) {
-      const n = Number((sum.get(key) as Row | undefined)?.n ?? 0)
-      if (n > 0) set.run(n, key)
-      else drop.run(key)
+      const d = days.get(key) as Row | undefined
+      const n = Number(d?.n ?? 0)
+      const c = old.get(key) as Row | undefined
+      if (n <= 0 || c === undefined) { drop.run(key); continue }
+      const dayStart = Date.parse(`${String(d!.first)}T00:00:00Z`)
+      const dayEnd = Date.parse(`${String(d!.last)}T00:00:00Z`) + DAY_MS - 1
+      const r = rows.get(key) as Row | undefined
+      const kept = r?.first !== null && r?.first !== undefined
+      // Entries go after 14 days but day counts stay 90: older days still bound the class.
+      const firstAt = kept && utcDate(Number(r!.first)) <= String(d!.first) ? Number(r!.first) : Math.max(Number(c.first_at), dayStart)
+      const lastAt = kept && utcDate(Number(r!.last)) >= String(d!.last) ? Number(r!.last) : Math.min(Number(c.last_at), dayEnd)
+      const sample = kept ? String((latest.get(key) as Row).message) : String(c.sample)
+      set.run(n, firstAt, lastAt, sample, key)
     }
   }
 
@@ -388,7 +405,9 @@ export class ErrorBook {
     for (const [key, n] of perKey) {
       const c = this.classOf(key)
       if (c === undefined) continue
-      if (c.firstAt >= since) newClasses += 1
+      // A class first seen now counts as new once it repeats (3 or more) or is fatal, so a
+      // single new message after a release does not make health_check warn all day.
+      if (c.firstAt >= since && (n >= 3 || c.severity === 'fatal')) newClasses += 1
       if (top === undefined || n > top.count) top = { kind: c.kind, message: c.sample, count: n }
     }
     return { entries: [...perKey.values()].reduce((a, b) => a + b, 0), fatal, classes: perKey.size, newClasses, ...(top === undefined ? {} : { top }) }
@@ -458,6 +477,25 @@ export function activityError(line: string, id: string): ErrorInput | undefined 
     return { id, ...(at === undefined ? {} : { at }), source: 'relay', device, severity: 'error', kind: 'turn.failed', message: `a reply failed on the ${device}` }
   }
   return undefined
+}
+
+/**
+ * A device's errors.report: keep the entries, and say which ids to acknowledge. Every entry
+ * that reached the relay is acknowledged, also one dropped as empty after cleaning and every
+ * one when the book is off, so a device never sends the same batch forever. Only a failed
+ * write is not acknowledged (the device sends it again later). Stored as device:id, so two
+ * devices that pick the same id never lose each other's entry.
+ */
+export function takeReport(book: ErrorBook | undefined, from: { device: string; phone: boolean }, entries: Array<Omit<ErrorInput, 'source' | 'device'> & { id: string }>): { ids: string[]; bookOff?: true; error?: string } {
+  const ids = entries.map(e => e.id)
+  if (book === undefined) return { ids, bookOff: true }
+  const device = from.device.replace(/[^\w.-]/g, '_').slice(0, 40)
+  try {
+    book.add(entries.map(e => ({ ...e, id: `${device}:${e.id}`.replace(/[^\w.:-]/g, '_').slice(0, 128), source: from.phone ? 'phone' : 'pc', device: from.device })))
+    return { ids }
+  } catch (error) {
+    return { ids: [], error: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 // ── what Dan sees ───────────────────────────────────────────────────────

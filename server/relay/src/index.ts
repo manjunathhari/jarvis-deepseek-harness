@@ -62,7 +62,7 @@ import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handle
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
 import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from './evidence.js'
-import { ERROR_RULES, ErrorBook, registerErrorTools } from './errors.js'
+import { ERROR_RULES, ErrorBook, registerErrorTools, takeReport } from './errors.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -557,6 +557,7 @@ export function apply(ctx: Context): void {
   )
   // ── the error book: what went wrong on the server, the PC and the phone (docs/errors.md) ──
   let errorBook: ErrorBook | undefined
+  let errorBookOffLogged = false
   if (process.env.JARVIS_ERRORS !== '0') {
     try {
       errorBook = new ErrorBook(process.env.JARVIS_ERRORS_DIR ?? join(settings.dshHome, 'jarvis-errors'))
@@ -1565,14 +1566,11 @@ export function apply(ctx: Context): void {
           review.spoken(frame.requestId)
           return
         case 'errors.report': {
-          // Kept first, then acknowledged: the device forgets only what is on the server.
-          if (errorBook === undefined) return
-          try {
-            const ids = errorBook.add(frame.entries.map(e => ({ ...e, source: client.phone ? 'phone' : 'pc', device: client.device })))
-            send({ v: 1, type: 'errors.ack', ids })
-          } catch (error) {
-            ctx.logger.warn(`jarvis-relay: error book: ${errorText(error)}`)
-          }
+          // Every entry seen is acknowledged (errors.ts takeReport), so a device never sends the same batch forever.
+          const r = takeReport(errorBook, { device: client.device, phone: client.phone }, frame.entries)
+          if (r.error !== undefined) ctx.logger.warn(`jarvis-relay: error book: ${r.error}`)
+          if (r.bookOff && !errorBookOffLogged) { errorBookOffLogged = true; ctx.logger.warn('jarvis-relay: error reports from devices are acknowledged but not kept: the error book is off') }
+          if (r.ids.length > 0) send({ v: 1, type: 'errors.ack', ids: r.ids })
           return
         }
         case 'history.get': {

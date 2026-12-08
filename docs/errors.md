@@ -22,7 +22,12 @@ same store folder, same tools, plus the PC and phone halves.
   the default handler runs, without waiting on any lock.
 - After every `ready` (and on each `pong`, every 15 s) the app sends the oldest 20. The relay keeps
   them and answers `errors.ack` with their ids; only then are they removed from the file. A batch
-  with no answer in 30 s is sent again; the relay keeps each id once.
+  with no answer in 30 s is sent again; the relay keeps each id once (stored as `device:id`, so two
+  devices never clash). Every entry that reaches the relay is acknowledged, also one that is empty
+  once cleaned and all of them when the book is off, so no device resends a batch forever; only a
+  failed database write goes unacknowledged.
+- The panic hook appends without waiting if the queue's lock is busy; a line torn that way is
+  skipped when the queue is read.
 - Offline (airplane mode, no network, the server restarting) the queue just waits; entries keep
   the time they happened, not the time they arrived.
 - At most 500 entries wait; past that the oldest go, and one `errors.dropped` entry says how many.
@@ -49,4 +54,6 @@ SQLite (`node:sqlite`, no dependency) at `$DSH_HOME/jarvis-errors/errors.db`
 | `errors_report` | File one by hand |
 | `errors_forget` | Delete a day (`today`, `yesterday` or YYYY-MM-DD, UTC), a class, or everything older than N days; only with `confirm: true` |
 
-`health_check` has a `relay.errors` line: errors of the last 24 h, warn when one is new or fatal.
+`health_check` has a `relay.errors` line: errors of the last 24 h; it warns on anything fatal, or on a
+new class once it has happened 3 times (one new message after a release is not a warning).
+`errors_forget` also corrects each class's first and last time and sample from what is left.

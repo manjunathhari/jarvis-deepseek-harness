@@ -4,7 +4,7 @@ import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ErrorBook, cleanText, fingerprint, findText, summaryText } from '../src/errors.ts'
+import { ErrorBook, cleanText, fingerprint, findText, summaryText, takeReport } from '../src/errors.ts'
 
 const DAY = 86_400_000
 const T0 = Date.parse('2026-12-08T12:00:00Z')
@@ -130,4 +130,56 @@ test('the activity log is read once, with a cursor, and a torn last line waits',
   const rows = book.find({ limit: 10 })
   assert.deepEqual(rows.map(r => r.kind).sort(), ['tool.morning_open', 'tool.x', 'turn.failed'])
   assert.match(findText(rows, T0), /a reply failed on the phone/)
+})
+
+test('every reported entry is acknowledged: kept, dropped as empty, or with the book off', () => {
+  const { book } = fresh()
+  const entries = [
+    { id: 'e-1', at: T0, severity: 'error', kind: 'page.error', message: 'boom' },
+    { id: 'e-2', at: T0, severity: 'error', kind: 'page.error', message: '\u0007\u0008' }, // empty once cleaned
+  ]
+  assert.deepEqual(takeReport(book, { device: 'mypc', phone: false }, entries).ids, ['e-1', 'e-2'])
+  assert.equal(book.find().length, 1)
+  const off = takeReport(undefined, { device: 'mypc', phone: false }, entries)
+  assert.deepEqual(off.ids, ['e-1', 'e-2'])
+  assert.equal(off.bookOff, true)
+})
+
+test('two devices sending the same id keep both entries', () => {
+  const { book } = fresh()
+  const e = [{ id: 'a', at: T0, severity: 'error', kind: 'x', message: 'same id' }]
+  takeReport(book, { device: 'mypc', phone: false }, e)
+  takeReport(book, { device: 'phone', phone: true }, e)
+  assert.deepEqual(book.find().map(r => r.source).sort(), ['pc', 'phone'])
+})
+
+test('after forget, a class keeps the first and last time and sample of what is left', () => {
+  const { book } = fresh()
+  book.add([
+    { id: 'old', at: T0 - 2 * DAY, source: 'pc', severity: 'error', kind: 'a', message: 'Could not move w-1' },
+    { id: 'mid', at: T0 - DAY, source: 'pc', severity: 'error', kind: 'a', message: 'Could not move w-2' },
+    { id: 'new', at: T0 - 1000, source: 'pc', severity: 'error', kind: 'a', message: 'Could not move w-3' },
+  ])
+  book.forget({ day: '2026-12-06' })
+  let c = book.summary(7).classes[0]
+  assert.equal(c.firstAt, T0 - DAY)
+  assert.equal(c.count, 2)
+  book.forget({ day: '2026-12-08' })
+  c = book.summary(7).classes[0]
+  assert.equal(c.lastAt, T0 - DAY)
+  assert.equal(c.sample, 'Could not move w-2')
+  // The forgotten day no longer counts: the class is now first seen on the 7th, so it is new in a 2-day summary.
+  book.add([{ id: 'again', at: T0, source: 'pc', severity: 'error', kind: 'a', message: 'Could not move w-4' }])
+  assert.equal(book.summary(2).classes[0].isNew, true)
+  assert.equal(book.summary(2).classes[0].firstAt, T0 - DAY)
+})
+
+test('health counts a new class only once it repeats or is fatal', () => {
+  const { book } = fresh()
+  book.add([{ id: 'one', at: T0, source: 'pc', severity: 'error', kind: 'a', message: 'once' }])
+  assert.equal(book.recent(24).newClasses, 0)
+  book.add([1, 2].map(i => ({ id: `r${i}`, at: T0, source: 'pc', severity: 'error', kind: 'a', message: 'once' })))
+  assert.equal(book.recent(24).newClasses, 1)
+  book.add([{ id: 'f', at: T0, source: 'pc', severity: 'fatal', kind: 'panic', message: 'boom' }])
+  assert.equal(book.recent(24).newClasses, 2)
 })
