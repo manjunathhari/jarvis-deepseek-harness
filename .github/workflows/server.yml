@@ -137,6 +137,9 @@ jobs:
           # Optional: used first when the repository has these secrets.
           LOOKOUT_BRAVE_KEY: ${{ secrets.LOOKOUT_BRAVE_KEY }}
           LOOKOUT_TAVILY_KEY: ${{ secrets.LOOKOUT_TAVILY_KEY }}
+      - name: Servier Medical Art live checks (Wikimedia Commons)
+        if: always()
+        run: node server/test/servier-live.mjs
 
   # The Morning Room against the real web: every feed in config/sources.json, every YouTube
   # channel id (its public uploads feed), and the service filling its cache. Reports without
