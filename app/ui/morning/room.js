@@ -204,6 +204,16 @@
       if (report) this.room.event({ event: 'player', player: this.id, state: 'idle' });
     }
 
+    /** Gone quiet without telling anyone (its tile is out in its own window, which plays it now). */
+    silence() {
+      clearTimeout(this.stallTimer);
+      clearTimeout(this.reportTimer);
+      this.cmd = null;
+      this.info = { state: 'idle' };
+      this.wantMuted = true;
+      this.drawIdle();
+    }
+
     /** Sound on or off. Only one player has sound: turning it on here mutes the others. */
     setSound(on, volume) {
       if (on) {
@@ -327,8 +337,12 @@
       this.host = host;
       this.opts = opts;
       this.device = opts.device;
+      // A tile out in its own window (PC): the room draws only that tile, filling the window.
+      this.single = opts.single || null;
+      this.band = null;             // { count } while the tiles are out and this room is a band
+      this.out = new Set();         // tiles out in their own windows (PC): the room keeps an empty spot
       this.data = clean(data ?? {});
-      this.root = el('div', `mr-room mr-${this.device}`);
+      this.root = el('div', `mr-room mr-${this.device}${this.single ? ' mr-single' : ''}`);
       this.head = el('div', 'mr-head');
       // The spoken morning review's bar: what Dan is reading, and buttons to steer him.
       this.reviewBar = el('div', 'mr-review');
@@ -337,13 +351,62 @@
       this.review = null;           // { label, step, total, title } while a review runs
       this.focus = null;            // { tile, item } the review is on
       this.grid = el('div', 'mr-grid');
-      this.root.append(this.head, this.reviewBar, this.grid);
+      this.bandBar = el('div', 'mr-band-bar');
+      this.bandBar.hidden = true;
+      this.root.append(this.head, this.reviewBar, this.grid, this.bandBar);
       host.replaceChildren(this.root);
       this.players = new Map();     // tile id -> Player
       this.lead = PLAYER_IDS[0];    // the phone shows this player large (the one with sound, else the last tapped)
       this.tickTimer = setInterval(() => this.refreshTimes(), 30_000);
       this.render();
-      this.event({ event: 'ready' });
+      if (!this.single) this.event({ event: 'ready' });
+    }
+
+    /** A player command for a player this view does not draw (out in a tile window, or not this tile). */
+    notMine(cmd) {
+      if (!['play', 'cue', 'offer', 'stop', 'pause', 'resume', 'mute', 'unmute', 'volume'].includes(cmd?.action)) return false;
+      if (this.band) return true;
+      if (!this.single && this.out.has(cmd.player || PLAYER_IDS[0])) return true;
+      return !!this.single && (cmd.player || PLAYER_IDS[0]) !== this.single;
+    }
+
+    /**
+     * The tiles went out into their own windows: this room becomes a small band (and stops
+     * its own players quietly: the tile windows play them now). null brings it back.
+     */
+    setBand(band) {
+      this.band = band;
+      this.root.classList.toggle('mr-band', !!band);
+      this.bandBar.hidden = !band;
+      if (band) {
+        for (const p of this.players.values()) p.silence();
+        const text = el('span', 'mr-band-text', `❄ Morning Room · ${band.count} tile${band.count === 1 ? '' : 's'} out`);
+        const back = this.opts.bringBack ? [button('mr-btn mr-bring-back', '⤺ Bring back', 'Bring every tile back into the room', () => this.opts.bringBack())] : [];
+        const tools = this.opts.headTools?.();
+        this.bandBar.replaceChildren(text, ...back, ...(tools ? [tools] : []));
+      } else {
+        this.root.classList.remove('mr-bursting');
+        this.root.classList.add('mr-gathered');
+        setTimeout(() => this.root.classList.remove('mr-gathered'), 420);
+        this.renderHead();
+      }
+    }
+
+    /** The tiles that are out in their own windows: their spots here stay empty and quiet. */
+    setOut(ids) {
+      const out = new Set((ids ?? []).map(String));
+      if (out.size === this.out.size && [...out].every(id => this.out.has(id))) return;
+      this.out = out;
+      for (const [id, p] of this.players) if (out.has(id)) p.silence();
+      this.render();
+    }
+
+    /** Where each visible tile is, for the app to open its window in the same spot. */
+    tileRects() {
+      return [...this.grid.querySelectorAll(':scope > .mr-tile:not([hidden]):not(.mr-out)')].map((n) => {
+        const r = n.getBoundingClientRect();
+        return { id: n.dataset.id, title: n.querySelector('.mr-tile-name')?.textContent ?? '', x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+      });
     }
 
     get layout() { return this.data.layout ?? { tiles: [] }; }
@@ -357,10 +420,14 @@
 
     event(e) { Promise.resolve(this.opts.send(e)).catch(() => {}); }
     command(cmd) {
+      if (this.notMine(cmd)) return;
+      if (this.single && (cmd?.action === 'review' || cmd?.action === 'review_end')) return;
       switch (cmd?.action) {
         case 'focus': this.focus = { tile: String(cmd.tile ?? ''), item: Number.isInteger(cmd.item) ? cmd.item : null }; this.showFocus(true); return;
         case 'review': this.review = { label: String(cmd.label ?? ''), step: cmd.step ?? 0, total: cmd.total ?? 0, title: String(cmd.title ?? '') }; this.drawReview(); return;
         case 'review_end': this.review = null; this.focus = null; this.drawReview(); this.showFocus(false); return;
+        // Tiles out into their own windows and back: the PC window does those (morning.js).
+        case 'popout': case 'popout_all': case 'gather': return;
         default: this.player(cmd?.player).command(cmd);
       }
     }
@@ -392,7 +459,7 @@
         node?.classList.toggle('mr-slim', slim);
         if (node && slim) node.style.gridRow = 'auto / span 1';
         else if (node && this.device === 'phone') node.style.gridRow = `auto / span ${t.state === 'collapsed' ? 1 : t.h}`;
-        const hidden = t.state === 'collapsed' || (!!expanded && expanded !== t) || slim;
+        const hidden = t.state === 'collapsed' || (!!expanded && expanded !== t) || slim || this.out.has(t.id);
         const p = this.players.get(t.id);
         p?.setHidden(hidden);
         const strip = node?.querySelector('.mr-strip');
@@ -441,6 +508,7 @@
 
     /** A hand change: worked out by the core, drawn at once, saved on the server. */
     change(op) {
+      if (this.single || this.band) return;
       if (!core()?.ready) { this.opts.toast?.('The room is still loading.'); return; }
       try {
         const layout = core().call('apply', { layout: this.layout, op, device: this.device });
@@ -453,6 +521,7 @@
     }
 
     renderHead() {
+      if (this.single) { this.head.hidden = true; return; }
       const title = el('div', 'mr-title', 'Morning Room');
       const when = el('div', 'mr-asof');
       when.dataset.asof = String(this.data.asOf ?? '');
@@ -482,7 +551,9 @@
 
     render() {
       this.renderHead();
-      const tiles = [...this.layout.tiles];
+      const tiles = this.single
+        ? this.layout.tiles.filter(t => t.id === this.single).map(t => ({ ...t, state: 'normal' }))
+        : [...this.layout.tiles];
       const expanded = tiles.find(t => t.state === 'expanded');
       this.grid.classList.toggle('mr-has-expanded', !!expanded);
       this.grid.style.setProperty('--row', `${ROW_PX}px`);
@@ -508,7 +579,8 @@
 
     drawTile(node, t, expanded) {
       const rows = t.state === 'collapsed' ? 1 : t.h;
-      node.className = `mr-tile mr-${t.type} mr-${t.state}`;
+      const out = !this.single && this.out.has(t.id);
+      node.className = `mr-tile mr-${t.type} mr-${t.state}${out ? ' mr-out' : ''}`;
       node.hidden = !!expanded && expanded !== t;
       if (this.device === 'phone') {
         node.style.gridColumn = '1 / -1';
@@ -535,16 +607,27 @@
           () => this.change({ action: t.state === 'expanded' ? 'restore' : 'expand', tile: t.id })),
         button('mr-tool', '×', `Remove ${name}`, () => this.change({ action: 'remove', tile: t.id })),
       );
-      bar.append(label, tools);
+      if (this.opts.popOut && !this.single && !out) {
+        tools.prepend(button('mr-tool', '↗', `Pop ${name} out into its own window`, () => this.opts.popOut(t.id)));
+        bar.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) this.opts.popOut(t.id); });
+      }
+      bar.append(label, ...(this.single ? [] : [tools]));
+      if (this.single) this.opts.tileBar?.(bar);
       // The body stays in place (never taken out and put back), so a playing video is not reloaded.
       const oldBar = node.querySelector(':scope > .mr-tile-bar');
       if (oldBar) oldBar.replaceWith(bar); else node.prepend(bar);
       let body = node.querySelector(':scope > .mr-tile-body');
       if (!body) { body = el('div', 'mr-tile-body'); node.append(body); }
       node.querySelector(':scope > .mr-grip')?.remove();
-      body.hidden = t.state === 'collapsed';
-      if (t.state !== 'collapsed') this.drawBody(body, t);
-      if (this.device === 'pc' && t.state === 'normal' && !expanded) {
+      body.hidden = t.state === 'collapsed' || out;
+      node.querySelector(':scope > .mr-out-spot')?.remove();
+      if (out) {
+        const spot = el('div', 'mr-out-spot');
+        spot.append(el('span', 'mr-out-text', `↗ ${name} is in its own window`),
+          button('mr-btn mr-bring-back', '⤺ Bring back', `Put ${name} back in the room`, () => this.opts.bringBack?.(t.id)));
+        node.append(spot);
+      } else if (t.state !== 'collapsed') this.drawBody(body, t);
+      if (this.device === 'pc' && t.state === 'normal' && !expanded && !this.single && !out) {
         this.dragToMove(node, bar, t);
         const grip = el('div', 'mr-grip');
         grip.title = 'Drag to resize';

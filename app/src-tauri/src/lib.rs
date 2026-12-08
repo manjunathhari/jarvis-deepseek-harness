@@ -427,7 +427,8 @@ fn save_settings(app: AppHandle, server_url: String, device_token: String) -> Re
 #[cfg(desktop)]
 #[tauri::command]
 fn window_content(window: tauri::WebviewWindow, app: AppHandle) -> Result<WindowContent, String> {
-    shared(&app).windows.lock().unwrap().get(window.label()).cloned().ok_or_else(|| "No content.".into())
+    // A Morning Room tile in its own window reads its room's content.
+    shared(&app).windows.lock().unwrap().get(room::room_of(window.label())).cloned().ok_or_else(|| "No content.".into())
 }
 
 // ── task windows ─────────────────────────────────────────────────────────
@@ -612,10 +613,16 @@ fn window_updated(app: &AppHandle, window_id: &str, title: Option<&str>, _conten
         }
     }
     let _ = app.emit_to(window_id, "content-updated", ());
+    for tile in room::tile_windows(app, window_id) {
+        let _ = tile.emit("content-updated", ());
+    }
 }
 
 #[cfg(desktop)]
 fn close_window(app: &AppHandle, window_id: &str) {
+    for tile in room::tile_windows(app, window_id) {
+        let _ = tile.destroy();
+    }
     if let Some(win) = app.get_webview_window(window_id) {
         let _ = win.destroy();
     }
@@ -946,7 +953,17 @@ fn run_desktop() {
             if !label.starts_with("w-") {
                 return;
             }
+            // A Morning Room tile out in its own window is part of its room, not a task window.
+            if room::is_tile_window(&label) {
+                #[cfg(desktop)]
+                if matches!(event, WindowEvent::Destroyed) {
+                    room::tile_closed(app, &label);
+                }
+                return;
+            }
             match event {
+                // A room shrunk to its band is not remembered at that size.
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) if room::is_burst(app, &label) => {}
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                     // Dragged or resized by hand (or by us): list_windows reads it
                     // live, and the spot is remembered for this title.
@@ -956,6 +973,10 @@ fn run_desktop() {
                 }
                 WindowEvent::Focused(true) => wm::on_focus(app, &label),
                 WindowEvent::Destroyed => {
+                    // Closing the room's band closes the tiles that are out.
+                    for tile in room::tile_windows(app, &label) {
+                        let _ = tile.destroy();
+                    }
                     let by_server = shared(app).closing.lock().unwrap().remove(&label);
                     shared(app).windows.lock().unwrap().remove(&label);
                     wm::forget(app, &label);
@@ -1002,6 +1023,8 @@ fn run_desktop() {
             artifact::artifact_fullscreen,
             room::room_event,
             room::room_open_link,
+            room::room_burst,
+            room::room_gather,
             place::device_position,
             voice::voice_start,
             voice::voice_stop,

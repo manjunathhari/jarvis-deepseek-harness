@@ -50,6 +50,8 @@ fn main() {
             "device_position",
             "room_event",
             "room_open_link",
+            "room_burst",
+            "room_gather",
         ]),
     ))
     .expect("failed to run tauri build script");

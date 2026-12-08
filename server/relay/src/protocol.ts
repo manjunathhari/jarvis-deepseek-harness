@@ -56,7 +56,9 @@ export const JEEVES_TOPICS = ['models', 'harness', 'voice', 'memory', 'safety'] 
 
 /** The Morning Room window reports: it is ready, the player changed, or the user rearranged its tiles. */
 export interface RoomEventFrame {
-  v: 1; type: 'room.event'; windowId: string; event: 'ready' | 'player' | 'layout' | 'review' | 'play'
+  v: 1; type: 'room.event'; windowId: string; event: 'ready' | 'player' | 'layout' | 'review' | 'play' | 'tiles'
+  /** For event tiles (PC): the tiles out in their own windows, and whether the room is a band. */
+  out?: string[]; band?: boolean
   /** Which of the room's players (its tile id); none means the first. */
   player?: string
   /** For event review: a button on the review bar. */
@@ -70,7 +72,7 @@ export interface RoomEventFrame {
  * Player commands, plus the morning review's: focus lights up a tile (and one headline in it),
  * review shows the review bar with the line being read, review_end hides it.
  */
-export const ROOM_ACTIONS = ['play', 'cue', 'pause', 'resume', 'stop', 'mute', 'unmute', 'volume', 'offer', 'focus', 'review', 'review_end'] as const
+export const ROOM_ACTIONS = ['play', 'cue', 'pause', 'resume', 'stop', 'mute', 'unmute', 'volume', 'offer', 'focus', 'review', 'review_end', 'popout', 'popout_all', 'gather'] as const
 /** The room's players are tiles with these ids (a cue shows a video that starts on a tap). */
 export const ROOM_PLAYER_IDS = ['t-player', 't-player-2', 't-player-3'] as const
 export type RoomAction = typeof ROOM_ACTIONS[number]
@@ -392,8 +394,13 @@ const TILE_TYPES = ['weather', 'top-story', 'headlines', 'ticker', 'player', 'se
 
 function parseRoomEvent(f: Record<string, unknown>): RoomEventFrame {
   const bad = () => new Error('invalid room.event')
-  if (!str(f.windowId) || (f.event !== 'ready' && f.event !== 'player' && f.event !== 'layout' && f.event !== 'review' && f.event !== 'play')) throw bad()
+  if (!str(f.windowId) || (f.event !== 'ready' && f.event !== 'player' && f.event !== 'layout' && f.event !== 'review' && f.event !== 'play' && f.event !== 'tiles')) throw bad()
   const out: RoomEventFrame = { v: 1, type: 'room.event', windowId: f.windowId, event: f.event }
+  if (f.event === 'tiles') {
+    if (!Array.isArray(f.out) || f.out.length > 24 || !f.out.every(t => typeof t === 'string' && /^[A-Za-z0-9-]{1,40}$/.test(t)) || typeof f.band !== 'boolean') throw bad()
+    out.out = f.out as string[]
+    out.band = f.band
+  } else if (f.out !== undefined || f.band !== undefined) throw bad()
   if (f.event === 'review') {
     if (!(REVIEW_ACTIONS as readonly unknown[]).includes(f.action)) throw bad()
     out.action = f.action as ReviewAction

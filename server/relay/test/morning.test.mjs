@@ -2,7 +2,7 @@
 // tile lookup and the room.event frame.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { MorningClient, MorningError, PlayerDefaultsStore, choosePlayer, makeRoomOps, findChannel, matchPlayers, playersText, channelChangeText, channelListText, clock, digestText, findTile, handleRoomEvent, openText, plain, playerText, resetText, scopeOf, searchText, subscribers, topText } from '../src/morning.ts'
+import { MorningClient, MorningError, PlayerDefaultsStore, choosePlayer, makeRoomOps, findChannel, matchPlayers, playersText, channelChangeText, channelListText, clock, digestText, findTile, handleRoomEvent, openText, tilesOutText, waitTiles, plain, playerText, resetText, scopeOf, searchText, subscribers, topText } from '../src/morning.ts'
 import { parseClientFrame } from '../src/protocol.ts'
 
 const now = Date.UTC(2026, 11, 6, 6, 0) // ms
@@ -352,4 +352,27 @@ test('a new room starts both default channels muted; the phone cues player 2; on
     assert.match(r.message, /on player 2/)
     assert.equal(room.lastPlayer, 't-player-2')
   }
+})
+
+test('the PC reports which tiles are out in their own windows; Dan waits for it and says it', async () => {
+  const room = { windows: new Map(), players: new Map() }
+  const layout = { tiles: [{ id: 't-weather', type: 'weather', title: 'Weather', scope: '', x: 0, y: 0, w: 3, h: 4, state: 'normal' }, { id: 't-player', type: 'player', title: 'YouTube 1', scope: '', x: 0, y: 4, w: 6, h: 6, state: 'normal' }] }
+  assert.equal(tilesOutText(layout, undefined), 'All tiles are in the room.')
+  const waiting = waitTiles(room, 'w-1', 1000)
+  const other = waitTiles(room, 'w-2', 30)
+  await handleRoomEvent({}, room, 'pc', { windowId: 'w-1', event: 'tiles', out: ['t-weather'], band: false }, () => {})
+  const t = await waiting
+  assert.deepEqual(t.out, ['t-weather'])
+  assert.equal(await other, undefined, 'another window\'s wait runs out on its own')
+  assert.equal(room.tileWaiters.get('w-1').length, 0)
+  assert.equal(tilesOutText(layout, t), 'Out in their own windows: t-weather Weather.')
+  await handleRoomEvent({}, room, 'pc', { windowId: 'w-1', event: 'tiles', out: ['t-weather', 't-player'], band: true }, () => {})
+  assert.match(tilesOutText(layout, room.tilesOut.get('w-1')), /t-weather Weather, t-player YouTube 1\. The room is a small band/)
+})
+
+test('a tiles report parses only with tile ids and band', () => {
+  assert.deepEqual(parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'tiles', out: ['t-weather'], band: false })), { v: 1, type: 'room.event', windowId: 'w-1', event: 'tiles', out: ['t-weather'], band: false })
+  assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'tiles', out: ['<b>'], band: false })))
+  assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'tiles', out: [] })))
+  assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'ready', out: [], band: true })))
 })

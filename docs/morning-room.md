@@ -238,6 +238,39 @@ frame: `t-player`, `t-player-2` and `t-player-3` (shown as YouTube 1, 2 and 3).
   plus a 1-unit video lookup, cached), so no new searches. The review's "play that" uses
   player 1.
 
+## Tiles out in their own windows (PC)
+
+Double-click the room's header: the tiles frost over, crack free, and each goes out into
+its own frameless glass window at the same spot and size (`room_burst`, `whole: true`),
+and the room shrinks to a small dark band at its top ("7 tiles out" and a "⤺ Bring back"
+button; the room's minimum size is lifted while it is a band). Every tile window can be
+moved (by its bar), resized and put on another screen; it draws only its tile from the
+room's own data, so headlines stay live and a player keeps taking commands.
+
+Double-click one tile's bar (or press its ↗): only that tile goes out (`whole: false`); the
+room stays as it is, with a dashed empty spot ("↗ Weather is in its own window", "⤺ Bring
+back"). The room keeps the list of tiles that are out (`out`).
+
+Coming back (`room_gather`): "Bring back" on the band (or a double-click on it) brings
+every tile home and the room returns to its old place and size. "⤺ Back" on a tile window,
+a double-click on its bar, "Bring back" on its empty spot, or closing the tile window
+brings only that tile home. When the last tile of a band comes home, the room is whole again.
+
+Dan does the same with `room_tile` (PC only): `pop_out` (a tile), `pop_out_all`,
+`bring_back` (a tile, or all). The relay sends `room.cmd` `popout` / `popout_all` /
+`gather`, the room page does it, and the app reports `room.event` `tiles` (`out`, `band`)
+after every change, whoever made it, so `room_tile list` says which tiles are out. Dan waits
+at most 4 s for that report; an app that does not answer gets "unverified", never a hang.
+
+- A tile window's label is `<room id>--<tile id>`. It reads its room's content, its events
+  count as the room's (`room_of`), it sends no layout, and it gets the room's `room-cmd`
+  and `content-updated` too. Closing the room (or its band) closes them.
+- A player reloads when it moves window (a second or two of black; live streams rejoin
+  live). While the tiles are out the room's own players are silent; on gathering they
+  replay what each player was last told.
+- The double click replaces "maximise" on the room's header. The phone has no separate
+  windows, so it keeps its stack.
+
 ## Not yet
 
 More regions and topics (G7, continents), a queue and history for the player, transcripts, Dan remembering news preferences,

@@ -16,10 +16,10 @@ const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning"];
 /// Player commands for a Morning Room window (`room.cmd`).
 /// focus lights up a tile, review shows the morning review's bar, review_end hides it.
 /// cue shows a video ready to play (a tap starts it) without loading the player.
-pub const ROOM_ACTIONS: &[&str] = &["play", "cue", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
+pub const ROOM_ACTIONS: &[&str] = &["play", "cue", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end", "popout", "popout_all", "gather"];
 /// The room's YouTube players (tile ids); a command or event without one means the first.
 const PLAYER_IDS: &[&str] = &["t-player", "t-player-2", "t-player-3"];
-const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review", "play"];
+const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review", "play", "tiles"];
 /// Buttons on the morning review's bar (`room.event` review).
 const REVIEW_ACTIONS: &[&str] = &["next", "back", "stop", "more", "play", "start", "pause", "resume"];
 const PLAYER_STATES: &[&str] = &["idle", "unstarted", "playing", "paused", "buffering", "cued", "ended", "error"];
@@ -368,9 +368,21 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         }
         // The Morning Room window: it is ready, the player changed, or the user rearranged tiles.
         "room.event" => {
-            only_keys(obj, &["v", "type", "windowId", "event", "state", "videoId", "title", "channel", "volume", "muted", "live", "error", "layout", "action", "player"])?;
+            only_keys(obj, &["v", "type", "windowId", "event", "state", "videoId", "title", "channel", "volume", "muted", "live", "error", "layout", "action", "player", "out", "band"])?;
             id(obj, "windowId")?;
-            let event = obj.get("event").and_then(Value::as_str).filter(|e| ROOM_EVENTS.contains(e)).ok_or("room.event event must be ready, player, layout, review or play")?;
+            let event = obj.get("event").and_then(Value::as_str).filter(|e| ROOM_EVENTS.contains(e)).ok_or("room.event event must be ready, player, layout, review, play or tiles")?;
+            // Tiles out in their own windows (PC), and whether the room is a band.
+            if event == "tiles" {
+                let out = obj.get("out").and_then(Value::as_array).ok_or("room.event tiles needs out")?;
+                if out.len() > 24 || !out.iter().all(|t| t.as_str().is_some_and(tile_id_ok)) {
+                    return Err("room.event out must be tile ids".into());
+                }
+                if !obj.get("band").is_some_and(Value::is_boolean) {
+                    return Err("room.event tiles needs band".into());
+                }
+            } else if obj.contains_key("out") || obj.contains_key("band") {
+                return Err("only a tiles event carries out and band".into());
+            }
             match (event, obj.get("action")) {
                 ("review", Some(a)) if a.as_str().is_some_and(|a| REVIEW_ACTIONS.contains(&a)) => {}
                 ("review", _) => return Err("room.event review needs a known action".into()),
@@ -399,6 +411,11 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         }
         _ => Err("unknown frame type".into()),
     }
+}
+
+/// A tile id: short letters, digits and dashes.
+fn tile_id_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// YouTube ids are 11 characters of letters, digits, - and _.
@@ -692,9 +709,12 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             let action = obj.get("action").and_then(Value::as_str).filter(|a| ROOM_ACTIONS.contains(a)).ok_or("room.cmd action is not allowed")?;
             check_player_fields(obj)?;
             if let Some(t) = obj.get("tile") {
-                if !t.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+                if !t.as_str().is_some_and(tile_id_ok) {
                     return Err("room.cmd tile must be a tile id".into());
                 }
+            }
+            if action == "popout" && !obj.contains_key("tile") {
+                return Err("room.cmd popout needs a tile".into());
             }
             if let Some(l) = obj.get("label") {
                 if !l.as_str().is_some_and(|s| s.chars().count() <= 60) {
@@ -995,6 +1015,16 @@ mod tests {
         assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"review_end"}"#), Ok(ServerFrame::Other));
         assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"focus"}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"focus","tile":"<b>"}"#).is_err());
+        // Dan sends tiles out into their own windows and brings them back.
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"popout","tile":"t-weather"}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"popout"}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"popout_all"}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"gather"}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"gather","tile":"t-player-2"}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"tiles","out":["t-weather","t-player"],"band":false}"#), Ok(ClientFrame::RoomEvent));
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"tiles","out":["<b>"],"band":false}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"tiles","out":[]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"ready","out":[],"band":true}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"room.cmd","windowId":"w-1","action":"review","step":1000}"#).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"morning","time":"07:30","days":[1],"length":10,"mode":"speak","device":"auto","zone":"Asia/Kolkata","active":false}"#), Ok(ServerFrame::Other));
     }
