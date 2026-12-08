@@ -38,6 +38,7 @@ print(xml)
 #   page (Dan's voice) is not paused or killed with the screen off.
 # - Battery: DanAndroid.batteryExempt() / askBatteryExemption() / openAppSettings().
 # - Morning Room: window.DanAndroid.openYouTube(videoId) opens a video in the YouTube app.
+# - Reminders: window.DanAndroid.notifyReminder(json) raises a notification on the Reminders channel.
 import re
 
 here = pathlib.Path(__file__).resolve().parent
@@ -67,7 +68,7 @@ assert len(activities) == 1, f"expected one MainActivity.kt, found {activities}"
 activity = activities[0]
 src = activity.read_text()
 package = re.search(r"^package\s+([\w.]+)", src, re.M).group(1)
-for name in ("DanAwake.kt", "DanService.kt"):
+for name in ("DanAwake.kt", "DanService.kt", "DanReminders.kt"):
     code = (here / "kotlin" / name).read_text()
     code = re.sub(r"^package\s+[\w.]+", f"package {package}", code, count=1, flags=re.M)
     (activity.parent / name).write_text(code)
@@ -126,6 +127,10 @@ members = """
             }
             DanService.report(json)
         }
+
+        /** A reminder came due: {title, lines}. A real notification with sound (DanReminders.kt). */
+        @android.webkit.JavascriptInterface
+        fun notifyReminder(json: String) { DanReminders.show(this@MainActivity, json) }
 
         /** Something happened that counts as use (a reply arrived, the user spoke). */
         @android.webkit.JavascriptInterface

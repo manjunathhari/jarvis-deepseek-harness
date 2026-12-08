@@ -45,6 +45,7 @@ pub enum ClientFrame {
     HelperCancel,
     JeevesSet,
     MorningSet,
+    RemindersSet,
     Spoken,
     RoomEvent,
     HistoryGet,
@@ -289,6 +290,22 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
                 }
             }
             Ok(ClientFrame::MorningSet)
+        }
+        // Reminder settings from the Settings panel (quiet hours, device, speak or show); the relay checks them again.
+        "reminders.set" => {
+            only_keys(obj, &["v", "type", "quietStart", "quietEnd", "device", "mode"])?;
+            for key in ["quietStart", "quietEnd"] {
+                if obj.get(key).is_some_and(|t| !t.as_str().is_some_and(hhmm_ok)) {
+                    return Err(format!("{key} must be HH:MM"));
+                }
+            }
+            if obj.get("device").is_some_and(|m| !m.as_str().is_some_and(|m| matches!(m, "auto" | "pc" | "phone"))) {
+                return Err("device must be auto, pc or phone".into());
+            }
+            if obj.get("mode").is_some_and(|m| !m.as_str().is_some_and(|m| matches!(m, "speak" | "show"))) {
+                return Err("mode must be speak or show".into());
+            }
+            Ok(ClientFrame::RemindersSet)
         }
         // The device finished reading a line of the morning review aloud.
         "spoken" => {
@@ -543,6 +560,43 @@ fn check_room(room: &Value) -> Result<(), String> {
     walk(room, "room", 0)
 }
 
+/// "7:05" or "07:05" (24-hour).
+fn hhmm_ok(s: &str) -> bool {
+    let mut parts = s.split(':');
+    let h = parts.next().and_then(|h| (1..=2).contains(&h.len()).then(|| h.parse::<u8>().ok()).flatten());
+    let m = parts.next().and_then(|m| (m.len() == 2).then(|| m.parse::<u8>().ok()).flatten());
+    parts.next().is_none() && h.is_some_and(|h| h < 24) && m.is_some_and(|m| m < 60)
+}
+
+/// A reminder coming due (`reminder`), for the phone's notification: short plain lines only.
+fn check_reminder(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "items"])?;
+    let items = obj.get("items").and_then(Value::as_array).ok_or("reminder items must be a list")?;
+    if items.is_empty() || items.len() > 10 {
+        return Err("reminder has 1 to 10 items".into());
+    }
+    for item in items {
+        let r = item.as_object().ok_or("a reminder item must be an object")?;
+        only_keys(r, &["id", "kind", "time", "text", "late"])?;
+        if !r.get("id").and_then(Value::as_u64).is_some_and(|n| n <= MAX_SAFE_INTEGER) {
+            return Err("a reminder item needs a number".into());
+        }
+        if !r.get("kind").and_then(Value::as_str).is_some_and(|k| k == "reminder" || k == "todo") {
+            return Err("a reminder item is a reminder or a to-do".into());
+        }
+        if !r.get("time").and_then(Value::as_str).is_some_and(hhmm_ok) {
+            return Err("a reminder item's time must be HH:MM".into());
+        }
+        if !r.get("text").and_then(Value::as_str).is_some_and(|t| !t.is_empty() && t.chars().count() <= 300) {
+            return Err("a reminder item's text is 1 to 300 characters".into());
+        }
+        if r.get("late").is_some_and(|l| !l.as_str().is_some_and(|l| l.chars().count() <= 40)) {
+            return Err("a reminder item's late note is short text".into());
+        }
+    }
+    Ok(())
+}
+
 /// The Work window's data (relay work.ts): known sections only, plain field names, short
 /// strings, bounded lists and depth. Paths are shown as text, never opened by the window.
 fn check_work(work: &Value) -> Result<(), String> {
@@ -652,7 +706,7 @@ fn check_error_entries(obj: &Map<String, Value>) -> Result<(), String> {
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
-    "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "errors.ack",
+    "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "errors.ack",
 ];
 
 const MAX_HISTORY_LINES: u64 = 300;
@@ -827,6 +881,15 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
                 ("window.update", _, Some(a)) => check_artifact_update(a)?,
                 _ => {}
             }
+            Ok(ServerFrame::Other)
+        }
+        "reminder" => {
+            check_reminder(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        // Reminder settings, for the Settings panel.
+        "reminders" => {
+            only_keys(obj, &["v", "type", "quietStart", "quietEnd", "device", "mode", "zone"])?;
             Ok(ServerFrame::Other)
         }
         // Player commands for a Morning Room window.
@@ -1159,6 +1222,24 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"morning.set","mode":"loud"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"morning.set","script":"x"}"#).is_err());
         assert_eq!(check_client(r#"{"v":1,"type":"morning.set","removeChannel":"timestest"}"#), Ok(ClientFrame::MorningSet));
+    }
+
+    #[test]
+    fn reminder_frames() {
+        assert_eq!(
+            check_client(r#"{"v":1,"type":"reminders.set","quietStart":"23:00","quietEnd":"7:00","device":"phone","mode":"show"}"#),
+            Ok(ClientFrame::RemindersSet)
+        );
+        assert!(check_client(r#"{"v":1,"type":"reminders.set","quietStart":"24:00"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"reminders.set","mode":"shout"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"reminders.set","extra":1}"#).is_err());
+        let ok = r#"{"v":1,"type":"reminder","items":[{"id":1,"kind":"reminder","time":"19:00","text":"take the tablets"},{"id":3,"kind":"todo","time":"18:30","text":"buy milk","late":"1 h 20 min"}]}"#;
+        assert_eq!(check_server(ok), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"reminder","items":[]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"reminder","items":[{"id":1,"kind":"reminder","time":"19:00","text":"x","url":"https://a"}]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"reminder","items":[{"id":1,"kind":"alarm","time":"19:00","text":"x"}]}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"reminders","quietStart":"23:00","quietEnd":"07:00","device":"auto","mode":"speak","zone":"Asia/Kolkata"}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"reminders","html":"<b>"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"morning.set","removeChannel":"Bad Key"}"#).is_err());
         assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"play","videoId":"LokSabha002"}"#), Ok(ClientFrame::RoomEvent));
         assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"play","channel":"timestest"}"#), Ok(ClientFrame::RoomEvent));

@@ -56,3 +56,11 @@ test('errors.report entries are checked like the gate does', () => {
     assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'errors.report', entries })))
   }
 })
+
+test('reminders.set: only the four settings, checked', () => {
+  assert.deepEqual(parseClientFrame('{"v":1,"type":"reminders.set","quietStart":"23:00","quietEnd":"7:00","device":"phone","mode":"show"}'),
+    { v: 1, type: 'reminders.set', quietStart: '23:00', quietEnd: '7:00', device: 'phone', mode: 'show' })
+  for (const bad of ['{"v":1,"type":"reminders.set","quietStart":"24:00"}', '{"v":1,"type":"reminders.set","mode":"loud"}', '{"v":1,"type":"reminders.set","x":1}']) {
+    assert.throws(() => parseClientFrame(bad), /invalid reminders.set/)
+  }
+})

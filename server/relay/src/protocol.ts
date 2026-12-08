@@ -19,6 +19,7 @@ export type ClientFrame =
   | { v: 1; type: 'helper.cancel'; helperId: string }
   | ({ v: 1; type: 'jeeves.set' } & JeevesChange)
   | ({ v: 1; type: 'morning.set'; removeChannel?: string } & MorningChange)
+  | ({ v: 1; type: 'reminders.set' } & RemindersChange)
   /** The device finished saying a line of the morning review (its voice queue ran dry). */
   | { v: 1; type: 'spoken'; requestId: string }
   /** The chat lines after `afterSeq` (or the newest `limit`), and what is waiting for the user. */
@@ -54,6 +55,15 @@ export interface MorningChange {
   /** speak: Dan asks and starts after 10 s; quiet: the room opens with a Start button; off: nothing. */
   mode?: 'speak' | 'quiet' | 'off'
   device?: 'auto' | 'pc' | 'phone'
+}
+
+/** Reminder settings from the Settings panel. */
+export interface RemindersChange {
+  /** "HH:MM", local; equal start and end turns quiet hours off. */
+  quietStart?: string
+  quietEnd?: string
+  device?: 'auto' | 'pc' | 'phone'
+  mode?: 'speak' | 'show'
 }
 
 export const MORNING_MODES = ['speak', 'quiet', 'off'] as const
@@ -258,6 +268,11 @@ export type ServerFrame =
     scorecardDay: number; paused: boolean; timeZone: string; zone: string; next?: string; last?: string
   }
 
+  /** Reminder settings, for the Settings panel. */
+  | { v: 1; type: 'reminders'; quietStart: string; quietEnd: string; device: 'auto' | 'pc' | 'phone'; mode: 'speak' | 'show'; zone: string }
+  /** Reminders coming due, for the phone's notification (the note window is sent too). */
+  | { v: 1; type: 'reminder'; items: Array<{ id: number; kind: 'reminder' | 'todo'; time: string; text: string; late?: string }> }
+
   /** The morning review's schedule, and when it runs next (local time). */
   | {
     v: 1; type: 'morning'; time: string; days: number[]; length: number; mode: 'speak' | 'quiet' | 'off'
@@ -383,6 +398,17 @@ export function parseClientFrame(raw: string): ClientFrame {
       if (f.length !== undefined) { if (![3, 5, 10].includes(f.length as number)) bad(); out.length = f.length as number }
       if (f.mode !== undefined) { if (!(MORNING_MODES as readonly unknown[]).includes(f.mode)) bad(); out.mode = f.mode as MorningChange['mode'] }
       if (f.device !== undefined) { if (!['auto', 'pc', 'phone'].includes(f.device as string)) bad(); out.device = f.device as MorningChange['device'] }
+      return out
+    }
+    case 'reminders.set': {
+      const out: { v: 1; type: 'reminders.set' } & RemindersChange = { v: 1, type: 'reminders.set' }
+      const bad = () => { throw new Error('invalid reminders.set') }
+      for (const k of Object.keys(f)) if (!['v', 'type', 'quietStart', 'quietEnd', 'device', 'mode'].includes(k)) bad()
+      for (const k of ['quietStart', 'quietEnd'] as const) {
+        if (f[k] !== undefined) { if (typeof f[k] !== 'string' || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(f[k])) bad(); out[k] = f[k] as string }
+      }
+      if (f.device !== undefined) { if (!['auto', 'pc', 'phone'].includes(f.device as string)) bad(); out.device = f.device as RemindersChange['device'] }
+      if (f.mode !== undefined) { if (!['speak', 'show'].includes(f.mode as string)) bad(); out.mode = f.mode as RemindersChange['mode'] }
       return out
     }
     case 'spoken':

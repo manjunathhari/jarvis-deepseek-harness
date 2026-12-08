@@ -48,6 +48,9 @@
 //   to-do list            -> "add buy milk to my list" calls todo add (home); "what is on my list" calls todo list;
 //                            "tick off buy milk" calls todo done for the number the last list showed (confirmed: true);
 //                            "tick off buy milk unasked" does the same without confirmed; the reply repeats the tool's result
+//   reminders             -> "remind me at HH:MM to X" calls reminder add (with "then run a health check": task);
+//                            "list my reminders", "cancel reminder N" (confirmed) call reminder; the reply repeats the result;
+//                            "[reminder] ..." lines make Dan say "Reminder: <the lines>", or run health_check first when one has that task
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -288,6 +291,7 @@ createServer((req, res) => {
       if (lastCall.startsWith('alfred_')) await streamText(res, `Alfred tool said: ${text}`)
       else if (lastCall.startsWith('jeeves_')) await streamText(res, `Jeeves tool said: ${text}`)
       else if (lastCall === 'todo') await streamText(res, `Todo: ${text.replace(/\n/g, ' | ')}`)
+      else if (lastCall === 'reminder') await streamText(res, `Reminder tool: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('map_')) await streamText(res, `Map: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('work_')) await streamText(res, `Work: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'health_check' && /video tools/.test(lastUserText(messages))) await streamText(res, `Health check: ${text.replace(/\n/g, ' | ')}`)
@@ -414,6 +418,19 @@ createServer((req, res) => {
       ].map(([re, tool, args]) => { const m = re.exec(said.trim()); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
       if (mapLine) {
         streamToolCall(res, ...mapLine)
+      } else if (/^remind me at (\d{1,2}:\d{2}) to (.+?)( then run a health check)?$/.test(lower)) {
+        const m = /^remind me at (\d{1,2}:\d{2}) to (.+?)( then run a health check)?$/.exec(lower)
+        streamToolCall(res, 'reminder', { action: 'add', text: m[2], when: m[1], ...(m[3] ? { task: 'run a health check' } : {}) })
+      } else if (/^remind me tomorrow to (.+)/.test(lower)) {
+        streamToolCall(res, 'reminder', { action: 'add', text: /^remind me tomorrow to (.+)/.exec(lower)[1], when: '+1d', tag: 'home' })
+      } else if (/^list my reminders/.test(lower)) {
+        streamToolCall(res, 'reminder', { action: 'list' })
+      } else if (/^cancel reminder (\d+)/.test(lower)) {
+        streamToolCall(res, 'reminder', { action: 'cancel', id: Number(/^cancel reminder (\d+)/.exec(lower)[1]), confirmed: true })
+      } else if (said.includes('[reminder] ') || said.includes('[to-do due] ')) {
+        const lines = said.split('\n').filter(l => /^\[(reminder|to-do due)\] /.test(l))
+        if (lines.some(l => l.includes('| task: run a health check'))) streamToolCall(res, 'health_check', {})
+        else await streamText(res, `Reminder: ${lines.join(' / ')}`)
       } else if (/^add buy milk to my list/.test(lower)) {
         streamToolCall(res, 'todo', { action: 'add', text: 'Buy milk', tag: 'home' })
       } else if (/^what is on my list/.test(lower)) {
