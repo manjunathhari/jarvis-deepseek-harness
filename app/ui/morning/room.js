@@ -426,6 +426,8 @@
         case 'focus': this.focus = { tile: String(cmd.tile ?? ''), item: Number.isInteger(cmd.item) ? cmd.item : null }; this.showFocus(true); return;
         case 'review': this.review = { label: String(cmd.label ?? ''), step: cmd.step ?? 0, total: cmd.total ?? 0, title: String(cmd.title ?? '') }; this.drawReview(); return;
         case 'review_end': this.review = null; this.focus = null; this.drawReview(); this.showFocus(false); return;
+        // Tiles out into their own windows and back: the PC window does those (morning.js).
+        case 'popout': case 'popout_all': case 'gather': return;
         default: this.player(cmd?.player).command(cmd);
       }
     }

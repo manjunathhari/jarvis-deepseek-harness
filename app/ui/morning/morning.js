@@ -111,6 +111,15 @@ listen('room-gathered', () => {
 listen('content-updated', load);
 listen('room-cmd', ({ payload }) => {
   if (!room || !payload?.cmd) return;
+  // Dan sends tiles out into their own windows, or brings them back: the room does it.
+  const { action, tile } = payload.cmd;
+  if (action === 'popout' || action === 'popout_all' || action === 'gather') {
+    if (tileId) return;
+    if (action === 'popout') popOut(tile);
+    else if (action === 'popout_all') burst();
+    else gather(tile);
+    return;
+  }
   if (['play', 'offer', 'cue'].includes(payload.cmd.action)) lastPlayer.set(payload.cmd.player || 't-player', JSON.stringify(payload.cmd));
   room.command(payload.cmd);
 });

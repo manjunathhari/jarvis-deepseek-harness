@@ -715,6 +715,35 @@ if (process.env.EXPECT_MORNING) {
     assert.match(t.reply, /Magnitude 7\.1 earthquake[\s\S]*Covered by 5 outlets, including BBC, The Guardian, NPR/)
   })
 
+  await check('morning: Dan pops tiles out into their own windows and brings them back; the PC tells him which are out', async () => {
+    c.drain()
+    // Like the PC app: do it, then report the tiles that are out.
+    const answer = async (pred, out, band) => {
+      const cmd = await c.next(f => f.type === 'room.cmd' && f.windowId === room.windowId && pred(f), 3_000)
+      c.send({ type: 'room.event', windowId: room.windowId, event: 'tiles', out, band })
+      return cmd
+    }
+    let t = turn(c, 'pop the weather out')
+    assert.equal((await answer(f => f.action === 'popout', ['t-weather'], false)).tile, 't-weather')
+    assert.match((await t).reply, /Out in their own windows: t-weather Weather/)
+    t = turn(c, 'pop out all the tiles')
+    await answer(f => f.action === 'popout_all', ['t-weather', 't-top', 't-player'], true)
+    assert.match((await t).reply, /small band/)
+    assert.match((await turn(c, 'which tiles are out')).reply, /Out in their own windows: t-weather Weather, t-top/)
+    t = turn(c, 'bring the weather back')
+    assert.equal((await answer(f => f.action === 'gather', ['t-top', 't-player'], true)).tile, 't-weather')
+    await t
+    t = turn(c, 'bring all the tiles back')
+    const all = await answer(f => f.action === 'gather', [], false)
+    assert.equal(all.tile, undefined, 'every tile')
+    assert.match((await t).reply, /All tiles are in the room/)
+    // An app that does not answer (older): Dan says it is unverified instead of waiting forever.
+    const started = Date.now()
+    const old = await turn(c, 'pop the weather out')
+    assert.match(old.reply, /did not confirm \(unverified\)/)
+    assert.ok(Date.now() - started < 9_000)
+  })
+
   await check('morning: Dan moves and resizes a tile; the room redraws and the layout is kept', async () => {
     c.drain()
     await turn(c, 'move the player to the top left')

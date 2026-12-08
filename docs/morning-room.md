@@ -256,6 +256,12 @@ every tile home and the room returns to its old place and size. "⤺ Back" on a 
 a double-click on its bar, "Bring back" on its empty spot, or closing the tile window
 brings only that tile home. When the last tile of a band comes home, the room is whole again.
 
+Dan does the same with `room_tile` (PC only): `pop_out` (a tile), `pop_out_all`,
+`bring_back` (a tile, or all). The relay sends `room.cmd` `popout` / `popout_all` /
+`gather`, the room page does it, and the app reports `room.event` `tiles` (`out`, `band`)
+after every change, whoever made it, so `room_tile list` says which tiles are out. Dan waits
+at most 4 s for that report; an app that does not answer gets "unverified", never a hang.
+
 - A tile window's label is `<room id>--<tile id>`. It reads its room's content, its events
   count as the room's (`room_of`), it sends no layout, and it gets the room's `room-cmd`
   and `content-updated` too. Closing the room (or its band) closes them.

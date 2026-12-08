@@ -69,7 +69,8 @@ fn note_unknown(key: &str) {
 }
 /// Player commands, and the morning review's: focus (light up a tile), review (its bar), review_end.
 /// cue shows a video ready to play, started by a tap (saves mobile data).
-const ROOM_ACTIONS: &[&str] = &["play", "cue", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end"];
+/// popout / popout_all / gather: Dan sends tiles out into their own windows and back (PC).
+const ROOM_ACTIONS: &[&str] = &["play", "cue", "pause", "resume", "stop", "mute", "unmute", "volume", "offer", "focus", "review", "review_end", "popout", "popout_all", "gather"];
 /// The room's YouTube players (their tile ids); none named means the first.
 const PLAYER_IDS: &[&str] = &["t-player", "t-player-2", "t-player-3"];
 const ROOM_EVENTS: &[&str] = &["ready", "player", "layout", "review", "play"];
@@ -423,6 +424,7 @@ pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Ve
             false
         }
     };
+    report_tiles(&app, &id);
     if band {
         // The room's own minimum size would keep the band big: lift it while the tiles are out.
         let _ = window.set_min_size(None::<LogicalSize<f64>>);
@@ -490,6 +492,17 @@ pub(crate) fn tiles_back(app: &AppHandle, id: &str, tile: Option<&str>) {
         }
         let _ = main.emit("room-gathered", ());
     }
+    report_tiles(app, id);
+}
+
+/// Tell the brain which tiles are out in their own windows, and whether the room is a band,
+/// so Dan knows (room.event tiles). Sent after every change, whoever made it.
+#[cfg(desktop)]
+fn report_tiles(app: &AppHandle, id: &str) {
+    let state = shared(app).windows.lock().unwrap().get(id).and_then(|w| w.room.as_ref()).map(|r| (r.out.clone(), r.burst));
+    if let Some((out, band)) = state {
+        send_frame(app, json!({ "v": 1, "type": "room.event", "windowId": id, "event": "tiles", "out": out, "band": band }));
+    }
 }
 
 /// A tile window went away (closed by hand, or gathered): its tile is back in the room.
@@ -553,6 +566,11 @@ mod tests {
         let play = checked_cmd(&json!({ "action": "play", "videoId": "AJElive0001", "muted": true, "extra": "dropped" })).unwrap();
         assert_eq!(play, json!({ "action": "play", "videoId": "AJElive0001", "muted": true }));
         assert!(checked_cmd(&json!({ "action": "play" })).is_err());
+        // Dan sends tiles out into their own windows and brings them back (the room page does it).
+        assert_eq!(checked_cmd(&json!({ "action": "popout", "tile": "t-weather" })).unwrap()["tile"], "t-weather");
+        assert!(checked_cmd(&json!({ "action": "popout_all" })).is_ok());
+        assert!(checked_cmd(&json!({ "action": "gather" })).is_ok());
+        assert!(checked_cmd(&json!({ "action": "gather", "tile": "<b>" })).is_err());
         assert!(checked_cmd(&json!({ "action": "play", "videoId": "javascript:" })).is_err());
         assert!(checked_cmd(&json!({ "action": "eval" })).is_err());
         // Which player: one of the three tile ids, or none (the first).
