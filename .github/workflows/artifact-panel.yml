@@ -10,9 +10,9 @@ name: Artifact panel (renderer and sandbox)
 on:
   push:
     branches: [main, "claude/**"]
-    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", "app/ui/voice.js", "app/ui/filler.js", "app/ui/chat-store.js", ".github/workflows/artifact-panel.yml"]
+    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/work/**", "app/work-wasm/**", "server/workmap/**", "app/ui/phone.*", "app/ui/voice.js", "app/ui/filler.js", "app/ui/chat-store.js", ".github/workflows/artifact-panel.yml"]
   pull_request:
-    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/phone.*", "app/ui/voice.js", "app/ui/filler.js", "app/ui/chat-store.js", ".github/workflows/artifact-panel.yml"]
+    paths: ["app/artifact-lib/**", "app/ui/artifact/**", "app/ui/morning/**", "app/morning-wasm/**", "server/morning/core/**", "app/ui/work/**", "app/work-wasm/**", "server/workmap/**", "app/ui/phone.*", "app/ui/voice.js", "app/ui/filler.js", "app/ui/chat-store.js", ".github/workflows/artifact-panel.yml"]
   workflow_dispatch:
 
 permissions:
@@ -37,6 +37,10 @@ jobs:
           rustup target add wasm32-unknown-unknown
           (cd app/morning-wasm && cargo test --locked)
           sh app/morning-wasm/build.sh
+      - name: Build the Work window's layout (WebAssembly) and test it
+        run: |
+          (cd app/work-wasm && cargo test --locked)
+          sh app/work-wasm/build.sh
       - name: Install Chromium for the tests
         working-directory: app/artifact-lib
         run: npx playwright install --with-deps chromium

@@ -20,6 +20,7 @@ mod place;
 mod room;
 mod settings;
 mod voice;
+mod work;
 #[cfg(desktop)]
 mod wm;
 
@@ -45,7 +46,7 @@ const MAX_WINDOW_TEXT: usize = 20_000;
 /// Screenshots from Dan's browser (a JPEG or PNG data URL); the gate checks the same.
 const MAX_WINDOW_IMAGE: usize = 1_500_000;
 const MAX_WINDOW_URL: usize = 2_048;
-const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning"];
+const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning", "work"];
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +63,8 @@ pub(crate) struct WindowContent {
     artifact: Option<artifact::Artifact>,
     /// Morning Room windows: the room's data and its player's last command (room.rs).
     room: Option<room::Room>,
+    /// The Work window: brain, view and panels (work.rs).
+    work: Option<work::Work>,
 }
 
 /// Only an http(s) address, for display.
@@ -452,6 +455,8 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
             // An artifact keeps its content whole (never cut short) with its versions.
             let art = if kind == "artifact" { Some(artifact::Artifact::from_open(frame)) } else { None };
             let morning = if kind == "morning" { Some(room::Room::from_open(frame)) } else { None };
+            // The Work window is on the PC only (the brain sends it nowhere else).
+            let work_data = if kind == "work" && cfg!(desktop) { Some(work::Work::from_open(frame)) } else { None };
             let mut content = WindowContent {
                 title: str_field(frame, "title", 60).unwrap_or_else(|| "Jarvis".into()),
                 content: match &art {
@@ -464,12 +469,17 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                 image: image_field(frame),
                 artifact: None,
                 room: None,
+                work: None,
             };
             content.style.merge(frame);
             if let Some(Err(e)) = art {
                 Err(e)
             } else if let Some(Err(e)) = morning {
                 Err(e)
+            } else if let Some(Err(e)) = work_data {
+                Err(e)
+            } else if content.kind == "work" && work_data.is_none() {
+                Err("the Work window is on the PC only".into())
             } else if !WINDOW_KINDS.contains(&content.kind.as_str()) {
                 Err(format!("unknown window kind {}", content.kind))
             } else if shared(app).windows.lock().unwrap().contains_key(&window_id) {
@@ -477,6 +487,7 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
             } else {
                 content.artifact = art.and_then(Result::ok);
                 content.room = morning.and_then(Result::ok);
+                content.work = work_data.and_then(Result::ok);
                 // The content is in place before the window asks for it.
                 shared(app).windows.lock().unwrap().insert(window_id.clone(), content.clone());
                 let opened = open_window(app, &window_id, content);
@@ -499,6 +510,11 @@ fn handle_window_frame(app: &AppHandle, frame: &Value) {
                     }
                     if let Some(r) = w.room.as_mut() {
                         if let Err(e) = r.apply_update(frame) {
+                            break 'update Err(e);
+                        }
+                    }
+                    if let Some(k) = w.work.as_mut() {
+                        if let Err(e) = k.apply_update(frame) {
                             break 'update Err(e);
                         }
                     }
@@ -568,6 +584,8 @@ fn open_window(app: &AppHandle, window_id: &str, content: WindowContent) -> Resu
         ("artifact/panel.html", desk::DOCK_SIZE)
     } else if content.room.is_some() {
         ("morning/morning.html", desk::ROOM_SIZE)
+    } else if content.work.is_some() {
+        ("work/work.html", desk::ROOM_SIZE)
     } else {
         ("note.html", desk::DEFAULT_SIZE)
     };
@@ -678,6 +696,11 @@ fn handle_frame(app: &AppHandle, raw: &str) {
         "room.cmd" => {
             // A player command for a Morning Room window (room.rs).
             room::handle_cmd(app, &frame);
+            return;
+        }
+        "work.cmd" => {
+            // What the Work window shows (work.rs).
+            work::handle_cmd(app, &frame);
             return;
         }
         "desk.command" => {

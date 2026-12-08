@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en" class="glass">
+<head>
+  <meta charset="utf-8">
+  <!-- Stricter than the app's own policy: this page loads nothing but its own files and
+       frames nothing. The layout runs as WebAssembly in a worker of its own. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Work</title>
+  <link rel="stylesheet" href="../glass.css">
+  <link rel="stylesheet" href="work.css">
+</head>
+<body class="wk-window">
+  <div id="work" class="glass-pane">
+    <header class="wk-status" id="status">
+      <span class="wk-s" id="s-brain"><i></i><b>BRAIN</b> <span></span></span>
+      <span class="wk-s" id="s-pc"><i></i><b>PC</b> <span></span></span>
+      <span class="wk-s" id="s-map"><i></i><b>MAP</b> <span></span></span>
+      <span class="wk-sp"></span>
+      <span class="wk-built" id="s-built"></span>
+      <span id="winctl"></span>
+    </header>
+    <div class="wk-lay" id="lay">
+      <aside class="wk-col wk-left">
+        <section class="wk-t" id="p-today">
+          <h2>TODAY <span class="wk-age"></span></h2>
+          <div class="wk-day" id="today-day"></div>
+          <div class="wk-clock">
+            <svg class="wk-face" viewBox="0 0 46 46" aria-hidden="true"><circle cx="23" cy="23" r="21.5"/><line id="hand-h" x1="23" y1="23" x2="23" y2="11"/><line id="hand-m" x1="23" y1="23" x2="23" y2="6"/></svg>
+            <div><div class="wk-big" id="today-time"></div><div class="wk-tz" id="today-zone"></div></div>
+          </div>
+          <div class="wk-m wk-row"><span>Today's routines</span><span id="today-routines"></span></div>
+        </section>
+        <section class="wk-t" id="p-next">
+          <h2>NEXT 14 DAYS <span class="wk-age"></span></h2>
+          <div class="wk-m" id="next-count"></div>
+          <ul class="wk-days" id="next-list"></ul>
+        </section>
+        <section class="wk-t" id="p-activity">
+          <h2>MAP ACTIVITY <span class="wk-age"></span></h2>
+          <div class="wk-m" id="activity-count"></div>
+          <ul class="wk-acts" id="activity-list"></ul>
+        </section>
+      </aside>
+      <main class="wk-center">
+        <div class="wk-title" id="title">
+          <span class="wk-orb" aria-hidden="true"></span><h1>Work</h1>
+        </div>
+        <nav class="wk-tabs" id="tabs">
+          <button type="button" class="wk-tab on" data-view="rings">RINGS</button>
+          <span class="wk-sp"></span>
+          <button type="button" class="wk-tg" id="t-names">names</button>
+          <button type="button" class="wk-tg" id="t-motion">motion</button>
+          <input type="search" id="t-search" placeholder="search" aria-label="Search the brain" maxlength="60">
+          <button type="button" class="wk-tg" id="t-fit">⛶ fit</button>
+          <button type="button" class="wk-tg" id="t-full">⤢ full</button>
+        </nav>
+        <div class="wk-counts" id="counts"></div>
+        <div class="wk-chips" id="area-chips"></div>
+        <div class="wk-chips" id="kind-chips"></div>
+        <div class="wk-graph" id="graph">
+          <canvas id="canvas"></canvas>
+          <div class="wk-tip" id="tip" hidden></div>
+          <div class="wk-card" id="card" hidden></div>
+          <div class="wk-empty" id="empty" hidden></div>
+          <div class="wk-hint">DOT = ITEM · CLICK = CARD · AREA OR KIND CHIP ISOLATES · WHEEL ZOOMS · OR ASK DAN</div>
+        </div>
+      </main>
+      <aside class="wk-col wk-right">
+        <section class="wk-t" id="p-waiting">
+          <h2>WAITING <span class="wk-age"></span></h2>
+          <ul class="wk-wait" id="waiting-list"></ul>
+        </section>
+        <section class="wk-t" id="p-routines">
+          <h2>ROUTINES <span class="wk-age"></span></h2>
+          <div class="wk-m" id="routines-count"></div>
+          <table class="wk-table"><thead><tr><th>NEXT</th><th>ROUTINE</th><th>STATUS</th></tr></thead><tbody id="routines-list"></tbody></table>
+        </section>
+        <div class="wk-foot" id="foot"></div>
+      </aside>
+    </div>
+  </div>
+  <div id="toast" class="wk-toast" hidden></div>
+  <script src="../freeze.js"></script>
+  <script src="../winctl.js"></script>
+  <script src="brain.js"></script>
+  <script src="work.js"></script>
+</body>
+</html>
