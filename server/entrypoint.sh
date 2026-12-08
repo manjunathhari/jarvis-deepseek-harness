@@ -98,6 +98,12 @@ if [ "${JARVIS_VIDEO:-1}" != 0 ] && [ -f /opt/jarvis/video-storyboard.tgz ]; the
 else
   echo "video tools: off"
 fi
+# Scholar helpers' research playbooks (docs/scholar.md): read by the relay, not a DSH plugin.
+if [ "${JARVIS_SCHOLAR:-1}" != 0 ] && [ -f /opt/jarvis/ars/COMMIT ]; then
+  echo "scholar playbooks: ARS commit $(cut -c1-7 /opt/jarvis/ars/COMMIT), $(find /opt/jarvis/ars/skills -name SKILL.md | wc -l) playbooks"
+else
+  echo "scholar playbooks: off"
+fi
 BUNDLES="[$BUNDLES]"
 node -e '
   const f = process.argv[1]; const fs = require("fs");

@@ -399,7 +399,7 @@ listen('jarvis-frame', ({ payload: f }) => {
 });
 
 // ── Dan's helpers: badges under the orb, a card with Stop ─────────────────
-const ROLE_ICON = { researcher: '🔎', writer: '✎', builder: '▣', files: '🗀' };
+const ROLE_ICON = { researcher: '🔎', writer: '✎', builder: '▣', files: '🗀', scholar: '🎓' };
 const STATE_TEXT = { queued: 'waiting for a free slot', running: 'working', done: 'done', failed: 'failed', cancelled: 'stopped' };
 let helperRows = [];
 let helperShown = null;     // id of the helper whose card is open

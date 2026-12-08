@@ -81,6 +81,20 @@ node -e '
   p.dsh.profile.bundles = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay"];
   fs.writeFileSync(f, JSON.stringify(p, null, 2));' "$DSH_HOME/profiles/jarvis/package.json"
 cp "$ROOT/server/profile/cordis.patch.yml" "$DSH_HOME/profiles/jarvis/"
+# Scholar helpers' playbooks (docs/scholar.md): the same pinned commit as the image, Markdown/JSON only
+# (SCHOLAR_E2E=0 skips it).
+if [ "${SCHOLAR_E2E:-1}" = 1 ]; then
+  ARS_COMMIT="$(sed -n 's/^ARG ARS_COMMIT=//p' "$ROOT/server/Dockerfile")"
+  mkdir -p "$WORK/ars-src" "$WORK/ars"
+  (cd "$WORK/ars-src" && git init -q . && git fetch -q --depth 1 https://github.com/TY-Cheng/dsh-academic-research-skills.git "$ARS_COMMIT" \
+    && git checkout -q FETCH_HEAD && test "$(git rev-parse HEAD)" = "$ARS_COMMIT" \
+    && find skills shared agents -type f \( -name '*.md' -o -name '*.json' -o -name '*.yaml' -o -name '*.yml' -o -name '*.tex' -o -name '*.txt' \) -exec cp --parents {} "$WORK/ars/" \; \
+    && echo "$ARS_COMMIT" > "$WORK/ars/COMMIT")
+  export JARVIS_ARS_DIR="$WORK/ars" EXPECT_SCHOLAR=1
+else
+  export JARVIS_SCHOLAR=0
+fi
+
 # Archify (docs/archify.md), the same pinned package as the image (ARCHIFY_E2E=0 skips it).
 # Needs Chromium: ARCHIFY_CHROME, or BROWSER_EXECUTABLE, or the Playwright one installed above.
 if [ "${ARCHIFY_E2E:-1}" = 1 ]; then

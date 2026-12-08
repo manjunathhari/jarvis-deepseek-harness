@@ -41,6 +41,7 @@ import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, refuse, registerArtifactTools, showArtifact } from './artifacts.js'
 import { ARCHIFY_RULES, findArchify, registerArchifyTools } from './archify.js'
 import { SERVIER_RULES, registerServierTools } from './servier.js'
+import { findArs, scholarTools } from './scholar.js'
 import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
@@ -470,6 +471,10 @@ export function apply(ctx: Context): void {
     if (!isClaude(text)) return text
     return matchModel(name, brain.choices) ?? text
   }
+  // Academic research playbooks for scholar helpers (docs/scholar.md), pinned in the image. Off with JARVIS_SCHOLAR=0.
+  const ars = process.env.JARVIS_SCHOLAR === '0' ? undefined : findArs(process.env.JARVIS_ARS_DIR ?? '/opt/jarvis/ars')
+  const scholarDefs = ars ? scholarTools({ root: ars.dir }) : undefined
+  process.stdout.write(`jarvis-relay: scholar ${ars ? `on (ARS ${ars.commit.slice(0, 7)})` : 'off'}\n`)
   const helpers = startHelpers({
     ctx, workspace: settings.workspace, provider: fallback.provider, modelFor: helperModel,
     danSession: () => sessionName,
@@ -477,6 +482,7 @@ export function apply(ctx: Context): void {
     asker: () => turn?.client,
     artifacts,
     auditFile: process.env.JARVIS_HELPER_AUDIT ?? join(settings.dshHome, 'jarvis-helpers', 'audit.log'),
+    ...(scholarDefs ? { scholarTools: () => scholarDefs } : {}),
   })
   /** The orb's badges: one row per helper still working, and the last few that finished. */
   const helperRows = () => helpers.manager.all()
