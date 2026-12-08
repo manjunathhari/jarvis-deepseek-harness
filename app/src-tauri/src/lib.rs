@@ -956,8 +956,19 @@ fn run_desktop() {
             // A Morning Room tile out in its own window is part of its room, not a task window.
             if room::is_tile_window(&label) {
                 #[cfg(desktop)]
-                if matches!(event, WindowEvent::Destroyed) {
-                    room::tile_closed(app, &label);
+                match event {
+                    // Moved or resized (by hand or by Dan): remembered for the next pop-out.
+                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                        if let Some(win) = app.get_webview_window(&label) {
+                            wm::on_geometry(app, &win);
+                        }
+                    }
+                    WindowEvent::Focused(true) => wm::on_focus(app, &label),
+                    WindowEvent::Destroyed => {
+                        wm::forget(app, &label);
+                        room::tile_closed(app, &label);
+                    }
+                    _ => {}
                 }
                 return;
             }

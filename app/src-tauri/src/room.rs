@@ -420,7 +420,10 @@ pub(crate) async fn room_burst(window: tauri::WebviewWindow, app: AppHandle, til
         });
         match built {
             Ok(w) => {
+                // Dan can place it like his other windows; it opens where it was last put.
+                crate::wm::adopt_tile(&app, &w, &format!("Morning Room · {title}"));
                 let _ = w.show();
+                crate::wm::settle_tile(&app, &w);
                 opened.push(t.id.clone());
             }
             Err(e) => {

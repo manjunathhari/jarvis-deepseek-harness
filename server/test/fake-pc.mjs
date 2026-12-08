@@ -44,6 +44,7 @@ function deskAnswer(frame, windows, deskLog) {
       case 'move': {
         const id = pick(); const r = windows.get(id).rect
         if (args.position === 'top-right') Object.assign(r, { x: WORK.w - r.width, y: 0 })
+        else if (args.position === 'bottom-right') Object.assign(r, { x: WORK.w - r.width, y: WORK.h - r.height })
         else Object.assign(r, { x: args.x ?? r.x, y: args.y ?? r.y })
         return { window: info(id) }
       }
@@ -737,6 +738,23 @@ if (process.env.EXPECT_MORNING) {
     const all = await answer(f => f.action === 'gather', [], false)
     assert.equal(all.tile, undefined, 'every tile')
     assert.match((await t).reply, /All tiles are in the room/)
+    // A tile out is its own window: Dan finds it in his list and places and pins it like any window.
+    const tileWin = `${room.windowId}--t-weather`
+    c.windows.set(tileWin, { windowId: tileWin, title: 'Morning Room · Weather', rect: { x: 100, y: 100, width: 300, height: 200 }, state: 'normal' })
+    t = turn(c, 'pop the weather out')
+    await answer(f => f.action === 'popout', ['t-weather'], false)
+    assert.match((await t).reply, new RegExp(`window id: ${tileWin}`))
+    const listed = await turn(c, 'list my windows')
+    assert.match(listed.reply, new RegExp(`${tileWin}[^\\n]*Morning Room · Weather`))
+    const moved = await turn(c, `put window ${tileWin} in the bottom right`)
+    assert.match(moved.reply, /Moved/)
+    assert.deepEqual(c.windows.get(tileWin).rect, { x: 1920 - 300, y: 1032 - 200, width: 300, height: 200 }, 'bottom right of the work area')
+    await turn(c, `pin window ${tileWin} on top`)
+    assert.equal(c.windows.get(tileWin).onTop, true)
+    c.windows.delete(tileWin)
+    t = turn(c, 'bring the weather back')
+    await answer(f => f.action === 'gather', [], false)
+    await t
     // An app that does not answer (older): Dan says it is unverified instead of waiting forever.
     const started = Date.now()
     const old = await turn(c, 'pop the weather out')

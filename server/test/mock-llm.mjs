@@ -402,6 +402,8 @@ createServer((req, res) => {
         [/^map: where is (.+)/, 'map_find', m => ({ query: m[1] })],
         [/^map: show (.+)/, 'map_show', m => ({ area: m[1] })],
         [/^map: check/, 'map_check', {}],
+        [/^put window (w-[a-z0-9-]+) in the bottom right/, 'move_window', m => ({ windowId: m[1], position: 'bottom-right' })],
+        [/^pin window (w-[a-z0-9-]+) on top/, 'focus_window', m => ({ windowId: m[1], alwaysOnTop: true })],
       ].map(([re, tool, args]) => { const m = re.exec(said.trim()); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
       if (mapLine) {
         streamToolCall(res, ...mapLine)
