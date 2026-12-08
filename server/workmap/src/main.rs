@@ -7,6 +7,7 @@
 //!   {"cmd":"edit","files":{...},"op":{"op":"add",...}}
 //!   {"cmd":"show","files":{...},"area":"clinic"}
 //!   {"cmd":"graph","files":{...}}
+//!   {"cmd":"brain","files":{...},"walk":{...},"routines":[...]}   (brain.json for the Work window)
 //!   {"cmd":"paths","files":{...}}           (the dan: paths a check needs)
 //!
 //! The answer is {"ok":true,...} or {"ok":false,"error":"..."}; the exit code is 0 either way.
@@ -19,7 +20,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use workmap::{Files, MAX_FILE_BYTES, Map, check, edit, find, graph};
+use workmap::{Files, MAX_FILE_BYTES, Map, brain, check, edit, find, graph};
 
 /// The whole request is capped: the map is at most 41 files of 64 KB.
 const MAX_REQUEST: u64 = 4 * 1024 * 1024;
@@ -39,6 +40,10 @@ struct Request {
     op: Option<Value>,
     #[serde(default)]
     area: Option<String>,
+    #[serde(default)]
+    walk: Option<Value>,
+    #[serde(default)]
+    routines: Option<Value>,
 }
 
 fn answer(req: Request) -> Result<Value, String> {
@@ -49,6 +54,11 @@ fn answer(req: Request) -> Result<Value, String> {
         "paths" => Ok(json!({ "ok": true, "paths": check::dan_paths(&files) })),
         "find" => Ok(json!({ "ok": true, "found": find::find(&Map::read(&files), &req.query, req.limit.unwrap_or(5)) })),
         "graph" => Ok(json!({ "ok": true, "graph": graph::graph(&Map::read(&files)) })),
+        "brain" => {
+            let input: brain::BrainInput = serde_json::from_value(json!({ "walk": req.walk.unwrap_or(json!({})), "routines": req.routines.unwrap_or(json!([])) }))
+                .map_err(|e| format!("bad brain input: {e}"))?;
+            Ok(json!({ "ok": true, "brain": brain::build(&Map::read(&files), &input) }))
+        }
         "show" => Ok(json!({ "ok": true, "text": graph::outline(&Map::read(&files), req.area.as_deref())? })),
         "edit" => {
             let op: edit::Op = serde_json::from_value(req.op.ok_or("edit needs an op")?).map_err(|e| format!("that change is not understood: {e}"))?;
