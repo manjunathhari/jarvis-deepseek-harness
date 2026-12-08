@@ -44,6 +44,7 @@ function deskAnswer(frame, windows, deskLog) {
       case 'move': {
         const id = pick(); const r = windows.get(id).rect
         if (args.position === 'top-right') Object.assign(r, { x: WORK.w - r.width, y: 0 })
+        else if (args.position === 'bottom-right') Object.assign(r, { x: WORK.w - r.width, y: WORK.h - r.height })
         else Object.assign(r, { x: args.x ?? r.x, y: args.y ?? r.y })
         return { window: info(id) }
       }
@@ -141,7 +142,10 @@ function makeClient(ws) {
       const { op, args, approvalId } = frame
       let reply
       if (['list', 'read', 'search', 'info'].includes(op)) {
-        reply = { ok: true, data: { path: '.', entries: [{ path: 'notes', kind: 'folder', size: null, modified: 1796499499 }], summary: 'listed 1 entries' } }
+        // A folder on the work map (the Work window's walk) holds two files and a folder.
+        reply = op === 'list' && args.path === 'work'
+          ? { ok: true, data: { path: 'work', entries: [{ path: 'work/old', kind: 'folder', size: null, modified: 1796499499 }, { path: 'work/notes.md', kind: 'file', size: 10, modified: 1796499499 }, { path: 'work/plan.md', kind: 'file', size: 20, modified: 1796499500 }], summary: 'listed 3 entries' } }
+          : { ok: true, data: { path: '.', entries: [{ path: 'notes', kind: 'folder', size: null, modified: 1796499499 }], summary: 'listed 1 entries' } }
       } else {
         const approved = approvedFiles.get(approvalId)
         approvedFiles.delete(approvalId)
@@ -748,6 +752,23 @@ if (process.env.EXPECT_MORNING) {
     const all = await answer(f => f.action === 'gather', [], false)
     assert.equal(all.tile, undefined, 'every tile')
     assert.match((await t).reply, /All tiles are in the room/)
+    // A tile out is its own window: Dan finds it in his list and places and pins it like any window.
+    const tileWin = `${room.windowId}--t-weather`
+    c.windows.set(tileWin, { windowId: tileWin, title: 'Morning Room · Weather', rect: { x: 100, y: 100, width: 300, height: 200 }, state: 'normal' })
+    t = turn(c, 'pop the weather out')
+    await answer(f => f.action === 'popout', ['t-weather'], false)
+    assert.match((await t).reply, new RegExp(`window id: ${tileWin}`))
+    const listed = await turn(c, 'list my windows')
+    assert.match(listed.reply, new RegExp(`${tileWin}[^\\n]*Morning Room · Weather`))
+    const moved = await turn(c, `put window ${tileWin} in the bottom right`)
+    assert.match(moved.reply, /Moved/)
+    assert.deepEqual(c.windows.get(tileWin).rect, { x: 1920 - 300, y: 1032 - 200, width: 300, height: 200 }, 'bottom right of the work area')
+    await turn(c, `pin window ${tileWin} on top`)
+    assert.equal(c.windows.get(tileWin).onTop, true)
+    c.windows.delete(tileWin)
+    t = turn(c, 'bring the weather back')
+    await answer(f => f.action === 'gather', [], false)
+    await t
     // An app that does not answer (older): Dan says it is unverified instead of waiting forever.
     const started = Date.now()
     const old = await turn(c, 'pop the weather out')
@@ -1417,6 +1438,41 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(readFileSync(join(dir, 'map', 'areas', 'work.md'), 'utf8'), /## Projects\n- \[Weekly plan\]\(dan:work\/plan\.md\)/)
     assert.equal(readFileSync(join(dir, 'log.jsonl'), 'utf8').trim().split('\n').length, 2)
     assert.equal(JSON.parse(readFileSync(join(dir, 'last-check.json'), 'utf8')).by, 'dan')
+    assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+  })
+
+  await check('work window: Dan opens the brain on the PC from the map and the PC folder, changes the view, refreshes and closes it; the phone is told it is on the PC', async () => {
+    c.drain()
+    let t = await turn(c, 'map: put Work folder at dan:work in work')
+    assert.match(t.reply, /^Map: Added Work folder/)
+    t = await turn(c, 'work: open')
+    assert.match(t.reply, /^Work: The Work window is open\. \d+ dots \(1 areas?, 2 files from the PC\)/)
+    const open = await c.next(f => f.type === 'window.open' && f.kind === 'work', 3_000)
+    const ids = open.work.brain.nodes.map(n => n.id)
+    assert.ok(ids.includes('root') && ids.includes('area:work') && ids.includes('f:work/notes.md'), `nodes: ${ids}`)
+    assert.ok(!ids.includes('f:work/old'), 'folders are not dots')
+    assert.ok(ids.some(id => id.startsWith('routine:')), 'the server\'s routines are on the brain')
+    assert.equal(open.work.view.view, 'rings')
+    assert.ok(Array.isArray(open.work.next.items) && open.work.waiting.asOf > 0)
+    assert.ok(c.fsLog.some(f => f.op === 'list' && f.args.path === 'work' && f.args.depth === 3), 'the walk listed the folder')
+    t = await turn(c, 'work: show the area work')
+    assert.match(t.reply, /^Work: The Work window shows: rings view, area work, names on\.$/)
+    const cmd = await c.next(f => f.type === 'work.cmd', 3_000)
+    assert.equal(cmd.windowId, open.windowId)
+    assert.deepEqual(cmd.view, { view: 'rings', names: true, motion: true, area: 'work' })
+    t = await turn(c, 'work: focus on weekly plan')
+    assert.match(t.reply, /focus on Weekly plan/)
+    t = await turn(c, 'work: refresh')
+    assert.match(t.reply, /^Work: Rebuilt: /)
+    const upd = await c.next(f => f.type === 'window.update' && f.windowId === open.windowId && f.work, 3_000)
+    assert.equal(upd.work.view.area, 'work', 'the view Dan set is kept')
+    t = await turn(phone, 'work: open')
+    assert.match(t.reply, /on the PC for now/)
+    assert.equal([...phone.windows.values()].some(w => w.kind === 'work'), false)
+    t = await turn(c, 'work: close')
+    assert.match(t.reply, /^Work: Closed the Work window\.$/)
+    assert.equal([...c.windows.values()].some(w => w.kind === 'work'), false)
+    assert.ok(existsSync(join(process.env.DSH_HOME, 'jarvis-work', 'brain.json')))
     assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
   })
 

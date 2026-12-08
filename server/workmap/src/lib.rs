@@ -9,10 +9,12 @@
 //! relay found on the PC) and answers with JSON. It never touches the disk or the network,
 //! so the same code can later run as WebAssembly.
 
+pub mod brain;
 pub mod check;
 pub mod edit;
 pub mod find;
 pub mod graph;
+pub mod layout;
 pub mod text;
 
 use std::collections::BTreeMap;

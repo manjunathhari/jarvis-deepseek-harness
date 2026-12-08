@@ -115,6 +115,6 @@ Problems are errors, the rest warnings. The result is saved; Dan reports it when
 
 ## Not done yet
 
-- The Work window (tiles: today, tasks, waiting, Alfred's jobs, routines, notes, the graph).
+- The Work window: phase 1 (the brain in rings, panels) is in [work-window.md](work-window.md); the other views and the skills deck come later.
 - Alfred reading the map in his box.
 - The routines registry and run log (Pulse).

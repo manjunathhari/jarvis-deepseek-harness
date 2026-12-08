@@ -41,6 +41,19 @@ struct Place {
     y: i32,
     w: i32,
     h: i32,
+    /// Pinned always on top (kept for Morning Room tiles out in their own windows).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    top: bool,
+}
+
+/// Where a remembered spot goes now: on its monitor if that is still connected, else on the
+/// primary one, always inside the work area.
+fn restore_rect(p: &Place, screens: &[Screen]) -> Option<Rect> {
+    if screens.is_empty() {
+        return None;
+    }
+    let s = screens.iter().find(|s| s.name == p.monitor).unwrap_or(&screens[primary_index(screens)]);
+    Some(desk::clamp(s.to_physical(Rect::new(p.x, p.y, p.w, p.h)), s))
 }
 
 #[derive(Default)]
@@ -92,7 +105,18 @@ fn remember(app: &AppHandle, label: &str, r: Rect, screens: &[Screen]) {
             places.remove(&k);
         }
     }
-    places.insert(m.title.clone(), Place { monitor: s.name.clone(), x: l.x, y: l.y, w: l.w, h: l.h });
+    let top = places.get(&m.title).is_some_and(|p| p.top);
+    places.insert(m.title.clone(), Place { monitor: s.name.clone(), x: l.x, y: l.y, w: l.w, h: l.h, top });
+}
+
+/// A pin (always on top) set or lifted by Dan: kept with the window's remembered spot.
+fn remember_pin(app: &AppHandle, label: &str, on_top: bool) {
+    let state = desk(app);
+    let Some(title) = state.meta.lock().unwrap().get(label).map(|m| m.title.clone()) else { return };
+    let mut places = state.places.lock().unwrap();
+    if let Some(p) = places.get_mut(&title) {
+        p.top = on_top;
+    }
 }
 
 // ── screens ──────────────────────────────────────────────────────────────
@@ -343,6 +367,38 @@ pub fn adopt_sized(app: &AppHandle, win: &WebviewWindow, title: &str, size: (f64
     }
 }
 
+/// A Morning Room tile out in its own window joins the windows Dan can place (list, move,
+/// resize, snap, focus and pin, state). It goes where it was last put, pinned if it was, else
+/// it stays where the app opened it (its spot in the room). Call before showing it.
+#[cfg(desktop)]
+pub fn adopt_tile(app: &AppHandle, win: &WebviewWindow, title: &str) {
+    let state = desk(app);
+    let seq = {
+        let mut s = state.seq.lock().unwrap();
+        *s += 1;
+        *s
+    };
+    state.meta.lock().unwrap().insert(win.label().to_string(), Meta { seq, title: title.to_string(), normal: None });
+    let place = state.places.lock().unwrap().get(title).cloned();
+    if let Some(p) = place {
+        if let Some(r) = restore_rect(&p, &screens(app)) {
+            let _ = apply_rect(win, r);
+        }
+        if p.top {
+            let _ = win.set_always_on_top(true);
+        }
+    }
+}
+
+/// After a tile window is shown: the invisible borders are only known on screen.
+#[cfg(desktop)]
+pub fn settle_tile(app: &AppHandle, win: &WebviewWindow) {
+    let place = desk(app).meta.lock().unwrap().get(win.label()).map(|m| m.title.clone()).and_then(|t| desk(app).places.lock().unwrap().get(&t).cloned());
+    if let Some(r) = place.and_then(|p| restore_rect(&p, &screens(app))) {
+        let _ = apply_rect(win, r);
+    }
+}
+
 pub fn retitle(app: &AppHandle, label: &str, title: &str) {
     if let Some(m) = desk(app).meta.lock().unwrap().get_mut(label) {
         m.title = title.to_string();
@@ -534,6 +590,7 @@ async fn single(app: &AppHandle, op: &str, id: &str, win: &WebviewWindow, args: 
             let _ = win.show();
             if let Some(on_top) = args.get("alwaysOnTop").and_then(Value::as_bool) {
                 win.set_always_on_top(on_top).map_err(|e| e.to_string())?;
+                remember_pin(app, id, on_top);
             }
             win.set_focus().map_err(|e| e.to_string())?;
             *desk(app).last_focused.lock().unwrap() = Some(id.to_string());
@@ -608,5 +665,44 @@ async fn single(app: &AppHandle, op: &str, id: &str, win: &WebviewWindow, args: 
             Ok(preset)
         }
         _ => Err(format!("unknown window command {op}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(index: usize, name: &str, primary: bool, x: i32, scale: f64) -> Screen {
+        let (w, h) = ((1920.0 * scale) as i32, (1080.0 * scale) as i32);
+        Screen { index, name: name.into(), primary, bounds: Rect::new(x, 0, w, h), work: Rect::new(x, 0, w, h - (48.0 * scale) as i32), scale }
+    }
+
+    #[test]
+    fn a_tile_goes_back_where_it_was_put_on_its_own_monitor() {
+        let screens = [screen(0, "A", true, 0, 1.0), screen(1, "B", false, 1920, 1.5)];
+        let p = Place { monitor: "B".into(), x: 1400, y: 600, w: 480, h: 360, top: true };
+        let r = restore_rect(&p, &screens).unwrap();
+        assert_eq!((r.x, r.y, r.w, r.h), (1920 + 2100, 900, 720, 540));
+    }
+
+    #[test]
+    fn a_tile_saved_on_a_monitor_that_is_gone_comes_back_on_the_primary_and_on_screen() {
+        let screens = [screen(0, "A", true, 0, 1.0)];
+        let p = Place { monitor: "B".into(), x: 1700, y: 900, w: 480, h: 360, top: false };
+        let r = restore_rect(&p, &screens).unwrap();
+        let work = screens[0].work;
+        assert!(r.x >= work.x && r.y >= work.y && r.x + r.w <= work.x + work.w && r.y + r.h <= work.y + work.h, "inside the work area: {r:?}");
+        assert_eq!((r.w, r.h), (480, 360));
+        assert!(restore_rect(&p, &[]).is_none());
+    }
+
+    #[test]
+    fn a_pin_is_saved_only_when_set() {
+        let p = Place { monitor: "A".into(), x: 0, y: 0, w: 10, h: 10, top: false };
+        assert!(!serde_json::to_string(&p).unwrap().contains("top"));
+        let old: Place = serde_json::from_str(r#"{"monitor":"A","x":1,"y":2,"w":3,"h":4}"#).unwrap();
+        assert!(!old.top, "places saved before pins load unpinned");
+        let pinned = Place { top: true, ..p };
+        assert!(serde_json::from_str::<Place>(&serde_json::to_string(&pinned).unwrap()).unwrap().top);
     }
 }

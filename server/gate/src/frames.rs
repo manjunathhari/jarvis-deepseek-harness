@@ -12,7 +12,9 @@ const MAX_MODEL_ID: usize = 80;
 pub const MAX_SERVER_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 1_500_000;
 const MAX_URL: usize = 2_048;
-const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning"];
+const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning", "work"];
+/// The Work window's views (phase 1: rings).
+const WORK_VIEWS: &[&str] = &["rings", "circle", "areas", "links", "timeline", "orbit"];
 /// Player commands for a Morning Room window (`room.cmd`).
 /// focus lights up a tile, review shows the morning review's bar, review_end hides it.
 /// cue shows a video ready to play (a tap starts it) without loading the player.
@@ -588,6 +590,62 @@ fn check_reminder(obj: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// The Work window's data (relay work.ts): known sections only, plain field names, short
+/// strings, bounded lists and depth. Paths are shown as text, never opened by the window.
+fn check_work(work: &Value) -> Result<(), String> {
+    let obj = work.as_object().ok_or("work must be an object")?;
+    only_keys(obj, &["view", "zone", "today", "brain", "status", "next", "waiting", "routines", "activity"])?;
+    if let Some(v) = obj.get("view") {
+        check_work_view(v)?;
+    }
+    fn walk(v: &Value, key: &str, depth: usize) -> Result<(), String> {
+        if depth > 5 {
+            return Err("work data is nested too deeply".into());
+        }
+        match v {
+            Value::String(s) if s.len() > MAX_URL => Err(format!("work field {key} is too long")),
+            Value::Array(a) => {
+                let max = if key == "nodes" || key == "links" { 8_000 } else { 100 };
+                if a.len() > max {
+                    return Err(format!("work list {key} is too long"));
+                }
+                a.iter().try_for_each(|x| walk(x, key, depth + 1))
+            }
+            Value::Object(m) => {
+                for (k, x) in m {
+                    if k.len() > 40 || !k.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        return Err("work field names must be plain words".into());
+                    }
+                    walk(x, k, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+    walk(work, "work", 0)
+}
+
+/// What the Work window is set to show: the view and its filters.
+fn check_work_view(v: &Value) -> Result<(), String> {
+    let obj = v.as_object().ok_or("work view must be an object")?;
+    only_keys(obj, &["view", "area", "kind", "search", "focus", "names", "motion"])?;
+    if !obj.get("view").and_then(Value::as_str).is_some_and(|x| WORK_VIEWS.contains(&x)) {
+        return Err("work view is not known".into());
+    }
+    for key in ["area", "kind", "search", "focus"] {
+        if obj.get(key).is_some_and(|x| !x.as_str().is_some_and(|s| s.chars().count() <= 300)) {
+            return Err(format!("work view {key} must be short text"));
+        }
+    }
+    for key in ["names", "motion"] {
+        if obj.get(key).is_some_and(|x| !x.is_boolean()) {
+            return Err(format!("work view {key} must be true or false"));
+        }
+    }
+    Ok(())
+}
+
 /// What the gate needs to know about a frame coming down from the brain.
 #[derive(Debug, PartialEq)]
 pub enum ServerFrame {
@@ -599,7 +657,7 @@ pub enum ServerFrame {
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
-    "helpers", "jeeves", "room.cmd", "morning", "history", "reminders", "reminder",
+    "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder",
 ];
 
 const MAX_HISTORY_LINES: u64 = 300;
@@ -743,6 +801,17 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
                 ("window.update", _, Some(r)) => check_room(r)?,
                 _ => {}
             }
+            match (kind, window_kind, obj.get("work")) {
+                ("window.open", Some("work"), Some(w)) => check_work(w)?,
+                ("window.open", Some("work"), None) => {
+                    return Err("a Work window needs its data".into());
+                }
+                ("window.open", _, Some(_)) => {
+                    return Err("only Work windows carry work data".into());
+                }
+                ("window.update", _, Some(w)) => check_work(w)?,
+                _ => {}
+            }
             match (kind, window_kind, obj.get("artifact")) {
                 ("window.open", Some("artifact"), Some(a)) => check_artifact_open(a)?,
                 ("window.open", Some("artifact"), None) => {
@@ -797,6 +866,19 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             }
             if action == "volume" && !obj.contains_key("volume") {
                 return Err("room.cmd volume needs a volume".into());
+            }
+            Ok(ServerFrame::Other)
+        }
+        // What the Work window shows (Dan's work_view).
+        "work.cmd" => {
+            only_keys(obj, &["v", "type", "windowId", "action", "view", "fit"])?;
+            id(obj, "windowId")?;
+            if obj.get("action").and_then(Value::as_str) != Some("view") {
+                return Err("work.cmd action is not allowed".into());
+            }
+            check_work_view(obj.get("view").ok_or("work.cmd needs a view")?)?;
+            if obj.get("fit").is_some_and(|x| !x.is_boolean()) {
+                return Err("work.cmd fit must be true or false".into());
             }
             Ok(ServerFrame::Other)
         }
@@ -1046,6 +1128,26 @@ mod tests {
     fn drops_unknown_server_frames() {
         assert!(check_server(r#"{"v":1,"type":"exec","cmd":"x"}"#).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"text","requestId":"r","delta":"hi"}"#), Ok(ServerFrame::Other));
+    }
+
+    #[test]
+    fn work_window_frames() {
+        let open = r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"work","title":"Work","content":"Work","work":{"view":{"view":"rings","names":false,"motion":true},"today":"2026-12-08","brain":{"nodes":[{"id":"root","kind":"root","label":"MAP.md","area":"","layer":"core","path":"","note":"","changed":0,"links":1}],"links":[{"s":0,"t":1}],"areas":[],"dropped":0},"next":{"items":[{"id":1,"text":"x","due":"2026-12-08","overdue":false}],"asOf":1}}}"#;
+        assert_eq!(check_server(open), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"work","title":"t","content":""}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"note","title":"t","content":"","work":{}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"work","title":"t","content":"","work":{"script":"x"}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.open","windowId":"w-1","kind":"work","title":"t","content":"","work":{"brain":{"nodes":[{"bad-key":1}]}}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","work":{"view":{"view":"spiral"}}}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"window.update","windowId":"w-1","work":{"next":{"items":[]}}}"#), Ok(ServerFrame::Other));
+        assert_eq!(
+            check_server(r#"{"v":1,"type":"work.cmd","windowId":"w-1","action":"view","view":{"view":"rings","area":"clinic","kind":"file","search":"reg","focus":"clinic:4","names":true,"motion":false},"fit":true}"#),
+            Ok(ServerFrame::Other)
+        );
+        assert!(check_server(r#"{"v":1,"type":"work.cmd","windowId":"w-1","action":"open","view":{"view":"rings"}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"work.cmd","windowId":"w-1","action":"view"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"work.cmd","windowId":"w-1","action":"view","view":{"view":"rings","names":"yes"}}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"work.cmd","windowId":"w-1","action":"view","view":{"view":"rings"},"js":"x"}"#).is_err());
     }
 
     #[test]

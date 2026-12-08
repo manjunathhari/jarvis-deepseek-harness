@@ -27,6 +27,7 @@
     "allow-orb-set-on-top",
     "allow-orb-menu",
     "allow-orb-save-prefs",
+    "allow-orb-reply-size",
     "allow-orb-close",
     "allow-orb-focus-window",
     "allow-files-settings",

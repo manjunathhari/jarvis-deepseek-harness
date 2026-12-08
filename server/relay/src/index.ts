@@ -55,6 +55,8 @@ import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from '
 import { programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
+import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
+import type { TaskStatus } from './scheduler.js'
 import { WORK_MAP_RULES, WorkMapStore, registerWorkMapTools, scheduleCheck, type WorkMapHost } from './work-map.js'
 import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
@@ -644,8 +646,9 @@ export function apply(ctx: Context): void {
     else sendTo(to, frame)
   }
   void refreshMorningChannels()
+  let morningScheduler: ReturnType<typeof registerMorningSchedule> | undefined
   if (morning.configured) {
-    registerMorningSchedule(ctx, morningSettings, join(morningDir, 'schedule.json'), morningZone, {
+    morningScheduler = registerMorningSchedule(ctx, morningSettings, join(morningDir, 'schedule.json'), morningZone, {
       connected: () => [...new Set([...clients.values()].filter(c => isOpen(c)).map(c => (c.phone ? 'phone' : 'pc') as Device))],
       lastUserTurn: () => lastUserTurn,
       busy: () => turn !== undefined || approval !== undefined,
@@ -853,7 +856,51 @@ export function apply(ctx: Context): void {
     },
   }
   registerWorkMapTools(ctx, workMap)
-  scheduleCheck(workMap, join(workDir, 'schedule.json'))
+  const workMapScheduler = scheduleCheck(workMap, join(workDir, 'schedule.json'))
+
+  // ── the Work window: the work as one brain, plus panels that show what lives elsewhere (docs/work-window.md) ──
+  const routineRow = (s: { status(id: string): TaskStatus | undefined } | undefined, id: string, name: string, when: string): RoutineRow[] => {
+    const st = s?.status(id)
+    if (!st) return []
+    return [{ id, name, when, next: st.next, ...(st.last ? { last: st.last.at, outcome: st.last.outcome, ...(st.last.note ? { note: st.last.note.slice(0, 120) } : {}) } : {}) }]
+  }
+  registerWorkTools(ctx, {
+    isDan: agent => ownsAgent(agent),
+    map: workMap,
+    dir: workDir,
+    async walk(path) {
+      const a = await fileBridge.files('pc', 'list', { path, depth: 3 }, undefined, 10_000)
+      const entries = a.ok ? (a.data?.entries as Array<{ path?: unknown; kind?: unknown; modified?: unknown }> | undefined) : undefined
+      return entries?.flatMap(e => typeof e.path === 'string' ? [{ path: e.path, kind: String(e.kind ?? ''), ...(typeof e.modified === 'number' ? { modified: e.modified } : {}) }] : [])
+    },
+    routines: () => [
+      ...routineRow(morningScheduler, 'morning-review', 'Morning review', `daily ${morningSettings.get().time}`),
+      ...routineRow(workMapScheduler, 'work-map-check', 'Work map check', 'daily 02:30'),
+      ...routineRow(jeeves?.scheduler, 'jeeves-daily', 'Jeeves idea scout', `daily, meeting ${jeeves?.settings.get().meetingTime ?? ''}`),
+    ],
+    async todos() {
+      const r = await todoStore.read()
+      if (!r.ok) throw new Error(r.answer.message)
+      return r.data.items
+    },
+    waiting: () => (alfred?.store.all() ?? []).flatMap((j) => {
+      if (j.id.startsWith('q') || ENDED.has(j.state)) return []
+      const what = j.request.replace(/\s+/g, ' ').slice(0, 80)
+      if (j.question) return [{ what: `Alfred asks about ${j.id}: ${what}`, who: 'you' }]
+      if (j.state === 'awaiting_review') return [{ what: `Alfred's plan for ${j.id} (${what}) needs your OK on the orb`, who: 'you' }]
+      return [{ what: `Alfred ${j.id}: ${what} (${j.state})`, who: 'Alfred' }]
+    }),
+    askerDevice: () => roomBridge.askerDevice(),
+    windows: {
+      openWindows: () => bridge.openWindows(),
+      command: (frame, timeoutMs) => bridge.command(frame as never, timeoutMs),
+      send: (frame) => {
+        const owner = openWindows.get(String(frame.windowId))?.owner
+        return owner !== undefined && sendTo(clients.get(owner), frame as never)
+      },
+    },
+    log: m => ctx.logger.info(`jarvis-relay: ${m}`),
+  })
 
   // Running badges tick their seconds; finished rows drop off after a minute.
   setInterval(() => {
@@ -1049,7 +1096,7 @@ export function apply(ctx: Context): void {
       agentCtx.systemPrompt.section({
         name: 'deployment:work-map',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
-        text: WORK_MAP_RULES,
+        text: `${WORK_MAP_RULES}\n\n${WORK_RULES}`,
         interpolate: false,
       })
       if (memoryEnabled(memorySettings)) {

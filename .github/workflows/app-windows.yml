@@ -3,9 +3,9 @@ name: Windows app (Tauri installer)
 on:
   push:
     branches: [main, "claude/**"]
-    paths: ["app/**", "server/morning/core/**", ".github/workflows/app-windows.yml"]
+    paths: ["app/**", "server/morning/core/**", "server/workmap/**", ".github/workflows/app-windows.yml"]
   pull_request:
-    paths: ["app/**", "server/morning/core/**", ".github/workflows/app-windows.yml"]
+    paths: ["app/**", "server/morning/core/**", "server/workmap/**", ".github/workflows/app-windows.yml"]
   workflow_dispatch:
 
 permissions:
@@ -35,6 +35,9 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           sh app/morning-wasm/build.sh
+      - name: Build the Work window's layout (WebAssembly)
+        shell: bash
+        run: sh app/work-wasm/build.sh
       - name: Install the Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
       - name: Window geometry tests

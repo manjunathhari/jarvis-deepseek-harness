@@ -44,6 +44,7 @@
 //                            "close the morning room" call the morning tools; the reply repeats the tool's result
 //   health                -> "run a health check" calls health_check; the reply repeats the checklist's summary line
 //   work map              -> "map: add the area X", "map: put NAME at TARGET in AREA", "map: where is X", "map: show X", "map: check" call map_*;
+//   work window           -> "work: open", "work: show the area X", "work: focus on X", "work: refresh", "work: close" call work_*;
 //   to-do list            -> "add buy milk to my list" calls todo add (home); "what is on my list" calls todo list;
 //                            "tick off buy milk" calls todo done for the number the last list showed (confirmed: true);
 //                            "tick off buy milk unasked" does the same without confirmed; the reply repeats the tool's result
@@ -292,6 +293,7 @@ createServer((req, res) => {
       else if (lastCall === 'todo') await streamText(res, `Todo: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'reminder') await streamText(res, `Reminder tool: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('map_')) await streamText(res, `Map: ${text.replace(/\n/g, ' | ')}`)
+      else if (lastCall.startsWith('work_')) await streamText(res, `Work: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'health_check' && /video tools/.test(lastUserText(messages))) await streamText(res, `Health check: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'health_check') await streamText(res, `Health check: ${text.split('\n')[0]}`)
       else if (lastCall.startsWith('video_')) await streamText(res, `Video: ${text.replace(/\n/g, ' | ').slice(0, 1500)}`)
@@ -406,6 +408,13 @@ createServer((req, res) => {
         [/^map: where is (.+)/, 'map_find', m => ({ query: m[1] })],
         [/^map: show (.+)/, 'map_show', m => ({ area: m[1] })],
         [/^map: check/, 'map_check', {}],
+        [/^work: open/, 'work_open', {}],
+        [/^work: show the area (.+)/, 'work_view', m => ({ area: m[1], names: true })],
+        [/^work: focus on (.+)/, 'work_view', m => ({ focus: m[1] })],
+        [/^work: refresh/, 'work_refresh', {}],
+        [/^work: close/, 'work_close', {}],
+        [/^put window (w-[a-z0-9-]+) in the bottom right/, 'move_window', m => ({ windowId: m[1], position: 'bottom-right' })],
+        [/^pin window (w-[a-z0-9-]+) on top/, 'focus_window', m => ({ windowId: m[1], alwaysOnTop: true })],
       ].map(([re, tool, args]) => { const m = re.exec(said.trim()); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
       if (mapLine) {
         streamToolCall(res, ...mapLine)

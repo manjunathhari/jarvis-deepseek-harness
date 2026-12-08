@@ -110,6 +110,15 @@ button { font: inherit; }
 .reply { padding: 10px 12px; font-size: 13px; line-height: 1.45; max-height: 110px; overflow-y: auto; user-select: text;
   border-left: 3px solid var(--jarvis); white-space: pre-wrap; }
 .reply:empty { display: none; }
+
+/* The conversation's bottom edge (normal view only). Pull it down and the window grows by the
+   same amount (Rust's orb_reply_size) while the reply's max-height follows it. It sits just
+   above the message box, so it stays under the pointer while the window grows. */
+.reply-grip { display: none; flex: none; width: 280px; height: 12px; margin-top: auto; cursor: ns-resize; touch-action: none; }
+.reply-grip span { display: block; width: 42px; height: 3px; margin: 5px auto 0; border-radius: 2px; background: rgba(var(--jarvis-rgb), .4); transition: background .15s; }
+.reply-grip:hover span, .reply-grip.active span { background: rgba(var(--jarvis-rgb), .85); }
+.mode-normal .reply-grip { display: block; }
+.mode-normal .reply-grip + .card, .mode-normal .reply-grip ~ .box { margin-top: 4px; }
 .card { padding: 10px 12px; border-color: rgba(251,191,36,.6); }
 .card-title { font-size: 12px; font-weight: 600; color: #f59e0b; margin-bottom: 4px; }
 .card-title.sub { margin-top: 6px; color: var(--jarvis); }
@@ -158,7 +167,7 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 /* ── normal view: orb with its message box ───────────────────────────── */
 .mode-normal .topbar, .mode-normal .chat, .mode-mini .topbar, .mode-mini .chat, .mode-mini .chat-fab, .mode-normal .chat-fab { display: none; }
 .mode-normal .stage { padding-top: 186px; }
-.mode-normal .reply { max-height: 72px; }
+.mode-normal .reply { max-height: calc(72px + var(--reply-extra, 0px)); }
 .mode-normal .orb { position: absolute; left: 75px; top: 30px; width: 150px; height: 150px; }
 .drag { position: absolute; inset: 0 0 auto 0; height: 24px; cursor: grab; }
 .hoverctl { position: absolute; top: 2px; right: 4px; z-index: 4; opacity: 0; transition: opacity .15s;
@@ -168,7 +177,7 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .mode-normal:hover .gear { opacity: 1; }
 .mode-normal .tasks { display: none; }
 /* Settings or an approval need the room in the small view. */
-.mode-normal .stage:has(.setup:not([hidden])) :is(.reply, .box, .card:not(.setup), .voiceline, .status, .heard) { display: none; }
+.mode-normal .stage:has(.setup:not([hidden])) :is(.reply, .reply-grip, .box, .card:not(.setup), .voiceline, .status, .heard) { display: none; }
 /* Settings scroll inside the window rather than running off its bottom edge. */
 .setup { flex: none; max-height: calc(100vh - 20px); overflow-y: auto; }
 .mode-normal .stage:has(.setup:not([hidden])) { padding-top: 180px; }
@@ -262,6 +271,12 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .chat[data-dock="bottom"] .splitter { top: -3px; left: 0; right: 0; height: 7px; cursor: ns-resize; }
 .chat[data-state="expanded"] .splitter { display: none; }
 .splitter:hover, .splitter.active { background: rgba(var(--jarvis-rgb), .45); }
+/* A small handle in the middle of the chat's edge, the same look as the reply's grip, so the
+   edge reads as something you can pull. */
+.splitter::after { content: ""; position: absolute; border-radius: 2px; background: rgba(var(--jarvis-rgb), .35); pointer-events: none; }
+.chat[data-dock="right"] .splitter::after, .chat[data-dock="left"] .splitter::after { left: 2px; top: 50%; width: 3px; height: 36px; translate: 0 -50%; }
+.chat[data-dock="bottom"] .splitter::after { top: 2px; left: 50%; width: 36px; height: 3px; translate: -50% 0; }
+.splitter:hover::after, .splitter.active::after { background: rgba(var(--jarvis-rgb), .85); }
 
 .chat-head { position: relative; display: flex; align-items: center; height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); cursor: grab; flex: none; }
 .chat-head:active { cursor: grabbing; }

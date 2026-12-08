@@ -150,7 +150,7 @@ export type PendingItem =
   | { kind: 'alfred'; id: string; text: string }
 
 /** note = plain text; web = a page from Dan's browser (screenshot, address, text); artifact = the artifact panel. */
-export type WindowKind = 'note' | 'web' | 'artifact' | 'morning'
+export type WindowKind = 'note' | 'web' | 'artifact' | 'morning' | 'work'
 
 /** What an artifact can be (artifacts.ts; the app renders each in a sandboxed frame). */
 export const ARTIFACT_TYPES = ['html', 'react', 'markdown', 'svg', 'mermaid', 'code'] as const
@@ -211,6 +211,8 @@ export type ServerFrame =
     artifact?: ArtifactOpen
     /** Morning Room windows (kind morning): the room's snapshot (layout, weather, news, channels). */
     room?: Record<string, unknown>
+    /** The Work window (kind work): brain, view and panels (work.ts snapshot). */
+    work?: Record<string, unknown>
   }
   | {
     v: 1; type: 'window.update'; windowId: string; title?: string; content?: string; style?: NoteStyle; url?: string; image?: string
@@ -218,7 +220,11 @@ export type ServerFrame =
     artifact?: { version: number }
     /** Morning Room windows: the parts of the snapshot that changed (e.g. just the layout). */
     room?: Record<string, unknown>
+    /** The Work window: a fresh snapshot. */
+    work?: Record<string, unknown>
   }
+  /** What the Work window shows (Dan's work_view). */
+  | { v: 1; type: 'work.cmd'; windowId: string; action: 'view'; view: Record<string, unknown>; fit?: boolean }
   /** A player command for a Morning Room window ("offer" shows an Open on YouTube button instead). */
   | {
     v: 1; type: 'room.cmd'; windowId: string; action: RoomAction

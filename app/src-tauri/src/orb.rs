@@ -46,11 +46,13 @@ impl Mode {
             _ => None,
         }
     }
-    fn layout(self) -> &'static OrbLayout {
-        if self == Mode::Mini {
-            &ORB_MINI
-        } else {
-            &ORB_NORMAL
+    /// The window's size and the orb's place in it. `extra` is the reply area's added height
+    /// in the normal view (the grip under the reply); the other views ignore it.
+    fn layout(self, extra: f64) -> OrbLayout {
+        match self {
+            Mode::Mini => ORB_MINI,
+            Mode::Normal => desk::orb_normal_with(extra),
+            Mode::Max => ORB_NORMAL,
         }
     }
 }
@@ -109,11 +111,14 @@ struct Prefs {
     close_action: Option<String>,
     chat: ChatPrefs,
     user_name: String,
+    /// How much taller the reply area is than the shipped normal view (the grip under it),
+    /// logical px. Missing in files from older builds: `serde(default)` makes it 0.
+    reply_extra: f64,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { mode: Mode::Normal, anchor: None, always_on_top: true, close_action: None, chat: ChatPrefs::default(), user_name: "Manj".into() }
+        Prefs { mode: Mode::Normal, anchor: None, always_on_top: true, close_action: None, chat: ChatPrefs::default(), user_name: "Manj".into(), reply_extra: 0.0 }
     }
 }
 
@@ -227,7 +232,11 @@ fn place(app: &AppHandle, win: &WebviewWindow, mode: Mode) {
     if screens.is_empty() {
         return;
     }
-    let on_top = orb(app).prefs.lock().unwrap().always_on_top;
+    let (on_top, extra) = {
+        let state = orb(app);
+        let p = state.prefs.lock().unwrap();
+        (p.always_on_top, p.reply_extra)
+    };
     let center = anchor_point(app, &screens);
     let s = &screens[desk::screen_at(center, &screens)];
     match mode {
@@ -239,7 +248,7 @@ fn place(app: &AppHandle, win: &WebviewWindow, mode: Mode) {
         }
         Mode::Mini | Mode::Normal => {
             raise_task_windows(app, false);
-            let r = desk::orb_window(center, mode.layout(), s);
+            let r = desk::orb_window(center, &mode.layout(extra), s);
             apply(win, r);
             let _ = win.set_always_on_top(on_top);
         }
@@ -256,6 +265,7 @@ fn state_json(app: &AppHandle) -> Value {
         "closeAction": p.close_action,
         "chat": p.chat,
         "userName": p.user_name,
+        "replyExtra": p.reply_extra,
         "windows": windows_json(app),
     })
 }
@@ -284,14 +294,17 @@ pub fn windows_changed(app: &AppHandle, opened: Option<&str>) {
 pub fn set_mode(app: &AppHandle, mode: Mode) {
     let Some(win) = window(app) else { return };
     let state = orb(app);
-    let previous = std::mem::replace(&mut state.prefs.lock().unwrap().mode, mode);
+    let (previous, extra) = {
+        let mut p = state.prefs.lock().unwrap();
+        (std::mem::replace(&mut p.mode, mode), p.reply_extra)
+    };
     // Leaving the normal or mini view: note where the orb is first.
     if previous != Mode::Max {
         if let Some(r) = rect_of(&win) {
             let screens = wm::screens(app);
             if !screens.is_empty() {
                 let s = &screens[desk::screen_of(r, &screens)];
-                remember_anchor(app, desk::orb_center(r, previous.layout(), s), &screens);
+                remember_anchor(app, desk::orb_center(r, &previous.layout(extra), s), &screens);
             }
         }
     }
@@ -378,13 +391,14 @@ fn settle(app: &AppHandle) {
     }
     // Which monitor: the one the orb's centre is on, using that monitor's scale.
     let rough = &screens[desk::screen_of(r, &screens)];
-    let center = desk::orb_center(r, m.layout(), rough);
+    let layout = m.layout(orb(app).prefs.lock().unwrap().reply_extra);
+    let center = desk::orb_center(r, &layout, rough);
     let s = &screens[desk::screen_at(center, &screens)];
-    let target = desk::settle_orb(r, m.layout(), s);
+    let target = desk::settle_orb(r, &layout, s);
     if target != r {
         apply(&win, target);
     }
-    remember_anchor(app, desk::orb_center(target, m.layout(), s), &screens);
+    remember_anchor(app, desk::orb_center(target, &layout, s), &screens);
     save(app);
 }
 
@@ -407,6 +421,7 @@ fn mouse_button_down() -> bool {
 pub fn load(app: &AppHandle, path: PathBuf) {
     let mut prefs: Prefs = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     prefs.chat = prefs.chat.checked();
+    prefs.reply_extra = desk::reply_extra(prefs.reply_extra);
     *orb(app).prefs.lock().unwrap() = prefs;
     *orb(app).path.lock().unwrap() = path;
 }
@@ -555,6 +570,39 @@ pub fn orb_save_prefs(app: AppHandle, prefs: UiPrefs) {
     save(&app);
 }
 
+/// The grip under the reply: how much taller the normal view is than the shipped 440 px.
+/// The window keeps the orb where it is and grows downwards, and the page's reply area takes
+/// the room. While the grip is dragged (`done` false) only the window is resized; on release
+/// the height is saved with the orb's settings and the page is told.
+///
+/// `async` so it runs off the main thread (WebView2 calls sync commands from its message
+/// handler there, and resizing a window from that spot can freeze the app: see PR 76). The
+/// page sends the next height only after this one returns, so calls never overtake each other.
+#[tauri::command]
+pub async fn orb_reply_size(app: AppHandle, height: f64, done: Option<bool>) -> Result<(), String> {
+    let done = done.unwrap_or(true);
+    let extra = desk::reply_extra(height);
+    let changed = {
+        let state = orb(&app);
+        let mut p = state.prefs.lock().unwrap();
+        let changed = p.reply_extra != extra;
+        p.reply_extra = extra;
+        changed
+    };
+    if changed && mode(&app) == Mode::Normal {
+        if let Some(win) = window(&app) {
+            if win.is_visible().unwrap_or(false) {
+                place(&app, &win, Mode::Normal);
+            }
+        }
+    }
+    if done {
+        save(&app);
+        emit_state(&app);
+    }
+    Ok(())
+}
+
 /// X: hide to the tray, or quit. `remember` skips the question next time.
 #[tauri::command]
 pub fn orb_close(app: AppHandle, action: String, remember: bool) -> Result<(), String> {
@@ -606,5 +654,25 @@ mod tests {
         assert!(p.always_on_top);
         assert_eq!(p.chat.dock, "bottom");
         assert_eq!(p.chat.side_size, 380.0);
+        // Files from before the reply grip have no replyExtra: the shipped height.
+        assert_eq!(p.reply_extra, 0.0);
+    }
+
+    #[test]
+    fn reply_extra_round_trips_in_the_prefs_file() {
+        let p = Prefs { reply_extra: 240.0, ..Prefs::default() };
+        let text = serde_json::to_string(&p).unwrap();
+        assert!(text.contains("\"replyExtra\":240"), "{text}");
+        let back: Prefs = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.reply_extra, 240.0);
+    }
+
+    #[test]
+    fn only_the_normal_view_grows_with_the_reply() {
+        assert_eq!(Mode::Normal.layout(120.0).size, (300.0, 560.0));
+        assert_eq!(Mode::Normal.layout(120.0).orb_center, ORB_NORMAL.orb_center);
+        assert_eq!(Mode::Mini.layout(120.0).size, ORB_MINI.size);
+        assert_eq!(Mode::Max.layout(120.0).size, ORB_NORMAL.size);
+        assert_eq!(Mode::Normal.layout(0.0).size, ORB_NORMAL.size);
     }
 }

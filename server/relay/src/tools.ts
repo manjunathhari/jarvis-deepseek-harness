@@ -52,6 +52,11 @@ function styleOf(args: { fontSize?: number; monospace?: boolean; wrap?: boolean 
   return Object.keys(style).length === 0 ? undefined : style
 }
 
+/** A Morning Room tile out in its own window on the PC: "<room window>--<tile id>". */
+export function isTileWindowId(id: string): boolean {
+  return /^w-[A-Za-z0-9-]*?--t-[A-Za-z0-9-]+$/.test(id)
+}
+
 const windowIdParam = {
   type: 'string',
   description: 'Id from open_window or list_windows. Omit, or pass "focused", for your window in front.',
@@ -195,7 +200,9 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
   ctx.tools.register(defineTool({
     name: 'list_windows',
     description: 'List your windows on the PC: id, title, position and size, state, monitor, and which has focus. '
-      + 'Reflects windows the user moved by hand.',
+      + 'Reflects windows the user moved by hand. Morning Room tiles out in their own windows are listed too '
+      + '(kind "room tile", id "<room>--<tile>", title "Morning Room · <tile>"): move, resize, snap, focus/pin '
+      + 'and minimise them with the window tools like any window.',
     parameters: {},
     output: {
       schema: {
@@ -242,8 +249,11 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
       const answer = await bridge.desk('list', {})
       if (!answer.ok) return { pcConnected: true, windows: [...known.values()] }
       const windows = fmt.asWindows(answer.data).map((w) => {
-        const kind = known.get(w.windowId)?.kind ?? 'note'
-        bridge.remember(w.windowId, kind, w.title)
+        // A Morning Room tile out in its own window ("<room>--<tile>"): placed like any window,
+        // but it belongs to its room (closing it brings the tile home), so it is not kept here.
+        const tile = isTileWindowId(w.windowId)
+        const kind = tile ? 'room tile' : known.get(w.windowId)?.kind ?? 'note'
+        if (!tile) bridge.remember(w.windowId, kind, w.title)
         return {
           windowId: w.windowId, kind, title: w.title,
           x: w.x, y: w.y, width: w.width, height: w.height,
