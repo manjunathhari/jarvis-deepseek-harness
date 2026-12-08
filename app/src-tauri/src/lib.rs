@@ -955,6 +955,10 @@ fn run_desktop() {
             }
             // A Morning Room tile out in its own window is part of its room, not a task window.
             if room::is_tile_window(&label) {
+                #[cfg(desktop)]
+                if matches!(event, WindowEvent::Destroyed) {
+                    room::tile_closed(app, &label);
+                }
                 return;
             }
             match event {

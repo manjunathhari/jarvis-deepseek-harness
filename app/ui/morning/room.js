@@ -340,6 +340,7 @@
       // A tile out in its own window (PC): the room draws only that tile, filling the window.
       this.single = opts.single || null;
       this.band = null;             // { count } while the tiles are out and this room is a band
+      this.out = new Set();         // tiles out in their own windows (PC): the room keeps an empty spot
       this.data = clean(data ?? {});
       this.root = el('div', `mr-room mr-${this.device}${this.single ? ' mr-single' : ''}`);
       this.head = el('div', 'mr-head');
@@ -365,6 +366,7 @@
     notMine(cmd) {
       if (!['play', 'cue', 'offer', 'stop', 'pause', 'resume', 'mute', 'unmute', 'volume'].includes(cmd?.action)) return false;
       if (this.band) return true;
+      if (!this.single && this.out.has(cmd.player || PLAYER_IDS[0])) return true;
       return !!this.single && (cmd.player || PLAYER_IDS[0]) !== this.single;
     }
 
@@ -390,9 +392,18 @@
       }
     }
 
+    /** The tiles that are out in their own windows: their spots here stay empty and quiet. */
+    setOut(ids) {
+      const out = new Set((ids ?? []).map(String));
+      if (out.size === this.out.size && [...out].every(id => this.out.has(id))) return;
+      this.out = out;
+      for (const [id, p] of this.players) if (out.has(id)) p.silence();
+      this.render();
+    }
+
     /** Where each visible tile is, for the app to open its window in the same spot. */
     tileRects() {
-      return [...this.grid.querySelectorAll(':scope > .mr-tile:not([hidden])')].map((n) => {
+      return [...this.grid.querySelectorAll(':scope > .mr-tile:not([hidden]):not(.mr-out)')].map((n) => {
         const r = n.getBoundingClientRect();
         return { id: n.dataset.id, title: n.querySelector('.mr-tile-name')?.textContent ?? '', x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
       });
@@ -446,7 +457,7 @@
         node?.classList.toggle('mr-slim', slim);
         if (node && slim) node.style.gridRow = 'auto / span 1';
         else if (node && this.device === 'phone') node.style.gridRow = `auto / span ${t.state === 'collapsed' ? 1 : t.h}`;
-        const hidden = t.state === 'collapsed' || (!!expanded && expanded !== t) || slim;
+        const hidden = t.state === 'collapsed' || (!!expanded && expanded !== t) || slim || this.out.has(t.id);
         const p = this.players.get(t.id);
         p?.setHidden(hidden);
         const strip = node?.querySelector('.mr-strip');
@@ -566,7 +577,8 @@
 
     drawTile(node, t, expanded) {
       const rows = t.state === 'collapsed' ? 1 : t.h;
-      node.className = `mr-tile mr-${t.type} mr-${t.state}`;
+      const out = !this.single && this.out.has(t.id);
+      node.className = `mr-tile mr-${t.type} mr-${t.state}${out ? ' mr-out' : ''}`;
       node.hidden = !!expanded && expanded !== t;
       if (this.device === 'phone') {
         node.style.gridColumn = '1 / -1';
@@ -593,6 +605,10 @@
           () => this.change({ action: t.state === 'expanded' ? 'restore' : 'expand', tile: t.id })),
         button('mr-tool', '×', `Remove ${name}`, () => this.change({ action: 'remove', tile: t.id })),
       );
+      if (this.opts.popOut && !this.single && !out) {
+        tools.prepend(button('mr-tool', '↗', `Pop ${name} out into its own window`, () => this.opts.popOut(t.id)));
+        bar.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) this.opts.popOut(t.id); });
+      }
       bar.append(label, ...(this.single ? [] : [tools]));
       if (this.single) this.opts.tileBar?.(bar);
       // The body stays in place (never taken out and put back), so a playing video is not reloaded.
@@ -601,9 +617,15 @@
       let body = node.querySelector(':scope > .mr-tile-body');
       if (!body) { body = el('div', 'mr-tile-body'); node.append(body); }
       node.querySelector(':scope > .mr-grip')?.remove();
-      body.hidden = t.state === 'collapsed';
-      if (t.state !== 'collapsed') this.drawBody(body, t);
-      if (this.device === 'pc' && t.state === 'normal' && !expanded && !this.single) {
+      body.hidden = t.state === 'collapsed' || out;
+      node.querySelector(':scope > .mr-out-spot')?.remove();
+      if (out) {
+        const spot = el('div', 'mr-out-spot');
+        spot.append(el('span', 'mr-out-text', `↗ ${name} is in its own window`),
+          button('mr-btn mr-bring-back', '⤺ Bring back', `Put ${name} back in the room`, () => this.opts.bringBack?.(t.id)));
+        node.append(spot);
+      } else if (t.state !== 'collapsed') this.drawBody(body, t);
+      if (this.device === 'pc' && t.state === 'normal' && !expanded && !this.single && !out) {
         this.dragToMove(node, bar, t);
         const grip = el('div', 'mr-grip');
         grip.title = 'Drag to resize';

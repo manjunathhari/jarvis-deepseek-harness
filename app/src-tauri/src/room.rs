@@ -84,8 +84,10 @@ const PLAYER_STATES: &[&str] = &["idle", "unstarted", "playing", "paused", "buff
 pub(crate) struct Room {
     data: Map<String, Value>,
     players: Map<String, Value>,
-    /// The tiles are out in their own windows and the room is a small band.
+    /// Every tile went out (double-click on the room) and the room is a small band.
     burst: bool,
+    /// The tiles that are out in their own windows (all of them, or one or two on their own).
+    out: Vec<String>,
     /// Where the room window was (outer position, inner size, physical px) before it became a band.
     #[serde(skip)]
     before: Option<(i32, i32, u32, u32)>,
@@ -148,7 +150,7 @@ fn checked_room(frame: &Value) -> Result<Option<Map<String, Value>>, String> {
 impl Room {
     pub(crate) fn from_open(frame: &Value) -> Result<Room, String> {
         let data = checked_room(frame)?.ok_or("a morning window needs its room")?;
-        Ok(Room { data, players: Map::new(), burst: false, before: None })
+        Ok(Room { data, players: Map::new(), burst: false, out: Vec::new(), before: None })
     }
 
     /// The parts of the room that changed replace the old ones (e.g. only the layout).
@@ -348,17 +350,20 @@ pub(crate) struct TileRect {
 const BAND: (f64, f64) = (460.0, 64.0);
 
 /// Double-click on the room: every tile goes out into its own window, at the same spot on
-/// screen and the same size, and the room shrinks to a small band. Each tile window draws
-/// only its tile from the room's own data (so it stays live) and can be moved and resized.
+/// screen and the same size, and the room shrinks to a small dark band at the top (`whole`).
+/// Double-click on one tile: only that tile goes out, and the room stays as it is.
+/// Each tile window draws only its tile from the room's own data (so it stays live) and can
+/// be moved and resized.
 #[cfg(desktop)]
 #[tauri::command]
-pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Vec<TileRect>) -> Result<usize, String> {
+pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Vec<TileRect>, whole: Option<bool>) -> Result<usize, String> {
     use tauri::{LogicalPosition, LogicalSize, WebviewUrl, WebviewWindowBuilder};
+    let whole = whole.unwrap_or(true);
     let id = room_window(&window, &app, None)?;
     if window.label() != id {
         return Err("only the room itself can send its tiles out".into());
     }
-    if tiles.is_empty() || tiles.len() > 24 {
+    if tiles.is_empty() || tiles.len() > 24 || (!whole && tiles.len() != 1) {
         return Err("no tiles to send out".into());
     }
     let known: Vec<String> = {
@@ -372,7 +377,7 @@ pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Ve
     let outer = window.outer_position().map_err(|e| e.to_string())?;
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let (left, top) = (inner.x as f64 / scale, inner.y as f64 / scale);
-    let mut opened = 0;
+    let mut opened = Vec::new();
     for t in tiles.iter().filter(|t| tile_id_ok(&t.id) && known.contains(&t.id)) {
         let label = format!("{id}{TILE_SEP}{}", t.id);
         if app.get_webview_window(&label).is_some() {
@@ -395,64 +400,107 @@ pub(crate) fn room_burst(window: tauri::WebviewWindow, app: AppHandle, tiles: Ve
         #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
         let builder = builder.shadow(false);
         if builder.build().is_ok() {
-            opened += 1;
+            opened.push(t.id.clone());
         }
     }
-    if opened == 0 {
-        return Err("no tile window opened".into());
-    }
-    {
-        let state = shared(&app);
-        let mut windows = state.windows.lock().unwrap();
-        if let Some(room) = windows.get_mut(&id).and_then(|w| w.room.as_mut()) {
-            if !room.burst {
-                room.before = Some((outer.x, outer.y, size.width, size.height));
-            }
-            room.burst = true;
-        }
-    }
-    let _ = window.set_size(LogicalSize::new(BAND.0, BAND.1));
-    let _ = window.set_position(LogicalPosition::new(left + (size.width as f64 / scale - BAND.0) / 2.0, top));
-    let _ = window.set_always_on_top(true);
-    Ok(opened)
-}
-
-/// Double-click on the band (or on any tile window's header): the tiles fly back and the
-/// room is whole again, where it was.
-#[cfg(desktop)]
-#[tauri::command]
-pub(crate) fn room_gather(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
-    use tauri::{PhysicalPosition, PhysicalSize};
-    let id = room_window(&window, &app, None)?;
-    for tile in tile_windows(&app, &id) {
-        let _ = tile.emit("room-gather", ());
-    }
-    // The tiles play their fly-back (about 220 ms), then go.
-    let app2 = app.clone();
-    let id2 = id.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(240));
-        for tile in tile_windows(&app2, &id2) {
-            let _ = tile.destroy();
-        }
-    });
-    let before = {
+    let band = {
         let state = shared(&app);
         let mut windows = state.windows.lock().unwrap();
         let room = windows.get_mut(&id).and_then(|w| w.room.as_mut()).ok_or("that is not a Morning Room window")?;
-        room.burst = false;
-        room.before.take()
+        for t in &opened {
+            if !room.out.contains(t) {
+                room.out.push(t.clone());
+            }
+        }
+        if room.out.is_empty() {
+            return Err("no tile window opened".into());
+        }
+        if whole && !room.burst {
+            room.before = Some((outer.x, outer.y, size.width, size.height));
+            room.burst = true;
+            true
+        } else {
+            false
+        }
     };
-    if let Some(main) = app.get_webview_window(&id) {
-        let _ = main.set_always_on_top(false);
-        if let Some((x, y, w, h)) = before {
-            let _ = main.set_size(PhysicalSize::new(w, h));
-            let _ = main.set_position(PhysicalPosition::new(x, y));
+    if band {
+        // The room's own minimum size would keep the band big: lift it while the tiles are out.
+        let _ = window.set_min_size(None::<LogicalSize<f64>>);
+        let _ = window.set_size(LogicalSize::new(BAND.0, BAND.1));
+        let _ = window.set_position(LogicalPosition::new(left + (size.width as f64 / scale - BAND.0) / 2.0, top));
+        let _ = window.set_always_on_top(true);
+    }
+    Ok(opened.len())
+}
+
+/// "Bring back" (or a double-click on the band or a tile window's bar): the tiles fly back
+/// into the room, which is whole again where it was. With `tile`, only that one comes back.
+#[cfg(desktop)]
+#[tauri::command]
+pub(crate) fn room_gather(window: tauri::WebviewWindow, app: AppHandle, tile: Option<String>) -> Result<(), String> {
+    let id = room_window(&window, &app, None)?;
+    let tile = tile.filter(|t| tile_id_ok(t));
+    let leaving: Vec<tauri::WebviewWindow> = tile_windows(&app, &id).into_iter().filter(|w| tile.as_deref().is_none_or(|t| w.label() == format!("{id}{TILE_SEP}{t}"))).collect();
+    for w in &leaving {
+        let _ = w.emit("room-gather", ());
+    }
+    // The tiles play their fly-back (about 220 ms), then go.
+    let labels: Vec<String> = leaving.iter().map(|w| w.label().to_string()).collect();
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(240));
+        for label in labels {
+            if let Some(w) = app2.get_webview_window(&label) {
+                let _ = w.destroy();
+            }
+        }
+    });
+    tiles_back(&app, &id, tile.as_deref());
+    Ok(())
+}
+
+/// Tiles came back (or a tile window was closed): the room shows them again, and when no
+/// tile is out any more a band becomes the room again, where it was.
+#[cfg(desktop)]
+pub(crate) fn tiles_back(app: &AppHandle, id: &str, tile: Option<&str>) {
+    use tauri::{LogicalSize, PhysicalPosition, PhysicalSize};
+    let (restore, before) = {
+        let state = shared(app);
+        let mut windows = state.windows.lock().unwrap();
+        let Some(room) = windows.get_mut(id).and_then(|w| w.room.as_mut()) else { return };
+        match tile {
+            Some(t) => room.out.retain(|o| o != t),
+            None => room.out.clear(),
+        }
+        let restore = room.burst && room.out.is_empty();
+        if restore {
+            room.burst = false;
+        }
+        (restore, if restore { room.before.take() } else { None })
+    };
+    if let Some(main) = app.get_webview_window(id) {
+        if restore {
+            let _ = main.set_always_on_top(false);
+            let _ = main.set_min_size(Some(LogicalSize::new(crate::desk::MIN_W, crate::desk::MIN_H)));
+            if let Some((x, y, w, h)) = before {
+                let _ = main.set_size(PhysicalSize::new(w, h));
+                let _ = main.set_position(PhysicalPosition::new(x, y));
+            }
+            let _ = main.set_focus();
         }
         let _ = main.emit("room-gathered", ());
-        let _ = main.set_focus();
     }
-    Ok(())
+}
+
+/// A tile window went away (closed by hand, or gathered): its tile is back in the room.
+#[cfg(desktop)]
+pub(crate) fn tile_closed(app: &AppHandle, label: &str) {
+    if let Some((room, tile)) = label.split_once(TILE_SEP) {
+        let out = shared(app).windows.lock().unwrap().get(room).and_then(|w| w.room.as_ref()).is_some_and(|r| r.out.iter().any(|o| o == tile));
+        if out {
+            tiles_back(app, room, Some(tile));
+        }
+    }
 }
 
 /// Open a headline, an outlet, or a video on YouTube in the default browser (PC only).

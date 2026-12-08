@@ -23,18 +23,21 @@ const opts = {
   headTools: () => window.DanWindow.controls(),
   device: 'pc',
   single: tileId,
-  // A tile window: its bar moves it; a double click brings every tile back into the room.
+  // A tile window: its bar moves it; ⤺ (or a double click on the bar) sends this tile home.
   tileBar: (bar) => {
-    window.DanWindow.moveBy(bar, gather);
+    window.DanWindow.moveBy(bar, () => gather(tileId));
     const back = document.createElement('button');
     back.type = 'button';
     back.className = 'mr-bring-back mr-bring-back-small';
-    back.textContent = '⤺';
-    back.title = back.ariaLabel = 'Bring every tile back into the room';
-    back.addEventListener('click', gather);
+    back.textContent = '⤺ Back';
+    back.title = back.ariaLabel = 'Put this tile back in the room';
+    back.addEventListener('click', () => gather(tileId));
     bar.append(back, window.DanWindow.controls() ?? '');
   },
-  bringBack: () => gather(),
+  // The room: "Bring back" on the band (every tile), or on a tile's empty spot (that one).
+  bringBack: (tile) => gather(tile),
+  // The room: a double click on one tile's bar (or its ↗) sends only that tile out.
+  popOut: (tile) => popOut(tile),
   send: (event) => invoke('room_event', { event }),
   openLink: (url) => invoke('room_open_link', { url }).catch((e) => toast(String(e))),
   openVideo: (videoId) => invoke('room_open_link', { videoId }).catch((e) => toast(String(e))),
@@ -48,10 +51,15 @@ async function load() {
   if (room) room.update(data);
   else {
     room = window.MorningRoom.mount(document.getElementById('room'), data, opts);
-    if (!tileId) { window.DanWindow.moveBy(room.head, burst); window.DanWindow.moveBy(room.bandBar, gather); }
+    if (!tileId) { window.DanWindow.moveBy(room.head, burst); window.DanWindow.moveBy(room.bandBar, () => gather()); }
     else requestAnimationFrame(() => document.body.classList.add('mr-broke-out'));
   }
-  if (!tileId && Boolean(w.room?.burst) !== Boolean(room.band)) room.setBand(w.room?.burst ? { count: room.band?.count ?? 0 } : null);
+  if (!tileId) {
+    const out = Array.isArray(w.room?.out) ? w.room.out : [];
+    room.setOut(out);
+    if (w.room?.burst) { if (!room.band || room.band.count !== out.length) room.setBand({ count: out.length }); }
+    else if (room.band) room.setBand(null);
+  }
   // Play commands that came while this window was still loading.
   for (const [id, cmd] of Object.entries(w.room?.players ?? {})) {
     if (JSON.stringify(cmd) === lastPlayer.get(id)) continue;
@@ -68,22 +76,34 @@ async function burst() {
   room.root.classList.add('mr-bursting');
   await new Promise(r => setTimeout(r, 170));
   try {
-    const count = await invoke('room_burst', { tiles });
-    room.setBand({ count });
+    await invoke('room_burst', { tiles, whole: true });
+    await load();
   } catch (e) {
     room.root.classList.remove('mr-bursting');
     toast(String(e));
   }
 }
 
-/** Double-click on the band (or a tile window's bar): every tile flies back. */
-function gather() { invoke('room_gather').catch((e) => toast(String(e))); }
+/** Double-click on one tile (or its ↗): only that tile goes out; the room stays as it is. */
+async function popOut(tile) {
+  if (!room || room.band) return;
+  const rect = room.tileRects().find(t => t.id === tile);
+  if (!rect) return;
+  try {
+    await invoke('room_burst', { tiles: [rect], whole: false });
+    await load();
+  } catch (e) { toast(String(e)); }
+}
+
+/** "Bring back": every tile flies back, or only `tile` (a tile window's ⤺, or its empty spot). */
+function gather(tile) {
+  invoke('room_gather', tile ? { tile } : {}).catch((e) => toast(String(e)));
+}
 
 listen('room-gather', () => document.body.classList.add('mr-fly-back'));
 listen('room-gathered', () => {
-  if (!room) return;
-  room.setBand(null);
-  // The players come back here: play what each was last told.
+  if (!room || tileId) return;
+  // The players that came back play here again: what each was last told.
   lastPlayer.clear();
   load();
 });

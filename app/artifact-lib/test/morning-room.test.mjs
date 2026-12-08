@@ -63,8 +63,19 @@ async function openRoom({ device = 'pc', viewport = { width: 1180, height: 780 }
       core: {
         invoke: async (cmd, args) => {
           window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) })
-          if (cmd === 'window_content') return { title: 'Morning Room', kind: 'morning', room: { data: window.__snapshot ?? snapshot, players: window.__players ?? {}, burst: !!window.__burst } }
-          if (cmd === 'room_burst') return args.tiles.length
+          if (cmd === 'window_content') return { title: 'Morning Room', kind: 'morning', room: { data: window.__snapshot ?? snapshot, players: window.__players ?? {}, burst: !!window.__burst, out: [...(window.__out ?? [])] } }
+          // Like the app: tiles go out (all: the room becomes a band), and come back.
+          if (cmd === 'room_burst') {
+            window.__out ??= []
+            for (const t of args.tiles) if (!window.__out.includes(t.id)) window.__out.push(t.id)
+            if (args.whole !== false) window.__burst = true
+            return args.tiles.length
+          }
+          if (cmd === 'room_gather') {
+            window.__out = args?.tile ? (window.__out ?? []).filter(id => id !== args.tile) : []
+            if (!window.__out.length) window.__burst = false
+            return null
+          }
           return null
         },
       },
@@ -459,6 +470,7 @@ test('a double click on the room sends every tile out to its own window; the roo
   await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'room_burst'))
   const call = await page.evaluate(() => window.__calls.find(c => c.cmd === 'room_burst'))
   assert.ok(call, 'the app was asked to send the tiles out')
+  assert.equal(call.args.whole, true, 'all of them: the room becomes a band')
   const ids = call.args.tiles.map(t => t.id)
   assert.deepEqual(ids.sort(), ['t-india', 't-local', 't-player', 't-ticker', 't-top', 't-weather', 't-world'])
   const weather = call.args.tiles.find(t => t.id === 't-weather')
@@ -498,10 +510,50 @@ test('a tile window draws only its tile, plays only its player, sends no layout,
   assert.equal((await events()).filter(e => e.event === 'layout' || e.event === 'ready').length, 0)
   await page.locator('[data-id="t-player-2"] .mr-bring-back-small').click()
   assert.equal(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'room_gather').length), 1)
+  assert.equal(await page.evaluate(() => window.__calls.find(c => c.cmd === 'room_gather').args.tile), 't-player-2', 'a tile window sends only itself home')
   await page.locator('[data-id="t-player-2"] .mr-tile-name').dblclick()
   assert.equal(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'room_gather').length), 2)
   await page.evaluate(() => window.__emit('room-gather', {}))
   assert.ok(await page.evaluate(() => document.body.classList.contains('mr-fly-back')))
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('a double click on one tile sends only that tile out; the room keeps an empty spot with Bring back', async () => {
+  const { page, errors } = await openRoom()
+  await play(page, { action: 'play', videoId: 'DWlive00001', title: 'DW', channel: 'DW News', live: true, muted: true })
+  await page.locator('[data-id="t-player"] iframe').waitFor()
+  await page.locator('[data-id="t-player"] .mr-tile-name').dblclick()
+  await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'room_burst'))
+  const call = await page.evaluate(() => window.__calls.find(c => c.cmd === 'room_burst'))
+  assert.equal(call.args.whole, false)
+  assert.deepEqual(call.args.tiles.map(t => t.id), ['t-player'])
+  // The room stays whole: no band, the other tiles as they were, the player's spot empty and quiet.
+  await page.waitForSelector('[data-id="t-player"].mr-out')
+  assert.equal(await page.locator('.mr-band-bar').isVisible(), false)
+  assert.equal(await page.locator('.mr-grid').isVisible(), true)
+  assert.equal(await page.locator('.mr-tile.mr-out').count(), 1)
+  assert.equal(await page.locator('iframe').count(), 0, 'the tile window plays it now')
+  assert.match(await page.locator('[data-id="t-player"] .mr-out-text').textContent(), /in its own window/)
+  await play(page, { action: 'play', videoId: 'AJElive0001', title: 'AJ', channel: 'Al Jazeera', live: true, muted: true })
+  assert.equal(await page.locator('iframe').count(), 0, 'a command for the tile out is for its window')
+  // The ↗ on another tile pops that one out too.
+  await page.locator('[data-id="t-weather"] button[aria-label^="Pop"]').click()
+  await page.waitForSelector('[data-id="t-weather"].mr-out')
+  assert.equal(await page.locator('.mr-tile.mr-out').count(), 2)
+  // Bring back on the player's spot: only the player comes home.
+  await page.locator('[data-id="t-player"] .mr-bring-back').click()
+  const back = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'room_gather').at(-1))
+  assert.equal(back.args.tile, 't-player')
+  await page.evaluate(() => { window.__players = { 't-player': { action: 'play', videoId: 'AJElive0001', title: 'AJ', channel: 'Al Jazeera', live: true, muted: true } }; window.__emit('room-gathered', {}) })
+  await page.locator('[data-id="t-player"] iframe').waitFor()
+  assert.equal(await page.locator('.mr-tile.mr-out').count(), 1, 'the weather is still out')
+  // A double click on the room's own bar now sends the rest out and makes the band.
+  await page.locator('.mr-title').dblclick()
+  await page.waitForSelector('.mr-band-bar:not([hidden])')
+  const all = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'room_burst').at(-1))
+  assert.ok(!all.args.tiles.some(t => t.id === 't-weather'), 'a tile already out is not sent again')
+  assert.match(await page.locator('.mr-band-text').textContent(), /7 tiles out/)
   assert.deepEqual(errors, [])
   await page.close()
 })
