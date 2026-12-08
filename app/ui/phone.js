@@ -301,7 +301,7 @@ $('reject').addEventListener('click', () => answer(false));
 listen('jarvis-status', (event) => showStatus(event.payload));
 
 // Dan's helpers: one chip each; a tap on a working one asks to stop it.
-const HELPER_ICON = { researcher: '🔎', writer: '✎', builder: '▣', files: '🗀' };
+const HELPER_ICON = { researcher: '🔎', writer: '✎', builder: '▣', files: '🗀', scholar: '🎓' };
 let helperArmed = null;
 let helperList = [];
 function showHelpers(rows) {

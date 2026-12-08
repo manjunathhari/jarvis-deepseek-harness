@@ -271,6 +271,19 @@ at most 4 s for that report; an app that does not answer gets "unverified", neve
 - The double click replaces "maximise" on the room's header. The phone has no separate
   windows, so it keeps its stack.
 
+
+### Dan places the tile windows
+
+A tile out in its own window joins Dan's windows: `list_windows` shows it as kind
+`room tile`, id `<room window>--<tile id>` (e.g. `w-1--t-player`), title
+`Morning Room · <tile>`. `move_window`, `resize_window`, `snap_window`, `focus_window`
+(`alwaysOnTop` pins or unpins) and `set_window_state` work on it like on any window, inside
+the monitor's work area. Its spot, size and pin are remembered by title on the PC
+(`places.json`) and restored the next time it pops out, also after a restart; a spot on a
+monitor that is gone comes back on the primary one. `close_window` on it brings the tile
+home. The room window and its band are placed the same way (they were always in the list).
+A tile inside the room cannot be placed alone: only the whole room window moves.
+
 ## Not yet
 
 More regions and topics (G7, continents), a queue and history for the player, transcripts, Dan remembering news preferences,

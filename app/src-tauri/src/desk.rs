@@ -327,6 +327,17 @@ pub struct OrbLayout {
 pub const ORB_MINI: OrbLayout = OrbLayout { size: (120.0, 120.0), orb_center: (60.0, 60.0) };
 /// Orb with its status line, reply, approval card and message box.
 pub const ORB_NORMAL: OrbLayout = OrbLayout { size: (300.0, 440.0), orb_center: (150.0, 105.0) };
+/// The most the grip under the reply can add to the normal view, logical px.
+pub const REPLY_EXTRA_MAX: f64 = 600.0;
+/// A reply height from the page or the prefs file, made safe: whole px in 0..=600, else 0.
+pub fn reply_extra(v: f64) -> f64 {
+    if v.is_finite() { v.clamp(0.0, REPLY_EXTRA_MAX).round() } else { 0.0 }
+}
+/// The normal orb layout with the reply area grown by `extra` logical px (0 = as shipped).
+/// Only the height changes and the orb keeps its place, so the window grows downwards.
+pub fn orb_normal_with(extra: f64) -> OrbLayout {
+    OrbLayout { size: (ORB_NORMAL.size.0, ORB_NORMAL.size.1 + reply_extra(extra)), orb_center: ORB_NORMAL.orb_center }
+}
 /// How close (logical px) to a screen edge the orb window snaps flush to it.
 pub const ORB_SNAP: f64 = 20.0;
 
@@ -578,6 +589,41 @@ mod tests {
         // Sizes follow the monitor's scaling: 120 logical = 180 physical at 150%.
         assert_eq!((mini.w, mini.h), (180, 180));
         assert_eq!((normal.w, normal.h), (450, 660));
+    }
+
+    #[test]
+    fn reply_extra_is_clamped_and_whole() {
+        assert_eq!(reply_extra(-5.0), 0.0);
+        assert_eq!(reply_extra(f64::NAN), 0.0);
+        assert_eq!(reply_extra(f64::INFINITY), 0.0);
+        assert_eq!(reply_extra(99999.0), REPLY_EXTRA_MAX);
+        assert_eq!(reply_extra(120.4), 120.0);
+        assert_eq!(orb_normal_with(1e9).size.1, ORB_NORMAL.size.1 + REPLY_EXTRA_MAX);
+    }
+
+    #[test]
+    fn reply_grip_grows_the_window_downwards_only() {
+        let s = screen150();
+        let center = (3000, 300);
+        let normal = orb_window(center, &ORB_NORMAL, &s);
+        let tall = orb_normal_with(200.0);
+        let grown = orb_window(center, &tall, &s);
+        // Same top-left and orb centre; only the bottom edge moved (200 logical = 300 physical).
+        assert_eq!((grown.x, grown.y, grown.w), (normal.x, normal.y, normal.w));
+        assert_eq!(grown.h, normal.h + 300);
+        assert_eq!(orb_center(grown, &tall, &s), center);
+        // A settle after a drag keeps the grown size.
+        let settled = settle_orb(grown, &tall, &s);
+        assert_eq!((settled.w, settled.h), (grown.w, grown.h));
+    }
+
+    #[test]
+    fn reply_grip_near_the_taskbar_keeps_the_window_on_screen() {
+        let s = screen100();
+        let r = orb_window((500, 900), &orb_normal_with(600.0), &s);
+        // 1040 logical asked, 1032 of work area: it is cut to fit, never pushed under the taskbar.
+        assert_eq!(r.h, 1032);
+        assert!(r.y >= s.work.y && r.bottom() <= s.work.bottom(), "{r:?}");
     }
 
     #[test]

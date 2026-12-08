@@ -173,7 +173,7 @@ export type FsOp = typeof FS_READ_OPS[number] | typeof FS_CHANGE_OPS[number] | t
 export interface FileAction { op: typeof FS_CHANGE_OPS[number]; path: string; dst?: string; content?: string }
 
 export interface HelperBadge {
-  id: string; role: 'researcher' | 'writer' | 'builder' | 'files'; task: string
+  id: string; role: 'researcher' | 'writer' | 'builder' | 'files' | 'scholar'; task: string
   state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled'; note: string; elapsedS: number
 }
 

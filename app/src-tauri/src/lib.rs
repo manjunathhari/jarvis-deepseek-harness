@@ -979,8 +979,19 @@ fn run_desktop() {
             // A Morning Room tile out in its own window is part of its room, not a task window.
             if room::is_tile_window(&label) {
                 #[cfg(desktop)]
-                if matches!(event, WindowEvent::Destroyed) {
-                    room::tile_closed(app, &label);
+                match event {
+                    // Moved or resized (by hand or by Dan): remembered for the next pop-out.
+                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                        if let Some(win) = app.get_webview_window(&label) {
+                            wm::on_geometry(app, &win);
+                        }
+                    }
+                    WindowEvent::Focused(true) => wm::on_focus(app, &label),
+                    WindowEvent::Destroyed => {
+                        wm::forget(app, &label);
+                        room::tile_closed(app, &label);
+                    }
+                    _ => {}
                 }
                 return;
             }
@@ -997,8 +1008,14 @@ fn run_desktop() {
                 WindowEvent::Focused(true) => wm::on_focus(app, &label),
                 WindowEvent::Destroyed => {
                     // Closing the room's band closes the tiles that are out.
-                    for tile in room::tile_windows(app, &label) {
-                        let _ = tile.destroy();
+                    // (from another thread: destroying windows inside this handler can lock up WebView2)
+                    let tiles = room::tile_windows(app, &label);
+                    if !tiles.is_empty() {
+                        std::thread::spawn(move || {
+                            for tile in tiles {
+                                let _ = tile.destroy();
+                            }
+                        });
                     }
                     let by_server = shared(app).closing.lock().unwrap().remove(&label);
                     shared(app).windows.lock().unwrap().remove(&label);
@@ -1033,6 +1050,7 @@ fn run_desktop() {
             orb::orb_set_on_top,
             orb::orb_menu,
             orb::orb_save_prefs,
+            orb::orb_reply_size,
             orb::orb_close,
             orb::orb_focus_window,
             files::files_settings,

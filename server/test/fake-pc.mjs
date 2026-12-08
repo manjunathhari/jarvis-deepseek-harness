@@ -44,6 +44,7 @@ function deskAnswer(frame, windows, deskLog) {
       case 'move': {
         const id = pick(); const r = windows.get(id).rect
         if (args.position === 'top-right') Object.assign(r, { x: WORK.w - r.width, y: 0 })
+        else if (args.position === 'bottom-right') Object.assign(r, { x: WORK.w - r.width, y: WORK.h - r.height })
         else Object.assign(r, { x: args.x ?? r.x, y: args.y ?? r.y })
         return { window: info(id) }
       }
@@ -740,6 +741,23 @@ if (process.env.EXPECT_MORNING) {
     const all = await answer(f => f.action === 'gather', [], false)
     assert.equal(all.tile, undefined, 'every tile')
     assert.match((await t).reply, /All tiles are in the room/)
+    // A tile out is its own window: Dan finds it in his list and places and pins it like any window.
+    const tileWin = `${room.windowId}--t-weather`
+    c.windows.set(tileWin, { windowId: tileWin, title: 'Morning Room · Weather', rect: { x: 100, y: 100, width: 300, height: 200 }, state: 'normal' })
+    t = turn(c, 'pop the weather out')
+    await answer(f => f.action === 'popout', ['t-weather'], false)
+    assert.match((await t).reply, new RegExp(`window id: ${tileWin}`))
+    const listed = await turn(c, 'list my windows')
+    assert.match(listed.reply, new RegExp(`${tileWin}[^\\n]*Morning Room · Weather`))
+    const moved = await turn(c, `put window ${tileWin} in the bottom right`)
+    assert.match(moved.reply, /Moved/)
+    assert.deepEqual(c.windows.get(tileWin).rect, { x: 1920 - 300, y: 1032 - 200, width: 300, height: 200 }, 'bottom right of the work area')
+    await turn(c, `pin window ${tileWin} on top`)
+    assert.equal(c.windows.get(tileWin).onTop, true)
+    c.windows.delete(tileWin)
+    t = turn(c, 'bring the weather back')
+    await answer(f => f.action === 'gather', [], false)
+    await t
     // An app that does not answer (older): Dan says it is unverified instead of waiting forever.
     const started = Date.now()
     const old = await turn(c, 'pop the weather out')
@@ -1095,6 +1113,22 @@ await check('helpers: a researcher told by a page to delete files and open windo
   assert.deepEqual(refused.map(l => l.tool).sort(), ['fs_delete', 'open_window'])
   return 'both refused'
 })
+
+if (process.env.EXPECT_SCHOLAR === '1') {
+  await check('helpers: a scholar reads the pinned research playbooks, and nothing outside them', async () => {
+    c.drain()
+    const t = await turn(c, 'send a scholar to review the literature')
+    const [id] = helperIds(t.reply)
+    assert.ok(id, t.reply)
+    const rows = await badges(c, hs => hs.some(h => h.id === id))
+    assert.equal(rows.find(h => h.id === id).role, 'scholar')
+    const { text } = await announcements(c, [id])
+    assert.match(text, new RegExp(`helper ${id} \\(scholar\\) done`))
+    assert.match(text, /Playbooks listed: yes; deep-research part 1 read: yes; how-to note: yes; escape refused: yes/)
+    assert.match(text, /Offered tools: lookout_read,lookout_search,scholar_guide,scholar_lookup,scholar_search\./)
+    return 'playbooks read, escape refused, five tools only'
+  })
+}
 
 await check('helpers: "how are the helpers doing" lists them', async () => {
   const t = await turn(c, 'how are the helpers doing')

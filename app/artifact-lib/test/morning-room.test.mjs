@@ -58,7 +58,7 @@ async function openRoom({ device = 'pc', viewport = { width: 1180, height: 780 }
   await page.addInitScript(({ snapshot, device, label, players }) => {
     window.MORNING_STALL_MS = 1500
     window.__calls = []
-    const listeners = {}
+    const listeners = []
     window.__TAURI__ = {
       core: {
         invoke: async (cmd, args) => {
@@ -72,18 +72,28 @@ async function openRoom({ device = 'pc', viewport = { width: 1180, height: 780 }
             return args.tiles.length
           }
           if (cmd === 'room_gather') {
+            const leaving = args?.tile ? [args.tile] : [...(window.__out ?? [])]
             window.__out = args?.tile ? (window.__out ?? []).filter(id => id !== args.tile) : []
             if (!window.__out.length) window.__burst = false
+            // Like the app: the leaving tile windows fly back, then the room is told they are home.
+            for (const t of leaving) window.__emit('room-gather', null, `${window.__label}--${t}`)
+            setTimeout(() => window.__emit('room-gathered', null, window.__label), 0)
             return null
           }
           return null
         },
       },
-      event: { listen: async (name, fn) => { listeners[name] = fn } },
+      // Like Tauri 2: event.listen hears an event sent to ANY window; a window's own listen
+      // hears only events sent to everyone or to that window.
+      event: { listen: async (name, fn) => { listeners.push({ name, fn, target: '*' }) } },
+      webviewWindow: { getCurrentWebviewWindow: () => ({ label: window.__label, listen: async (name, fn) => { listeners.push({ name, fn, target: window.__label }) } }) },
       window: { getCurrentWindow: () => ({ label: window.__label, ...Object.fromEntries(['minimize', 'toggleMaximize', 'close', 'startDragging']
         .map(m => [m, async () => { window.__calls.push({ cmd: `window.${m}`, args: {} }) }])) }) },
     }
-    window.__emit = (name, payload) => listeners[name]?.({ payload })
+    // No target: sent to every window (Emitter::emit). A label: sent to that window (emit_to).
+    window.__emit = (name, payload, target) => {
+      for (const l of listeners) if (l.name === name && (target === undefined || l.target === '*' || l.target === target)) l.fn({ payload })
+    }
     window.__device = device
     window.__label = label
     window.__players = players
@@ -226,7 +236,12 @@ test('the PC window has no title bar: the header moves it and holds its buttons'
   assert.equal(await ctl.evaluate(e => getComputedStyle(e).opacity), '0')
   await page.hover('.mr-title')
   await page.waitForFunction(() => getComputedStyle(document.querySelector('.win-ctl')).opacity === '1')
+  // A plain click (or a double click) never starts the native move: only a press that moves does.
   await page.mouse.down(); await page.mouse.up()
+  assert.equal(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'window.startDragging').length), 0)
+  const box = await page.locator('.mr-title').boundingBox()
+  await page.mouse.move(box.x + 5, box.y + 5)
+  await page.mouse.down(); await page.mouse.move(box.x + 15, box.y + 9); await page.mouse.up()
   await page.click('[aria-label="Minimise"]')
   await page.click('[aria-label="Close"]')
   const calls = await page.evaluate(() => window.__calls.map(c => c.cmd).filter(c => c.startsWith('window.')))
@@ -486,6 +501,10 @@ test('a double click on the room sends every tile out to its own window; the roo
   // The "Bring back" button and a double click on the band both gather the tiles.
   await page.locator('.mr-band-bar .mr-bring-back').click()
   assert.equal(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'room_gather').length), 1)
+  await page.waitForSelector('.mr-band-bar', { state: 'hidden' })
+  await page.waitForTimeout(650)   // a second double click on the same bar counts after 600 ms
+  await page.locator('.mr-title').dblclick()
+  await page.waitForSelector('.mr-band-bar:not([hidden])')
   await page.locator('.mr-band-text').dblclick()
   assert.equal(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'room_gather').length), 2)
   await page.evaluate(() => { window.__players = { 't-player': { action: 'play', videoId: 'AJElive0001', title: 'AJ', channel: 'Al Jazeera', live: true, muted: true } }; window.__emit('room-gathered', {}) })
@@ -572,5 +591,66 @@ test('Dan pops tiles out and brings them back with room commands, like the doubl
   await cmd({ action: 'gather' })
   assert.deepEqual((await calls('room_gather')).map(a => a?.tile ?? null), ['t-weather', null])
   assert.deepEqual(errors, [])
+  await page.close()
+})
+
+// The blank room (Manj, 8 Dec): tiles came back but the room drew nothing until it was closed
+// and opened again. Each tile must be in the room, visible and with a size, after every way back.
+async function assertRoomDrawn(page, n = 7) {
+  await page.waitForTimeout(450)   // longer than the fly-back and settle animations
+  const tiles = await page.evaluate(() => [...document.querySelectorAll('.mr-grid > .mr-tile')].map(n => {
+    const r = n.getBoundingClientRect(); const cs = getComputedStyle(n)
+    return { id: n.dataset.id, w: r.width, h: r.height, opacity: Number(cs.opacity), visible: cs.visibility !== 'hidden' && cs.display !== 'none' }
+  }))
+  assert.equal(tiles.length, n)
+  for (const t of tiles) assert.ok(t.w > 50 && t.h > 30 && t.opacity > 0.9 && t.visible, `tile ${t.id} is drawn: ${JSON.stringify(t)}`)
+  assert.equal(await page.locator('.mr-grid').isVisible(), true)
+  assert.equal(await page.locator('.mr-band-bar').isVisible(), false)
+}
+
+test('tiles that come back are drawn: one, all, by hand, by Dan, reset, five times over', async () => {
+  const { page, errors } = await openRoom()
+  const cmd = (c) => page.evaluate((c) => window.__emit('room-cmd', { windowId: 'w-1', cmd: c }, 'w-1'), c)
+  const dw = { action: 'play', videoId: 'DWlive00001', title: 'DW', channel: 'DW News', live: true, muted: true }
+  await page.evaluate((dw) => { window.__players = { 't-player': dw } }, dw)   // the app keeps what each player was told
+  await play(page, dw)
+  // One tile out and back (its own Bring back).
+  await cmd({ action: 'popout', tile: 't-weather' })
+  await page.waitForSelector('[data-id="t-weather"].mr-out')
+  await page.locator('[data-id="t-weather"] .mr-bring-back').click()
+  await assertRoomDrawn(page)
+  // All out (the room becomes a band) and back, five times: by Dan, then by hand.
+  for (let i = 0; i < 5; i++) {
+    await cmd({ action: 'popout_all' })
+    await page.waitForSelector('.mr-band-bar:not([hidden])')
+    if (i % 2) await page.locator('.mr-band-bar .mr-bring-back').click()
+    else await cmd({ action: 'gather' })
+    await assertRoomDrawn(page)
+  }
+  // The player plays in the room again.
+  await page.locator('[data-id="t-player"] iframe').waitFor()
+  // Reset after a way back draws the room too.
+  await page.locator('.mr-reset, button[aria-label^="Reset"]').first().click().catch(() => {})
+  await assertRoomDrawn(page)
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('a tile window flying home does not touch the room it flies back to', async () => {
+  const { page } = await openRoom()
+  await page.evaluate(() => window.__emit('room-gather', null, 'w-1--t-weather'))
+  assert.equal(await page.evaluate(() => document.body.classList.contains('mr-fly-back')), false)
+  await assertRoomDrawn(page)
+  await page.close()
+})
+
+test('safety net: a room that holds tiles but shows none reloads itself once', async () => {
+  const { page } = await openRoom()
+  // Force the blank picture the way the old bug did (every tile see-through), then let the room redraw.
+  await page.evaluate(() => { document.body.classList.add('mr-fly-back'); window.__loaded = true })
+  await page.evaluate(() => window.__emit('content-updated', null, 'w-1'))
+  await page.waitForFunction(() => !window.__loaded, null, { timeout: 5000 })   // the page reloaded
+  await page.waitForSelector('[data-id="t-weather"] .mr-temp')
+  await assertRoomDrawn(page)
   await page.close()
 })

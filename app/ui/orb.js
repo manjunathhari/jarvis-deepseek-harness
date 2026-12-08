@@ -17,6 +17,9 @@ let pendingApproval = null;
 let linkStatus = 'connecting';
 let voiceState = null;         // set by the voice layer: listening / speaking / null
 let mode = 'normal';
+// How much taller the conversation is than the shipped normal view, logical px (the grip).
+let replyExtra = 0;
+let replyDragging = false;
 let prefs = { chat: { dock: 'right', sideSize: 380, bottomSize: 300, state: 'open' }, userName: 'Manj', closeAction: null, alwaysOnTop: true };
 
 const STATUS_TEXT = {
@@ -399,7 +402,7 @@ listen('jarvis-frame', ({ payload: f }) => {
 });
 
 // ── Dan's helpers: badges under the orb, a card with Stop ─────────────────
-const ROLE_ICON = { researcher: '🔎', writer: '✎', builder: '▣', files: '🗀' };
+const ROLE_ICON = { researcher: '🔎', writer: '✎', builder: '▣', files: '🗀', scholar: '🎓' };
 const STATE_TEXT = { queued: 'waiting for a free slot', running: 'working', done: 'done', failed: 'failed', cancelled: 'stopped' };
 let helperRows = [];
 let helperShown = null;     // id of the helper whose card is open
@@ -800,10 +803,82 @@ function applyState(s) {
   $('on-top').checked = s.alwaysOnTop;
   showWindows(s.windows);
   refreshNames();
+  takeReplyExtra(s.replyExtra);
   if (s.mode !== mode) applyMode(s.mode);
   applyChat();
 }
 listen('orb-state', ({ payload }) => applyState(payload));
+
+// ── the conversation's bottom edge (normal view) ─────────────────────────
+// Pull it down and the window grows by the same amount: Rust owns the size, so the orb keeps
+// its place and the height survives a restart. The reply's max-height follows it in CSS.
+const REPLY_EXTRA_MAX = 600;
+function applyReplyExtra() {
+  document.documentElement.style.setProperty('--reply-extra', `${replyExtra}px`);
+}
+// From the saved settings. Ignored mid-drag so a late echo never pulls the grip back.
+function takeReplyExtra(v) {
+  if (replyDragging || typeof v !== 'number' || !Number.isFinite(v) || v === replyExtra) return;
+  replyExtra = Math.max(0, Math.min(REPLY_EXTRA_MAX, Math.round(v)));
+  applyReplyExtra();
+}
+applyReplyExtra();
+{
+  const grip = $('reply-grip');
+  let drag = null;
+  // One call at a time: while one is on its way the newest height waits, and goes when it
+  // returns. Calls can never overtake each other, and a slow resize never piles up more.
+  let inFlight = false;
+  let pending = null; // { done } for the newest height not sent yet
+  const send = (done) => {
+    if (inFlight) {
+      pending = { done: done || (pending?.done ?? false) };
+      return;
+    }
+    inFlight = true;
+    invoke('orb_reply_size', { height: replyExtra, done })
+      .catch(() => {})
+      .finally(() => {
+        inFlight = false;
+        if (pending) { const p = pending; pending = null; send(p.done); }
+      });
+  };
+  grip.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || mode !== 'normal') return;
+    drag = { y: event.screenY, start: replyExtra, moved: false };
+    replyDragging = true;
+    grip.classList.add('active');
+    grip.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  grip.addEventListener('pointermove', (event) => {
+    if (drag === null) return;
+    const next = Math.max(0, Math.min(REPLY_EXTRA_MAX, Math.round(drag.start + (event.screenY - drag.y))));
+    if (next === replyExtra) return;
+    drag.moved = true;
+    replyExtra = next;
+    applyReplyExtra();
+    send(false);
+  });
+  const end = (event) => {
+    if (drag === null) return;
+    const moved = drag.moved;
+    drag = null;
+    replyDragging = false;
+    grip.classList.remove('active');
+    if (grip.hasPointerCapture?.(event.pointerId)) grip.releasePointerCapture(event.pointerId);
+    if (moved) send(true); // saved once, on release
+  };
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+  // A double click puts it back the way it shipped.
+  grip.addEventListener('dblclick', () => {
+    if (mode !== 'normal' || replyExtra === 0) return;
+    replyExtra = 0;
+    applyReplyExtra();
+    send(true);
+  });
+}
 listen('orb-shown', () => { if (mode === 'normal') $('input').focus(); });
 
 // ── hook for the voice layer ─────────────────────────────────────────────
