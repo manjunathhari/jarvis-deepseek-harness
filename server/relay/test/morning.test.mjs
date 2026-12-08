@@ -378,3 +378,51 @@ test('a tiles report parses only with tile ids and band', () => {
   assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'tiles', out: [] })))
   assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'ready', out: [], band: true })))
 })
+
+test('a room refused by an older app falls back to the base room, then drops each field it still names', async () => {
+  const { sendRoom, refusedField, isOlderAppRefusal } = await import('../src/morning.ts')
+  assert.equal(refusedField('unknown room field quota'), 'quota')
+  assert.equal(refusedField('unknown room field `channels`'), 'channels')
+  assert.equal(refusedField('room field quota has the wrong type'), 'quota')
+  assert.ok(isOlderAppRefusal('room field quota has the wrong type'))
+  assert.equal(refusedField('the device did not answer'), undefined)
+  // An app that knows neither quota, search nor channels (it names one refusal at a time).
+  const knows = new Set(['layout', 'view', 'weather', 'top', 'feeds', 'ticker', 'youtube', 'asOf'])
+  const sent = []
+  const app = async (room) => {
+    sent.push(room)
+    const bad = Object.keys(room).find(k => !knows.has(k))
+    return bad ? { ok: false, error: `unknown room field ${bad}` } : { ok: true }
+  }
+  const full = { layout: { tiles: [{ id: 't-player', type: 'player' }, { id: 't-search', type: 'search' }] }, view: 'v', weather: {}, top: {}, feeds: [], ticker: [], channels: [], youtube: true, asOf: 1, search: {}, quota: {} }
+  const warned = []
+  const r = await sendRoom(app, full, e => warned.push(e))
+  assert.equal(r.ok, true)
+  assert.equal(sent.length, 2, 'full room, then the base room without the field it named (channels)')
+  const last = sent.at(-1)
+  assert.ok(!('quota' in last) && !('channels' in last) && !('search' in last))
+  assert.ok('weather' in last, 'what the app knows still goes')
+  assert.deepEqual(last.layout.tiles.map(t => t.type), ['player'], 'no Search tile for an older app')
+  assert.equal(warned.length, 1)
+  // An app whose type check refuses a field (quota null where it wants an object) still gets its room.
+  const picky = []
+  const typed = await sendRoom(async (room) => {
+    picky.push(room)
+    return 'quota' in room ? { ok: false, error: 'room field quota has the wrong type' } : { ok: true }
+  }, full)
+  assert.equal(typed.ok, true)
+  assert.equal(picky.length, 2)
+  // A refusal that is not about the room is the answer.
+  const down = await sendRoom(async () => ({ ok: false, error: 'the device did not answer' }), full)
+  assert.deepEqual(down, { ok: false, error: 'the device did not answer' })
+  // An app that refuses without naming a field gets the base room once, then its answer stands.
+  let calls = 0
+  const vague = await sendRoom(async () => { calls++; return { ok: false, error: 'room must be an object' } }, full)
+  assert.equal(vague.ok, false)
+  assert.equal(calls, 2)
+  // The layout is never dropped: a refusal naming it ends the tries.
+  let lay = 0
+  const layout = await sendRoom(async () => { lay++; return { ok: false, error: 'room field layout has the wrong type' } }, full)
+  assert.equal(layout.ok, false)
+  assert.equal(lay, 2)
+})
