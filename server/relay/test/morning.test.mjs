@@ -366,6 +366,8 @@ test('the PC reports which tiles are out in their own windows; Dan waits for it 
   assert.equal(await other, undefined, 'another window\'s wait runs out on its own')
   assert.equal(room.tileWaiters.get('w-1').length, 0)
   assert.equal(tilesOutText(layout, t), 'Out in their own windows: t-weather Weather.')
+  // With the room's window id, Dan also gets each tile window's id to place it with the window tools.
+  assert.equal(tilesOutText(layout, t, 'w-1'), 'Out in their own windows: t-weather Weather. To place one, use the window tools with its window id: w-1--t-weather.')
   await handleRoomEvent({}, room, 'pc', { windowId: 'w-1', event: 'tiles', out: ['t-weather', 't-player'], band: true }, () => {})
   assert.match(tilesOutText(layout, room.tilesOut.get('w-1')), /t-weather Weather, t-player YouTube 1\. The room is a small band/)
 })
