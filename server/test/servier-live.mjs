@@ -26,7 +26,7 @@ for (const words of ['heart', 'neuron', 'kidney', 'lymphocyte', 'syringe']) {
     const results = r.data.results
     assert.ok(results.length >= 1, r.message)
     assert.ok(results.every(x => /^File:.+\.(png|jpe?g)$/i.test(x.id) && reusable(x.licence)), JSON.stringify(results.slice(0, 3)))
-    assert.ok(r.shots.length >= 1, 'no previews')
+    assert.ok(r.shots.length >= 1, r.message)
     if (picks.length < 4) picks.push(results[0].id)
     return `${results.length} hits; first ${results[0].id} (${results[0].licence}); licences: ${[...new Set(results.map(x => x.licence))].join(', ')}`
   })

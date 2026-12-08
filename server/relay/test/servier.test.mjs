@@ -68,11 +68,11 @@ test('ids must be Commons picture file names', () => {
 })
 
 test('the search asks Commons only, for files with Servier in the name', () => {
-  const u = new URL(searchUrl('heart', 24, 240))
+  const u = new URL(searchUrl('heart', 24, 250))
   assert.equal(u.hostname, 'commons.wikimedia.org')
   assert.equal(u.searchParams.get('gsrnamespace'), '6')
   assert.match(u.searchParams.get('gsrsearch'), /^heart intitle:Servier/)
-  assert.equal(u.searchParams.get('iiurlwidth'), '240')
+  assert.equal(u.searchParams.get('iiurlwidth'), '250')
   const f = new URL(filesUrl(['File:A.png', 'File:B.png'], 640))
   assert.equal(f.searchParams.get('titles'), 'File:A.png|File:B.png')
   assert.doesNotMatch(SERVIER_RULES, /smart\.servier\.com/)
@@ -157,8 +157,8 @@ test('page: pictures too big for the panel are fetched smaller, then refused', a
   assert.equal(r.ok, false)
   assert.match(r.message, /too large/)
   const widths = net.asked.filter(a => a.includes('api.php')).map(a => new URL(a).searchParams.get('iiurlwidth'))
-  assert.deepEqual(widths, ['800', '480', '288'])
-  assert.equal(widthFor(1), 800); assert.equal(widthFor(4), 640); assert.equal(widthFor(6), 480)
+  assert.deepEqual(widths, ['960', '500', '330', '250'])
+  assert.equal(widthFor(1), 960); assert.equal(widthFor(4), 500); assert.equal(widthFor(6), 330)
 })
 
 test('the page escapes titles', () => {
