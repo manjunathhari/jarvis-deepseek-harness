@@ -2,7 +2,7 @@
 // tile lookup and the room.event frame.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { MorningClient, MorningError, channelChangeText, channelListText, clock, digestText, findTile, handleRoomEvent, openText, plain, playerText, resetText, scopeOf, searchText, subscribers, topText } from '../src/morning.ts'
+import { MorningClient, MorningError, PlayerDefaultsStore, choosePlayer, makeRoomOps, findChannel, matchPlayers, playersText, channelChangeText, channelListText, clock, digestText, findTile, handleRoomEvent, openText, plain, playerText, resetText, scopeOf, searchText, subscribers, topText } from '../src/morning.ts'
 import { parseClientFrame } from '../src/protocol.ts'
 
 const now = Date.UTC(2026, 11, 6, 6, 0) // ms
@@ -106,14 +106,22 @@ test('the client sends the token, reads errors and times out calmly', async () =
 test('room events update the player and save hand-made layouts', async () => {
   const puts = []
   const client = { putLayout: async (device, l) => { puts.push({ device, l }); return l } }
-  const room = { windows: new Map() }
+  const room = { windows: new Map(), players: new Map() }
   await handleRoomEvent(client, room, 'pc', { windowId: 'w-1', event: 'ready' }, () => {})
   assert.equal(room.windows.get('pc'), 'w-1')
   await handleRoomEvent(client, room, 'pc', { windowId: 'w-1', event: 'player', state: 'playing', videoId: 'AJElive0001', muted: true }, () => {})
   await handleRoomEvent(client, room, 'pc', { windowId: 'w-1', event: 'player', state: 'paused', volume: 40 }, () => {})
-  assert.equal(room.player.state, 'paused')
-  assert.equal(room.player.videoId, 'AJElive0001')
-  assert.equal(room.player.volume, 40)
+  // An event without a player (an older app) is player 1's.
+  const one = room.players.get('t-player')
+  assert.equal(one.state, 'paused')
+  assert.equal(one.videoId, 'AJElive0001')
+  assert.equal(one.volume, 40)
+  await handleRoomEvent(client, room, 'pc', { windowId: 'w-1', event: 'player', player: 't-player-2', state: 'playing', videoId: 'Republic001', muted: false }, () => {})
+  assert.equal(room.players.get('t-player-2').videoId, 'Republic001')
+  assert.equal(room.players.get('t-player').videoId, 'AJElive0001', 'the players are kept apart')
+  assert.equal(room.lastPlayer, 't-player-2', 'sound on by hand makes it the player in use')
+  await handleRoomEvent(client, room, 'pc', { windowId: 'w-1', event: 'player', player: 't-player-2', state: 'idle' }, () => {})
+  assert.equal(room.players.get('t-player-2').videoId, undefined)
   await handleRoomEvent(client, room, 'phone', { windowId: 'w-2', event: 'layout', layout }, () => {})
   assert.deepEqual(puts, [{ device: 'phone', l: layout }])
 })
@@ -121,6 +129,8 @@ test('room events update the player and save hand-made layouts', async () => {
 test('room.event frames are checked', () => {
   const f = parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'player', state: 'playing', videoId: 'AJElive0001', volume: 30, muted: false }))
   assert.equal(f.state, 'playing')
+  assert.equal(parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'player', player: 't-player-2', state: 'paused' })).player, 't-player-2')
+  assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'player', player: 't-player-9', state: 'paused' })))
   const l = parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'layout', layout: { tiles: [{ id: 't-top', type: 'top-story', x: 0, y: 0, w: 12, h: 4 }] } }))
   assert.equal(l.layout.tiles[0].state, 'normal')
   for (const bad of [
@@ -190,7 +200,7 @@ test('a tap to play and a channel removed in Settings are checked', () => {
 })
 
 test('an app that predates a room field still gets its room (the fields it knows, no Search tile)', async () => {
-  const { makeRoomOps, olderAppRoom, isOlderAppRefusal, BASE_ROOM_FIELDS } = await import('../src/morning.ts')
+  const { olderAppRoom, isOlderAppRefusal, BASE_ROOM_FIELDS } = await import('../src/morning.ts')
   assert.ok(isOlderAppRefusal('unknown room field quota'))
   assert.ok(!isOlderAppRefusal('the device did not answer'))
   const snapshot = {
@@ -215,7 +225,7 @@ test('an app that predates a room field still gets its room (the fields it knows
     askerDevice: () => 'phone', deviceOf: () => 'phone', send: () => true,
   }
   const client = { snapshot: async () => snapshot }
-  const room = { windows: new Map() }
+  const room = { windows: new Map(), players: new Map() }
   const ops = makeRoomOps(client, bridge, room)
   const shown = await ops.show('phone')
   assert.equal(shown.ok, true)
@@ -244,4 +254,102 @@ test('server, gate and apps agree on the room fields', async () => {
   assert.ok(fields.length >= 11, `read the Snapshot fields: ${fields}`)
   assert.deepEqual([...gate].sort(), [...fields].sort(), 'gate check_room keys = Snapshot fields')
   assert.deepEqual([...app].sort(), [...fields].sort(), 'app ROOM_KEYS = Snapshot fields')
+})
+
+const twoPlayerLayout = { tiles: [
+  { id: 't-weather', type: 'weather', title: 'Weather', scope: '', x: 0, y: 0, w: 4, h: 4, state: 'normal' },
+  { id: 't-player', type: 'player', title: 'YouTube 1', scope: '', x: 0, y: 8, w: 6, h: 6, state: 'normal' },
+  { id: 't-player-2', type: 'player', title: 'YouTube 2', scope: '', x: 6, y: 8, w: 6, h: 6, state: 'normal' },
+] }
+
+test('yt_play picks the player: the one named, else the last used, else the first idle, else player 1', () => {
+  const at = Date.now()
+  const room = { players: new Map(), lastPlayer: undefined }
+  assert.deepEqual(choosePlayer(twoPlayerLayout, room), { id: 't-player' })
+  room.players.set('t-player', { state: 'playing', videoId: 'DWlive00001', at })
+  assert.deepEqual(choosePlayer(twoPlayerLayout, room), { id: 't-player-2' }, 'the first idle one')
+  room.players.set('t-player-2', { state: 'playing', videoId: 'Republic001', at })
+  assert.deepEqual(choosePlayer(twoPlayerLayout, room), { id: 't-player' }, 'all busy: player 1')
+  room.lastPlayer = 't-player-2'
+  assert.deepEqual(choosePlayer(twoPlayerLayout, room), { id: 't-player-2' }, 'the one last talked about')
+  assert.deepEqual(choosePlayer(twoPlayerLayout, room, 1), { id: 't-player' }, 'named wins')
+  assert.match(choosePlayer(twoPlayerLayout, room, 3).error, /no player 3/)
+  assert.match(choosePlayer(twoPlayerLayout, room, 4).error, /players 1 to 3/)
+  assert.match(choosePlayer({ tiles: [] }, room).error, /no player tile/)
+})
+
+test('yt_control finds players by number, "all" or what they show', () => {
+  const at = Date.now()
+  const room = { players: new Map([['t-player', { state: 'playing', channel: 'DW News', title: 'DW News livestream', videoId: 'DWlive00001', at }], ['t-player-2', { state: 'playing', channel: 'Republic World', videoId: 'Republic001', at }]]), lastPlayer: 't-player-2' }
+  assert.deepEqual(matchPlayers(twoPlayerLayout, room), { ids: ['t-player-2'], all: false }, 'default: the last used')
+  assert.deepEqual(matchPlayers(twoPlayerLayout, room, '1'), { ids: ['t-player'], all: false })
+  assert.deepEqual(matchPlayers(twoPlayerLayout, room, 'player two'), { ids: ['t-player-2'], all: false })
+  assert.deepEqual(matchPlayers(twoPlayerLayout, room, 'both'), { ids: ['t-player', 't-player-2'], all: true })
+  assert.deepEqual(matchPlayers(twoPlayerLayout, room, 'DW'), { ids: ['t-player'], all: false })
+  assert.deepEqual(matchPlayers(twoPlayerLayout, room, 'republic'), { ids: ['t-player-2'], all: false })
+  assert.match(matchPlayers(twoPlayerLayout, room, '3').error, /no player 3/)
+  assert.match(matchPlayers(twoPlayerLayout, room, 'Al Jazeera').error, /No player is showing/)
+})
+
+test('yt_status lists every player, marked as the device\'s report', () => {
+  const now = Date.now()
+  const room = { players: new Map([['t-player', { state: 'playing', channel: 'DW News', title: 'DW News livestream', videoId: 'DWlive00001', live: true, muted: false, volume: 40, at: now }]]), lastPlayer: 't-player' }
+  const text = playersText(twoPlayerLayout, room, now)
+  assert.match(text, /^Player 1 \(last used\): Playing: DW News livestream \(DW News\), live, volume 40/)
+  assert.match(text, /\nPlayer 2: nothing playing\./)
+  assert.match(text, /reported by the device, unverified/i)
+})
+
+test('the default channels are DW and Republic World, saved on the server', async () => {
+  const { mkdtempSync, readFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const file = join(mkdtempSync(join(tmpdir(), 'players-')), 'sub', 'players.json')
+  const store = new PlayerDefaultsStore(file)
+  assert.deepEqual(store.get(), { international: 'DW', indian: 'Republic World' })
+  store.set('international', 'Al Jazeera English')
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).international, 'Al Jazeera English')
+  assert.deepEqual(new PlayerDefaultsStore(file).get(), { international: 'Al Jazeera English', indian: 'Republic World' }, 'kept after a restart')
+  const chans = [{ key: 'dw', name: 'DW News' }, { key: 'aje', name: 'Al Jazeera English' }, { key: 'republicworld', name: 'Republic World', mine: true }]
+  assert.equal(findChannel(chans, 'al jazeera').key, 'aje')
+  assert.equal(findChannel(chans, '@republicworld').key, 'republicworld')
+  assert.equal(findChannel(chans, 'CNN'), undefined)
+})
+
+test('a new room starts both default channels muted; the phone cues player 2; one sound at a time', async () => {
+  const sent = []
+  const open = new Set()
+  const bridge = {
+    windows: {
+      async command(frame) { if (frame.type === 'window.open') open.add(frame.windowId); return { ok: true } },
+      openWindows: () => [...open].map(windowId => ({ windowId, kind: 'morning' })),
+    },
+    askerDevice: () => 'pc', deviceOf: () => undefined, send: (f) => { sent.push(f); return true },
+  }
+  const videos = { DW: { videoId: 'DWlive00001', title: 'DW News livestream', channel: 'DW News', live: true, embeddable: true }, 'Republic World': { videoId: 'Republic001', title: 'Republic live', channel: 'Republic World', live: true, embeddable: true } }
+  const client = { snapshot: async () => ({ layout: twoPlayerLayout }), live: async (c) => ({ channel: c, video: videos[c] }), layout: async () => twoPlayerLayout }
+  for (const device of ['pc', 'phone']) {
+    sent.length = 0
+    const room = { windows: new Map(), players: new Map(), defaults: new PlayerDefaultsStore() }
+    const ops = makeRoomOps(client, bridge, room)
+    const shown = await ops.show(device)
+    await new Promise(r => setTimeout(r, 20))
+    const cmds = sent.map(f => [f.action, f.player ?? 't-player', f.videoId, f.muted])
+    assert.deepEqual(cmds, [['play', 't-player', 'DWlive00001', true], [device === 'phone' ? 'cue' : 'play', 't-player-2', 'Republic001', device === 'phone' ? undefined : true]])
+    assert.equal(sent[0].player, undefined, 'player 1 has no player field, so an older app still plays it')
+    // Sound on player 2 mutes player 1 (the page does it too).
+    sent.length = 0
+    assert.ok(ops.control(shown.windowId, ['t-player'], 'unmute'))
+    assert.ok(ops.control(shown.windowId, ['t-player-2'], 'unmute'))
+    assert.equal(room.players.get('t-player').muted, true)
+    assert.equal(room.players.get('t-player-2').muted, false)
+    // Swap: each gets the other's video.
+    sent.length = 0
+    assert.match(ops.swap(shown.windowId, 't-player', 't-player-2'), /Swapped players 1 and 2/)
+    assert.deepEqual(sent.map(f => [f.player ?? 't-player', f.videoId]), [['t-player', 'Republic001'], ['t-player-2', 'DWlive00001']])
+    // A named player gets the video; the room remembers it as the last used.
+    const r = await ops.play({ channel: 'DW', player: 2 }, device)
+    assert.match(r.message, /on player 2/)
+    assert.equal(room.lastPlayer, 't-player-2')
+  }
 })

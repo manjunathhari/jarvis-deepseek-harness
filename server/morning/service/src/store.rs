@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
-use morning_core::{default_layout, validate_layout, Device, Layout};
+use morning_core::{add_second_player, default_layout, validate_layout, Device, Layout};
 
 pub fn now_s() -> i64 {
     Utc::now().timestamp()
@@ -231,6 +231,9 @@ impl ChannelStore {
 struct Layouts {
     pc: Option<Layout>,
     phone: Option<Layout>,
+    /// Saved layouts that already got the second player (done once, so removing it sticks).
+    #[serde(rename = "secondPlayer")]
+    second_player: Vec<Device>,
 }
 
 /// The tile layouts, one for the PC and one for the phone.
@@ -241,8 +244,35 @@ pub struct LayoutStore {
 
 impl LayoutStore {
     pub fn load(path: Option<PathBuf>) -> LayoutStore {
-        let layouts = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        LayoutStore { path, layouts: Mutex::new(layouts) }
+        let mut layouts: Layouts = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut changed = false;
+        for device in [Device::Pc, Device::Phone] {
+            if layouts.second_player.contains(&device) {
+                continue;
+            }
+            let saved = match device {
+                Device::Pc => &mut layouts.pc,
+                Device::Phone => &mut layouts.phone,
+            };
+            if let Some(next) = saved.as_ref().and_then(|l| validate_layout(l, device).ok()).and_then(|l| add_second_player(&l, device)) {
+                println!("layout: added the second player to the saved {device:?} layout");
+                *saved = Some(next);
+            }
+            layouts.second_player.push(device);
+            changed = true;
+        }
+        let store = LayoutStore { path, layouts: Mutex::new(layouts) };
+        if changed {
+            store.save(&store.layouts.lock().unwrap());
+        }
+        store
+    }
+
+    fn save(&self, l: &Layouts) {
+        if let (Some(path), Ok(text)) = (&self.path, serde_json::to_vec_pretty(l))
+            && let Err(e) = write_atomic(path, &text) {
+                println!("layout: could not save: {e}");
+            }
     }
 
     pub fn get(&self, device: Device) -> Layout {
@@ -260,10 +290,7 @@ impl LayoutStore {
             Device::Pc => l.pc = Some(layout),
             Device::Phone => l.phone = Some(layout),
         }
-        if let (Some(path), Ok(text)) = (&self.path, serde_json::to_vec_pretty(&*l))
-            && let Err(e) = write_atomic(path, &text) {
-                println!("layout: could not save: {e}");
-            }
+        self.save(&l);
     }
 }
 
@@ -281,6 +308,25 @@ mod tests {
         assert_eq!(pacific_day(t), "2026-07-01");
         assert_eq!(nth_sunday(2026, 3, 2), NaiveDate::from_ymd_opt(2026, 3, 8).unwrap());
         assert_eq!(nth_sunday(2026, 11, 1), NaiveDate::from_ymd_opt(2026, 11, 1).unwrap());
+    }
+
+    #[test]
+    fn saved_layouts_get_the_second_player_once() {
+        let dir = std::env::temp_dir().join(format!("morning-layouts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("layouts.json");
+        let mut old = default_layout(Device::Pc);
+        old.tiles.retain(|t| t.id != "t-player-2");
+        std::fs::write(&path, serde_json::to_vec(&serde_json::json!({ "pc": old })).unwrap()).unwrap();
+        let players = |s: &LayoutStore| s.get(Device::Pc).tiles.iter().filter(|t| t.id.starts_with("t-player")).count();
+        let store = LayoutStore::load(Some(path.clone()));
+        assert_eq!(players(&store), 2);
+        // The user removes it again: a restart does not bring it back.
+        let mut one = store.get(Device::Pc);
+        one.tiles.retain(|t| t.id != "t-player-2");
+        store.set(Device::Pc, one);
+        assert_eq!(players(&LayoutStore::load(Some(path.clone()))), 1);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

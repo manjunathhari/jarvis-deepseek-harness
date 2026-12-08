@@ -1,9 +1,19 @@
 # Dan's video tools: yt-dlp and ffmpeg
 
-Dan's `video_probe`, `video_storyboard` (and `video_subtitles`, `video_zoom`, …) come from the
-third-party DSH plugin **dsh-video-storyboard** (npm, by SAOS-3624). It is not installed by this
-repo: it was added to the live profile on the server outside the repo, so its version is whatever
-was installed there. This repo only ships the programs it runs:
+Dan's `video_probe`, `video_storyboard`, `video_subtitles` and `video_zoom` (and a few helpers) come
+from the third-party DSH plugin **dsh-video-storyboard** (npm, by SAOS-3624, MIT). It is pinned in the
+image like Archify: the Dockerfile's `video` stage packs exactly 0.8.5 and checks its sha256
+(`a2b9d876…257a`, the tarball npm serves, sha1 matching npm's `ae765015…`), and `entrypoint.sh` adds it to
+Dan's profile and to DSH's bundle list on every start. `JARVIS_VIDEO=0` leaves it out.
+
+Why pinned: it used to be added to the live profile by hand (`dsh plugin add`). The entrypoint rewrites
+the bundle list on every start, so the 7 Dec restart dropped it and Dan got `unknown tool "video_probe"`.
+The entrypoint now logs any bundle it drops (`bundles: not loading …`). A new version means a new review,
+a new checksum in the Dockerfile and in `server/test/run-e2e.sh`.
+
+Dan's prompt gets a short "Video:" section only when the tools are registered.
+
+The image also ships the programs it runs:
 
 | program | why | where in the image |
 |---|---|---|
@@ -31,7 +41,10 @@ set. Neither is set up for Dan, so a video without captions gets a storyboard wi
 
 ## Checks
 
-- `health_check` scope `video`: `video.ytdlp` and `video.ffmpeg` ([health-check.md](health-check.md)).
+- `health_check` scope `video`: `video.tools` (which of the four tools are registered, the plugin
+  version, and why any is missing), `video.ytdlp` and `video.ffmpeg` ([health-check.md](health-check.md)).
+- End-to-end (`run-e2e.sh`): the pinned plugin in a real DSH; Dan is offered the four tools and the
+  prompt section, health_check says they are loaded, and `video_probe` reads a clip made with ffmpeg.
 - CI job `brain-video` builds the real image and runs `server/test/video-smoke.sh` in it: the
   programs, the plugin's own doctor, probe and storyboard of a generated clip (must pass), then a
   YouTube link (allowed to fail: YouTube may refuse a CI runner as a bot).
@@ -41,5 +54,18 @@ set. Neither is set up for Dan, so a video without captions gets a storyboard wi
 - CI result (7 Dec): from a GitHub runner, YouTube asked for a signed-in session, as expected for cloud IPs. The VPS is untested until deploy.
 - YouTube may ask a server's IP to sign in ("confirm you're not a bot"). Then the plugin needs a
   `cookies.txt` (`DSH_VIDEO_COOKIES`); none is set up. Try the link first.
-- The plugin itself is unreviewed and unpinned (it lives on the server's data volume, not in this
-  repo). Pinning it here like Archify would need a review first.
+
+## Review of dsh-video-storyboard 0.8.5 (7 Dec)
+
+- Package: 3.2 MB, pure JS, no dependencies (peer: `@deepseek-ai/dsh-tools`), no install scripts, no
+  telemetry. Tools are registered into DSH (`inject: tools, attachments`).
+- Runs: ffmpeg/ffprobe, yt-dlp (argv, never a shell), and a Python found on PATH for optional OCR and a
+  Windows-only playback reader (both skip when their Python packages are missing, as here).
+- Network: only through yt-dlp for the link given; Bilibili's API for Bilibili subtitles; an ASR endpoint
+  only if `DSH_ASR_KEY`/`asr.json` is set (not set); `127.0.0.1` DevTools ports for a browser-time feature.
+  Links to private or loopback hosts are refused, also after DNS (redirects and DNS rebinding are not
+  covered: noted by the author).
+- Writes: downloads and frames under `DSH_VIDEO_MEDIA_DIR` (set to `/tmp/dsh-video-storyboard/media`,
+  emptied on restart; cap `DSH_VIDEO_MEDIA_MAX_MB=1024`).
+- Local paths: any file the server user can read can be given as a video; only Dan has these tools.
+- Will not start an ASR server unless `asr.json` says so (`manage.start`); none is configured.

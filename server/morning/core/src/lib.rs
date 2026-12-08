@@ -19,6 +19,6 @@ pub mod text;
 pub mod time;
 pub mod types;
 
-pub use layout::{apply, default_layout, validate_layout, Device, LayoutOp};
+pub use layout::{add_second_player, apply, default_layout, validate_layout, Device, LayoutOp, MAX_PLAYERS, PLAYER_IDS};
 pub use review::{build_review, Review, ReviewLine, ReviewSegment};
 pub use types::*;

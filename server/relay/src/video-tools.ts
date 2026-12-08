@@ -4,6 +4,8 @@
  */
 
 import { execFile } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { ToolVersion } from './health.ts'
 
 /** Where the video plugin looks first: DSH_YTDLP_PATH for yt-dlp, FFMPEG_PATH for ffmpeg; else the name on PATH. */
@@ -33,3 +35,17 @@ export function programVersion(tool: 'yt-dlp' | 'ffmpeg', signal?: AbortSignal, 
     }
   })
 }
+
+/** The video plugin's version in Dan's profile ($DSH_HOME/profiles/jarvis), if it is installed. */
+export function videoPluginVersion(env: NodeJS.ProcessEnv = process.env): { plugin?: string } {
+  const home = env.DSH_HOME?.trim()
+  if (!home) return {}
+  try {
+    const pkg = JSON.parse(readFileSync(join(home, 'profiles', 'jarvis', 'node_modules', 'dsh-video-storyboard', 'package.json'), 'utf8')) as { version?: unknown }
+    return typeof pkg.version === 'string' ? { plugin: pkg.version.slice(0, 40) } : {}
+  } catch {
+    return {}
+  }
+}
+
+export const VIDEO_RULES = `Video: to watch or read a video (a YouTube or Bilibili link, or a video file on the server), call video_probe first for its length, size and title, then video_storyboard for a grid of frames with the transcript; video_zoom looks closer at a shorter stretch, video_subtitles gives the words alone. Transcripts come from the video's own captions only: a video without captions gets frames and no words, so say so. If a link answers that it needs a signed-in session, say plainly that the site refused the server and that the fix is a cookies file the user sets up. If a video tool is missing or fails to start, call health_check with scope video and say which part is missing.`

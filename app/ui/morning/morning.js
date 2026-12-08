@@ -5,7 +5,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 let room = null;
-let lastPlayer = null;
+const lastPlayer = new Map();   // player id -> the play/offer/cue command it shows
 
 function toast(text) {
   const t = document.getElementById('toast');
@@ -32,18 +32,18 @@ async function load() {
   const data = w.room?.data ?? {};
   if (room) room.update(data);
   else { room = window.MorningRoom.mount(document.getElementById('room'), data, opts); window.DanWindow.moveBy(room.head); }
-  // A play command that came while this window was still loading.
-  const player = w.room?.player;
-  if (player && JSON.stringify(player) !== lastPlayer) {
-    lastPlayer = JSON.stringify(player);
-    room.command(player);
+  // Play commands that came while this window was still loading.
+  for (const [id, cmd] of Object.entries(w.room?.players ?? {})) {
+    if (JSON.stringify(cmd) === lastPlayer.get(id)) continue;
+    lastPlayer.set(id, JSON.stringify(cmd));
+    room.command(cmd);
   }
 }
 
 listen('content-updated', load);
 listen('room-cmd', ({ payload }) => {
   if (!room || !payload?.cmd) return;
-  if (payload.cmd.action === 'play' || payload.cmd.action === 'offer') lastPlayer = JSON.stringify(payload.cmd);
+  if (['play', 'offer', 'cue'].includes(payload.cmd.action)) lastPlayer.set(payload.cmd.player || 't-player', JSON.stringify(payload.cmd));
   room.command(payload.cmd);
 });
 

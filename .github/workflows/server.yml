@@ -32,6 +32,8 @@ jobs:
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
         working-directory: server/morning
+      - name: ffmpeg for the video tools' end-to-end checks
+        run: command -v ffmpeg || { sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg; }
       - name: End-to-end (mock model, DSH, relay, gate, fake PC)
         run: server/test/run-e2e.sh
 

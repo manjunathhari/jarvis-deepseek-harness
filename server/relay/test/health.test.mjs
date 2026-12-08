@@ -312,9 +312,11 @@ test('relay.todo: counts when readable, warn with set-aside copies, fail when un
 test('video.ytdlp / video.ffmpeg: version when found, fail when the tools are loaded but a program is missing', async () => {
   assert.equal((await run({}, 'video'))['video.ytdlp'].status, 'skipped')
   const found = { 'yt-dlp': { ok: true, version: '2026.12.06', path: '/usr/local/bin/yt-dlp' }, ffmpeg: { ok: true, version: '5.1.8-0+deb12u1', path: 'ffmpeg' } }
-  const video = (loaded, answers) => ({ video: { loaded, version: async tool => answers[tool] } })
+  const video = (loaded, answers, extra = {}) => ({ video: { loaded, missing: loaded ? [] : ['video_probe', 'video_storyboard', 'video_subtitles', 'video_zoom'], plugin: '0.8.5', version: async tool => answers[tool], ...extra } })
   let out = await run(video(true, found), 'video')
-  assert.deepEqual(Object.keys(out).sort(), ['video.ffmpeg', 'video.ytdlp'])
+  assert.deepEqual(Object.keys(out).sort(), ['video.ffmpeg', 'video.tools', 'video.ytdlp'])
+  assert.equal(out['video.tools'].status, 'ok')
+  assert.equal(out['video.tools'].detail, 'video tools loaded (dsh-video-storyboard 0.8.5): video_probe, video_storyboard, video_subtitles, video_zoom')
   assert.equal(out['video.ytdlp'].status, 'ok')
   assert.equal(out['video.ytdlp'].detail, 'yt-dlp found (2026.12.06) at /usr/local/bin/yt-dlp')
   assert.equal(out['video.ffmpeg'].detail, 'ffmpeg found (5.1.8-0+deb12u1) at ffmpeg')
@@ -329,4 +331,14 @@ test('video.ytdlp / video.ffmpeg: version when found, fail when the tools are lo
   assert.equal(out['video.ffmpeg'].status, 'warn')
   // A slow yt-dlp (first Python start) gets 8 s, not the run's default.
   assert.equal(buildChecks({}).find(c => c.id === 'video.ytdlp').timeoutMs, 8000)
+})
+
+test('video.tools: names the missing tools and why (not installed, or installed but not loaded)', async () => {
+  const base = { loaded: true, version: async () => ({ ok: true, version: 'x' }) }
+  let out = await run({ video: { ...base, missing: ['video_zoom'], plugin: '0.8.5' } }, 'video')
+  assert.equal(out['video.tools'].status, 'fail')
+  assert.match(out['video.tools'].detail, /^not loaded: video_zoom; dsh-video-storyboard 0\.8\.5 is installed but did not register them/)
+  out = await run({ video: { ...base, loaded: false, missing: ['video_probe', 'video_storyboard'] } }, 'video')
+  assert.match(out['video.tools'].detail, /^not loaded: video_probe, video_storyboard; the dsh-video-storyboard plugin is not installed/)
+  assert.equal((await run({}, 'video'))['video.tools'].status, 'skipped')
 })

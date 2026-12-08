@@ -16,8 +16,14 @@ ffprobe -hide_banner -version | head -1
 
 work="$(mktemp -d)"
 cd "$work"
-npm pack --silent "dsh-video-storyboard@${PLUGIN_VERSION}" >/dev/null
-tar -xzf dsh-video-storyboard-*.tgz
+# The plugin pinned in the image; a registry copy only outside it.
+if [ -f /opt/jarvis/video-storyboard.tgz ]; then
+  tar -xzf /opt/jarvis/video-storyboard.tgz
+else
+  npm pack --silent "dsh-video-storyboard@${PLUGIN_VERSION}" >/dev/null
+  tar -xzf dsh-video-storyboard-*.tgz
+fi
+echo "plugin: $(node -p 'require("./package/package.json").version')"
 P="$work/package"
 
 echo "== doctor"

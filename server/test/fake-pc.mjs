@@ -402,6 +402,7 @@ if (process.env.EXPECT_ARCHIFY === '1') {
     c.drain()
     const t = await turn(c, 'draw with archify')
     assert.match(t.reply, /^Archify: Drew "Voice path" with Archify \(all checks passed\) and showed it as art-[a-z0-9]+ v1/, t.reply)
+    assert.match(t.reply, /The page is kept at \.archify\/architecture-voice-path-[0-9-]+\/voice-path\.html \(\d{3,4} KB\)/, t.reply)
     drawn = [...c.windows.values()].find(w => w.kind === 'artifact' && w.title === 'Voice path')
     assert.ok(drawn, 'a panel opened')
     assert.ok(drawn.content.length > 300_000)
@@ -423,6 +424,31 @@ if (process.env.EXPECT_ARCHIFY === '1') {
     assert.match(t.reply, /^Archify: Archify did not pass .*Nothing was shown/, t.reply)
     assert.equal(c.windows.size, before)
     await turn(c, 'clear the screen')
+  })
+}
+
+if (process.env.EXPECT_VIDEO === '1') {
+  await check('video: Dan is offered the pinned video tools and his prompt explains them', async () => {
+    c.drain()
+    const t = await turn(c, 'which video tools do you have')
+    assert.match(t.reply, /Offered \d+ kinds: .*\bprobe\b.*\bstoryboard\b.*\bsubtitles\b.*\bzoom\b/, t.reply)
+    assert.match(t.reply, /Prompt explains them/, t.reply)
+    return t.reply
+  })
+  await check('video: health_check says the video tools are loaded and names yt-dlp and ffmpeg', async () => {
+    c.drain()
+    const t = await turn(c, 'check the video tools')
+    assert.match(t.reply, /\[ok\] video\.tools: video tools loaded \(dsh-video-storyboard 0\.8\.5\)/, t.reply)
+    assert.match(t.reply, /video\.ffmpeg: ffmpeg found/, t.reply)
+    return t.reply.slice(0, 200)
+  })
+  await check('video: video_probe reads a local clip (duration, size)', async () => {
+    c.drain()
+    const t = await turn(c, 'probe the test clip')
+    assert.match(t.reply, /^Video: /, t.reply)
+    assert.match(t.reply, /size="640x360"/, t.reply)
+    assert.match(t.reply, /duration="1[12]\.\d+"/, t.reply)
+    return t.reply.slice(0, 200)
   })
 }
 
@@ -621,18 +647,37 @@ if (process.env.EXPECT_MORNING) {
   const before = c.windows.size
   let room
 
+  await check('morning: the Indian default channel is changed by voice and kept on the server', async () => {
+    const t = await turn(c, 'make suvarna my default indian channel')
+    assert.match(t.reply, /Asianet Suvarna News is now the default Indian channel \(player 2\)/)
+  })
+
   await check('morning: Dan opens the Morning Room from the warm cache', async () => {
+    c.drain()
     const t = await turn(c, 'open the morning room')
     assert.equal(t.status, 'completed')
     room = [...c.windows.values()].find(w => w.kind === 'morning')
     assert.ok(room, 'a morning window opened')
-    assert.equal(room.room.layout.tiles.length, 7)
+    assert.equal(room.room.layout.tiles.length, 8)
+    assert.deepEqual(room.room.layout.tiles.filter(x => x.type === 'player').map(x => x.id), ['t-player', 't-player-2'])
     assert.equal(room.room.weather.place, 'Bengaluru')
     assert.ok(room.room.quota && typeof room.room.quota.cap === 'number', 'a current app gets the quota field')
-    assert.match(t.reply, /Opened the Morning Room on the PC \(7 tiles\)\. Weather in Bengaluru: 24°C/)
+    assert.match(t.reply, /Opened the Morning Room on the PC \(8 tiles\)\. Weather in Bengaluru: 24°C/)
     assert.match(t.reply, /Most covered: Magnitude 7\.1 earthquake strikes off Japan coast \(5 outlets\)/)
     assert.match(t.reply, /NDTV feed is down/)
     return `${room.windowId}, first word ${t.firstWordMs} ms`
+  })
+
+  await check('morning: a new room starts two players muted: DW on player 1, the Indian default on player 2', async () => {
+    const one = await c.next(f => f.type === 'room.cmd' && f.action === 'play' && f.videoId === 'DWlive00001', 5_000)
+    const two = await c.next(f => f.type === 'room.cmd' && f.action === 'play' && f.player === 't-player-2', 5_000)
+    assert.equal(one.windowId, room.windowId)
+    assert.equal(one.player, undefined, 'player 1 carries no player field (older apps play it too)')
+    assert.equal(one.muted, true)
+    assert.equal(two.videoId, 'SUVlive0001')
+    assert.equal(two.muted, true)
+    c.send({ type: 'room.event', windowId: room.windowId, event: 'player', player: 't-player', state: 'playing', videoId: 'DWlive00001', channel: 'DW News', title: 'DW News livestream', muted: true, live: true })
+    c.send({ type: 'room.event', windowId: room.windowId, event: 'player', player: 't-player-2', state: 'playing', videoId: 'SUVlive0001', channel: 'Asianet Suvarna News', title: 'Suvarna live', muted: true, live: true })
   })
 
   await check('morning: the cache answers in under 50 ms', async () => {
@@ -714,6 +759,42 @@ if (process.env.EXPECT_MORNING) {
     await new Promise(r => setTimeout(r, 200))
     const s = await turn(c, 'what is playing')
     assert.match(s.reply, /Player paused: Al Jazeera English \| Live \(Al Jazeera English\), live, volume 30/)
+  })
+
+  await check('morning: sound goes to one player at a time; "unmute both" is refused kindly; status lists both', async () => {
+    c.drain()
+    const t = await turn(c, 'give player two the sound')
+    const cmd = await c.next(f => f.type === 'room.cmd' && f.action === 'unmute', 1_000)
+    assert.equal(cmd.player, 't-player-2')
+    assert.match(t.reply, /unmute on player 2 \(the others are muted\)/)
+    c.send({ type: 'room.event', windowId: room.windowId, event: 'player', player: 't-player-2', state: 'playing', muted: false, volume: 60 })
+    c.send({ type: 'room.event', windowId: room.windowId, event: 'player', player: 't-player', state: 'paused', muted: true })
+    const both = await turn(c, 'unmute both players')
+    assert.match(both.reply, /Only one player can have sound at a time, so I unmuted player 2/)
+    const sent = await c.next(f => f.type === 'room.cmd' && f.action === 'unmute', 1_000)
+    assert.equal(sent.player, 't-player-2')
+    await new Promise(r => setTimeout(r, 200))
+    const s = await turn(c, 'what is on each player')
+    assert.match(s.reply, /Player 1: Player paused: Al Jazeera English \| Live/)
+    assert.match(s.reply, /Player 2 \(last used\): Playing: Suvarna live \(Asianet Suvarna News\), live, volume 60/)
+    assert.match(s.reply, /unverified/)
+  })
+
+  await check('morning: swap the players; adding a third makes a new one, a fourth is refused, removing one stops it', async () => {
+    c.drain()
+    await turn(c, 'swap the players')
+    const a = await c.next(f => f.type === 'room.cmd' && f.action === 'play', 1_000)
+    const b = await c.next(f => f.type === 'room.cmd' && f.action === 'play', 1_000)
+    assert.deepEqual([a.player, a.videoId, b.player, b.videoId], [undefined, 'SUVlive0001', 't-player-2', 'AJElive0001'])
+    const add = await turn(c, 'add another player')
+    const upd = await c.next(f => f.type === 'window.update' && f.room?.layout?.tiles?.some(x => x.id === 't-player-3'), 2_000)
+    assert.equal(upd.room.layout.tiles.find(x => x.id === 't-player-3').title, 'YouTube 3')
+    assert.match(add.reply, /t-player-3 YouTube 3/)
+    const fourth = await turn(c, 'add another player')
+    assert.match(fourth.reply, /The room holds three players; remove one first/)
+    await turn(c, 'remove player three')
+    const gone = await c.next(f => f.type === 'window.update' && f.room?.layout && !f.room.layout.tiles.some(x => x.id === 't-player-3'), 2_000)
+    assert.ok(gone.room.layout.tiles.some(x => x.id === 't-player-2'), 'the others stay')
   })
 
   await check('morning: a video that cannot be embedded offers YouTube instead', async () => {
