@@ -48,6 +48,7 @@ import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, isCorrection } from './activity.js'
 import { ChatLog } from './chat-log.js'
 import { guardSettings, onRequestWhileBusy, overLimit } from './turn-guard.js'
+import { WindowAcks } from './window-acks.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
 import { programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
@@ -187,7 +188,7 @@ export function apply(ctx: Context): void {
   }
 
   // ── window bridge used by the window tools ──────────────────────────────
-  const windowAcks = new Map<string, (result: { ok: boolean; error?: string }) => void>()
+  const windowAcks = new WindowAcks()
   const openWindows = new Map<string, { kind: string; title: string; owner?: WebSocket }>()
   const deskWaiters = new Map<string, (answer: DeskAnswer) => void>()
   const bridge: WindowBridge = {
@@ -195,20 +196,15 @@ export function apply(ctx: Context): void {
     openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, kind: w.kind, title: w.title })),
     async command(frame, timeoutMs = 5_000) {
       const windowId = frame.windowId
-      const ack = new Promise<{ ok: boolean; error?: string }>((resolve) => {
-        windowAcks.set(windowId, resolve)
-        setTimeout(() => {
-          if (windowAcks.delete(windowId)) resolve({ ok: false, error: 'the PC did not answer in time' })
-        }, timeoutMs).unref()
-      })
+      const ack = windowAcks.wait(windowId, timeoutMs)
       // A window lives on the device that opened it; later commands for it go there too.
       const owner = openWindows.get(windowId)?.owner
       const target = owner !== undefined ? clients.get(owner) : deskTarget()
       if (!sendTo(target, frame)) {
-        windowAcks.delete(windowId)
+        ack.drop()
         return { ok: false, error: 'no device is connected' }
       }
-      const result = await ack
+      const result = await ack.done
       if (result.ok && frame.type === 'window.open') openWindows.set(windowId, { kind: frame.kind, title: frame.title, owner: target?.ws })
       if (result.ok && frame.type === 'window.update' && frame.title !== undefined) {
         const w = openWindows.get(windowId)
@@ -1308,9 +1304,7 @@ export function apply(ctx: Context): void {
           if (approval?.approvalId === frame.approvalId && approval.client === client) approval.resolve(frame.outcome)
           return
         case 'window.ack': {
-          const resolve = windowAcks.get(frame.windowId)
-          windowAcks.delete(frame.windowId)
-          resolve?.({ ok: frame.ok, ...(frame.error === undefined ? {} : { error: frame.error }) })
+          windowAcks.answer(frame.windowId, { ok: frame.ok, ...(frame.error === undefined ? {} : { error: frame.error }) })
           return
         }
         case 'spoken':
