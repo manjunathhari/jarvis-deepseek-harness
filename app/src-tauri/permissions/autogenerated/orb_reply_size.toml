@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-orb-reply-size"
+description = "Enables the orb_reply_size command without any pre-configured scope."
+commands.allow = ["orb_reply_size"]
+
+[[permission]]
+identifier = "deny-orb-reply-size"
+description = "Denies the orb_reply_size command without any pre-configured scope."
+commands.deny = ["orb_reply_size"]
