@@ -242,10 +242,10 @@ frame: `t-player`, `t-player-2` and `t-player-3` (shown as YouTube 1, 2 and 3).
 
 Double-click the room's header: the tiles frost over, crack free, and each goes out into
 its own frameless glass window at the same spot and size (`room_burst`), and the room
-shrinks to a small band ("7 tiles out · double-click to bring them back"). Every tile
+shrinks to a small band ("7 tiles out" with a "⤺ Bring back" button). Every tile
 window can be moved (by its bar), resized and put on another screen; it draws only its
 tile from the room's own data, so headlines stay live and a player keeps taking commands.
-Double-click the band, or any tile window's bar, and they fly back (`room_gather`): the room
+Press "Bring back" (on the band, or the small ⤺ on any tile window's bar), or double-click the band or a tile bar, and they fly back (`room_gather`): the room
 returns to its old place and size.
 
 - A tile window's label is `<room id>--<tile id>`. It reads its room's content, its events

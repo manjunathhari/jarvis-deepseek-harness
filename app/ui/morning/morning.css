@@ -164,3 +164,7 @@ body.mr-fly-back .mr-tile { animation: mr-fly 220ms ease-in forwards; }
 .mr-room.mr-gathered .mr-tile { animation: mr-settle 380ms cubic-bezier(.2, .9, .3, 1.35) both; }
 @keyframes mr-settle { from { transform: scale(.9); opacity: .4; filter: blur(2px); } to { transform: none; opacity: 1; filter: none; } }
 @media (prefers-reduced-motion: reduce) { .mr-tile, .mr-tile::after { animation: none !important; } }
+/* "Bring back": on the band, and a small one on each tile window's bar. */
+.mr-bring-back { flex: none; font-weight: 600; white-space: nowrap; }
+.mr-bring-back-small { flex: none; margin-left: 6px; padding: 2px 8px; border: 1px solid rgba(165, 180, 252, .45); border-radius: 8px; background: rgba(165, 180, 252, .14); color: #dbeafe; font: inherit; cursor: pointer; }
+.mr-bring-back-small:hover, .mr-bring-back:hover { background: rgba(165, 180, 252, .3); }

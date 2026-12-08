@@ -24,7 +24,17 @@ const opts = {
   device: 'pc',
   single: tileId,
   // A tile window: its bar moves it; a double click brings every tile back into the room.
-  tileBar: (bar) => { window.DanWindow.moveBy(bar, gather); bar.append(window.DanWindow.controls() ?? ''); },
+  tileBar: (bar) => {
+    window.DanWindow.moveBy(bar, gather);
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'mr-bring-back mr-bring-back-small';
+    back.textContent = '⤺';
+    back.title = back.ariaLabel = 'Bring every tile back into the room';
+    back.addEventListener('click', gather);
+    bar.append(back, window.DanWindow.controls() ?? '');
+  },
+  bringBack: () => gather(),
   send: (event) => invoke('room_event', { event }),
   openLink: (url) => invoke('room_open_link', { url }).catch((e) => toast(String(e))),
   openVideo: (videoId) => invoke('room_open_link', { videoId }).catch((e) => toast(String(e))),

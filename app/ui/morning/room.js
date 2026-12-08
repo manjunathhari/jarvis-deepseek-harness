@@ -378,9 +378,10 @@
       this.bandBar.hidden = !band;
       if (band) {
         for (const p of this.players.values()) p.silence();
-        const text = el('span', 'mr-band-text', `❄ Morning Room · ${band.count} tile${band.count === 1 ? '' : 's'} out · double-click to bring them back`);
+        const text = el('span', 'mr-band-text', `❄ Morning Room · ${band.count} tile${band.count === 1 ? '' : 's'} out`);
+        const back = this.opts.bringBack ? [button('mr-btn mr-bring-back', '⤺ Bring back', 'Bring every tile back into the room', () => this.opts.bringBack())] : [];
         const tools = this.opts.headTools?.();
-        this.bandBar.replaceChildren(text, ...(tools ? [tools] : []));
+        this.bandBar.replaceChildren(text, ...back, ...(tools ? [tools] : []));
       } else {
         this.root.classList.remove('mr-bursting');
         this.root.classList.add('mr-gathered');
