@@ -324,7 +324,9 @@ export function registerEvidenceTools(ctx: Context, host: EvidenceHost): void {
     output,
     async execute(args, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
-      return host.evidence.ask(String(args.question ?? ''), host.asker())
+      // Only ok and message: the output schema allows nothing else (runId is in the message).
+      const r = await host.evidence.ask(String(args.question ?? ''), host.asker())
+      return { ok: r.ok, message: r.message }
     },
   }))
   ctx.tools.register(defineTool({

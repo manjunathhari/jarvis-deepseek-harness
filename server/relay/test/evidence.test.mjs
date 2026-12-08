@@ -170,3 +170,19 @@ test('status text while running and when done', () => {
 test('answerMarkdown without a link adds none', () => {
   assert.ok(!answerMarkdown('Q\n\nx').includes('PDF'))
 })
+
+test('evidence tools return only what their output schema allows', async () => {
+  const { registerEvidenceTools } = await import('../src/evidence.ts')
+  const tools = {}
+  const ctx = { tools: { register: t => { tools[t.name] = t } } }
+  const { impl } = fakeFetch({ 'POST /dan/v1/runs': { status: 202, body: { run_id: RID, status: 'queued', page: `/runs/${RID}` } } })
+  const evidence = new Evidence({ client: new EvidenceClient(config, impl), notify: () => {}, pollMs: 60_000 })
+  registerEvidenceTools(ctx, { evidence, isDan: () => true, asker: () => 'pc', showMarkdown: async () => undefined })
+  const t = tools.evidence_ask
+  const allowed = Object.keys(t.output.schema.properties)
+  const r = await t.execute({ question: 'Robotic vs laparoscopic ventral hernia repair?' }, { agent: {} })
+  assert.equal(r.ok, true)
+  assert.match(r.message, new RegExp(RID))
+  assert.deepEqual(Object.keys(r).filter(k => !allowed.includes(k)), [])
+
+})
