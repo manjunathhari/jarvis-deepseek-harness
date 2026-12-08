@@ -150,7 +150,8 @@ export function brainText(s: SavedBrain | undefined, now: number): string {
   const files = s.brain.nodes.filter(n => n.kind === 'file' && n.id.startsWith('f:')).length
   const hours = Math.round((now - s.builtAt) / 3_600_000)
   const age = hours < 1 ? 'less than an hour ago' : `${hours} hour${hours === 1 ? '' : 's'} ago`
-  return `${s.brain.nodes.length} dots (${s.brain.areas.length} areas, ${files} files from the PC${s.brain.dropped ? `, ${s.brain.dropped} more left out` : ''}), built ${age}${s.pc ? '' : ' without the PC (it was offline)'}.`
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
+  return `${s.brain.nodes.length} dots (${plural(s.brain.areas.length, 'area')}, ${plural(files, 'file')} from the PC${s.brain.dropped ? `, ${s.brain.dropped} more left out` : ''}), built ${age}${s.pc ? '' : ' without the PC (it was offline)'}.`
 }
 
 /** Finds a node by name for "focus on": exact label first, then the label that contains it. */
@@ -313,6 +314,7 @@ export function registerWorkTools(ctx: Context, host: WorkHost): { refresh(): Pr
       try {
         const saved = await store.read()
         const v = { ...win.view }
+        let focusLabel = saved?.brain.nodes.find(n => n.id === v.focus)?.label
         if (typeof args.area === 'string') {
           const a = args.area.trim().toLowerCase()
           if (a === '' || a === 'all') delete v.area
@@ -336,6 +338,7 @@ export function registerWorkTools(ctx: Context, host: WorkHost): { refresh(): Pr
             const node = saved ? findNode(saved.brain, f) : undefined
             if (!node) return { ok: false, message: `Nothing called "${f}" is in the brain.` }
             v.focus = node.id
+            focusLabel = node.label
           }
         }
         if (typeof args.names === 'boolean') v.names = args.names
@@ -343,7 +346,7 @@ export function registerWorkTools(ctx: Context, host: WorkHost): { refresh(): Pr
         const ok = host.windows.send({ v: 1, type: 'work.cmd', windowId: win.id, action: 'view', view: v, ...(args.fit ? { fit: true } : {}) })
         if (!ok) return { ok: false, message: 'The PC is not connected.' }
         win.view = v
-        return { ok: true, message: `The Work window shows: ${viewText(v)}.` }
+        return { ok: true, message: `The Work window shows: ${viewText({ ...v, ...(v.focus && focusLabel ? { focus: focusLabel } : {}) })}.` }
       } catch (e) { return fail(e) }
     },
   }))

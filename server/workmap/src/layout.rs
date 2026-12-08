@@ -54,7 +54,7 @@ fn dot_size(n: &LNode) -> f32 {
     match n.kind.as_str() {
         "root" => 0.045,
         "area" => 0.016,
-        "file" => (0.0045 + 0.0012 * (n.links as f32).sqrt()).min(0.011),
+        "file" => (0.0058 + 0.0010 * (n.links as f32).sqrt()).min(0.011),
         _ => 0.009,
     }
 }
