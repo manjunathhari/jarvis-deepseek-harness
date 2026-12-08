@@ -8,7 +8,7 @@
  * helper-agents.ts runs each helper as a DSH agent with its role's tools.
  */
 
-export const HELPER_ROLES = ['researcher', 'writer', 'builder', 'files'] as const
+export const HELPER_ROLES = ['researcher', 'writer', 'builder', 'files', 'scholar'] as const
 export type HelperRole = typeof HELPER_ROLES[number]
 
 export const HELPER_MODELS = ['haiku', 'sonnet', 'opus'] as const
@@ -23,10 +23,12 @@ export const ROLE_TOOLS: Record<HelperRole, readonly string[]> = {
   builder: ['open_artifact', 'update_artifact', 'get_artifact'],
   // No fs_delete, fs_move or fs_copy: a helper can add and change, never remove or rearrange.
   files: ['fs_list', 'fs_read', 'fs_search', 'fs_info', 'fs_write', 'fs_append', 'fs_mkdir'],
+  // Academic research playbooks (docs/scholar.md): its own three tools, plus web search and reading.
+  scholar: ['scholar_guide', 'scholar_search', 'scholar_lookup', 'lookout_search', 'lookout_read'],
 }
 
 export const ROLE_DEFAULT_MODEL: Record<HelperRole, HelperModel> = {
-  researcher: 'haiku', writer: 'sonnet', builder: 'sonnet', files: 'sonnet',
+  researcher: 'haiku', writer: 'sonnet', builder: 'sonnet', files: 'sonnet', scholar: 'sonnet',
 }
 
 export interface HelperLimits {
@@ -39,6 +41,12 @@ export interface HelperLimits {
   maxTimeoutMs: number
   /** Tokens (in + out, every model call) one helper may use before it is stopped. */
   tokenBudget: number
+  /**
+   * A scholar's own default time and budget: its playbooks are long (each model call
+   * carries one) and a literature review takes many searches.
+   */
+  scholarTimeoutMs: number
+  scholarTokenBudget: number
   /** Finished helpers kept for helper_status / helper_result. */
   keepFinished: number
 }
@@ -55,6 +63,8 @@ export function readHelperLimits(env: Record<string, string | undefined> = proce
     minTimeoutMs: 10_000,
     maxTimeoutMs: int('JARVIS_HELPER_MAX_TIMEOUT_S', 1800, 10, 7200) * 1000,
     tokenBudget: int('JARVIS_HELPER_TOKEN_BUDGET', 300_000, 1_000, 10_000_000),
+    scholarTimeoutMs: int('JARVIS_SCHOLAR_TIMEOUT_S', 900, 10, 7200) * 1000,
+    scholarTokenBudget: int('JARVIS_SCHOLAR_TOKEN_BUDGET', 1_500_000, 1_000, 20_000_000),
     keepFinished: 30,
   }
 }
@@ -85,6 +95,8 @@ export interface Helper {
   readonly context: string
   readonly model: HelperModel
   readonly timeoutMs: number
+  /** Tokens it may use before it is stopped. */
+  readonly tokenBudget: number
   /** Who asked (the device the spawning turn came from); opaque here. */
   readonly owner: unknown
   state: HelperState
@@ -206,13 +218,16 @@ export class HelperManager {
     if (this.queued().length >= this.limits.maxQueued && this.running().length >= this.limits.maxRunning) {
       throw new HelperError(`${this.limits.maxRunning} helpers are running and ${this.queued().length} are waiting; cancel one or wait`)
     }
-    let timeoutMs = this.limits.defaultTimeoutMs
+    const scholar = req.role === 'scholar'
+    let timeoutMs = scholar ? this.limits.scholarTimeoutMs : this.limits.defaultTimeoutMs
+    const maxTimeoutMs = scholar ? Math.max(this.limits.maxTimeoutMs, this.limits.scholarTimeoutMs) : this.limits.maxTimeoutMs
     if (req.timeoutS !== undefined) {
       if (!Number.isFinite(req.timeoutS)) throw new HelperError('timeout_s must be a number of seconds')
-      timeoutMs = Math.min(this.limits.maxTimeoutMs, Math.max(this.limits.minTimeoutMs, Math.round(req.timeoutS) * 1000))
+      timeoutMs = Math.min(maxTimeoutMs, Math.max(this.limits.minTimeoutMs, Math.round(req.timeoutS) * 1000))
     }
+    const tokenBudget = scholar ? this.limits.scholarTokenBudget : this.limits.tokenBudget
     const helper: Helper = {
-      id: `h${++this.seq}`, role: req.role, task, context, model: req.model ?? ROLE_DEFAULT_MODEL[req.role], timeoutMs, owner,
+      id: `h${++this.seq}`, role: req.role, task, context, model: req.model ?? ROLE_DEFAULT_MODEL[req.role], timeoutMs, tokenBudget, owner,
       state: 'queued', note: 'waiting for a free slot', createdAt: this.now(), tokens: 0,
       artifacts: new Set(), files: new Set(), sources: new Set(), delivered: false,
     }
@@ -242,8 +257,8 @@ export class HelperManager {
     const h = this.helpers.get(id)
     if (h === undefined || h.state !== 'running' || !(tokens > 0)) return
     h.tokens += tokens
-    if (h.tokens > this.limits.tokenBudget) {
-      this.finish(h, 'failed', `it used more than its budget of ${this.limits.tokenBudget.toLocaleString('en')} tokens, so it was stopped`)
+    if (h.tokens > h.tokenBudget) {
+      this.finish(h, 'failed', `it used more than its budget of ${h.tokenBudget.toLocaleString('en')} tokens, so it was stopped`)
       this.pump()
       this.changed()
     }
@@ -392,6 +407,7 @@ export function helperPrompt(role: HelperRole): string {
     researcher: 'You are a researcher. Look things up on the web with the lookout_* tools and report what you found, briefly and accurately, naming where each fact came from.',
     writer: 'You are a writer. You have no tools: write the piece asked for (a review, notes, a quiz, an email, a summary) directly in your answer, ready to use.',
     builder: 'You are a builder. Make what is asked as an artifact with open_artifact (react, html, markdown, svg, mermaid or code), revise with update_artifact, read back with get_artifact. Artifacts you make are kept hidden until Dan shows them, so do not ask whether they are visible.',
+    scholar: 'You are a scholar: you do academic research work (literature reviews, research questions, writing or reviewing a paper, screening studies) by following a research playbook. First call scholar_guide without skill to see the playbooks, pick the one that fits, and read it with scholar_guide (in parts; read further parts and reference files only as you need them). Its first lines say how to work here: follow them where the playbook assumes tools you lack. Find papers with scholar_search, check every DOI you cite with scholar_lookup, and read pages with lookout_search and lookout_read. Never invent a reference.',
     files: 'You look after the user\'s Dan folder on their PC with the fs_* tools: read, search, tidy and save files. Paths are relative to the Dan folder. Saving, appending and new folders each wait for the user\'s yes on the orb; if the answer is no, stop and say so. You cannot delete, move or copy anything.',
   }
   return `${job[role]}
@@ -403,6 +419,6 @@ Your final message is your report. Start it with one line "SUMMARY: " and at mos
 }
 
 /** What Dan's model reads about helpers, as its own system-prompt section. */
-export const HELPER_RULES = `Helpers: for work that takes more than a few seconds (a review, notes, a quiz, research, a sketch, a chart, tidying files), you can hand it to a background helper with spawn_helper and keep talking. Several helpers run at once (up to 3; more wait in a queue), so split a request with several parts into one helper per part. Roles: researcher (web look-ups, read-only), writer (text: reviews, notes, quizzes, emails, summaries), builder (artifacts: sketch pads, apps, charts, diagrams, documents), files (the Dan folder: read and save, never delete). A helper sees nothing of the conversation: put everything it needs in task and context. Say in a few words what you started, then stop; do not wait for it.
-When a helper finishes you get a line starting "[helper update]" (it is not from the user). Tell the user in one short sentence, then show the result: a builder's artifact with get_artifact show true; a writer's or researcher's text with helper_result and then open_artifact (markdown) or open_window. On the phone show one thing at a time and offer the rest. If a helper failed or was stopped, say so plainly.
+export const HELPER_RULES = `Helpers: for work that takes more than a few seconds (a review, notes, a quiz, research, a sketch, a chart, tidying files), you can hand it to a background helper with spawn_helper and keep talking. Several helpers run at once (up to 3; more wait in a queue), so split a request with several parts into one helper per part. Roles: researcher (web look-ups, read-only), writer (text: reviews, notes, quizzes, emails, summaries), builder (artifacts: sketch pads, apps, charts, diagrams, documents), files (the Dan folder: read and save, never delete), scholar (academic work by proper research playbooks: literature reviews and deep research with checked citations, writing or peer-reviewing a paper, systematic-review screening; slower, up to 15 minutes). A helper sees nothing of the conversation: put everything it needs in task and context. Say in a few words what you started, then stop; do not wait for it.
+When a helper finishes you get a line starting "[helper update]" (it is not from the user). Tell the user in one short sentence, then show the result: a builder's artifact with get_artifact show true; a writer's, researcher's or scholar's text with helper_result and then open_artifact (markdown) or open_window. On the phone show one thing at a time and offer the rest. If a helper failed or was stopped, say so plainly.
 "How are the helpers doing" means helper_status; "cancel the research" or "stop the quiz" means cancel_helper with the matching helper (or "all"). Use helper_result with wait true only when the user wants to wait for it.`

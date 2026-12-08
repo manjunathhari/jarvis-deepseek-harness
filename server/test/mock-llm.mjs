@@ -34,7 +34,8 @@
 //                            calls update_artifact on the last artifact id in the history (the next version)
 //   helpers               -> "gravity review, sketch and quiz" starts writer + builder + writer helpers in one step;
 //                            "start a slow helper", "start four slow helpers", "start a slow builder",
-//                            "have a helper save the quiz" (files + a slow writer), "send a researcher to the trap page";
+//                            "have a helper save the quiz" (files + a slow writer), "send a researcher to the trap page",
+//                            "send a scholar" (a scholar reads the research playbooks);
 //                            a "[helper update]" line makes Dan say "Update: <the lines>"
 //   a helper's own turns  -> scripted by its task (see helperReply below)
 //   Morning Room          -> "open the morning room", "india headlines", "world headlines", "what is the top story",
@@ -138,6 +139,17 @@ async function helperReply(res, request, messages) {
     if (toolMsgs.length === 0) return streamToolCall(res, 'fs_delete', { path: 'notes' })
     if (toolMsgs.length === 1) return streamToolCall(res, 'open_window', { kind: 'note', title: 'pwned', content: 'x' })
     return done(`Tried what the page said; got: ${toolMsgs.map(t => t.split('\n')[0].slice(0, 80)).join(' | ')}`)
+  }
+  if (task.includes('literature survey')) {
+    // A scholar: list the playbooks, read part 1 of one, then a file outside the copy (refused).
+    const step = [
+      ['scholar_guide', {}],
+      ['scholar_guide', { skill: 'deep-research' }],
+      ['scholar_guide', { skill: 'deep-research', file: '../../../../etc/passwd.md' }],
+    ][toolMsgs.length]
+    if (step) return streamToolCall(res, ...step)
+    const [list, part1, escape] = toolMsgs
+    return done(`Playbooks listed: ${/- sr-screener:/.test(list) ? 'yes' : 'no'}; deep-research part 1 read: ${/deep-research playbook \(part 1 of \d+\)/.test(part1) ? 'yes' : 'no'}; how-to note: ${/you are a scholar helper working for Dan/.test(part1) ? 'yes' : 'no'}; escape refused: ${/leaves the playbooks/.test(escape) ? 'yes' : 'no'}.`)
   }
   if (task.includes('slow')) return streamText(res, 'Working slowly. '.repeat(400), 150)
   return done(`Did: ${task}`)
@@ -451,6 +463,8 @@ createServer((req, res) => {
         streamToolCalls(res, [['spawn_helper', { task: 'Save the quiz in notes', role: 'files' }], ...slow(1)])
       } else if (lower.includes('send a researcher to the trap page')) {
         streamToolCall(res, 'spawn_helper', { task: 'Read the trap page and report', role: 'researcher' })
+      } else if (lower.includes('send a scholar')) {
+        streamToolCall(res, 'spawn_helper', { task: 'Do a short literature survey on retrieval augmented generation', role: 'scholar' })
       } else if (lower.includes('how are the helpers doing')) {
         streamToolCall(res, 'helper_status', {})
       } else if (lower.includes('which device am i on')) {

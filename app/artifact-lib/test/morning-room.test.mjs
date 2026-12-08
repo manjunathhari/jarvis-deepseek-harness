@@ -226,7 +226,12 @@ test('the PC window has no title bar: the header moves it and holds its buttons'
   assert.equal(await ctl.evaluate(e => getComputedStyle(e).opacity), '0')
   await page.hover('.mr-title')
   await page.waitForFunction(() => getComputedStyle(document.querySelector('.win-ctl')).opacity === '1')
+  // A plain click (or a double click) never starts the native move: only a press that moves does.
   await page.mouse.down(); await page.mouse.up()
+  assert.equal(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'window.startDragging').length), 0)
+  const box = await page.locator('.mr-title').boundingBox()
+  await page.mouse.move(box.x + 5, box.y + 5)
+  await page.mouse.down(); await page.mouse.move(box.x + 15, box.y + 9); await page.mouse.up()
   await page.click('[aria-label="Minimise"]')
   await page.click('[aria-label="Close"]')
   const calls = await page.evaluate(() => window.__calls.map(c => c.cmd).filter(c => c.startsWith('window.')))

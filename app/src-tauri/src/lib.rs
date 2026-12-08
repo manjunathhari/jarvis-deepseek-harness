@@ -999,8 +999,14 @@ fn run_desktop() {
                 WindowEvent::Focused(true) => wm::on_focus(app, &label),
                 WindowEvent::Destroyed => {
                     // Closing the room's band closes the tiles that are out.
-                    for tile in room::tile_windows(app, &label) {
-                        let _ = tile.destroy();
+                    // (from another thread: destroying windows inside this handler can lock up WebView2)
+                    let tiles = room::tile_windows(app, &label);
+                    if !tiles.is_empty() {
+                        std::thread::spawn(move || {
+                            for tile in tiles {
+                                let _ = tile.destroy();
+                            }
+                        });
                     }
                     let by_server = shared(app).closing.lock().unwrap().remove(&label);
                     shared(app).windows.lock().unwrap().remove(&label);
