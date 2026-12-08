@@ -47,6 +47,7 @@ import { ALFRED_RULES, ENDED } from './alfred.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, isCorrection } from './activity.js'
 import { ChatLog } from './chat-log.js'
+import { guardSettings, onRequestWhileBusy, overLimit } from './turn-guard.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
 import { programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
@@ -112,6 +113,12 @@ interface ActiveTurn {
   endError: { code: string; message: string } | undefined
   /** Dan used the to-do list in this turn: the exchange is not filed in long-term memory. */
   usedTodo?: boolean
+  /** Last sign of life (text, a model step, a tool call), for the stuck-reply guard. */
+  lastActivity: number
+  /** The guard is already stopping it. */
+  stopping?: boolean
+  /** The tool call running now, if any (named when a stuck reply is stopped). */
+  tool?: string
 }
 
 interface PendingApproval {
@@ -609,7 +616,13 @@ export function apply(ctx: Context): void {
   ctx.on('tools/execute', async (exec, next) => {
     if (!ownsAgent(exec.agent)) return next()
     const t = Date.now()
+    // Each tool call in the log, so a reply that hangs shows where it stopped.
+    const active = turn
+    if (active !== undefined) { active.lastActivity = t; active.tool = exec.name }
+    ctx.logger.info(`jarvis-relay: tool ${exec.name} started${active ? ` (turn ${active.requestId})` : ''}`)
     const result = await next()
+    if (active !== undefined) { active.lastActivity = Date.now(); if (active.tool === exec.name) active.tool = undefined }
+    ctx.logger.info(`jarvis-relay: tool ${exec.name} ${result.isError ? 'threw' : 'returned'} in ${Date.now() - t} ms`)
     const value = result.isError ? undefined : result.value as { ok?: unknown; message?: unknown } | null
     const failed = result.isError || (typeof value === 'object' && value !== null && value.ok === false)
     activity.record({
@@ -905,6 +918,7 @@ export function apply(ctx: Context): void {
 
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     if (!ownsAgent(agent) || turn === undefined) return
+    turn.lastActivity = Date.now()
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
     turn.firstText ??= Date.now()
     if (turn.reply.length < 20_000) turn.reply += frame.chunk.text
@@ -912,7 +926,9 @@ export function apply(ctx: Context): void {
   }, { global: true })
 
   ctx.on('session/event', (session: { id: unknown }, event: SessionEvent) => {
-    if (turn === undefined || String(session.id) !== sessionName || event.type !== 'turn/end') return
+    if (turn === undefined || String(session.id) !== sessionName) return
+    turn.lastActivity = Date.now()
+    if (event.type !== 'turn/end') return
     const reason = (event as SessionEvent<'turn/end'>).data.reason
     turn.endReason = reason?.kind
     if (reason?.kind === 'error') {
@@ -986,19 +1002,61 @@ export function apply(ctx: Context): void {
     return done
   }
 
+  // A reply that never ends must not block Dan for good (see turn-guard.ts).
+  const guard = guardSettings()
+  const life = (t: ActiveTurn) => ({ lastActivity: t.lastActivity, waitingOnUser: approval !== undefined })
+  async function stopTurn(why: string): Promise<void> {
+    const t = turn
+    if (t === undefined || t.stopping === true) return
+    t.stopping = true
+    ctx.logger.warn(`jarvis-relay: stopping turn ${t.requestId} (${t.client.device}, ${Math.round((Date.now() - t.received) / 1000)} s, silent ${Math.round((Date.now() - t.lastActivity) / 1000)} s${t.tool ? `, in tool ${t.tool}` : ''}): ${why}`)
+    const done = turnDone ?? Promise.resolve()
+    try { handle?.agent.cancel({ kind: 'user' }) } catch { /* already idle */ }
+    const ended = await Promise.race([
+      done.then(() => true),
+      new Promise<boolean>(resolve => { setTimeout(() => resolve(false), guard.graceMs).unref() }),
+    ])
+    if (ended || turn !== t) return
+    // It did not stop when asked: give up on it, so every device can talk to Dan again.
+    // The session itself is kept (disposing it would delete the conversation); if the agent
+    // stays stuck, the next request says so plainly instead of waiting in silence.
+    ctx.logger.warn(`jarvis-relay: turn ${t.requestId} did not stop within ${guard.graceMs} ms; dropped`)
+    turn = undefined
+    turnDone = undefined
+    const now = Date.now()
+    sendTo(t.client, {
+      v: 1, type: 'turn.end', requestId: t.requestId, status: 'failed',
+      error: { code: 'TURN_FAILED', message: `Dan's reply was stuck and has been stopped (${why}).` },
+      timings: { received: t.received, firstText: t.firstText === null ? null : t.firstText - t.received, total: now - t.received },
+    })
+    chat.add({ id: `${t.requestId}:dan`, who: 'dan', text: t.reply, device: t.client.device, status: 'failed' })
+    activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received })
+  }
+  setInterval(() => {
+    if (turn !== undefined && overLimit(life(turn), guard)) void stopTurn(`no sign of life for ${Math.round(guard.limitMs / 60_000)} min`)
+  }, Math.min(30_000, guard.limitMs)).unref()
+
   async function runTurnInner(client: Client, requestId: string, text: string, via: Via, context: TurnContext, origin: 'user' | 'helper'): Promise<void> {
     rotateIfNeeded()
     if (context.clock !== undefined) jeeves?.settings.sawZone(context.clock.tz)
     if (rotating !== undefined) await rotating
     if (handle === undefined) handle = await openSession()
     const agent = handle.agent
-    await agent.whenIdle()
+    const idle = await Promise.race([
+      agent.whenIdle().then(() => true),
+      new Promise<boolean>(resolve => { setTimeout(() => resolve(false), Math.max(guard.graceMs, 60_000)).unref() }),
+    ])
+    if (!idle) {
+      ctx.logger.warn(`jarvis-relay: turn ${requestId} (${client.device}) refused: the agent is still busy with a reply that would not stop`)
+      throw new Error("Dan's last reply is stuck and could not be stopped. The server needs a restart.")
+    }
     // The model the user picked for this kind of request, applied from this step on.
     const chosen = brain.modelFor(via)
     agent.model.select({ provider: fallback.provider, model: chosen })
     model = `${fallback.provider}/${chosen}`
-    turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined }
+    turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now() }
     const active = turn
+    ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
     if (origin === 'user') { lastUserTurn = Date.now(); review.interrupt() }
     sendTo(client, { v: 1, type: 'turn.start', requestId, ...(origin === 'helper' ? { origin } : {}) })
@@ -1187,7 +1245,25 @@ export function apply(ctx: Context): void {
             return
           }
           if (turn !== undefined || userWaiting) {
-            send({ v: 1, type: 'busy', requestId })
+            const t = turn
+            const answer = t === undefined ? 'busy' : onRequestWhileBusy(frame.text, life(t), guard)
+            if (answer === 'stop') {
+              // "stop" from any device ends the running reply, whoever asked it.
+              send({ v: 1, type: 'turn.start', requestId })
+              send({ v: 1, type: 'text', requestId, delta: 'Stopped.' })
+              send({ v: 1, type: 'turn.end', requestId, status: 'completed', timings: { received: Date.now(), firstText: 0, total: 0 } })
+              void stopTurn(`${client.device} said "${frame.text.trim().slice(0, 40)}"`)
+              return
+            }
+            if (answer === 'replace' && !userWaiting) {
+              // The running reply has gone quiet for minutes: the new request wins.
+              userWaiting = true
+              void stopTurn(`a new request after ${Math.round((Date.now() - t!.lastActivity) / 1000)} s of silence`)
+                .then(() => turnDone ?? Promise.resolve())
+                .then(() => { userWaiting = false; return start() })
+              return
+            }
+            send({ v: 1, type: 'busy', requestId, ...(t === undefined ? {} : { activeRequestId: t.requestId }) })
             return
           }
           void start()
@@ -1224,7 +1300,9 @@ export function apply(ctx: Context): void {
           return
         }
         case 'cancel':
-          if (turn?.requestId === frame.requestId) handle?.agent.cancel({ kind: 'user' })
+          // Any device may stop the running reply, whoever asked it (the force stop on the orb
+          // and the phone): asked to stop, and dropped if it will not.
+          if (turn?.requestId === frame.requestId) void stopTurn(`${client.device} pressed stop`)
           return
         case 'approval.answer':
           if (approval?.approvalId === frame.approvalId && approval.client === client) approval.resolve(frame.outcome)

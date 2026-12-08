@@ -176,3 +176,23 @@ test('no token or server address is kept with the chat', async () => {
   assert.doesNotMatch(saved, /ghp_|Bearer|ws:\/\//)
   await context.close()
 })
+
+test('force stop: when Dan is busy with a reply the phone did not ask for, the phone can stop it', async () => {
+  const context = await browser.newContext({ viewport: { width: 412, height: 700 } })
+  const { page, errors } = await openPhone(context)
+  await page.evaluate(() => window.__frame({ type: 'busy', requestId: 'req-mine', activeRequestId: 'req-from-the-pc' }))
+  await page.waitForSelector('#log li .force-stop')
+  assert.match((await texts(page)).at(-1), /Dan is still busy/)
+  await page.click('#log li .force-stop')
+  const cancel = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'cancel').at(-1)?.args)
+  assert.deepEqual(cancel, { requestId: 'req-from-the-pc' })
+  assert.equal(await page.isDisabled('#log li .force-stop'), true)
+  // A busy note is not kept: it is gone after the app is reopened.
+  await page.evaluate(() => window.__frame({ type: 'turn.end', requestId: 'req-from-the-pc', status: 'cancelled', timings: { received: 0, firstText: 0, total: 0 } }))
+  await page.waitForTimeout(500)
+  await page.close()
+  const again = await openPhone(context)
+  assert.ok(!(await texts(again.page)).some(t => /still busy/.test(t)))
+  assert.deepEqual([...errors, ...again.errors], [])
+  await context.close()
+})

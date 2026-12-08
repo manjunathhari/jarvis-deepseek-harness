@@ -1108,6 +1108,63 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(leaked, undefined, 'the PC must not get the phone\'s reply')
   })
 
+  // A reply that never ends (a stalled model stream) must not block Dan for good, and the
+  // device that did not start it can still stop it.
+  const startHang = () => {
+    const requestId = randomUUID()
+    c.send({ type: 'say', requestId, text: 'Please hang forever', sentAt: Date.now() })
+    return requestId
+  }
+  const sayOn = (client, text) => {
+    const requestId = randomUUID()
+    client.send({ type: 'say', requestId, text, sentAt: Date.now() })
+    return requestId
+  }
+
+  await check('a stuck reply on the PC: the phone is told Dan is busy, then "stop" ends it', async () => {
+    c.drain(); phone.drain()
+    const hung = startHang()
+    await c.next(x => x.type === 'turn.start' && x.requestId === hung)
+    const asked = sayOn(phone, 'What time is it')
+    const busy = await phone.next(x => x.type === 'busy' && x.requestId === asked, 3_000)
+    assert.equal(busy.activeRequestId, hung, 'busy names the reply Dan is on, for the force stop')
+    const stop = sayOn(phone, 'Stop')
+    const ack = await phone.next(x => x.type === 'turn.end' && x.requestId === stop, 5_000)
+    assert.equal(ack.status, 'completed')
+    const ended = await c.next(x => x.type === 'turn.end' && x.requestId === hung, 20_000)
+    assert.ok(ended.status === 'cancelled' || ended.status === 'failed', ended.status)
+    const after = await turn(c, 'Are you back')
+    assert.equal(after.status, 'completed')
+    return `PC's stuck reply ended ${ended.status}`
+  })
+
+  await check('force stop: the phone stops a reply the PC asked for, by the id busy named', async () => {
+    c.drain(); phone.drain()
+    const hung = startHang()
+    await c.next(x => x.type === 'turn.start' && x.requestId === hung)
+    const asked = sayOn(phone, 'What time is it')
+    const busy = await phone.next(x => x.type === 'busy' && x.requestId === asked, 3_000)
+    phone.send({ type: 'cancel', requestId: busy.activeRequestId })
+    const ended = await c.next(x => x.type === 'turn.end' && x.requestId === hung, 20_000)
+    assert.ok(ended.status === 'cancelled' || ended.status === 'failed', ended.status)
+    const after = await turn(phone, 'Good afternoon')
+    assert.equal(after.status, 'completed')
+    return ended.status
+  })
+
+  await check('a reply silent for minutes gives way to the next request', async () => {
+    c.drain(); phone.drain()
+    const hung = startHang()
+    await c.next(x => x.type === 'turn.start' && x.requestId === hung)
+    // JARVIS_TURN_STALE_MS is 4 s in this test.
+    await new Promise(r => setTimeout(r, 5_000))
+    const t = await turn(phone, 'Good morning')
+    assert.equal(t.status, 'completed')
+    assert.match(t.reply, /Hello, sir/)
+    const ended = await c.next(x => x.type === 'turn.end' && x.requestId === hung, 5_000)
+    assert.ok(ended.status === 'cancelled' || ended.status === 'failed', ended.status)
+  })
+
   await check('a window asked for on the phone opens on the phone', async () => {
     const before = c.windows.size
     const t = await turn(phone, 'Please open a test window')
