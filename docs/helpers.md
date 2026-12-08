@@ -42,6 +42,7 @@ Voice: "how are the helpers doing?" is `helper_status`; "cancel the research" is
 | writer | none: returns text | sonnet |
 | builder | `open_artifact`, `update_artifact`, `get_artifact`: artifacts stay hidden until Dan calls `get_artifact(show: true)`; it may revise only what it made | sonnet |
 | files | `fs_list`, `fs_read`, `fs_search`, `fs_info`, `fs_write`, `fs_append`, `fs_mkdir`; every change waits for the usual card on the PC's orb, labelled "Helper h1 (files) wants to..." | sonnet |
+| scholar | `scholar_guide`, `scholar_search`, `scholar_lookup`, `lookout_search`, `lookout_read` (read-only): follows an academic research playbook, see [scholar.md](scholar.md) | sonnet |
 
 No helper ever gets window tools, `browse_*`, memory (`recall`, `remember`,
 `forget`), `switch_brain`, `fs_delete`/`fs_move`/`fs_copy`, a shell, the helper
@@ -112,6 +113,9 @@ behind any card already showing. A no stops that helper only.
 | `JARVIS_HELPER_TIMEOUT_S` | 300 |
 | `JARVIS_HELPER_MAX_TIMEOUT_S` | 1800 |
 | `JARVIS_HELPER_TOKEN_BUDGET` | 300000 |
+| `JARVIS_SCHOLAR_TIMEOUT_S` | 900 (scholar helpers, [scholar.md](scholar.md)) |
+| `JARVIS_SCHOLAR_TOKEN_BUDGET` | 1500000 (scholar helpers) |
+| `JARVIS_SCHOLAR` | 1 (0: no scholar role) |
 | `JARVIS_HELPER_MODEL_HAIKU` / `_SONNET` / `_OPUS` | the matching model on offer |
 | `JARVIS_HELPER_AUDIT` | `$DSH_HOME/jarvis-helpers/audit.log` |
 

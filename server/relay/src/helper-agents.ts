@@ -48,6 +48,8 @@ export interface HelperHost {
   asker(): unknown
   artifacts: ArtifactStore
   auditFile: string
+  /** A scholar helper's own tools (scholar.ts), or undefined when the playbooks are not installed. */
+  scholarTools?: () => ToolDefinition[]
 }
 
 export interface HelperRuntime {
@@ -86,6 +88,9 @@ function noteFor(tool: string, args: Record<string, unknown>): string {
     case 'lookout_compare': return 'comparing pages'
     case 'lookout_news': return 'reading the news'
     case 'lookout_weather': return 'checking the weather'
+    case 'scholar_guide': return args.skill ? `reading the ${String(args.skill)} playbook` : 'choosing a playbook'
+    case 'scholar_search': return `finding papers on "${String(args.query ?? '').slice(0, 40)}"`
+    case 'scholar_lookup': return `checking DOI ${String(args.doi ?? '').slice(0, 40)}`
     default: return tool.startsWith('fs_') ? `${tool.slice(3)} ${String(args.path ?? args.query ?? '.').slice(0, 40)}` : tool
   }
 }
@@ -145,7 +150,9 @@ export function startHelpers(host: HelperHost): HelperRuntime {
       if (h.role === 'builder') {
         base.push(...helperArtifactTools(host.artifacts, h.artifacts, note => manager.setNote(h.id, note)))
       } else {
+        if (h.role === 'scholar') base.push(...(host.scholarTools?.() ?? []))
         for (const name of ROLE_TOOLS[h.role]) {
+          if (base.some(d => d.name === name)) continue
           const def = ctx.tools.get(name)
           if (def !== undefined) base.push(def) // missing when e.g. Lookout is switched off
         }
@@ -165,6 +172,7 @@ export function startHelpers(host: HelperHost): HelperRuntime {
           if (good && (name === 'fs_write' || name === 'fs_append' || name === 'fs_mkdir') && typeof a.path === 'string') h.files.add(a.path)
           if (good && (name === 'lookout_read' || name === 'lookout_capture') && typeof a.url === 'string') h.sources.add(a.url)
           if (good && name === 'lookout_compare' && Array.isArray(a.urls)) for (const u of a.urls) h.sources.add(String(u))
+          if (good && name === 'scholar_lookup' && typeof a.doi === 'string') h.sources.add(`https://doi.org/${a.doi.trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, '')}`)
           audit({ helper: h.id, role: h.role, tool: name, ok: good, result: String(value?.message ?? '').split('\n')[0]!.slice(0, 200) })
           return value
         },
@@ -251,18 +259,23 @@ export function startHelpers(host: HelperHost): HelperRuntime {
       + 'and you get a "[helper update]" line when it finishes. Up to 3 run at once; more wait in a queue. '
       + 'Roles: researcher (web look-ups with the lookout tools, read-only), writer (reviews, notes, quizzes, emails, summaries; no tools), '
       + 'builder (artifacts: sketch pads, apps, charts, diagrams, documents; kept hidden until you call get_artifact with show true), '
-      + 'files (the Dan folder: list, read, search, save, append, new folders; each change waits for the user\'s yes on the orb; no deletes or moves). '
+      + 'files (the Dan folder: list, read, search, save, append, new folders; each change waits for the user\'s yes on the orb; no deletes or moves), '
+      + 'scholar (academic research by proper playbooks: literature reviews and deep research with checked citations, writing or peer-reviewing a paper, '
+      + 'systematic-review screening; finds papers on OpenAlex, checks DOIs; slower, up to 15 minutes by default). '
       + 'The helper sees none of the conversation: put what it needs in task and context.',
     parameters: {
       task: { type: 'string', required: true, description: 'What to do, as a stand-alone instruction, e.g. "Write a 5-question multiple-choice quiz on gravitational fields for year 12, with answers".' },
-      role: { type: 'string', required: true, enum: [...HELPER_ROLES], description: 'researcher, writer, builder or files.' },
+      role: { type: 'string', required: true, enum: [...HELPER_ROLES], description: 'researcher, writer, builder, files or scholar.' },
       context: { type: 'string', description: 'Facts from the conversation the helper needs (level, length, names, earlier results).' },
       model: { type: 'string', enum: [...HELPER_MODELS], description: 'Default: haiku for researcher, sonnet otherwise. opus for hard work only (slower, costlier).' },
-      timeout_s: { type: 'integer', description: 'Seconds before it is stopped (default 300).' },
+      timeout_s: { type: 'integer', description: 'Seconds before it is stopped (default 300; scholar 900).' },
     },
     output: ok,
     async execute(args, exec) {
       if (!host.isDan(exec.agent)) return onlyDan
+      if (args.role === 'scholar' && host.scholarTools === undefined) {
+        return { ok: false, message: 'The academic research playbooks are not installed on this server, so there is no scholar helper. Use a researcher instead.' }
+      }
       try {
         const h = manager.spawn({
           task: args.task, role: args.role as HelperRole,

@@ -100,6 +100,8 @@ services:
       JARVIS_MORNING_URL: ${JARVIS_MORNING_URL-http://morning:8796}
       JARVIS_MORNING_TOKEN: ${JARVIS_MORNING_TOKEN:-}
       JARVIS_ARCHIFY: ${JARVIS_ARCHIFY:-1}
+      # Scholar helpers' academic research playbooks (docs/scholar.md). 0 turns them off.
+      JARVIS_SCHOLAR: ${JARVIS_SCHOLAR:-1}
     volumes:
       - jarvis-data:/data
       - ts-socket:/var/run/tailscale:ro

@@ -50,6 +50,26 @@ RUN npm pack --silent "dsh-video-storyboard@${VIDEO_PLUGIN_VERSION}" \
     && mv "dsh-video-storyboard-${VIDEO_PLUGIN_VERSION}.tgz" video-storyboard.tgz \
     && echo "${VIDEO_PLUGIN_SHA256}  video-storyboard.tgz" | sha256sum -c -
 
+# Academic research playbooks for Dan's scholar helpers (docs/scholar.md): TY-Cheng's DSH port
+# of Academic Research Skills (CC BY-NC 4.0: personal, non-commercial use), fetched at one exact
+# commit (git checks the content against the commit id). Only the Markdown/JSON playbooks are
+# kept, none of its scripts; the relay reads them, DSH never loads the package. A new commit
+# means a new review and a new ARS_COMMIT here.
+FROM node:24.22.3-bookworm-slim AS ars
+ARG ARS_REPO=https://github.com/TY-Cheng/dsh-academic-research-skills.git
+ARG ARS_COMMIT=5f5e5b71f43e995237b3d751960148f66407eb42
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN git init -q . && git fetch -q --depth 1 "$ARS_REPO" "$ARS_COMMIT" && git checkout -q FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "$ARS_COMMIT" \
+    && mkdir -p /out/ars \
+    && find skills shared agents -type f \( -name '*.md' -o -name '*.json' -o -name '*.yaml' -o -name '*.yml' -o -name '*.tex' -o -name '*.txt' \) \
+         -exec cp --parents {} /out/ars/ \; \
+    && cp MODE_REGISTRY.md LICENSE NOTICE.md THIRD_PARTY.md manifest.json /out/ars/ \
+    && echo "$ARS_COMMIT" > /out/ars/COMMIT \
+    && test -f /out/ars/skills/deep-research/SKILL.md \
+    && ! find /out/ars -type f \( -name '*.py' -o -name '*.js' -o -name '*.sh' -o -name '*.mjs' \) | grep -q .
+
 FROM node:24.22.3-bookworm-slim
 # The DSH patch below: DSH sets its admin cookie SameSite=Strict, so opening the
 # admin link from another site (chat, the orb) arrives without the cookie and shows
@@ -80,6 +100,7 @@ COPY --from=workmap /src/target/release/jarvis-workmap /usr/local/bin/jarvis-wor
 COPY --from=relay /out/jarvis-dsh-relay-*.tgz /opt/jarvis/jarvis-dsh-relay.tgz
 COPY --from=archify /out/archify-dsh.tgz /opt/jarvis/archify-dsh.tgz
 COPY --from=video /out/video-storyboard.tgz /opt/jarvis/video-storyboard.tgz
+COPY --from=ars /out/ars/ /opt/jarvis/ars/
 COPY profile/ /opt/jarvis/profile/
 COPY entrypoint.sh /usr/local/bin/jarvis-entrypoint
 RUN chmod +x /usr/local/bin/jarvis-entrypoint \
