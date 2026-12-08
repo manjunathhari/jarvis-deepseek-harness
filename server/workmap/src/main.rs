@@ -22,8 +22,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use workmap::{Files, MAX_FILE_BYTES, Map, brain, check, edit, find, graph};
 
-/// The whole request is capped: the map is at most 41 files of 64 KB.
-const MAX_REQUEST: u64 = 4 * 1024 * 1024;
+/// The whole request is capped: the map is at most 41 files of 64 KB, a brain walk at most 40 listings.
+const MAX_REQUEST: u64 = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Request {
