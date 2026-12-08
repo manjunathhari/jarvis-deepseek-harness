@@ -138,9 +138,11 @@ with no restart or redeploy:
   screen's own chats keep the profile's). Fixed house rules (windows, short
   spoken replies, `switch_brain`) are always added after it, so editing the
   prompt cannot break the windows.
-- Models on offer: `JARVIS_MODEL_CHOICES` (comma-separated ids; default
-  `claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5`) plus the default
-  model (`JARVIS_MODEL`). The relay refuses any other id; the gate only lets
+- Models on offer: `JARVIS_MODEL_CHOICES` (comma-separated ids; empty means
+  `DEFAULT_CHOICES` in `relay/src/brain.ts`), the Ollama models in
+  `JARVIS_OLLAMA_MODELS`, and the default model (`JARVIS_MODEL`). An id may name
+  its route, `provider/model` (for example `deepseek-official/deepseek-flash`);
+  a choice whose key is not set is hidden. See [brain-models.md](brain-models.md). The relay refuses any other id; the gate only lets
   model-id characters through.
 - By voice: "switch to Haiku", "use Opus for typing" make Dan call the
   `switch_brain` tool, which changes the same settings and sends `settings`

@@ -70,6 +70,8 @@ server/test/run-e2e.sh          # mock model -> DSH + relay -> gate -> fake PC (
 |---|---|
 | `TS_AUTHKEY` | Tailscale auth key for the server |
 | `ANTHROPIC_API_KEY` | Claude API key (stays on the server) |
+| `DEEPSEEK_API_KEY`, `GEMINI_API_KEY` | optional cheaper brains (see [docs/brain-models.md](docs/brain-models.md)) |
+| `JARVIS_OLLAMA_MODELS` | optional local brains on the VPS's Ollama, e.g. `qwen3.5:4b` |
 | `JARVIS_PC_TOKENS` | `mypc:<random 32+ characters>`; the same token goes into the app |
 | `JARVIS_UPSTREAM_TOKEN` | another random secret (gate to relay) |
 | `JARVIS_ALLOWED_LOGINS` | your Tailscale login |

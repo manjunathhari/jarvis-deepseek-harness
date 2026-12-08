@@ -96,7 +96,8 @@ ENV DSH_HOME=/data/dsh \
     FFMPEG_PATH=/usr/bin/ffmpeg \
     FFPROBE_PATH=/usr/bin/ffprobe \
     DSH_VIDEO_MEDIA_DIR=/tmp/dsh-video-storyboard/media \
-    DSH_VIDEO_MEDIA_MAX_MB=1024
+    DSH_VIDEO_MEDIA_MAX_MB=1024 \
+    OLLAMA_API_KEY=ollama
 # No Chromium sandbox: Docker and Ubuntu 24.04 block the user namespaces it needs. It
 # only ever opens the page Archify just wrote from Dan's diagram, offline.
 VOLUME ["/data"]

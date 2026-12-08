@@ -48,7 +48,7 @@ services:
     # `alfred` is Alfred's private network: the relay drives Alfred and alfred-gate there.
     # Alfred's own firewall refuses connections back to this container (or anything private).
     # `morning` likewise: the relay reaches the Morning Room's data service there.
-    networks: [default, memory, alfred, morning]
+    networks: [default, memory, alfred, morning, ollama]
     restart: unless-stopped
 
   jarvis:
@@ -58,8 +58,16 @@ services:
     environment:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       JARVIS_MODEL: ${JARVIS_MODEL:-claude-sonnet-5-5}
-      # Models offered in the orb's Settings (Brain). The choice itself is made in the app.
-      JARVIS_MODEL_CHOICES: ${JARVIS_MODEL_CHOICES:-claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5}
+      # Models offered in the orb's Settings (Brain); empty = the list in relay/src/brain.ts.
+      # The choice itself is made in the app.
+      JARVIS_MODEL_CHOICES: ${JARVIS_MODEL_CHOICES:-}
+      # Other brains (docs/brain-models.md). A model whose key is empty is not offered.
+      # OpenRouter/Groq work too (OPENROUTER_API_KEY, GROQ_API_KEY) but are left out to
+      # keep this file under the hPanel size limit; their free tiers are tiny.
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # Local models on the VPS's Ollama (project ollama-s9os), e.g. "qwen3.5:4b,gemma4:e4b".
+      JARVIS_OLLAMA_MODELS: ${JARVIS_OLLAMA_MODELS:-}
       JARVIS_PC_TOKENS: ${JARVIS_PC_TOKENS}
       JARVIS_UPSTREAM_TOKEN: ${JARVIS_UPSTREAM_TOKEN}
       JARVIS_TAILSCALE_SOCKET: /var/run/tailscale/tailscaled.sock
@@ -290,6 +298,10 @@ networks:
   alfred-memory:
     internal: true
   morning:
+  # The VPS's own Ollama project, so Dan can reach http://ollama:11434 (local brains).
+  ollama:
+    external: true
+    name: ollama-s9os_default
 
 volumes:
   ts-state:

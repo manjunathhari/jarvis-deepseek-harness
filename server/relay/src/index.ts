@@ -27,7 +27,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
 import { reportOldIdentity } from './diagnose.js'
-import { BrainStore, HOUSE_RULES, matchModel, parseChoices, type Via } from './brain.js'
+import { BrainStore, DEFAULT_CHOICES, HOUSE_RULES, isClaude, matchModel, ollamaChoices, parseChoices, routeOf, type Via } from './brain.js'
 import { parseClientFrame, type Clock, type PendingItem, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
 import { deviceLine, placesStatus, type Where } from './place.js'
 
@@ -362,7 +362,10 @@ export function apply(ctx: Context): void {
   const fallback = ctx.agentDefaultModel.currentSelection()
   const brain = new BrainStore(
     settings.brainFile,
-    parseChoices(process.env.JARVIS_MODEL_CHOICES, fallback.model),
+    parseChoices(
+      [process.env.JARVIS_MODEL_CHOICES?.trim() || DEFAULT_CHOICES, ...ollamaChoices(process.env.JARVIS_OLLAMA_MODELS)].join(','),
+      fallback.model, process.env,
+    ),
     fallback.model,
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
@@ -461,7 +464,11 @@ export function apply(ctx: Context): void {
   const helperModel = (name: 'haiku' | 'sonnet' | 'opus'): string => {
     const env = process.env[`JARVIS_HELPER_MODEL_${name.toUpperCase()}`]?.trim()
     if (env) return env
-    return matchModel(name, brain.choices) ?? brain.modelFor('text')
+    // On a non-Claude brain (DeepSeek, Gemini...) helpers use that same brain:
+    // asking for "Haiku" would send them to Anthropic.
+    const text = brain.modelFor('text')
+    if (!isClaude(text)) return text
+    return matchModel(name, brain.choices) ?? text
   }
   const helpers = startHelpers({
     ctx, workspace: settings.workspace, provider: fallback.provider, modelFor: helperModel,
@@ -1077,8 +1084,9 @@ export function apply(ctx: Context): void {
     }
     // The model the user picked for this kind of request, applied from this step on.
     const chosen = brain.modelFor(via)
-    agent.model.select({ provider: fallback.provider, model: chosen })
-    model = `${fallback.provider}/${chosen}`
+    const route = routeOf(chosen, fallback.provider)
+    agent.model.select(route)
+    model = `${route.provider}/${route.model}`
     turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now() }
     const active = turn
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
