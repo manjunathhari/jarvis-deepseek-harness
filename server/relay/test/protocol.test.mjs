@@ -47,3 +47,11 @@ test('helper.cancel takes a helper id or all, nothing else', () => {
   assert.throws(() => parseClientFrame('{"v":1,"type":"helper.cancel","helperId":"../x"}'), /invalid helper.cancel/)
   assert.throws(() => parseClientFrame('{"v":1,"type":"helper.cancel"}'), /invalid helper.cancel/)
 })
+
+test('reminders.set: only the four settings, checked', () => {
+  assert.deepEqual(parseClientFrame('{"v":1,"type":"reminders.set","quietStart":"23:00","quietEnd":"7:00","device":"phone","mode":"show"}'),
+    { v: 1, type: 'reminders.set', quietStart: '23:00', quietEnd: '7:00', device: 'phone', mode: 'show' })
+  for (const bad of ['{"v":1,"type":"reminders.set","quietStart":"24:00"}', '{"v":1,"type":"reminders.set","mode":"loud"}', '{"v":1,"type":"reminders.set","x":1}']) {
+    assert.throws(() => parseClientFrame(bad), /invalid reminders.set/)
+  }
+})

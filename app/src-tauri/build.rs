@@ -19,6 +19,7 @@ fn main() {
             "brain_settings",
             "jeeves_settings",
             "morning_settings",
+            "reminder_settings",
             "review_spoken",
             "chat_history",
             "open_admin",

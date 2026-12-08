@@ -1316,6 +1316,56 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(await phone.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
   })
 
+  await check('reminders: add two for the same minute (one with a task) and one for tomorrow, list, cancel by number; at the minute the phone gets the note, the notification frame and Dan runs the task; no card', async () => {
+    c.drain(); phone.drain()
+    const file = join(process.env.DSH_HOME, 'jarvis-reminders', 'reminders.json')
+    // Quiet hours off (CI may run at night in India) and reminders to the phone, from the phone's Settings.
+    phone.send({ type: 'reminders.set', quietStart: '07:00', quietEnd: '07:00', device: 'phone' })
+    const set = await phone.next(f => f.type === 'reminders' && f.device === 'phone', 5_000)
+    assert.equal(set.quietStart, set.quietEnd)
+    // The next whole minute at least 20 s away, in the relay's zone.
+    const at = Math.ceil((Date.now() + 20_000) / 60_000) * 60_000
+    const hhmm = new Intl.DateTimeFormat('en-GB', { timeZone: process.env.JARVIS_TIMEZONE || 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at)
+    let t = await turn(c, `remind me at ${hhmm} to stretch`)
+    assert.match(t.reply, new RegExp(`^Reminder tool: Reminder 1 set: stretch; \\w{3} \\d{1,2} \\w{3} ${hhmm}, once\\.`))
+    t = await turn(c, `remind me at ${hhmm} to check the server then run a health check`)
+    assert.match(t.reply, /^Reminder tool: Reminder 2 set: check the server;/)
+    t = await turn(c, 'remind me tomorrow to water the plants')
+    assert.match(t.reply, /^Reminder tool: Reminder 3 set: water the plants;/)
+    t = await turn(c, 'list my reminders')
+    assert.match(t.reply, /^Reminder tool: 3 reminders .*\| 1\. stretch; next .* \| 2\. check the server; .*then: run a health check \| 3\. water the plants \[home\]/)
+    t = await turn(c, 'cancel reminder 3')
+    assert.match(t.reply, /^Reminder tool: Cancelled reminder 3: water the plants\./)
+    t = await turn(c, 'list my reminders')
+    assert.match(t.reply, /^Reminder tool: 2 reminders /)
+    assert.doesNotMatch(t.reply, /water the plants/)
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).items.map(r => r.id), [1, 2])
+    // At the minute: one note on the phone with both, in order; the notification frame; Dan does the task.
+    const wait = at - Date.now() + 15_000
+    const note = await phone.next(f => f.type === 'window.open' && f.kind === 'note' && /^rem-/.test(f.windowId), wait)
+    assert.equal(note.title, '2 reminders')
+    assert.equal(note.content, `${hhmm}  stretch\n${hhmm}  check the server\nthen: run a health check`)
+    const ring = await phone.next(f => f.type === 'reminder', 2_000)
+    assert.deepEqual(ring.items.map(i => [i.id, i.kind, i.time, i.text]), [[1, 'reminder', hhmm, 'stretch'], [2, 'reminder', hhmm, 'check the server']])
+    const fired = Date.now()
+    const start = await phone.next(f => f.type === 'turn.start' && f.origin === 'helper', 10_000)
+    let reply = ''
+    for (;;) {
+      const f = await phone.next(x => x.requestId === start.requestId, 30_000)
+      if (f.type === 'text') reply += f.delta
+      if (f.type === 'turn.end') { assert.equal(f.status, 'completed'); break }
+    }
+    assert.match(reply, /^Health check: /, 'Dan ran the task')
+    assert.ok(fired - at < 15_000, `fired ${Math.round((fired - at) / 1000)} s after the minute`)
+    const items = JSON.parse(readFileSync(file, 'utf8')).items
+    assert.ok(items.every(r => r.fired && r.pending === undefined), 'both marked fired in the file')
+    assert.equal(await c.next(f => f.type === 'window.open' && /^rem-/.test(f.windowId), 300).catch(() => 'none'), 'none', 'the PC did not get it too')
+    assert.equal(await phone.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+    phone.send({ type: 'reminders.set', device: 'auto', quietStart: '23:00', quietEnd: '07:00' })
+    await phone.next(f => f.type === 'reminders' && f.device === 'auto', 5_000)
+    return `fired ${Math.round((fired - at) / 1000)} s after ${hhmm}`
+  })
+
   await check('work map: Dan builds the map, finds a thing in two hops, shows an area and checks it against the PC; nothing asks for approval', async () => {
     c.drain()
     const dir = join(process.env.DSH_HOME, 'jarvis-work')

@@ -281,6 +281,30 @@ pub(crate) fn morning_frame(change: &Value) -> Result<Value, String> {
     Ok(frame)
 }
 
+/// Reminder settings from the Settings panel (quiet hours, device, speak or show): only these
+/// keys go up as a `reminders.set` frame; the gate and the relay check every value again.
+#[tauri::command]
+fn reminder_settings(app: AppHandle, change: Value) -> Result<(), String> {
+    let frame = reminders_frame(&change)?;
+    if !send_frame(&app, frame) {
+        return Err("I can't reach the server right now.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn reminders_frame(change: &Value) -> Result<Value, String> {
+    const KEYS: &[&str] = &["quietStart", "quietEnd", "device", "mode"];
+    let obj = change.as_object().ok_or("That is not a settings change.")?;
+    let mut frame = json!({ "v": 1, "type": "reminders.set" });
+    for (k, v) in obj {
+        if !KEYS.contains(&k.as_str()) {
+            return Err(format!("{k} is not one of the reminder settings."));
+        }
+        frame[k] = v.clone();
+    }
+    Ok(frame)
+}
+
 /// The voice finished reading a line of the morning review, so the server reads the next.
 /// Only review lines ("room-..." requests) are reported.
 #[tauri::command]
@@ -663,7 +687,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -873,6 +897,7 @@ fn run_phone() {
             brain_settings,
             jeeves_settings,
             morning_settings,
+            reminder_settings,
             review_spoken,
             chat_history,
             open_admin,
@@ -999,6 +1024,7 @@ fn run_desktop() {
             brain_settings,
             jeeves_settings,
             morning_settings,
+            reminder_settings,
             review_spoken,
             chat_history,
             open_admin,
@@ -1050,6 +1076,14 @@ mod jeeves_tests {
         assert!(super::review_line_id("room-1b2c-3d"));
         assert!(!super::review_line_id("r-1"));
         assert!(!super::review_line_id("room-<x>"));
+    }
+
+    #[test]
+    fn only_reminder_settings_go_up() {
+        let f = super::reminders_frame(&json!({ "quietStart": "23:00", "mode": "show" })).unwrap();
+        assert_eq!(f["type"], "reminders.set");
+        assert_eq!(f["mode"], "show");
+        assert!(super::reminders_frame(&json!({ "text": "x" })).is_err());
     }
 
     #[test]
