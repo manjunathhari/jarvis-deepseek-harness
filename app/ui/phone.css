@@ -175,3 +175,7 @@ body.ptt .phone .mic { opacity: 1; box-shadow: 0 0 0 6px color-mix(in srgb, var(
 .phone .waiting .wait { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 12px; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); font-size: 14px; }
 .phone .waiting .wait span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .phone .waiting .wait button { flex: none; min-height: 36px; padding: 0 12px; border: 0; border-radius: 10px; background: rgba(56,189,248,.3); color: inherit; font-size: 14px; }
+
+/* Force stop, shown when Dan is stuck on a reply (busy). */
+.msg .force-stop { display: inline-block; margin-left: 8px; padding: 6px 14px; border-radius: 999px; border: 1px solid rgba(255,120,120,.6);
+  background: rgba(255,80,80,.2); color: #ffd7d7; font: inherit; font-size: 14px; }

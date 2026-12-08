@@ -4,6 +4,7 @@
 //   "close it" / "clear"  -> calls close_window("all")
 //   "test approval"       -> calls protected_test_action, then reports the outcome
 //   "talk slowly"         -> streams a long reply one word every 150 ms (for cancel tests)
+//   "hang forever"        -> starts a reply and never sends another word (stuck-reply tests)
 //   window manager lines  -> "open another window", "move the window to the top-right corner",
 //                            "tile my windows", "make it bigger", "snap it left", "minimize it",
 //                            "pin it on top", "list my windows", "what screens", "move window w-nope"
@@ -509,6 +510,11 @@ createServer((req, res) => {
         await streamText(res, motto ? `My motto: ${motto}` : `No motto. Prompt starts: ${system.slice(0, 160)}`)
       } else if (lower.includes('switch to fast')) {
         streamToolCall(res, 'switch_brain', { model: 'mock-fast', for: 'voice' })
+      } else if (lower.includes('hang forever')) {
+        // A stalled model stream: headers and nothing more, until the brain gives up on it.
+        chunk(res, { role: 'assistant', content: '' })
+        await new Promise(resolve => { res.on('close', resolve) })
+        return
       } else if (lower.includes('talk slowly')) {
         await streamText(res, 'Certainly sir. '.concat('This is a long and leisurely answer that goes on for quite some time. '.repeat(10)), 150)
       } else {
