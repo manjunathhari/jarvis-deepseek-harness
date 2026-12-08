@@ -348,3 +348,39 @@ test('the tool: Dan only, rules mention the key points', async () => {
   assert.match(REMINDER_RULES, /Never create a reminder the user did not ask for/)
   assert.match(REMINDER_RULES, /\[reminder\] 19:00/)
 })
+
+test('to-do told list keeps only keys of items still open with that time (no cap that forgets)', () => {
+  const items = Array.from({ length: 400 }, (_, i) => ({ id: i + 1, text: `t${i}`, due: '2026-12-08', time: '18:30', created: 'x' }))
+  let data = claimDue({ version: 1, nextId: 1, items: [] }, { now: NOW, zone: ZONE, settings: SETTINGS, todo: { version: 1, nextId: 401, items } }).data
+  let got = claimDue(data, { now: ist(2026, 12, 8, 18, 30), zone: ZONE, settings: SETTINGS, todo: { version: 1, nextId: 401, items } })
+  assert.equal(got.due.length, 400)
+  data = markDelivered(got.data, got.due, ist(2026, 12, 8, 18, 30))
+  // All 400 stay remembered: none is told again.
+  assert.equal(claimDue(data, { now: ist(2026, 12, 8, 19, 0), zone: ZONE, settings: SETTINGS, todo: { version: 1, nextId: 401, items } }).due.length, 0)
+  // Done or removed items drop out of the told list.
+  got = claimDue(data, { now: ist(2026, 12, 8, 19, 0), zone: ZONE, settings: SETTINGS, todo: { version: 1, nextId: 401, items: items.slice(0, 2) } })
+  assert.equal(got.data.todo.told.length, 2)
+})
+
+test('the clock waits 30 s after a device did not show the note, unless a device connects', async () => {
+  const s = fresh()
+  await ok(s, { action: 'add', text: 'one', when: '19:00' })
+  let now = ist(2026, 12, 8, 19, 0)
+  let tries = 0
+  let take = false
+  const clock = new ReminderClock({
+    store: s.store, settings: s.settings, zone: () => ZONE, todo: async () => undefined,
+    deliver: async () => { tries++; return take }, log: () => {}, now: () => now,
+  })
+  await clock.check()
+  now += 5_000
+  await clock.check()
+  assert.equal(tries, 1, 'no second note 5 s later')
+  now += 30_000
+  await clock.check()
+  assert.equal(tries, 2)
+  take = true
+  await clock.check(true)
+  assert.equal(tries, 3)
+  assert.ok(onDisk(s).items[0].fired)
+})

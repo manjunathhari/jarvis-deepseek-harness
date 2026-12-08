@@ -88,12 +88,22 @@ function makeClient(ws) {
   // Set to the room fields an older app build knows: it refuses a room with any other one,
   // as the phase 2A apps did ("unknown room field quota").
   let roomKeys = null
+  /** Window frames the app would have thrown away (a bad window id). */
+  const dropped = []
   ws.on('message', (data) => {
     seen.push(data.toString())
     const frame = JSON.parse(data.toString())
     const unknownRoomKey = roomKeys && frame.room && Object.keys(frame.room).find(k => !roomKeys.includes(k))
     if (unknownRoomKey && (frame.type === 'window.open' || frame.type === 'window.update')) {
       ws.send(JSON.stringify({ v: 1, type: 'window.ack', windowId: frame.windowId, ok: false, error: `unknown room field ${unknownRoomKey}` }))
+      return
+    }
+    // Like the app (valid_window_id in app/src-tauri/src/lib.rs): a window frame whose id is not
+    // w- plus letters, digits and dashes is dropped without an answer.
+    if (frame.type?.startsWith('window.') && !/^w-[A-Za-z0-9-]{0,62}$/.test(frame.windowId ?? '')) {
+      dropped.push(frame)
+      queue.push(frame)
+      for (const w of [...waiters]) w()
       return
     }
     // Behave like the app: open/close windows and answer approvals.
@@ -147,6 +157,7 @@ function makeClient(ws) {
   })
   return {
     windows,
+    dropped,
     seen,
     deskLog,
     fsLog,
@@ -1342,7 +1353,8 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).items.map(r => r.id), [1, 2])
     // At the minute: one note on the phone with both, in order; the notification frame; Dan does the task.
     const wait = at - Date.now() + 15_000
-    const note = await phone.next(f => f.type === 'window.open' && f.kind === 'note' && /^rem-/.test(f.windowId), wait)
+    const note = await phone.next(f => f.type === 'window.open' && f.kind === 'note' && /^w-rem-/.test(f.windowId), wait)
+    assert.ok(phone.windows.has(note.windowId), 'the app would show it (its id passes the app check)')
     assert.equal(note.title, '2 reminders')
     assert.equal(note.content, `${hhmm}  stretch\n${hhmm}  check the server\nthen: run a health check`)
     const ring = await phone.next(f => f.type === 'reminder', 2_000)
@@ -1359,8 +1371,9 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.ok(fired - at < 15_000, `fired ${Math.round((fired - at) / 1000)} s after the minute`)
     const items = JSON.parse(readFileSync(file, 'utf8')).items
     assert.ok(items.every(r => r.fired && r.pending === undefined), 'both marked fired in the file')
-    assert.equal(await c.next(f => f.type === 'window.open' && /^rem-/.test(f.windowId), 300).catch(() => 'none'), 'none', 'the PC did not get it too')
+    assert.equal(await c.next(f => f.type === 'window.open' && /^w-rem-/.test(f.windowId), 300).catch(() => 'none'), 'none', 'the PC did not get it too')
     assert.equal(await phone.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+    assert.deepEqual([...c.dropped, ...phone.dropped].map(f => f.windowId), [], 'no window frame had an id the app throws away')
     phone.send({ type: 'reminders.set', device: 'auto', quietStart: '23:00', quietEnd: '07:00' })
     await phone.next(f => f.type === 'reminders' && f.device === 'auto', 5_000)
     return `fired ${Math.round((fired - at) / 1000)} s after ${hhmm}`

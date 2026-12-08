@@ -722,9 +722,12 @@ export function claimDue(data: ReminderFile, opts: FireOptions): { data: Reminde
     if (todo === undefined) { todo = { since: now, told: [], pending: [] }; changed = true }
     const told = new Set(todo.told)
     const fresh: TodoDue[] = []
+    /** Keys of the open timed items now: a told key whose item is gone, done or moved is dropped. */
+    const live = new Set<string>()
     for (const item of opts.todo.items) {
       if (item.done !== undefined || item.due === undefined || item.time === undefined) continue
       const key = `${item.id}|${item.due} ${item.time}`
+      live.add(key)
       if (told.has(key)) continue
       const [y, mo, d] = item.due.split('-').map(Number) as [number, number, number]
       const t = parseTime(item.time)!
@@ -732,8 +735,9 @@ export function claimDue(data: ReminderFile, opts: FireOptions): { data: Reminde
       if (at > now || at < todo.since) continue
       fresh.push({ key, id: item.id, text: item.text, at })
     }
-    if (fresh.length > 0) {
-      todo = { since: todo.since, told: [...todo.told, ...fresh.map(f => f.key)].slice(-300), pending: [...todo.pending, ...fresh] }
+    const kept = todo.told.filter(k => live.has(k))
+    if (fresh.length > 0 || kept.length !== todo.told.length) {
+      todo = { since: todo.since, told: [...kept, ...fresh.map(f => f.key)], pending: [...todo.pending, ...fresh] }
       changed = true
     }
   }
@@ -775,6 +779,9 @@ export function markDelivered(data: ReminderFile, delivered: Due[], now: number)
   return { ...data, items, ...(todo === undefined ? {} : { todo }) }
 }
 
+/** How long the clock waits after a failed delivery (a device connecting tries at once). */
+export const RETRY_MS = 30_000
+
 export interface ClockHost {
   store: ReminderStore
   settings: ReminderSettingsStore
@@ -792,6 +799,8 @@ export class ReminderClock {
   private timer: NodeJS.Timeout | undefined
   private running: Promise<void> | undefined
   private again = false
+  /** After a device did not take them, wait before trying again (no note every 5 s). */
+  private retryAt = 0
   private readonly host: ClockHost
   constructor(host: ClockHost) { this.host = host }
 
@@ -804,7 +813,8 @@ export class ReminderClock {
   stop(): void { if (this.timer !== undefined) clearInterval(this.timer) }
 
   /** Check now (a device just connected, or a reminder changed). Overlapping calls run once more after. */
-  check(): Promise<void> {
+  check(retryNow = false): Promise<void> {
+    if (retryNow) this.retryAt = 0
     if (this.running !== undefined) { this.again = true; return this.running }
     this.running = (async () => {
       try {
@@ -825,10 +835,11 @@ export class ReminderClock {
       return r.changed ? { data: r.data, message: null } : { error: 'unchanged' }
     })
     if (!claimed.ok && claimed.message !== 'unchanged') { this.host.log(`reminders: ${claimed.message}`); return }
-    if (due.length === 0) return
+    if (due.length === 0 || now < this.retryAt) return
     let delivered = false
     try { delivered = await this.host.deliver(due) } catch (error) { this.host.log(`reminders: delivery failed: ${errorText(error)}`) }
-    if (!delivered) return
+    if (!delivered) { this.retryAt = now + RETRY_MS; return }
+    this.retryAt = 0
     const saved = await this.host.store.update<null>(data => ({ data: markDelivered(data, due, (this.host.now ?? Date.now)()), message: null }))
     if (!saved.ok) this.host.log(`reminders: ${saved.message}`)
   }

@@ -731,6 +731,8 @@ export function apply(ctx: Context): void {
   })
 
   // ── reminders: the user's own, fired by the relay's clock (docs/reminders.md) ──
+  /** Reminders that came due: one line each for Dan, with the device they went to. */
+  const reminderNotices: Array<{ line: string; owner: unknown }> = []
   const reminderDir = process.env.JARVIS_REMINDERS_DIR ?? join(settings.dshHome, 'jarvis-reminders')
   const reminderStore = new ReminderStore(join(reminderDir, 'reminders.json'))
   const reminderSettings = new ReminderSettingsStore(join(reminderDir, 'settings.json'), m => ctx.logger.warn(`jarvis-relay: ${m}`))
@@ -756,15 +758,19 @@ export function apply(ctx: Context): void {
       if (target === undefined) return false
       // The note window and the phone's notification come from here, not from the model, so
       // they show even when the brain is slow or busy.
-      const windowId = `rem-${randomUUID().slice(0, 8)}`
+      // The apps take only ids that start with w- (valid_window_id in app/src-tauri/src/lib.rs).
+      const windowId = `w-rem-${randomUUID().slice(0, 8)}`
       const title = due.length > 1 ? `${due.length} reminders` : due[0]!.kind === 'todo' ? 'To-do due' : 'Reminder'
       const content = due.map(d => `${d.time}  ${d.kind === 'todo' ? `${d.id}: ` : ''}${d.text}${d.late === undefined ? '' : ` (late, ${d.late})`}${d.task === undefined ? '' : `\nthen: ${d.task}`}`).join('\n')
       const ack = windowAcks.wait(windowId, 5_000)
       if (!sendTo(target, { v: 1, type: 'window.open', windowId, kind: 'note', title, content })) { ack.drop(); return false }
-      void ack.done.then((r) => {
-        if (r.ok) openWindows.set(windowId, { kind: 'note', title, owner: target.ws })
-        else ctx.logger.warn(`jarvis-relay: reminder note on ${target.device}: ${r.error ?? 'not shown'}`)
-      })
+      // Delivered only when the device showed the note; otherwise it stays waiting and is tried again.
+      const shown = await ack.done
+      if (!shown.ok) {
+        ctx.logger.warn(`jarvis-relay: reminder note on ${target.device} not shown: ${shown.error ?? 'no answer'}`)
+        return false
+      }
+      openWindows.set(windowId, { kind: 'note', title, owner: target.ws })
       if (target.phone) {
         sendTo(target, { v: 1, type: 'reminder', items: due.slice(0, 10).map(d => ({ id: d.id, kind: d.kind, time: d.time, text: d.text.slice(0, 300), ...(d.late === undefined ? {} : { late: d.late }) })) })
       }
@@ -821,8 +827,6 @@ export function apply(ctx: Context): void {
   // When a helper finishes, Dan hears about it: in his next turn, or (when nothing is
   // running) in a short turn of his own, so he tells the user without being asked.
   const notices: Helper[] = []
-  /** Reminders that came due: one line each for Dan, with the device they went to. */
-  const reminderNotices: Array<{ line: string; owner: unknown }> = []
   /** Alfred's job updates, with the device that opened the job. */
   const alfredNotices: Array<{ line: string; owner: unknown }> = []
   let announceTimer: NodeJS.Timeout | undefined
@@ -1310,7 +1314,7 @@ export function apply(ctx: Context): void {
       sendMorning(client)
       sendReminders(client)
       // Reminders that came due while no device was connected go out now, marked late.
-      void reminderClock.check()
+      void reminderClock.check(true)
       // An approval card still open for this device (it went away while the card was up).
       if (approval !== undefined && approval.client === client) send(approval.frame)
       // Helpers that finished while no device was connected.
