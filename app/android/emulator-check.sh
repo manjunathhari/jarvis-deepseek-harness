@@ -31,6 +31,10 @@ adb exec-out screencap -p > emulator-out/dan-phone.png || true
 # screen-off check once. Any other death still fails.
 gms_kill() { adb logcat -d -v brief | grep -q "Killing [0-9]*:$pkg/.*in dying proc com.google.android.gms"; }
 reopen() {
+  # Android may already have restarted Dan on its own (the service is sticky), and its
+  # "page ready" line would then be gone with the cleared log: stop it for a clean start.
+  adb shell am force-stop "$pkg"
+  sleep 2
   adb logcat -c
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
   page=no
