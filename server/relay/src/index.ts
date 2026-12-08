@@ -58,6 +58,7 @@ import { WORK_MAP_RULES, WorkMapStore, registerWorkMapTools, scheduleCheck, type
 import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
+import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from './evidence.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -511,6 +512,35 @@ export function apply(ctx: Context): void {
     },
     timeZone: () => jeeves?.settings.zone() ?? process.env.JARVIS_TIMEZONE?.trim() ?? 'Asia/Kolkata',
   })
+  // ── PubMed Ai: the user's own clinical evidence researcher (docs/evidence.md) ─
+  // On when JARVIS_EVIDENCE_TOKEN is set (PubMed Ai's DAN_LINK_TOKEN); off with JARVIS_EVIDENCE=0.
+  const evidenceClient = new EvidenceClient({
+    url: process.env.JARVIS_EVIDENCE_URL ?? 'http://danlink:8100',
+    token: process.env.JARVIS_EVIDENCE_TOKEN ?? '',
+    geminiKey: process.env.JARVIS_EVIDENCE_GEMINI_KEY ?? '',
+  })
+  const evidenceOn = process.env.JARVIS_EVIDENCE !== '0' && (process.env.JARVIS_EVIDENCE_TOKEN ?? '').trim() !== ''
+  const evidence = new Evidence({
+    client: evidenceClient,
+    ...(process.env.JARVIS_EVIDENCE_WEB_URL ? { webUrl: process.env.JARVIS_EVIDENCE_WEB_URL } : {}),
+    notify: (line, owner) => { evidenceNotices.push({ line, owner }); scheduleAnnounce(400) },
+    log: m => ctx.logger.warn(`jarvis-relay: ${m}`),
+  })
+  if (evidenceOn) {
+    if (evidenceClient.problem !== undefined) ctx.logger.warn(`jarvis-relay: ${evidenceClient.problem}`)
+    registerEvidenceTools(ctx, {
+      evidence,
+      isDan: agent => ownsAgent(agent),
+      asker: () => turn?.client,
+      async showMarkdown(title, markdown) {
+        const refused = refuse(markdown)
+        if (refused !== undefined) return refused
+        const shown = await showArtifact(bridge, artifacts, artifacts.create('markdown', title, markdown))
+        return shown.ok ? undefined : (shown.error ?? 'the screen did not open it')
+      },
+    })
+  }
+  process.stdout.write(`jarvis-relay: evidence ${evidenceOn ? 'on' : 'off'}\n`)
   // ── Dan's activity log and Jeeves, his daily idea scout (docs/jeeves.md) ─
   const activity = new ActivityLog(
     process.env.JARVIS_ACTIVITY_DIR ?? join(settings.dshHome, 'jarvis-activity'), Date.now,
@@ -764,6 +794,8 @@ export function apply(ctx: Context): void {
   const notices: Helper[] = []
   /** Alfred's job updates, with the device that opened the job. */
   const alfredNotices: Array<{ line: string; owner: unknown }> = []
+  /** PubMed Ai updates, with the device that asked. */
+  const evidenceNotices: Array<{ line: string; owner: unknown }> = []
   let announceTimer: NodeJS.Timeout | undefined
   helpers.manager.onSettled((h) => {
     // Dan stopped it himself, or already read its result: nothing to announce.
@@ -775,21 +807,23 @@ export function apply(ctx: Context): void {
     const fresh = notices.splice(0).filter(h => !h.delivered)
     for (const h of fresh) h.delivered = true
     const alfred = alfredNotices.splice(0)
+    const evidenceLines = evidenceNotices.splice(0)
     const jeevesLines = jeevesNotices.splice(0)
     const parts: string[] = []
     if (jeevesLines.length > 0) parts.push(`[jeeves update]\n${jeevesLines.join('\n')}\n[/jeeves update]`)
     if (fresh.length > 0) parts.push(`[helper update]\n${fresh.map(h => helpers.manager.noticeLine(h)).join('\n')}\n[/helper update]`)
     if (alfred.length > 0) parts.push(`[alfred update]\n${alfred.map(n => n.line).join('\n')}\n[/alfred update]`)
+    if (evidenceLines.length > 0) parts.push(`[evidence update]\n${evidenceLines.map(n => n.line).join('\n')}\n[/evidence update]`)
     return parts.join('\n')
   }
   function scheduleAnnounce(delayMs: number): void {
     if (announceTimer !== undefined) return
     announceTimer = setTimeout(() => {
       announceTimer = undefined
-      if (!notices.some(h => !h.delivered) && alfredNotices.length === 0) return
+      if (!notices.some(h => !h.delivered) && alfredNotices.length === 0 && evidenceNotices.length === 0) return
       // Busy (a turn, a card on the orb, or no device): try again shortly; a user turn takes them first.
       if (turn !== undefined || approval !== undefined || rotating !== undefined) { scheduleAnnounce(1_500); return }
-      const owner = [...notices.map(h => h.owner), ...alfredNotices.map(n => n.owner)].map(o => o as Client | undefined).find(c => isOpen(c))
+      const owner = [...notices.map(h => h.owner), ...alfredNotices.map(n => n.owner), ...evidenceNotices.map(n => n.owner)].map(o => o as Client | undefined).find(c => isOpen(c))
       const target = owner ?? deskTarget()
       if (target === undefined) { scheduleAnnounce(5_000); return }
       const text = takeNotices()
@@ -884,6 +918,15 @@ export function apply(ctx: Context): void {
         text: `${MORNING_RULES}\n${REVIEW_RULES}`,
         interpolate: false,
       })
+      // PubMed Ai: only when its tools exist.
+      if (evidenceOn) {
+        agentCtx.systemPrompt.section({
+          name: 'deployment:evidence',
+          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
+          text: EVIDENCE_RULES,
+          interpolate: false,
+        })
+      }
       // Helpers: their own section too.
       agentCtx.systemPrompt.section({
         name: 'deployment:helpers',

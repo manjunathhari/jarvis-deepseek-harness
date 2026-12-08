@@ -48,7 +48,8 @@ services:
     # `alfred` is Alfred's private network: the relay drives Alfred and alfred-gate there.
     # Alfred's own firewall refuses connections back to this container (or anything private).
     # `morning` likewise: the relay reaches the Morning Room's data service there.
-    networks: [default, memory, alfred, morning, ollama]
+    # `danlink` reaches PubMed Ai's danlink proxy (only /dan/ paths, with a token).
+    networks: [default, memory, alfred, morning, ollama, danlink]
     restart: unless-stopped
 
   jarvis:
@@ -102,6 +103,10 @@ services:
       JARVIS_ARCHIFY: ${JARVIS_ARCHIFY:-1}
       # Scholar helpers' academic research playbooks (docs/scholar.md). 0 turns them off.
       JARVIS_SCHOLAR: ${JARVIS_SCHOLAR:-1}
+      # PubMed Ai, the user's evidence researcher (docs/evidence.md). Off until the token is set.
+      JARVIS_EVIDENCE_TOKEN: ${JARVIS_EVIDENCE_TOKEN:-}
+      JARVIS_EVIDENCE_GEMINI_KEY: ${JARVIS_EVIDENCE_GEMINI_KEY:-}
+      JARVIS_EVIDENCE_WEB_URL: ${JARVIS_EVIDENCE_WEB_URL:-}
     volumes:
       - jarvis-data:/data
       - ts-socket:/var/run/tailscale:ro
@@ -304,6 +309,10 @@ networks:
   ollama:
     external: true
     name: ollama-s9os_default
+  # Made here and joined by PubMed Ai's danlink proxy (its compose, `dan` profile), so Dan's
+  # deploy never waits on PubMed Ai. Nothing else of PubMed Ai is on it.
+  danlink:
+    name: pubmedgemini-danlink
 
 volumes:
   ts-state:
