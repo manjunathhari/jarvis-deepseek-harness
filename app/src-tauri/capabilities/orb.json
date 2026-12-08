@@ -19,6 +19,7 @@
     "allow-morning-settings",
     "allow-review-spoken",
     "allow-chat-history",
+    "allow-report-error",
     "allow-open-admin",
     "allow-orb-state",
     "allow-orb-ready",

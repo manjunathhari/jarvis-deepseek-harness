@@ -197,6 +197,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
     let device_name = device.to_string();
     let to_brain = async move {
         let mut recent_says: std::collections::VecDeque<Instant> = Default::default();
+        let mut recent_reports: std::collections::VecDeque<Instant> = Default::default();
         while let Some(message) = pc_rx.next().await {
             let text = match message? {
                 Message::Text(text) => text,
@@ -233,6 +234,18 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                     pending.id = None; // single use
                 }
                 ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet => {}
+                ClientFrame::ErrorsReport => {
+                    let now = Instant::now();
+                    while recent_reports.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {
+                        recent_reports.pop_front();
+                    }
+                    // A device sends its queue in batches as each is kept; a flood is a bug.
+                    if recent_reports.len() >= 30 {
+                        let _ = refuse_tx.send(refusal("too many error reports; wait a moment")).await;
+                        continue;
+                    }
+                    recent_reports.push_back(now);
+                }
             }
             up_tx.send(UpMessage::Text(text.as_str().into())).await?;
         }

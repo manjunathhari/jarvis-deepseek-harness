@@ -1,0 +1,52 @@
+# The error book
+
+One place that keeps what goes wrong on the server, the PC and the phone, so Dan (and the user)
+can ask "what went wrong in the last hour?" and get one answer.
+
+It started as a plugin Dan built by hand on the server on 8 Dec (`jarvis-errors`). Plugins added
+at runtime are dropped on the next start (see the entrypoint), so it now lives in the relay:
+same store folder, same tools, plus the PC and phone halves.
+
+## What goes in
+
+| Source | How | Kinds |
+|---|---|---|
+| The relay's activity log | Read every minute with a byte cursor per day file (`$DSH_HOME/jarvis-activity/*.jsonl`): nothing read twice, a half-written last line read next time | `tool.<name>` (a failed tool call), `turn.failed` (a failed reply, with its device) |
+| The PC and the phone | `errors.report` frames (relay-protocol.md) from a queue on disk (`errlog.rs`) | `panic` (fatal, from a Rust panic hook), `page.error` / `page.rejection` (the orb's or phone's page), `link.refused` (the token was refused, once per refusal), `link.offline` (info: the link was down 2 min or more), `errors.dropped` (the queue was full) |
+| Dan, by hand | `errors_report` | `report` (or a kind he names), for a fault with no log line of its own |
+
+## The device queue (PC and phone)
+
+- Every error is one JSON line in `errors-queue.jsonl` in the app's log folder, written and
+  synced at once, so a crash right after loses nothing. A panic is written by the hook before
+  the default handler runs, without waiting on any lock.
+- After every `ready` (and on each `pong`, every 15 s) the app sends the oldest 20. The relay keeps
+  them and answers `errors.ack` with their ids; only then are they removed from the file. A batch
+  with no answer in 30 s is sent again; the relay keeps each id once.
+- Offline (airplane mode, no network, the server restarting) the queue just waits; entries keep
+  the time they happened, not the time they arrived.
+- At most 500 entries wait; past that the oldest go, and one `errors.dropped` entry says how many.
+- Pages can file only `page.*` kinds, as warn or error, at most 10 a minute.
+
+## The store
+
+SQLite (`node:sqlite`, no dependency) at `$DSH_HOME/jarvis-errors/errors.db`
+(`JARVIS_ERRORS_DIR` moves it; `JARVIS_ERRORS=0` turns the book off). Tables are prefixed `book_`.
+
+- Entries are kept 14 days, day counts 90 days; at most 50,000 entries and 400 classes, oldest first.
+- Redaction happens before a row exists: keys, tokens, emails, card and phone numbers
+  (activity.ts `redact` plus phone numbers). Messages are cut to 400 characters, details to 1,000.
+  Nothing the user said is stored: only the system's own error strings.
+- A class (fingerprint) is the kind plus the message with quoted names, ids, hex and numbers taken
+  out, so "Could not move w-12" and "Could not move w-99" are one class with a count.
+
+## Tools (Dan only)
+
+| Tool | Does |
+|---|---|
+| `errors_find` | Entries newest first, by `hours`/`days`, lowest `severity`, `source` (pc, phone, relay, server or a device name), `kind`, class `key`, or `text` |
+| `errors_summary` | Classes over `days` (1–90): counts, sources, worst severity, which are new |
+| `errors_report` | File one by hand |
+| `errors_forget` | Delete a day (`today`, `yesterday` or YYYY-MM-DD, UTC), a class, or everything older than N days; only with `confirm: true` |
+
+`health_check` has a `relay.errors` line: errors of the last 24 h, warn when one is new or fatal.

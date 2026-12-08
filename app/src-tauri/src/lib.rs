@@ -8,6 +8,7 @@
 //! Android phone (`mobile`): one full-screen page, notes as full-screen sheets.
 
 mod artifact;
+mod errlog;
 #[cfg(desktop)]
 mod desk;
 mod files;
@@ -721,8 +722,13 @@ fn handle_frame(app: &AppHandle, raw: &str) {
         }
         #[cfg(desktop)]
         "approval.closed" => files::server_card(app, None),
-        "pong" => return,
-        "ready" => set_status(app, "online"),
+        // A quiet moment on a live link: send any errors still waiting (a panic in a task, say).
+        "pong" => { errlog::flush(app); return }
+        "ready" => {
+            set_status(app, "online");
+            errlog::link_up(app);
+        }
+        "errors.ack" => { errlog::on_ack(app, &frame); return }
         "settings" => {
             // Keep the admin link here, never in the page: the orb only asks to open it.
             let url = frame["adminUrl"].as_str().filter(|u| is_admin_url(u)).map(str::to_string);
@@ -809,6 +815,7 @@ async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()>
 
 async fn link_loop(app: AppHandle) {
     let mut backoff = 1u64;
+    let mut was_refused = false;
     loop {
         let settings = shared(&app).settings.lock().unwrap().clone();
         if !settings.is_complete() {
@@ -835,6 +842,12 @@ async fn link_loop(app: AppHandle) {
                 }
             }
         }
+        errlog::link_down();
+        // Kept once per refusal, not on every retry; sent when a new token gets through.
+        if status == "refused" && !was_refused {
+            errlog::record(&app, "error", "link.refused", "the server refused this device's token", None);
+        }
+        was_refused = status == "refused";
         set_status(&app, status);
         let (wait, next) = link_rules::retry_wait(backoff, now_ms() - started, false);
         backoff = next;
@@ -857,6 +870,8 @@ fn start_core(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error
     *state.settings.lock().unwrap() = settings::load(&settings_path);
     *state.settings_path.lock().unwrap() = settings_path;
     *state.log_path.lock().unwrap() = app.path().app_log_dir()?.join("timings.log");
+    // Errors wait here until the brain has them; panics from now on are kept (errlog.rs).
+    errlog::init(app.path().app_log_dir()?.join("errors-queue.jsonl"));
     Ok(config_dir)
 }
 
@@ -899,6 +914,7 @@ fn run_phone() {
             review_spoken,
             chat_history,
             open_admin,
+            errlog::report_error,
             phone::note_closed,
             phone::phone_notes,
             room::room_event,
@@ -1042,6 +1058,7 @@ fn run_desktop() {
             review_spoken,
             chat_history,
             open_admin,
+            errlog::report_error,
             open_window_url,
             window_content,
             orb::orb_state,

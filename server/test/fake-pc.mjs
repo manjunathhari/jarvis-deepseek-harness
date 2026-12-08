@@ -1521,6 +1521,28 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.doesNotMatch(mine.text, /hunter2|sk-ant/)
   })
 
+  await check('errors kept on the phone while offline reach the error book and are acknowledged', async () => {
+    // As after airplane mode: entries from hours ago, sent when the link is back.
+    const at = Date.now() - 3 * 3_600_000
+    const entries = [
+      { id: `e-${randomUUID()}`, at, severity: 'fatal', kind: 'panic', message: 'index out of bounds: the len is 0 but the index is 3', detail: 'at src/room.rs:12, thread tokio-runtime-worker', version: '0.1.0' },
+      { id: `e-${randomUUID()}`, at: at + 1000, severity: 'error', kind: 'page.error', message: 'TypeError: x is undefined' },
+    ]
+    // The phone came back on a new link (the earlier ones were replaced by reopened apps).
+    const phone = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await phone.next(x => x.type === 'ready')
+    phone.send({ type: 'errors.report', entries })
+    const ack = await phone.next(f => f.type === 'errors.ack', 5_000)
+    assert.deepEqual(ack.ids.sort(), entries.map(e => e.id).sort())
+    // Sent again (the ack was lost): acknowledged again, kept once.
+    phone.send({ type: 'errors.report', entries: entries.slice(0, 1) })
+    assert.deepEqual((await phone.next(f => f.type === 'errors.ack', 5_000)).ids, [entries[0].id])
+    // A malformed report never reaches the brain.
+    phone.send({ type: 'errors.report', entries: [{ id: 'x', at: 1, severity: 'loud', kind: 'panic', message: 'm' }] })
+    const refused = await phone.next(f => f.type === 'error', 5_000)
+    return `ack ${ack.ids.length}; bad report refused (${refused.message})`
+  })
+
   await check('history: a card left open when the phone closed is shown again on reopen, and answering it works', async () => {
     const before = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
     await before.next(x => x.type === 'ready')

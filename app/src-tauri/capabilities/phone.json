@@ -23,6 +23,7 @@
     "allow-morning-settings",
     "allow-review-spoken",
     "allow-chat-history",
+    "allow-report-error",
     "allow-open-admin",
     "allow-note-closed",
     "allow-phone-notes",

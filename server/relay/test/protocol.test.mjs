@@ -47,3 +47,12 @@ test('helper.cancel takes a helper id or all, nothing else', () => {
   assert.throws(() => parseClientFrame('{"v":1,"type":"helper.cancel","helperId":"../x"}'), /invalid helper.cancel/)
   assert.throws(() => parseClientFrame('{"v":1,"type":"helper.cancel"}'), /invalid helper.cancel/)
 })
+
+test('errors.report entries are checked like the gate does', () => {
+  const ok = parseClientFrame(JSON.stringify({ v: 1, type: 'errors.report', entries: [{ id: 'e1', at: 1796750806000, severity: 'fatal', kind: 'panic', message: 'index out of bounds', detail: 'src/room.rs:12', version: '0.1.0' }] }))
+  assert.equal(ok.type, 'errors.report')
+  assert.equal(ok.entries[0].kind, 'panic')
+  for (const entries of [[], [{ id: 'e1', at: 1, severity: 'panic', kind: 'x', message: 'm' }], [{ id: 'e1', at: 1, severity: 'error', kind: 'Bad Kind', message: 'm' }], [{ id: 'e1', at: 1, severity: 'error', kind: 'x', message: ' ' }], [{ id: 'e1', at: 1, severity: 'error', kind: 'x', message: 'm'.repeat(401) }], Array.from({ length: 21 }, (_, i) => ({ id: `e${i}`, at: 1, severity: 'error', kind: 'x', message: 'm' }))]) {
+    assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'errors.report', entries })))
+  }
+})

@@ -342,3 +342,15 @@ test('video.tools: names the missing tools and why (not installed, or installed 
   assert.match(out['video.tools'].detail, /^not loaded: video_probe, video_storyboard; the dsh-video-storyboard plugin is not installed/)
   assert.equal((await run({}, 'video'))['video.tools'].status, 'skipped')
 })
+
+test('relay.errors: quiet is ok, new or fatal errors warn, no book is skipped', async () => {
+  assert.equal((await run({}))['relay.errors'].status, 'skipped')
+  const none = await run({ errors: { recent: () => ({ entries: 0, fatal: 0, classes: 0, newClasses: 0 }) } })
+  assert.equal(none['relay.errors'].status, 'ok')
+  const old = await run({ errors: { recent: () => ({ entries: 4, fatal: 0, classes: 1, newClasses: 0, top: { kind: 'tool.video_probe', message: 'yt-dlp not found', count: 4 } }) } })
+  assert.equal(old['relay.errors'].status, 'ok')
+  assert.match(old['relay.errors'].detail, /4 in 1 class; most: tool.video_probe 4× \(yt-dlp not found\)/)
+  const bad = await run({ errors: { recent: () => ({ entries: 3, fatal: 1, classes: 2, newClasses: 1, top: { kind: 'panic', message: 'boom', count: 2 } }) } })
+  assert.equal(bad['relay.errors'].status, 'warn')
+  assert.match(bad['relay.errors'].detail, /3 in 2 classes, 1 new, 1 fatal/)
+})
