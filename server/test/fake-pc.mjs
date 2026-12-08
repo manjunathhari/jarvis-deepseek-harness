@@ -402,6 +402,7 @@ if (process.env.EXPECT_ARCHIFY === '1') {
     c.drain()
     const t = await turn(c, 'draw with archify')
     assert.match(t.reply, /^Archify: Drew "Voice path" with Archify \(all checks passed\) and showed it as art-[a-z0-9]+ v1/, t.reply)
+    assert.match(t.reply, /The page is kept at \.archify\/architecture-voice-path-[0-9-]+\/voice-path\.html \(\d{3,4} KB\)/, t.reply)
     drawn = [...c.windows.values()].find(w => w.kind === 'artifact' && w.title === 'Voice path')
     assert.ok(drawn, 'a panel opened')
     assert.ok(drawn.content.length > 300_000)

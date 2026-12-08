@@ -141,6 +141,19 @@ const defaultRun: RunFinalize = (args, cwd) => new Promise(resolve => {
   })
 })
 
+/** The panel's own limit for a page from a file (artifacts.ts MAX_FILE_ARTIFACT_CHARS). */
+export const MAX_SHOWN_CHARS = 1_600_000
+
+const kb = (text: string): number => Math.ceil(Buffer.byteLength(text) / 1024)
+
+/** Why a device would not show the page, in words Dan can pass on. An app from before 7 Dec 2026 shows at most 300,000 characters. */
+export function showError(error: string | undefined, html: string): string {
+  if (!error) return 'no device is connected. It is saved; it opens next time the panel is open.'
+  const m = /at most (\d+) characters/.exec(error)
+  if (m && Number(m[1]) < html.length) return `the Dan app on that device is too old: it shows pages up to ${Math.floor(Number(m[1]) / 1000)} KB and this one is ${kb(html)} KB. Install the latest Dan app (dan-android-87 or later on the phone) and ask again; this version is saved.`
+  return error
+}
+
 /** What archify_draw needs from the artifact panel (artifacts.ts), passed in so this module stands alone in tests. */
 export interface ArchifyPanel {
   store: ArtifactStore
@@ -154,7 +167,7 @@ export function registerArchifyTools(ctx: Context, panel: ArchifyPanel, workspac
   let queue: Promise<unknown> = Promise.resolve()
   const oneAtATime = <T>(fn: () => Promise<T>): Promise<T> => { const p = queue.then(fn, fn); queue = p.catch(() => {}); return p }
   const output = {
-    schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true }, artifactId: { type: 'string' }, version: { type: 'integer' }, message: { type: 'string', required: true } } } as const,
+    schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true }, artifactId: { type: 'string' }, version: { type: 'integer' }, file: { type: 'string' }, sizeKB: { type: 'integer' }, message: { type: 'string', required: true } } } as const,
     render: (_a: unknown, v: { message: string }) => [{ type: 'text' as const, text: v.message }],
   }
 
@@ -199,17 +212,19 @@ export function registerArchifyTools(ctx: Context, panel: ArchifyPanel, workspac
         const r = await run([join(skillDir, 'bin', 'archify.mjs'), 'finalize', type, `${dir}/candidate.json`, out, '--quality', prepared.quality, '--json'], workspace)
         const receipt = parseReceipt(r.stdout)
         ctx.logger.info(`jarvis-relay: archify finalize ${type} ${dir} exit ${r.code} ${receipt?.status ?? 'no receipt'} in ${Date.now() - t} ms`)
-        if (r.code !== 0 || receipt?.ok !== true || receipt.status !== 'pass') return { ok: false, message: failureText(receipt, r.stderr || r.stdout) }
-        let html: string
-        try { html = readFileSync(join(workspace, out), 'utf8') } catch { return { ok: false, message: 'Archify passed but its page is missing. Nothing was shown.' } }
+        let html: string | undefined
+        try { html = readFileSync(join(workspace, out), 'utf8') } catch { /* finalize stopped before it wrote the page */ }
+        const page = html === undefined ? {} : { file: out, sizeKB: kb(html) }
+        const where = html === undefined ? '' : ` The page is kept at ${out} (${kb(html)} KB).`
+        if (r.code !== 0 || receipt?.ok !== true || receipt.status !== 'pass') return { ok: false, ...page, message: failureText(receipt, r.stderr || r.stdout) + where }
+        if (html === undefined) return { ok: false, message: 'Archify passed but its page is missing. Nothing was shown.' }
         const why = panel.refuse(html)
-        if (why) return { ok: false, message: `${why} (Archify page). Nothing was shown.` }
+        if (why) return { ok: false, ...page, message: `Too big to show: ${kb(html)} KB (limit ${Math.floor(MAX_SHOWN_CHARS / 1000)} KB). Nothing was shown and no version was made.${where} Make the diagram smaller (fewer components or cards).` }
         const rec = before ? store.update(before.artifactId, html, args.title, out)! : store.create('html', args.title, html, undefined, out)
         const version = rec.versions[rec.versions.length - 1]!.version
         const shown = await panel.show(rec)
-        return shown.ok
-          ? { ok: true, artifactId: rec.artifactId, version, message: `Drew "${rec.title}" with Archify (all checks passed) and showed it as ${rec.artifactId} v${version}.` }
-          : { ok: false, artifactId: rec.artifactId, version, message: `Drew "${rec.title}" (${rec.artifactId} v${version}), but could not show it: ${shown.error ?? 'no device is connected'}.` }
+        if (shown.ok) return { ok: true, artifactId: rec.artifactId, version, ...page, message: `Drew "${rec.title}" with Archify (all checks passed) and showed it as ${rec.artifactId} v${version}.${where}` }
+        return { ok: false, artifactId: rec.artifactId, version, ...page, message: `Drew "${rec.title}" (${rec.artifactId} v${version}), but could not show it: ${showError(shown.error, html)}${where}` }
       })
     },
   }))

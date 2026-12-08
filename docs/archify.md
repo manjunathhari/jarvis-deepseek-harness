@@ -65,3 +65,7 @@ An older app refuses a diagram page, so the Windows app and the APK need a new b
 
 New Archify version = read its changes and its `cordis.patch.yml` again (it is host
 code), then change `ARCHIFY_DSH_VERSION` and `ARCHIFY_DSH_SHA256` together.
+
+## What archify_draw returns
+
+Every result names the saved page and its size (`file`, `sizeKB`, and "The page is kept at .archify/…/name.html (N KB)" in the message), on success and on any failure after the page was written. A page over the panel's 1.6 MB limit is refused as "Too big to show: N KB (limit 1600 KB)" and no version is made. An Archify page carries its whole viewer inline, so even a small diagram is about 0.9 MB. Dan apps built before 7 Dec 2026 (before dan-android-87 and dan-windows-164) refuse anything over 300 KB, and archify_draw says so plainly instead of passing on the raw error.
