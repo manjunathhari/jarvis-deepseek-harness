@@ -19,7 +19,7 @@ may carry CC BY 3.0 rather than 4.0: the credit line always names the file's own
 
 - `servier_search(query, count?, previews?)`: searches Commons for files with
   "Servier" in their name plus the user's words, keeps only Servier's reusable
-  pictures, and lets Dan see small previews (250 px) of the first eight.
+  pictures, and lets Dan see small previews (250 px) of the first six.
   Results are cached for six hours.
 - `servier_show(ids, title, artifactId?)`: fetches up to six chosen drawings,
   resized by Commons (960, 500 or 330 px wide, Commons' standard sizes, smaller again if the page would

@@ -195,3 +195,17 @@ test('servier_show puts the page in the panel and a revision becomes v2', async 
   const missing = await tools.get('servier_show').execute({ ids: ['File:Heart 1 -- Smart-Servier.png'], title: 'x', artifactId: 'nope' }, exec)
   assert.equal(missing.ok, false)
 })
+
+test('a rate-limited picture is asked for once more', async () => {
+  let n = 0
+  const fetcher = async (url) => {
+    if (new URL(url).hostname === 'commons.wikimedia.org') {
+      return { status: 200, url, headers: {}, body: Buffer.from(JSON.stringify({ query: { pages: [page('File:Heart 1 -- Smart-Servier.png')] } })) }
+    }
+    n++
+    return n === 1 ? { status: 429, url, headers: { 'retry-after': '0' }, body: Buffer.alloc(0) } : { status: 200, url, headers: { 'content-type': 'image/png' }, body: PNG }
+  }
+  const r = await createServier({ fetcher }).search('heart', 8, true)
+  assert.equal(r.shots.length, 1)
+  assert.equal(n, 2)
+})

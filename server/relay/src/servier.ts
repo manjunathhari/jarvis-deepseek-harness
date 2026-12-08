@@ -25,7 +25,7 @@ export const COMMONS_API = 'https://commons.wikimedia.org/w/api.php'
 /** Where pictures may come from: Commons' own file servers, nothing else. */
 const UPLOAD_HOST = 'upload.wikimedia.org'
 export const MAX_RESULTS = 12
-export const MAX_PREVIEWS = 8
+export const MAX_PREVIEWS = 6
 export const MAX_SHOW = 6
 /**
  * Commons serves resized copies only at its standard widths (others are refused or
@@ -248,7 +248,14 @@ export function createServier(deps: ServierDeps = {}) {
   /** Download one resized drawing, only from Commons' file servers, as a data: address. */
   async function picture(url: string, signal?: AbortSignal): Promise<{ data: string; mimeType: string }> {
     if (new URL(url).hostname !== UPLOAD_HOST) throw new LookoutError('blocked', 'not a Commons file address')
-    const res = await fetcher(url, { accept: 'image/png,image/jpeg;q=0.9', signal, timeoutMs: 15_000, maxBytes: 3_000_000 })
+    const ask = () => fetcher(url, { accept: 'image/png,image/jpeg;q=0.9', signal, timeoutMs: 15_000, maxBytes: 3_000_000 })
+    let res = await ask()
+    // Commons' file servers rate limit busy clients: wait as asked (up to 3 s) and try once more.
+    if (res.status === 429 || res.status === 503) {
+      const asked = Number(res.headers['retry-after'])
+      await new Promise(resolve => setTimeout(resolve, Number.isFinite(asked) && asked > 0 ? Math.min(3, asked) * 1000 : 1500))
+      if (signal?.aborted !== true) res = await ask()
+    }
     if (res.status < 200 || res.status >= 300) throw new LookoutError('http', `the picture server answered ${res.status}`)
     const type = String(res.headers['content-type'] ?? '').split(';')[0]!.trim()
     if (type !== 'image/png' && type !== 'image/jpeg') throw new LookoutError('http', `not a picture (${type || 'no type'})`)
