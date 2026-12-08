@@ -13,6 +13,7 @@ __pycache__/
 server/test/node_modules
 app/ui/artifact/lib/
 server/morning/target/
+server/workmap/target/
 app/morning-wasm/target/
 app/ui/morning/morning.wasm
 server/alfred-gate/target/

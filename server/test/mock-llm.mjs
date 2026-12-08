@@ -42,6 +42,7 @@
 //                            "turn the volume to 30", "pause the news", "what is playing", "stop the news",
 //                            "close the morning room" call the morning tools; the reply repeats the tool's result
 //   health                -> "run a health check" calls health_check; the reply repeats the checklist's summary line
+//   work map              -> "map: add the area X", "map: put NAME at TARGET in AREA", "map: where is X", "map: show X", "map: check" call map_*;
 //   to-do list            -> "add buy milk to my list" calls todo add (home); "what is on my list" calls todo list;
 //                            "tick off buy milk" calls todo done for the number the last list showed (confirmed: true);
 //                            "tick off buy milk unasked" does the same without confirmed; the reply repeats the tool's result
@@ -274,6 +275,7 @@ createServer((req, res) => {
       if (lastCall.startsWith('alfred_')) await streamText(res, `Alfred tool said: ${text}`)
       else if (lastCall.startsWith('jeeves_')) await streamText(res, `Jeeves tool said: ${text}`)
       else if (lastCall === 'todo') await streamText(res, `Todo: ${text.replace(/\n/g, ' | ')}`)
+      else if (lastCall.startsWith('map_')) await streamText(res, `Map: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'health_check' && /video tools/.test(lastUserText(messages))) await streamText(res, `Health check: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'health_check') await streamText(res, `Health check: ${text.split('\n')[0]}`)
       else if (lastCall.startsWith('video_')) await streamText(res, `Video: ${text.replace(/\n/g, ' | ').slice(0, 1500)}`)
@@ -382,7 +384,16 @@ createServer((req, res) => {
         [/^skip jeeves on (\d{4}-\d{2}-\d{2})/, 'jeeves_skip', m => ({ date: m[1] })],
       ].map(([re, tool, args]) => { const m = re.exec(asked.replace(/\[jeeves update\][\s\S]*?\[\/jeeves update\]\n?/, '').trim()); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
       const todoId = () => Number(/(?:^|\n)(\d+)\. buy milk/i.exec(messages.filter(m => m.role === 'tool').map(msgText).filter(t => /to-do items?/.test(t)).at(-1) ?? '')?.[1] ?? 0)
-      if (/^add buy milk to my list/.test(lower)) {
+      const mapLine = [
+        [/^map: add the area (.+)/, 'map_edit', m => ({ op: 'add_area', title: m[1], note: 'my day job' })],
+        [/^map: put (.+) at (\S+) in (.+)/, 'map_edit', m => ({ op: 'add', area: m[3], name: m[1], target: m[2] })],
+        [/^map: where is (.+)/, 'map_find', m => ({ query: m[1] })],
+        [/^map: show (.+)/, 'map_show', m => ({ area: m[1] })],
+        [/^map: check/, 'map_check', {}],
+      ].map(([re, tool, args]) => { const m = re.exec(said.trim()); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
+      if (mapLine) {
+        streamToolCall(res, ...mapLine)
+      } else if (/^add buy milk to my list/.test(lower)) {
         streamToolCall(res, 'todo', { action: 'add', text: 'Buy milk', tag: 'home' })
       } else if (/^what is on my list/.test(lower)) {
         streamToolCall(res, 'todo', { action: 'list' })

@@ -18,6 +18,9 @@ trap cleanup EXIT
 
 (cd "$ROOT/server/relay" && npm_ci && npm run typecheck && npm run build && npm pack --pack-destination "$WORK" >/dev/null)
 (cd "$ROOT/server/gate" && cargo build --release --locked)
+# The work map program (docs/work-map.md), which the relay runs for the map_* tools.
+(cd "$ROOT/server/workmap" && cargo build --release --locked)
+export JARVIS_WORKMAP_BIN="$ROOT/server/workmap/target/release/jarvis-workmap" JARVIS_WORK_MAP_SCHEDULE=off
 # dsh installs plugins with pnpm, which must be on PATH.
 if [ -z "${E2E_DSH:-}" ]; then
   (cd "$WORK" && npm init -y >/dev/null && npm install --ignore-scripts "@deepseek-ai/dsh@$DSH_VERSION" pnpm@10.28.0 >/dev/null)
