@@ -42,11 +42,11 @@ This is Phase 1. The plan, with the later phases, is the Claude Doc "Morning Roo
 | `news_digest` | Headlines for `world`, `india` or `local`, with how many outlets carry each story. |
 | `top_story` | The story most outlets are covering, and which outlets. |
 | `yt_live` | Lists the channels, or finds one channel's live stream. |
-| `yt_play` | Plays a live stream (or a video id, or result N of the last search) in the room's player, muted unless asked. |
+| `yt_play` | Plays a live stream (or a video id, or result N of the last search) in one of the room's players, muted unless asked. `player` 1 to 3; without it, the player last talked about, else the first idle one, else player 1. |
 | `yt_search` | Searches YouTube (`query`, `liveOnly?`) and shows up to 8 results in the room's Search tile. Same search within 6 h comes from the cache. Capped at 50 searches a day. |
-| `yt_channel` | `add`, `remove` or `list` the user's own channels (up to 20). A plain name returns candidates and saves nothing; a handle, link or channel id saves it. |
-| `yt_control` | `pause`, `resume`, `stop`, `mute`, `unmute`, `volume`. |
-| `yt_status` | What the player is doing, as the device last reported it. |
+| `yt_channel` | `add`, `remove` or `list` the user's own channels (up to 20). A plain name returns candidates and saves nothing; a handle, link or channel id saves it. `default` with `slot` international or indian sets the channel player 1 or player 2 starts with. |
+| `yt_control` | `pause`, `resume`, `stop`, `mute`, `unmute`, `volume`, `swap`. `player`: 1, 2, 3, `all`, or what a player shows ("DW"); default the player last used. Unmuting one mutes the others; "unmute both" unmutes only the first named and says why. |
+| `yt_status` | Every player: what it shows, live or not, state, sound, as the device last reported it (marked unverified). |
 | `morning_review` | `start` (begins once Dan's reply ends), `next`, `back`, `stop`, `pause`, `resume`, `more`, `play`, `status`. See Phase 2 below. |
 | `morning_schedule` | Shows or changes when the review runs on its own (time, days, length, mode, device). |
 
@@ -208,6 +208,35 @@ of a live channel ("Shall I put on NDTV 24x7 live?"; "yes" plays it).
   My channels row), e2e (search, cached repeat, play result 2, tap a result, add by name and
   by handle, list, tap a channel, remove in Settings), and `morning-live` with a key (one real
   search, the cache, adding @BBCNews).
+
+## Two or three players
+
+The room has up to three YouTube players, each its own tile and its own youtube-nocookie
+frame: `t-player`, `t-player-2` and `t-player-3` (shown as YouTube 1, 2 and 3).
+
+- **Default:** two players. On the PC they sit side by side at the bottom (half the width
+  each); on the phone they stack. A new room starts the default channels muted: player 1
+  the international one (DW News), player 2 the Indian one (Republic World). On the phone
+  player 2 is only *cued* (`room.cmd cue`): a tap starts it, to save mobile data. The
+  defaults change by voice (`yt_channel default`) and live in the relay's
+  `$DSH_HOME/jarvis-morning/players.json`, the same for both devices.
+- **Older saved layouts** get the second player once, at the bottom (the Morning service
+  marks the layout file `secondPlayer`, so removing it afterwards sticks).
+- **One sound at a time:** unmuting a player mutes the others. The page enforces it (even
+  a tap on YouTube's own controls), and the relay keeps its state in step.
+- **Out of sight, paused:** a folded player, one behind an expanded tile, and on the phone
+  a slim strip are paused, never the one with sound. On the phone the player with sound
+  (else the last tapped) is large and the others are slim strips: a tap gives that one
+  the sound and the big place. With the screen off the one with sound keeps playing.
+- **Adding** a player tile makes a new, empty player and never touches the others; a fourth
+  is refused ("The room holds three players; remove one first"). **Removing** one stops it.
+- **Wire:** `room.cmd` and the `player` room event carry `player` (a tile id; the gate and
+  the app accept only the three ids). Player 1's commands carry no `player`, so an app
+  from before this change still plays player 1. `play` events from an idle player's
+  channel chips carry the player they were tapped in.
+- **Quota:** the default channels are looked up like any live channel (the uploads feed
+  plus a 1-unit video lookup, cached), so no new searches. The review's "play that" uses
+  player 1.
 
 ## Not yet
 

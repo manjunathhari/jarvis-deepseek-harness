@@ -57,6 +57,8 @@ export const JEEVES_TOPICS = ['models', 'harness', 'voice', 'memory', 'safety'] 
 /** The Morning Room window reports: it is ready, the player changed, or the user rearranged its tiles. */
 export interface RoomEventFrame {
   v: 1; type: 'room.event'; windowId: string; event: 'ready' | 'player' | 'layout' | 'review' | 'play'
+  /** Which of the room's players (its tile id); none means the first. */
+  player?: string
   /** For event review: a button on the review bar. */
   action?: ReviewAction
   state?: string; videoId?: string; title?: string; channel?: string
@@ -68,7 +70,9 @@ export interface RoomEventFrame {
  * Player commands, plus the morning review's: focus lights up a tile (and one headline in it),
  * review shows the review bar with the line being read, review_end hides it.
  */
-export const ROOM_ACTIONS = ['play', 'pause', 'resume', 'stop', 'mute', 'unmute', 'volume', 'offer', 'focus', 'review', 'review_end'] as const
+export const ROOM_ACTIONS = ['play', 'cue', 'pause', 'resume', 'stop', 'mute', 'unmute', 'volume', 'offer', 'focus', 'review', 'review_end'] as const
+/** The room's players are tiles with these ids (a cue shows a video that starts on a tap). */
+export const ROOM_PLAYER_IDS = ['t-player', 't-player-2', 't-player-3'] as const
 export type RoomAction = typeof ROOM_ACTIONS[number]
 
 /** The asking device's screen, in CSS px (the phone sends it with every request). */
@@ -207,6 +211,8 @@ export type ServerFrame =
   | {
     v: 1; type: 'room.cmd'; windowId: string; action: RoomAction
     videoId?: string; title?: string; channel?: string; live?: boolean; volume?: number; muted?: boolean
+    /** Which player (a tile id); none means the first, which is all an older app has. */
+    player?: string
     /** focus: the tile id and the headline's place in it. review: the bar's label and step. */
     tile?: string; item?: number; label?: string; step?: number; total?: number
   }
@@ -394,6 +400,10 @@ function parseRoomEvent(f: Record<string, unknown>): RoomEventFrame {
   if (f.state !== undefined) {
     if (typeof f.state !== 'string' || !PLAYER_STATES.includes(f.state)) throw bad()
     out.state = f.state
+  }
+  if (f.player !== undefined) {
+    if (typeof f.player !== 'string' || !(ROOM_PLAYER_IDS as readonly string[]).includes(f.player)) throw bad()
+    out.player = f.player
   }
   if (f.videoId !== undefined) {
     if (typeof f.videoId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(f.videoId)) throw bad()

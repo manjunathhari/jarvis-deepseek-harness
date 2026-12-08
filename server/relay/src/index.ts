@@ -50,7 +50,7 @@ import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, type HealthDeps } from './health.js'
 import { programVersion } from './video-tools.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
-import { MORNING_RULES, MorningClient, MorningError, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
+import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
 
@@ -248,7 +248,11 @@ export function apply(ctx: Context): void {
   // ── Morning Room: news, weather and YouTube from the jarvis-morning service ─
   const morning = new MorningClient(process.env.JARVIS_MORNING_URL ?? 'http://morning:8796', process.env.JARVIS_MORNING_TOKEN ?? '')
   if (!morning.configured) ctx.logger.warn('jarvis-relay: JARVIS_MORNING_TOKEN is not set, so the Morning Room is off')
-  const room: Room = { windows: new Map() }
+  const room: Room = {
+    windows: new Map(),
+    players: new Map(),
+    defaults: new PlayerDefaultsStore(join(process.env.JARVIS_MORNING_DIR ?? join(settings.dshHome, 'jarvis-morning'), 'players.json')),
+  }
   const kindOf = (c: Client | undefined): Device | undefined => (isOpen(c) ? (c.phone ? 'phone' : 'pc') : undefined)
   const roomBridge: RoomBridge = {
     windows: bridge,
@@ -514,7 +518,8 @@ export function apply(ctx: Context): void {
     fetch: (device, length) => morning.review(device, length),
     show: device => roomOps.show(device),
     play: async (channel, device) => {
-      try { return await roomOps.play({ channel }, device) } catch (e) {
+      // "Play that" in the review goes to player 1.
+      try { return await roomOps.play({ channel, player: 1 }, device) } catch (e) {
         return { ok: false, message: e instanceof MorningError ? e.message : 'The live channel could not be found.' }
       }
     },
@@ -629,7 +634,8 @@ export function apply(ctx: Context): void {
       },
       room: {
         openOn: () => [...room.windows].filter(([, id]) => openWindows.get(id)?.kind === 'morning').map(([device]) => device),
-        player: () => room.player,
+        // The player last used, else the first that reported anything.
+        player: () => room.players.get(room.lastPlayer ?? 't-player') ?? [...room.players.values()][0],
       },
       ...(alfred === undefined ? {} : {
         alfred: {
@@ -1236,7 +1242,9 @@ export function apply(ctx: Context): void {
           if (frame.event === 'play') {
             // A tap on a search result or one of the channels in the room.
             const device: Device = client.phone ? 'phone' : 'pc'
-            const what = frame.videoId !== undefined ? { videoId: frame.videoId } : { channel: frame.channel! }
+            // A tap on a channel in an idle player plays it there; a search result goes to the usual player.
+            const player = frame.player === undefined ? undefined : ['t-player', 't-player-2', 't-player-3'].indexOf(frame.player) + 1 || undefined
+            const what = { ...(frame.videoId !== undefined ? { videoId: frame.videoId } : { channel: frame.channel! }), ...(player ? { player } : {}) }
             void roomOps.play(what, device)
               .then(r => { if (!r.ok) ctx.logger.info(`jarvis-relay: morning play from a tap: ${r.message}`) })
               .catch(error => ctx.logger.warn(`jarvis-relay: morning play from a tap: ${errorText(error)}`))

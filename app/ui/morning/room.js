@@ -22,7 +22,7 @@
   const SCOPE_NAMES = { world: 'World', india: 'India', local: 'Bengaluru & Karnataka' };
   const ADD_CHOICES = [
     ['weather', '', 'Weather'], ['top-story', '', 'Most covered'], ['headlines', 'world', 'World headlines'],
-    ['headlines', 'india', 'India headlines'], ['headlines', 'local', 'Bengaluru & Karnataka'], ['ticker', '', 'Ticker'], ['player', '', 'Live TV'],
+    ['headlines', 'india', 'India headlines'], ['headlines', 'local', 'Bengaluru & Karnataka'], ['ticker', '', 'Ticker'], ['player', '', 'Live TV (another player)'],
     ['search', '', 'YouTube search'],
   ];
   /** "12:34" or "1:05:00". */
@@ -72,19 +72,29 @@
 
   // ── the player ───────────────────────────────────────────────────────
 
+  /** The room's players are tiles t-player, t-player-2 and t-player-3; a command without one means the first. */
+  const PLAYER_IDS = ['t-player', 't-player-2', 't-player-3'];
+  const playerNumber = (id) => PLAYER_IDS.indexOf(id) + 1 || 1;
+
   class Player {
-    constructor(room) {
+    constructor(room, id) {
       this.room = room;
+      this.id = id;
       this.box = el('div', 'mr-player');
       this.frame = null;
-      this.cmd = null;            // the play/offer command now shown
+      this.cmd = null;            // the play/offer/cue command now shown
       this.info = { state: 'idle' };
       this.wantMuted = true;
       this.ready = false;
+      this.hidden = false;        // folded, behind an expanded tile, or a slim strip on the phone
+      this.autoPaused = false;    // paused by the room because it was hidden
       this.onMessage = this.onMessage.bind(this);
       window.addEventListener('message', this.onMessage);
       this.drawIdle();
     }
+
+    /** Sound is on (or asked for). */
+    get audible() { return !!this.frame && !this.wantMuted; }
 
     drawIdle() {
       this.frame = null;
@@ -95,16 +105,16 @@
         this.box.replaceChildren(idle);
         return;
       }
-      idle.append(el('div', 'mr-big', '📺'), el('div', '', 'Ask Dan to play a news channel.'));
+      idle.append(el('div', 'mr-big', '📺'), el('div', '', `Ask Dan to play a news channel${this.id === PLAYER_IDS[0] ? '' : ` on player ${playerNumber(this.id)}`}.`));
       const chans = this.room.data.channels ?? [];
       const mine = chans.filter(c => c.mine).sort((a, b) => Number(b.live) - Number(a.live));
       if (mine.length) {
-        // The user's own channels: live ones first; a tap plays it (live, else the latest upload).
+        // The user's own channels: live ones first; a tap plays it here (live, else the latest upload).
         const row = el('div', 'mr-channels');
         row.append(el('div', 'mr-label', 'My channels'));
         for (const c of mine) {
           const chip = button(`mr-chip mr-channel${c.live ? ' mr-live' : ''}`, `${c.live ? '● ' : ''}${c.name}`, c.now ? `${c.name}: ${c.now}` : c.name,
-            () => this.room.event({ event: 'play', channel: c.key }));
+            () => this.room.event({ event: 'play', channel: c.key, player: this.id }));
           row.append(chip);
         }
         idle.append(row);
@@ -118,6 +128,8 @@
       this.cmd = cmd;
       this.wantMuted = cmd.muted !== false;
       this.ready = false;
+      this.autoPaused = false;
+      if (!this.wantMuted) this.room.soundOn(this.id);
       this.info = { state: 'buffering', videoId: cmd.videoId, title: cmd.title, channel: cmd.channel, live: cmd.live, muted: this.wantMuted };
       const q = new URLSearchParams({
         enablejsapi: '1', autoplay: '1', mute: this.wantMuted ? '1' : '0', playsinline: '1', rel: '0',
@@ -125,7 +137,7 @@
       });
       const f = document.createElement('iframe');
       f.src = `${YT}/embed/${encodeURIComponent(cmd.videoId)}?${q}`;
-      f.title = cmd.title || 'YouTube player';
+      f.title = cmd.title || `YouTube player ${playerNumber(this.id)}`;
       f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
       f.allowFullscreen = true;
       // YouTube refuses an embed that does not say which site it is on (errors 152/153).
@@ -137,10 +149,23 @@
       this.frame = f;
       const bar = el('div', 'mr-player-bar');
       const name = el('span', 'mr-player-name', `${cmd.live ? '● LIVE · ' : ''}${cmd.channel || ''}`);
-      this.unmute = button('mr-unmute', '🔇 Tap to unmute', 'Unmute', () => { this.wantMuted = false; this.send('unMute'); this.send('setVolume', [this.info.volume || 60]); this.send('playVideo'); });
+      this.unmute = button('mr-unmute', '🔇 Tap to unmute', 'Unmute', () => this.setSound(true));
       this.unmute.hidden = !this.wantMuted;
       bar.append(name, this.unmute);
       this.box.replaceChildren(f, bar);
+      this.report();
+    }
+
+    /** A video ready to play: nothing loads until a tap (the phone's second player saves data this way). */
+    cue(cmd) {
+      this.stop(false);
+      this.cmd = cmd;
+      this.info = { state: 'cued', videoId: cmd.videoId, title: cmd.title, channel: cmd.channel, live: cmd.live, muted: true };
+      const box = el('div', 'mr-player-idle mr-cued');
+      box.append(el('div', 'mr-big', '▶'), el('div', 'mr-strong', `${cmd.live ? '● LIVE · ' : ''}${cmd.channel || cmd.title || 'Ready to play'}`));
+      if (cmd.title && cmd.channel) box.append(el('div', 'mr-muted', cmd.title));
+      box.append(button('mr-btn', 'Tap to play', `Play ${cmd.channel || 'it'}`, () => this.play({ ...cmd, action: 'play', muted: true })));
+      this.box.replaceChildren(box);
       this.report();
     }
 
@@ -173,8 +198,45 @@
       clearTimeout(this.stallTimer);
       this.cmd = null;
       this.info = { state: 'idle' };
+      this.wantMuted = true;
+      this.autoPaused = false;
       this.drawIdle();
-      if (report) this.room.event({ event: 'player', state: 'idle' });
+      if (report) this.room.event({ event: 'player', player: this.id, state: 'idle' });
+    }
+
+    /** Sound on or off. Only one player has sound: turning it on here mutes the others. */
+    setSound(on, volume) {
+      if (on) {
+        this.room.soundOn(this.id);
+        this.wantMuted = false;
+        this.send('unMute');
+        if (volume !== undefined) this.send('setVolume', [volume]);
+        else if (!this.info.volume) this.send('setVolume', [60]);
+        this.send('playVideo');
+        this.autoPaused = false;
+        this.info.muted = false;
+      } else {
+        this.wantMuted = true;
+        this.send('mute');
+        this.info.muted = true;
+      }
+      if (this.unmute) this.unmute.hidden = !this.wantMuted;
+      this.report();
+      this.room.layoutPlayers();
+    }
+
+    /** Folded or out of sight: pause it (never the one with sound); back in sight: carry on. */
+    setHidden(hidden) {
+      if (hidden === this.hidden) return;
+      this.hidden = hidden;
+      if (!this.frame) return;
+      if (hidden && !this.audible && ['playing', 'buffering'].includes(this.info.state)) {
+        this.autoPaused = true;
+        this.send('pauseVideo');
+      } else if (!hidden && this.autoPaused) {
+        this.autoPaused = false;
+        this.send('playVideo');
+      }
     }
 
     /** Ask the embed to tell us about itself (repeated until it answers). */
@@ -196,13 +258,16 @@
     command(cmd) {
       switch (cmd.action) {
         case 'play': this.play(cmd); return;
+        case 'cue': this.cue(cmd); return;
         case 'offer': this.offer(cmd); return;
         case 'stop': this.send('stopVideo'); this.stop(); return;
-        case 'pause': this.send('pauseVideo'); return;
-        case 'resume': this.send('playVideo'); return;
-        case 'mute': this.wantMuted = true; this.send('mute'); return;
-        case 'unmute': this.wantMuted = false; this.send('unMute'); return;
-        case 'volume': this.wantMuted = false; this.send('unMute'); this.send('setVolume', [cmd.volume]); return;
+        case 'pause': this.autoPaused = false; this.send('pauseVideo'); return;
+        case 'resume':
+          if (this.cmd?.action === 'cue' && !this.frame) { this.play({ ...this.cmd, action: 'play', muted: true }); return; }
+          this.send('playVideo'); return;
+        case 'mute': this.setSound(false); return;
+        case 'unmute': this.setSound(true); return;
+        case 'volume': this.setSound(true, cmd.volume); return;
       }
     }
 
@@ -215,6 +280,7 @@
       if (d.event === 'onReady') {
         this.ready = true;
         if (!this.wantMuted) this.send('unMute');
+        if (this.hidden && this.wantMuted) { this.autoPaused = true; this.send('pauseVideo'); }
       } else if (d.event === 'onStateChange' && STATES[d.info] !== undefined) {
         this.info.state = STATES[d.info];
       } else if (d.event === 'onError') {
@@ -227,7 +293,11 @@
         const i = d.info;
         if (STATES[i.playerState] !== undefined) this.info.state = STATES[i.playerState];
         if (Number.isFinite(i.volume)) this.info.volume = Math.max(0, Math.min(100, Math.round(i.volume)));
-        if (typeof i.muted === 'boolean') this.info.muted = i.muted;
+        if (typeof i.muted === 'boolean') {
+          this.info.muted = i.muted;
+          // Sound turned on inside YouTube's own controls: the others go quiet.
+          if (!i.muted && this.wantMuted) { this.wantMuted = false; this.room.soundOn(this.id); this.room.layoutPlayers(); }
+        }
       } else {
         return;
       }
@@ -239,12 +309,12 @@
     report() {
       clearTimeout(this.reportTimer);
       // A burst of changes (buffering, playing, volume) goes as one event.
-      this.reportTimer = setTimeout(() => this.room.event({ event: 'player', ...this.info }), 150);
+      this.reportTimer = setTimeout(() => { this.room.event({ event: 'player', player: this.id, ...this.info }); this.room.layoutPlayers(); }, 150);
     }
 
     /** Move the player into a (re)drawn tile without reloading the video. */
     attach(host) { if (this.box.parentNode !== host) host.replaceChildren(this.box); }
-    destroy() { window.removeEventListener('message', this.onMessage); clearTimeout(this.reportTimer); }
+    destroy() { window.removeEventListener('message', this.onMessage); clearTimeout(this.reportTimer); clearTimeout(this.stallTimer); }
   }
 
   // ── the room ─────────────────────────────────────────────────────────
@@ -269,7 +339,8 @@
       this.grid = el('div', 'mr-grid');
       this.root.append(this.head, this.reviewBar, this.grid);
       host.replaceChildren(this.root);
-      this.player = new Player(this);
+      this.players = new Map();     // tile id -> Player
+      this.lead = PLAYER_IDS[0];    // the phone shows this player large (the one with sound, else the last tapped)
       this.tickTimer = setInterval(() => this.refreshTimes(), 30_000);
       this.render();
       this.event({ event: 'ready' });
@@ -279,8 +350,8 @@
 
     update(data) {
       this.data = clean({ ...this.data, ...data });
-      // The idle player lists the channels: redraw it when they change.
-      if ('channels' in data && !this.player.cmd) this.player.drawIdle();
+      // An idle player lists the channels: redraw it when they change.
+      if ('channels' in data) for (const p of this.players.values()) if (!p.cmd) p.drawIdle();
       this.render();
     }
 
@@ -290,7 +361,42 @@
         case 'focus': this.focus = { tile: String(cmd.tile ?? ''), item: Number.isInteger(cmd.item) ? cmd.item : null }; this.showFocus(true); return;
         case 'review': this.review = { label: String(cmd.label ?? ''), step: cmd.step ?? 0, total: cmd.total ?? 0, title: String(cmd.title ?? '') }; this.drawReview(); return;
         case 'review_end': this.review = null; this.focus = null; this.drawReview(); this.showFocus(false); return;
-        default: this.player.command(cmd);
+        default: this.player(cmd?.player).command(cmd);
+      }
+    }
+
+    /** A player by tile id (made when first needed; an unknown id means the first player). */
+    player(id) {
+      const key = PLAYER_IDS.includes(id) ? id : PLAYER_IDS[0];
+      let p = this.players.get(key);
+      if (!p) { p = new Player(this, key); this.players.set(key, p); }
+      return p;
+    }
+
+    /** The one-sound rule: a player with sound mutes every other. */
+    soundOn(id) {
+      this.lead = id;
+      for (const [other, p] of this.players) if (other !== id && !p.wantMuted) p.setSound(false);
+    }
+
+    /** Which players show and play: on the phone the lead is large and the rest are slim strips. */
+    layoutPlayers() {
+      const tiles = this.layout.tiles.filter(t => t.type === 'player');
+      const audible = tiles.find(t => this.players.get(t.id)?.audible);
+      if (audible) this.lead = audible.id;
+      if (!tiles.some(t => t.id === this.lead) && tiles.length) this.lead = tiles[0].id;
+      const expanded = this.layout.tiles.find(t => t.state === 'expanded');
+      for (const t of tiles) {
+        const node = this.grid.querySelector(`:scope > [data-id="${CSS.escape(t.id)}"]`);
+        const slim = this.device === 'phone' && tiles.length > 1 && t.id !== this.lead && t.state !== 'collapsed';
+        node?.classList.toggle('mr-slim', slim);
+        if (node && slim) node.style.gridRow = 'auto / span 1';
+        else if (node && this.device === 'phone') node.style.gridRow = `auto / span ${t.state === 'collapsed' ? 1 : t.h}`;
+        const hidden = t.state === 'collapsed' || (!!expanded && expanded !== t) || slim;
+        const p = this.players.get(t.id);
+        p?.setHidden(hidden);
+        const strip = node?.querySelector('.mr-strip');
+        if (strip && p) strip.textContent = `🔈 ${p.info.channel || p.info.title || (p.cmd ? 'Player' : 'Nothing playing')} · tap for sound`;
       }
     }
 
@@ -389,7 +495,15 @@
       }
       for (const node of [...this.grid.children]) if (!keep.has(node)) node.remove();
       this.showFocus(false);
-      if (!tiles.some(t => t.type === 'player') && this.player.cmd) this.player.stop();
+      // A player whose tile was removed stops and goes away.
+      for (const [id, p] of this.players) {
+        if (tiles.some(t => t.type === 'player' && t.id === id)) continue;
+        if (p.cmd) p.stop();
+        p.box.remove();
+        p.destroy();
+        this.players.delete(id);
+      }
+      this.layoutPlayers();
     }
 
     drawTile(node, t, expanded) {
@@ -520,7 +634,17 @@
 
     drawBody(body, t) {
       if (t.type === 'player') {
-        this.player.attach(body);
+        const p = this.player(t.id);
+        p.attach(body);
+        // A slim strip on the phone: its name, and a tap gives it the sound (and the big place).
+        body.querySelector(':scope > .mr-strip')?.remove();
+        if (this.device === 'phone') {
+          body.append(button('mr-strip', '', `Sound on ${t.title || 'this player'}`, () => {
+            if (p.frame) p.setSound(true);
+            else if (p.cmd?.action === 'cue') p.play({ ...p.cmd, action: 'play', muted: false });
+            else { this.lead = t.id; this.layoutPlayers(); }
+          }));
+        }
         body.querySelector(':scope > .mr-quota')?.remove();
         const q = this.data.quota;
         if (q && this.data.youtube !== false && q.cap) {
@@ -644,7 +768,7 @@
       body.append(track);
     }
 
-    destroy() { clearInterval(this.tickTimer); this.player.destroy(); }
+    destroy() { clearInterval(this.tickTimer); for (const p of this.players.values()) p.destroy(); }
   }
 
   window.MorningRoom = {
