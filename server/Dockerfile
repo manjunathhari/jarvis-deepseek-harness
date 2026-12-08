@@ -7,6 +7,14 @@ COPY gate/Cargo.toml gate/Cargo.lock ./
 COPY gate/src ./src
 RUN cargo build --release --locked
 
+# Dan's work map program (docs/work-map.md): pure Rust, JSON in and out, run by the relay.
+FROM rust:1.97-bookworm AS workmap
+WORKDIR /src
+COPY workmap/Cargo.toml workmap/Cargo.lock ./
+COPY workmap/src ./src
+RUN cargo build --release --locked \
+    && echo '{"cmd":"show","files":{}}' | ./target/release/jarvis-workmap json | grep -q '"ok":true'
+
 FROM node:24.22.3-bookworm-slim AS relay
 WORKDIR /src
 COPY relay/package.json relay/package-lock.json ./
@@ -68,6 +76,7 @@ RUN python3 -m venv /opt/yt-dlp/venv \
 COPY yt-dlp/yt-dlp.sh /usr/local/bin/yt-dlp
 RUN /usr/local/bin/yt-dlp --version && ffmpeg -hide_banner -version | head -1 && ffprobe -hide_banner -version | head -1
 COPY --from=gate /src/target/release/jarvis-gate /usr/local/bin/jarvis-gate
+COPY --from=workmap /src/target/release/jarvis-workmap /usr/local/bin/jarvis-workmap
 COPY --from=relay /out/jarvis-dsh-relay-*.tgz /opt/jarvis/jarvis-dsh-relay.tgz
 COPY --from=archify /out/archify-dsh.tgz /opt/jarvis/archify-dsh.tgz
 COPY --from=video /out/video-storyboard.tgz /opt/jarvis/video-storyboard.tgz

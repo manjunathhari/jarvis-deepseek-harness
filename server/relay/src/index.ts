@@ -53,6 +53,7 @@ import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
 import { programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
+import { WORK_MAP_RULES, WorkMapStore, registerWorkMapTools, scheduleCheck, type WorkMapHost } from './work-map.js'
 import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
@@ -719,6 +720,27 @@ export function apply(ctx: Context): void {
     onUse: () => { if (turn !== undefined) turn.usedTodo = true },
   })
 
+  // ── the work map: where the user's work lives, checked every night (docs/work-map.md) ──
+  const workDir = process.env.JARVIS_WORK_DIR ?? join(settings.dshHome, 'jarvis-work')
+  const workMap: WorkMapHost = {
+    isDan: agent => ownsAgent(agent),
+    store: new WorkMapStore(workDir),
+    bin: process.env.JARVIS_WORKMAP_BIN ?? 'jarvis-workmap',
+    zone: morningZone,
+    log: m => ctx.logger.info(`jarvis-relay: ${m}`),
+    pc: {
+      connected: () => fileBridge.connected('pc'),
+      info: path => fileBridge.files('pc', 'info', { path }, undefined, 5_000),
+      async top() {
+        const a = await fileBridge.files('pc', 'list', { path: '.', depth: 1 }, undefined, 5_000)
+        const entries = a.ok ? (a.data?.entries as Array<{ path?: unknown; kind?: unknown }> | undefined) : undefined
+        return entries?.filter(e => e.kind === 'folder' && typeof e.path === 'string').map(e => String(e.path))
+      },
+    },
+  }
+  registerWorkMapTools(ctx, workMap)
+  scheduleCheck(workMap, join(workDir, 'schedule.json'))
+
   // Running badges tick their seconds; finished rows drop off after a minute.
   setInterval(() => {
     if (helpers.manager.all().some(h => h.state === 'running' || (h.endedAt !== undefined && Date.now() - h.endedAt < 70_000))) sendHelpers()
@@ -885,6 +907,13 @@ export function apply(ctx: Context): void {
         name: 'deployment:todo',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
         text: TODO_RULES,
+        interpolate: false,
+      })
+      // The work map: its own section.
+      agentCtx.systemPrompt.section({
+        name: 'deployment:work-map',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
+        text: WORK_MAP_RULES,
         interpolate: false,
       })
       if (memoryEnabled(memorySettings)) {

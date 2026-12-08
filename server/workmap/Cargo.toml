@@ -1,0 +1,24 @@
+[package]
+name = "jarvis-workmap"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Dan's work map: signpost files, the nightly checker, find, edits and the graph (docs/work-map.md)"
+
+[lib]
+name = "workmap"
+path = "src/lib.rs"
+
+[[bin]]
+name = "jarvis-workmap"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

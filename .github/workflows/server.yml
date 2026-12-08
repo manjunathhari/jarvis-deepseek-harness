@@ -24,6 +24,12 @@ jobs:
       - name: Gate unit tests
         run: cargo test --locked
         working-directory: server/gate
+      - name: Work map program tests, lints and build (the relay's tests run it)
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo build --release --locked
+        working-directory: server/workmap
       - name: Relay unit tests
         run: npm ci --ignore-scripts && npm test
         working-directory: server/relay

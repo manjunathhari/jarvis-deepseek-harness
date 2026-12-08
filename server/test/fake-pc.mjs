@@ -1316,6 +1316,31 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(await phone.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
   })
 
+  await check('work map: Dan builds the map, finds a thing in two hops, shows an area and checks it against the PC; nothing asks for approval', async () => {
+    c.drain()
+    const dir = join(process.env.DSH_HOME, 'jarvis-work')
+    let t = await turn(c, 'map: add the area Work')
+    assert.match(t.reply, /^Map: Added the area Work \(areas\/work\.md\)\.$/)
+    t = await turn(phone, 'map: put Weekly plan at dan:work/plan.md in work')
+    assert.match(t.reply, /^Map: Added Weekly plan to Work, Projects: dan:work\/plan\.md\.$/)
+    t = await turn(c, 'map: put Same plan at dan:work/plan.md in work')
+    assert.match(t.reply, /one home/)
+    t = await turn(c, 'map: where is the weekly plan')
+    assert.match(t.reply, /^Map: 1\. Weekly plan \(Work, Projects\): dan:work\/plan\.md/)
+    t = await turn(c, 'map: show work')
+    assert.match(t.reply, /Projects: \| - Weekly plan: dan:work\/plan\.md/)
+    const asked = c.fsLog.length
+    t = await turn(c, 'map: check')
+    // The fake PC says every path exists and its Dan folder holds one folder, "notes", which is on no area.
+    assert.match(t.reply, /^Map: Work map: 1 area, 1 thing\. 0 problems, 1 warning\. \| - Warning: MAP\.md: the folder notes/)
+    assert.ok(c.fsLog.slice(asked).some(f => f.op === 'info' && f.args.path === 'work/plan.md'), 'the check asked the PC about the path')
+    assert.ok(c.fsLog.slice(asked).every(f => ['info', 'list'].includes(f.op)), 'the check only reads')
+    assert.match(readFileSync(join(dir, 'map', 'areas', 'work.md'), 'utf8'), /## Projects\n- \[Weekly plan\]\(dan:work\/plan\.md\)/)
+    assert.equal(readFileSync(join(dir, 'log.jsonl'), 'utf8').trim().split('\n').length, 2)
+    assert.equal(JSON.parse(readFileSync(join(dir, 'last-check.json'), 'utf8')).by, 'dan')
+    assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+  })
+
   await check('sync: with both devices connected the relay asks both for their folders, and a device with sync off stops it', async () => {
     // The relay asks a few seconds after a device connects (the phone did, above).
     const deadline = Date.now() + 8_000
