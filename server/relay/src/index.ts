@@ -40,6 +40,7 @@ import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, refuse, registerArtifactTools, showArtifact } from './artifacts.js'
 import { ARCHIFY_RULES, findArchify, registerArchifyTools } from './archify.js'
+import { SERVIER_RULES, registerServierTools } from './servier.js'
 import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
@@ -244,6 +245,23 @@ export function apply(ctx: Context): void {
   const archifyDir = process.env.JARVIS_ARCHIFY === '0' ? undefined : findArchify(settings.dshHome)
   if (archifyDir) registerArchifyTools(ctx, { store: artifacts, show: r => showArtifact(bridge, artifacts, r), refuse: c => refuse(c, MAX_FILE_ARTIFACT_CHARS) }, settings.workspace, archifyDir)
   process.stdout.write(`jarvis-relay: archify ${archifyDir ? `on (${archifyDir})` : 'off'}\n`)
+  // Servier Medical Art drawings (docs/servier.md), searched through Wikimedia Commons. Off with JARVIS_SERVIER=0.
+  const servierOn = process.env.JARVIS_SERVIER !== '0'
+  if (servierOn) {
+    registerServierTools(ctx, {
+      store: artifacts,
+      show: r => showArtifact(bridge, artifacts, r),
+      refuse: c => refuse(c, MAX_FILE_ARTIFACT_CHARS),
+      async admit(shots) {
+        // Previews go where the model can see them, as Lookout's captures do. Without the store, Dan gets the text only.
+        const store = (ctx as unknown as { get(name: string): unknown }).get('attachments') as
+          { saveImages(images: Array<{ data: Uint8Array; mediaType: string }>): Promise<readonly unknown[]> } | undefined
+        if (store === undefined || shots.length === 0) return []
+        return [...await store.saveImages(shots.map(s => ({ data: Uint8Array.from(Buffer.from(s.data, 'base64')), mediaType: s.mimeType })))]
+      },
+    })
+  }
+  process.stdout.write(`jarvis-relay: servier ${servierOn ? 'on' : 'off'}\n`)
 
   // ── Morning Room: news, weather and YouTube from the jarvis-morning service ─
   const morning = new MorningClient(process.env.JARVIS_MORNING_URL ?? 'http://morning:8796', process.env.JARVIS_MORNING_TOKEN ?? '')
@@ -793,6 +811,15 @@ export function apply(ctx: Context): void {
           name: 'deployment:archify',
           order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
           text: ARCHIFY_RULES,
+          interpolate: false,
+        })
+      }
+      // Servier Medical Art: only when its tools exist.
+      if (servierOn) {
+        agentCtx.systemPrompt.section({
+          name: 'deployment:servier',
+          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
+          text: SERVIER_RULES,
           interpolate: false,
         })
       }
