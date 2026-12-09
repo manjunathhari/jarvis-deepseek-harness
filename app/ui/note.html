@@ -8,8 +8,8 @@
     :root { color-scheme: dark; }
     body { color: #e6e9ff; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
     .glass-pane { display: flex; flex-direction: column; }
-    header { display: flex; align-items: center; gap: 10px; padding: 12px 12px 6px 22px; flex: none;
-             font-size: 18px; font-weight: 600; color: var(--glass-accent); letter-spacing: .01em; }
+    header { display: flex; align-items: center; gap: 10px; height: 40px; box-sizing: border-box; padding: 0 6px 0 22px; flex: none;
+             font-size: 13.5px; font-weight: 600; color: var(--glass-ink); letter-spacing: .01em; }
     #title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .note-body { flex: 1; min-height: 0; overflow: auto; }
     pre { margin: 0; padding: 8px 22px 22px; white-space: pre-wrap; word-wrap: break-word; font: inherit; user-select: text; }
@@ -17,11 +17,11 @@
     pre.nowrap { white-space: pre; word-wrap: normal; overflow-x: auto; }
     /* Web windows: a screenshot from Dan's browser, its address as plain text. */
     #url { display: block; margin: 0 22px 8px; padding: 0; border: 0; background: none; text-align: left;
-           color: var(--glass-accent); font: 12px/1.4 system-ui, "Segoe UI", sans-serif; word-break: break-all; cursor: pointer; }
+           color: var(--glass-ink-3); font: 12px/1.4 system-ui, "Segoe UI", sans-serif; word-break: break-all; cursor: pointer; }
     #url:hover { text-decoration: underline; }
     #shot-note { margin: 0 22px 12px; color: #fca5a5; font-size: 13px; }
     #shot { display: block; width: calc(100% - 44px); margin: 0 22px 16px; border-radius: 8px;
-            border: 1px solid var(--glass-line); box-shadow: 0 6px 24px rgba(0, 0, 0, .45); }
+            border: 1px solid var(--glass-hair); box-shadow: 0 6px 20px rgba(0, 0, 12, .3); }
     [hidden] { display: none !important; }
   </style>
 </head>

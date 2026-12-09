@@ -135,10 +135,29 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
     return `${f.provider} ${f.http_status || 'unreachable'}`
   }
 
+  /**
+   * A job that ended failed goes into the error book once: as the model's failure when the
+   * gate has one (bookJobFailure), else as alfred.job.failed with why it stopped (tests,
+   * checks, Alfred unreachable), so every failed job is in the book.
+   */
+  async function noteFailed(j: AlfredJob): Promise<void> {
+    if (booked.has(j.id)) return
+    const model = await bookJobFailure(j.id, 'job').catch(() => undefined)
+    if (model !== undefined || booked.has(j.id)) return
+    // The request stays in the detail (the panel shows only the message).
+    const what = j.request.replace(/\s+/g, ' ').slice(0, 200)
+    try {
+      host.reportError?.({ source: 'alfred', device: 'server', severity: 'error', kind: 'alfred.job.failed', message: `${j.id} stopped: ${j.note || 'no reason given'}`, detail: `request: ${what}` })
+      booked.add(j.id) // only once it is kept: a failed write does not count as booked
+    } catch (e) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(e)}`) }
+  }
+
   const setState = (j: AlfredJob, state: JobState, note: string) => {
+    const before = j.state
     j.state = state
     j.note = note
     store.save(j)
+    if (state === 'failed' && before !== 'failed') void noteFailed(j)
   }
 
   /** The job's plan artifact: one per job, a version per plan version. */
@@ -220,7 +239,6 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         if (state === 'awaiting_review' || state === 'checking' || (state === 'done' && j.state !== 'done')) { j.note = e.text ?? j.note; store.save(j); break }
         setState(j, state, e.text ?? '')
         store.audit(j, { event: 'state', state, note: e.text })
-        if (state === 'failed') void bookJobFailure(j.id, 'job').catch(() => undefined)
         if (state !== before && (state === 'building' || state === 'failed' || state === 'cancelled')) {
           say(j, state === 'building' ? `Alfred started building (${e.text || 'on the approved branch'}).`
             : state === 'failed' ? `the job stopped: ${e.text}.${j.receiptArtifact ? ` Partial receipt: artifact ${j.receiptArtifact}.` : ''}`
@@ -291,7 +309,6 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         for (const e of v.events ?? []) await take(j, e)
         if (v.state && ENDED.has(v.state) && j.state !== v.state && v.state !== 'done') {
           setState(j, v.state, v.note ?? '')
-          if (v.state === 'failed') void bookJobFailure(j.id, 'job').catch(() => undefined)
         }
         if (ENDED.has(j.state)) break
       }

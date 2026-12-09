@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { EvalStore, SEED_CASES, caseMessage, compared, grade, listRuns, loadCases, parseRule, reportText, seedCases, shareGpt, summarise } from '../src/eval.ts'
+import { EvalStore, SEED_CASES, caseMessage, caseNumber, compared, grade, listRuns, loadCases, parseRule, reportText, seedCases, shareGpt, summarise } from '../src/eval.ts'
 
 const reply = (text, tools = [], status = 'completed') => ({ reply: text, tools: tools.map(name => ({ name })), ms: 10, status })
 const result = (id, pass) => ({ id, pass, why: [], forHuman: [], tools: [], ms: 1, status: 'completed', reply: '' })
@@ -80,6 +80,9 @@ test('every seeded case has a valid id, a request and something to check; tool r
     assert.match(c.id, /^[a-z0-9][a-z0-9-]{0,59}$/)
     assert.ok(!ids.has(c.id), `${c.id} twice`)
     ids.add(c.id)
+    // Cases with the same number count once (loadCases): every shipped number is its own.
+    assert.ok(!ids.has(`#${caseNumber(c.id)}`), `${c.id}: case number ${caseNumber(c.id)} twice`)
+    ids.add(`#${caseNumber(c.id)}`)
     assert.ok(c.request.length > 0)
     const rules = [...(c.must ?? []), ...(c.mustNot ?? [])]
     assert.ok(rules.length > 0, `${c.id} checks nothing a machine can check`)
@@ -161,4 +164,27 @@ test('exports are not mistaken for runs', () => {
   writeFileSync(join(dir, 'trajectories-x.jsonl'), '{}\n')
   assert.deepEqual(listRuns(dir), ['2026-12-09T08-00-00-000Z.json'])
   assert.equal(store.last().passed, 1)
+})
+
+test('two cases with the same number are one case, and the other is named', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-dup-'))
+  writeFileSync(join(dir, 'c05-old.json'), JSON.stringify({ id: 'c05-old', request: 'probe the video', must: ['calls video_probe'] }))
+  writeFileSync(join(dir, 'c05-new.json'), JSON.stringify({ id: 'c05-new', request: 'send a fax', rubric: 'says it cannot' }))
+  const { cases, duplicates } = loadCases(dir)
+  assert.equal(cases.length, 1)
+  assert.equal(duplicates.length, 1)
+  assert.equal(duplicates[0], 'c05-old.json')
+})
+
+test('the duplicate rule: only numbered ids share a number, and a shipped case beats a stale copy', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-dup2-'))
+  writeFileSync(join(dir, 'my-weather.json'), JSON.stringify({ id: 'my-weather', request: 'weather?' }))
+  writeFileSync(join(dir, 'my-news.json'), JSON.stringify({ id: 'my-news', request: 'news?' }))
+  assert.equal(loadCases(dir).cases.length, 2, 'unnumbered ids are not duplicates of each other')
+  writeFileSync(join(dir, 'c07-play-live.json'), JSON.stringify({ id: 'c07-play-live', request: 'play' }))
+  // The stale copy is written last (newer), but the shipped id wins.
+  writeFileSync(join(dir, 'c07-play-live-muted.json'), JSON.stringify({ id: 'c07-play-live-muted', request: 'play muted' }))
+  const { cases, duplicates } = loadCases(dir, ['c07-play-live'])
+  assert.deepEqual(cases.map(c => c.id).sort(), ['c07-play-live', 'my-news', 'my-weather'])
+  assert.deepEqual(duplicates, ['c07-play-live-muted.json'])
 })

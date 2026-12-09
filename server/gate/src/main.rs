@@ -23,6 +23,8 @@ use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as UpMessage;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tracing::{info, warn};
 
 use crate::auth::{match_device, parse_tokens, tailscale_whois, DeviceToken};
@@ -160,6 +162,19 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// The close the brain gets when the device's side of the link broke: 4002 and the error, cut
+/// to fit a close frame (123 bytes) on a character boundary.
+fn device_broke(error: &str) -> CloseFrame {
+    let mut reason = String::new();
+    for c in error.chars().map(|c| if c.is_control() { ' ' } else { c }) {
+        if reason.len() + c.len_utf8() > 120 {
+            break;
+        }
+        reason.push(c);
+    }
+    CloseFrame { code: CloseCode::from(4002), reason: reason.into() }
+}
+
 fn refusal(message: &str) -> Message {
     Message::Text(serde_json::json!({ "v": 1, "type": "error", "code": "REFUSED_BY_GATE", "message": message }).to_string().into())
 }
@@ -199,9 +214,20 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
         let mut recent_says: std::collections::VecDeque<Instant> = Default::default();
         let mut recent_reports: std::collections::VecDeque<Instant> = Default::default();
         while let Some(message) = pc_rx.next().await {
-            let text = match message? {
+            let message = match message {
+                Ok(message) => message,
+                Err(error) => {
+                    // Tell the brain how the device's side broke, so its link log can say (links.ts).
+                    let _ = up_tx.send(UpMessage::Close(Some(device_broke(&error.to_string())))).await;
+                    return Err(error.into());
+                }
+            };
+            let text = match message {
                 Message::Text(text) => text,
-                Message::Close(_) => break,
+                Message::Close(_) => {
+                    let _ = up_tx.send(UpMessage::Close(Some(CloseFrame { code: CloseCode::Normal, reason: "closed by the device".into() }))).await;
+                    return anyhow::Ok(());
+                }
                 _ => continue,
             };
             let frame = match check_client(&text) {
@@ -295,5 +321,20 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
     tokio::select! {
         result = to_brain => result,
         result = to_pc => result,
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_device_link_is_told_to_the_brain_in_a_close_that_fits() {
+        let c = device_broke("WebSocket protocol error: Connection reset without closing handshake");
+        assert_eq!(u16::from(c.code), 4002);
+        assert_eq!(c.reason.as_str(), "WebSocket protocol error: Connection reset without closing handshake");
+        let long = device_broke(&"é\n".repeat(200));
+        assert!(long.reason.len() <= 120);
+        assert!(!long.reason.as_str().contains('\n'));
     }
 }

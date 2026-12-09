@@ -503,6 +503,10 @@ createServer((req, res) => {
         await streamText(res, device ? `You are on: ${device[1]}.` : 'No device line came with that request.')
       } else if (desk !== undefined) {
         streamToolCall(res, desk[1], desk[2])
+      } else if (lower.startsWith('remember in projects that ')) {
+        streamToolCall(res, 'remember', { fact: said.slice('remember in projects that '.length).trim(), topic: 'projects' })
+      } else if (lower.includes('empty the projects folder')) {
+        streamToolCall(res, 'forget_folder', { room: 'projects' })
       } else if (lower.startsWith('remember that ')) {
         streamToolCall(res, 'remember', { fact: said.slice('remember that '.length).trim(), topic: 'facts' })
       } else if (lower.startsWith('recall ')) {

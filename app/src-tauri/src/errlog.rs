@@ -7,7 +7,9 @@
 //! network or airplane mode: the queue waits on disk and is sent at the next link.
 //!
 //! What goes in: Rust panics (a hook, chained before the default one), errors on the orb's or
-//! phone's page (`report_error`), a refused link, and a link that was down for a while.
+//! phone's page (`report_error`), a refused link, a link that was down for a while, each time
+//! this app gave up on a live link and why (`link.gave_up.*`, info), and the phone moving
+//! between Wi-Fi and mobile data (`net.switch`, info).
 //! The queue is capped (oldest go first, and the brain is told how many).
 
 use std::collections::HashSet;
@@ -37,6 +39,10 @@ static LOCK: Mutex<()> = Mutex::new(());
 static IN_FLIGHT: Mutex<Option<(Vec<String>, u64)>> = Mutex::new(None);
 /// When the link went down (none while it is up).
 static OFFLINE_SINCE: Mutex<Option<u64>> = Mutex::new(None);
+/// When the link came up (none while it is down).
+static UP_SINCE: Mutex<Option<u64>> = Mutex::new(None);
+/// The network the phone is on (wifi, mobile, ethernet, other), as its service last said.
+static NETWORK: Mutex<Option<String>> = Mutex::new(None);
 /// Page reports in the last minute, so a page stuck in a loop cannot fill the queue.
 static PAGE_REPORTS: Mutex<(u64, u32)> = Mutex::new((0, 0));
 
@@ -204,6 +210,7 @@ pub fn on_ack(app: &AppHandle, frame: &Value) {
 /// The link is up (the brain said ready): note a long outage, then send what waited.
 pub fn link_up(app: &AppHandle) {
     *IN_FLIGHT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *UP_SINCE.lock().unwrap_or_else(|p| p.into_inner()) = Some(now_ms());
     let since = OFFLINE_SINCE.lock().unwrap_or_else(|p| p.into_inner()).take();
     if let Some(since) = since {
         let gone = now_ms().saturating_sub(since);
@@ -216,11 +223,69 @@ pub fn link_up(app: &AppHandle) {
     flush(app);
 }
 
-/// The link went down: remember when (the first drop counts, not each retry).
-pub fn link_down() {
-    let mut since = OFFLINE_SINCE.lock().unwrap_or_else(|p| p.into_inner());
-    since.get_or_insert_with(now_ms);
+/// The link went down: remember when (the first drop counts, not each retry). `error` is why
+/// the session ended, when it ended badly; a live link this app gave up on is kept (info).
+pub fn link_down(app: &AppHandle, error: Option<&str>) {
+    {
+        let mut since = OFFLINE_SINCE.lock().unwrap_or_else(|p| p.into_inner());
+        since.get_or_insert_with(now_ms);
+    }
     *IN_FLIGHT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    let up = UP_SINCE.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let (Some(up), Some(error)) = (up, error) {
+        let network = NETWORK.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let (kind, message) = gave_up(error, now_ms().saturating_sub(up), network.as_deref());
+        record(app, "info", kind, &message, None);
+    }
+}
+
+/// The kind and words for a live link this app ended: no answer for 40 s ("silent"), no answer
+/// to the probe after the network changed or the app came back ("probe"), or the socket's own
+/// error ("socket").
+pub fn gave_up(error: &str, lasted_ms: u64, network: Option<&str>) -> (&'static str, String) {
+    let kind = if error.contains("after the network changed") {
+        "link.gave_up.probe"
+    } else if error.contains("no answer from the server") {
+        "link.gave_up.silent"
+    } else {
+        "link.gave_up.socket"
+    };
+    let on = network.map(|n| format!(" (on {})", network_words(n))).unwrap_or_default();
+    (kind, format!("the app dropped the link after {}: {error}{on}", lasted(lasted_ms)))
+}
+
+fn lasted(ms: u64) -> String {
+    let s = (ms + 500) / 1000;
+    if s < 90 { format!("{s} s") } else if s < 90 * 60 { format!("{} min", (s + 30) / 60) } else { format!("{} h {} min", s / 3600, (s % 3600) / 60) }
+}
+
+fn network_words(kind: &str) -> &'static str {
+    match kind {
+        "wifi" => "Wi-Fi",
+        "mobile" => "mobile data",
+        "ethernet" => "Ethernet",
+        _ => "another network",
+    }
+}
+
+/// The words for a move between networks, or None when it is not one.
+pub fn switch_words(from: Option<&str>, to: &str) -> Option<String> {
+    let from = from?;
+    if from == to { return None; }
+    Some(format!("moved from {} to {}", network_words(from), network_words(to)))
+}
+
+/// The phone's service says which network it is on now; a change of kind is kept (info).
+#[tauri::command]
+pub fn net_changed(app: AppHandle, kind: String) -> Result<(), String> {
+    if !["wifi", "mobile", "ethernet", "other"].contains(&kind.as_str()) {
+        return Err("kind must be wifi, mobile, ethernet or other".into());
+    }
+    let previous = NETWORK.lock().unwrap_or_else(|p| p.into_inner()).replace(kind.clone());
+    if let Some(words) = switch_words(previous.as_deref(), &kind) {
+        record(&app, "info", "net.switch", &words, None);
+    }
+    Ok(())
 }
 
 /// An error on the orb's or phone's own page (window.onerror, an unhandled promise).
@@ -253,6 +318,26 @@ pub fn report_error(app: AppHandle, kind: String, message: String, detail: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_link_says_why_and_on_which_network() {
+        let (kind, msg) = gave_up("no answer from the server for 40012 ms", 140_000, Some("mobile"));
+        assert_eq!(kind, "link.gave_up.silent");
+        assert_eq!(msg, "the app dropped the link after 2 min: no answer from the server for 40012 ms (on mobile data)");
+        assert_eq!(gave_up("no answer 5 s after the network changed or the app came back", 3_000, None).0, "link.gave_up.probe");
+        let (kind, msg) = gave_up("WebSocket protocol error: Connection reset", 7_300_000, Some("wifi"));
+        assert_eq!(kind, "link.gave_up.socket");
+        assert!(msg.contains("after 2 h 1 min") && msg.ends_with("(on Wi-Fi)"), "{msg}");
+        assert!(entry("info", kind, &msg, None, 1).is_some());
+    }
+
+    #[test]
+    fn only_a_change_of_network_is_a_switch() {
+        assert_eq!(switch_words(Some("wifi"), "mobile").as_deref(), Some("moved from Wi-Fi to mobile data"));
+        assert_eq!(switch_words(Some("wifi"), "wifi"), None);
+        assert_eq!(switch_words(None, "wifi"), None);
+        assert!(valid_kind("net.switch") && valid_kind("link.gave_up.probe"));
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("errlog-{name}-{}", uuid::Uuid::new_v4()));
