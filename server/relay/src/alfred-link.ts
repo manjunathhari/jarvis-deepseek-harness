@@ -33,6 +33,12 @@ export interface AlfredHost {
   asker(): { device: string } | undefined
   /** A line for Dan's next turn (or a turn of his own when idle). */
   notify(line: string, owner: unknown): void
+  /**
+   * Something the user should hear about on the phone even with the app in the background
+   * (docs/notifications.md): a question, a plan, a failure, a pull request. `ref` makes the
+   * event repeat exactly, so the same thing is only ever sent once.
+   */
+  phone(event: { id: string; what: 'question' | 'plan' | 'failed' | 'pr'; ref: string; line: string }): void
   /** Show an artifact (update its window, or open one); with onlyIfOpen a closed one stays closed. */
   show?(artifactId: string, onlyIfOpen: boolean): Promise<{ ok: boolean; error?: string }>
   /** The user's time zone, for the Jobs dashboard's clock and "today". */
@@ -210,6 +216,11 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
           : `plan v${version} "${planTitle(e.text ?? '')}" is ready: artifact ${art}. Show it (get_artifact show true) and ask the user to approve, change or reject it.`
         const waiter = sayWaiters.get(j.id)
         if (waiter) { sayWaiters.delete(j.id); waiter({ ...e, text: line }) } else say(j, line)
+        // A plan waiting for the user's OK is one of the few things worth a buzz.
+        host.phone({
+          id: j.id, what: 'plan', ref: `v${version}`,
+          line: `Plan v${version} "${planTitle(e.text ?? '')}" is waiting for your OK.`,
+        })
         break
       }
       case 'state': {
@@ -225,6 +236,8 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
           say(j, state === 'building' ? `Alfred started building (${e.text || 'on the approved branch'}).`
             : state === 'failed' ? `the job stopped: ${e.text}.${j.receiptArtifact ? ` Partial receipt: artifact ${j.receiptArtifact}.` : ''}`
               : 'the job is cancelled.')
+          // A job that died with a reason is one of the three Alfred states worth a buzz.
+          if (state === 'failed') host.phone({ id: j.id, what: 'failed', ref: 'failed', line: `Stopped: ${e.text ?? j.note}.` })
         }
         if (state === 'testing' && before !== 'testing') say(j, `Alfred is running the tests (${e.text}).`)
         break
@@ -244,6 +257,8 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
           const tests = /##\s*Tests\s*\n([\s\S]*?)(\n##|$)/.exec(e.text ?? '')?.[1]?.trim().split('\n')[0]?.slice(0, 160) ?? ''
           j.testsLine = tests
           say(j, `${(j.ciRounds ?? 0) > 0 ? 'Alfred pushed a fix for the checks.' : `PR ${pr?.number} is open: ${pr?.url}.`} Tests: ${tests || 'see the receipt'}; review done. Waiting for GitHub's checks before calling it done. Receipt: artifact ${j.receiptArtifact}.`)
+          // The pull request the user was waiting for: worth one buzz, not a running commentary.
+          if (pr) host.phone({ id: j.id, what: 'pr', ref: String(pr.number), line: `PR ${pr.number} is open: ${pr.url}. Tests: ${tests || 'see the receipt'}.` })
           void checkLoop(j)
         }
         break
@@ -252,6 +267,7 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         j.question = (e.text ?? '').slice(0, 2000)
         store.audit(j, { event: 'question', chars: j.question.length })
         say(j, `Alfred has a question while building: "${j.question}" Answer it from what you know, or ask the user (in one plain line) and pass on their words; then send the answer with alfred_answer. He waits up to 20 minutes.`)
+        host.phone({ id: j.id, what: 'question', ref: String(e.seq), line: j.question })
         break
       }
       case 'progress': {
@@ -281,6 +297,7 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
           if (res.status === 404 || failures > 60) {
             setState(j, 'failed', res.status === 404 ? 'Alfred has no record of this job (his box was reset)' : 'Alfred cannot be reached')
             say(j, `the job stopped: ${j.note}.`)
+            host.phone({ id: j.id, what: 'failed', ref: 'failed', line: `Stopped: ${j.note}.` })
             break
           }
           await sleep(Math.min(30_000, 1000 * failures))
@@ -290,8 +307,12 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         const v = res.body as WorkerView
         for (const e of v.events ?? []) await take(j, e)
         if (v.state && ENDED.has(v.state) && j.state !== v.state && v.state !== 'done') {
+          const before = j.state
           setState(j, v.state, v.note ?? '')
-          if (v.state === 'failed') void bookJobFailure(j.id, 'job').catch(() => undefined)
+          if (v.state === 'failed') {
+            void bookJobFailure(j.id, 'job').catch(() => undefined)
+            if (before !== 'failed') host.phone({ id: j.id, what: 'failed', ref: 'failed', line: `Stopped: ${j.note ?? 'see the receipt'}.` })
+          }
         }
         if (ENDED.has(j.state)) break
       }

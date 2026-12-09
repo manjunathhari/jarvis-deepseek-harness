@@ -57,7 +57,8 @@ import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
 import { programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
-import { REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
+import { REMINDER_DEFAULTS, REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
+import { NotificationCenter, type NotifyRecord } from './notifications.js'
 import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
 import type { TaskStatus } from './scheduler.js'
 import { WORK_MAP_RULES, WorkMapStore, registerWorkMapTools, scheduleCheck, type WorkMapHost } from './work-map.js'
@@ -137,10 +138,17 @@ interface ActiveTurn {
 
 interface PendingApproval {
   approvalId: string
-  /** The device whose orb shows the card; only its answer counts. A reconnect of that device takes it over. */
+  /** The device whose orb shows the card; a reconnect of that device takes it over. */
   client: Client
   /** The card as sent, to show it again when the device comes back on a new link. */
   frame: ServerFrame
+  /**
+   * Cards mirrored to a phone when the PC asked (or the other way round): their answer counts too,
+   * since both devices belong to the same user and the card is one decision.
+   */
+  others: Set<WebSocket>
+  /** What the card says, for the "waiting for you" line when a device comes back. */
+  reason: string
   resolve: (outcome: 'allowed-once' | 'rejected' | 'cancelled') => void
 }
 
@@ -189,6 +197,34 @@ export function apply(ctx: Context): void {
   const broadcast = (frame: ServerFrame): void => {
     for (const client of clients.values()) sendTo(client, frame)
   }
+
+  // ── phone notifications: the short list worth a buzz (docs/notifications.md) ──
+  // The clock's zone and the reminder settings' quiet hours are filled in as those are built,
+  // so nothing posted during startup depends on a later definition.
+  let notifyZone = (): string => process.env.JARVIS_TIMEZONE ?? 'Asia/Kolkata'
+  let notifyQuiet = (): { quietStart: string; quietEnd: string } => REMINDER_DEFAULTS
+  const notifications = new NotificationCenter({
+    file: join(process.env.JARVIS_NOTIFICATIONS_DIR ?? join(settings.dshHome, 'jarvis-notifications'), 'notifications.json'),
+    zone: () => notifyZone(),
+    quiet: () => notifyQuiet(),
+    log: message => ctx.logger.warn(`jarvis-relay: ${message}`),
+  })
+  /** Every connected phone gets it; true when at least one took it. */
+  const notifyPhones = (record: NotifyRecord): boolean => {
+    let sent = false
+    for (const client of clients.values()) {
+      if (!client.phone || !isOpen(client)) continue
+      if (sendTo(client, {
+        v: 1, type: 'notify', id: record.id, kind: record.kind, title: record.title,
+        lines: record.lines, at: record.at, urgent: record.urgent,
+      })) sent = true
+    }
+    return sent
+  }
+  const flushNotifications = (): void => { notifications.flush(notifyPhones) }
+  // Quiet hours end, or a phone comes back: what waited goes out then, not before.
+  const notificationTick = setInterval(flushNotifications, 60_000)
+  notificationTick.unref()
   /**
    * Where windows and desk commands go: the device whose request is running (so a note asked
    * for on the phone opens on the phone), otherwise the PC, otherwise any connected device.
@@ -310,6 +346,8 @@ export function apply(ctx: Context): void {
     if (isOpen(asker) && asker.phone) return asker
     return [...clients.values()].find(c => isOpen(c) && c.phone)
   }
+  /** Every phone connected now: all of them get a notification. */
+  const phoneClients = (): Client[] => [...clients.values()].filter(c => isOpen(c) && c.phone)
   const fileDevice = (target: FsTarget) => (target === 'phone' ? phoneClient() : pcClient())
   // Each answer is taken only from the device the command went to.
   const fsWaiters = new Map<string, { ws: WebSocket; resolve: (answer: DeskAnswer) => void }>()
@@ -523,6 +561,16 @@ export function apply(ctx: Context): void {
     timeZone: () => jeeves?.settings.zone() ?? process.env.JARVIS_TIMEZONE?.trim() ?? 'Asia/Kolkata',
     // errorBook is set up further down; Alfred only files entries later, once jobs run.
     reportError: (entry) => { errorBook?.add([entry]) },
+    // The three Alfred states worth a tap (docs/notifications.md): a question only the user can
+    // answer, a job that died with a reason, a plan or a pull request worth reading.
+    phone: (event) => {
+      const title = event.what === 'question' ? 'Alfred needs you'
+        : event.what === 'plan' ? "Alfred's plan is ready"
+          : event.what === 'failed' ? "Alfred's job stopped"
+            : "Alfred's pull request is ready"
+      notifications.post({ kind: 'alfred', key: `alfred:${event.id}:${event.what}:${event.ref}`, title, lines: [event.line] })
+      flushNotifications()
+    },
   })
   // ── PubMed Ai: the user's own clinical evidence researcher (docs/evidence.md) ─
   // On when JARVIS_EVIDENCE_TOKEN is set (PubMed Ai's DAN_LINK_TOKEN); off with JARVIS_EVIDENCE=0.
@@ -581,7 +629,20 @@ export function apply(ctx: Context): void {
   let errorBookOffLogged = false
   if (process.env.JARVIS_ERRORS !== '0') {
     try {
-      errorBook = new ErrorBook(process.env.JARVIS_ERRORS_DIR ?? join(settings.dshHome, 'jarvis-errors'))
+      errorBook = new ErrorBook(process.env.JARVIS_ERRORS_DIR ?? join(settings.dshHome, 'jarvis-errors'), {
+        // A class seen for the first time, and fatal: rare by design, and worth a buzz rather
+        // than a look at the panel (docs/notifications.md). Every error would be a book of noise.
+        onNewClass: (cls) => {
+          if (cls.severity !== 'fatal') return
+          notifications.post({
+            kind: 'error',
+            key: `error:${cls.key}`,
+            title: 'A new fatal error class',
+            lines: [cls.sample, `${cls.kind} · class ${cls.key}`],
+          })
+          flushNotifications()
+        },
+      })
       const book = errorBook
       const activityDir = activity.dir
       const readLog = () => {
@@ -617,6 +678,11 @@ export function apply(ctx: Context): void {
     activity, turns: turnLog, artifacts, alfred,
     helperAudit: process.env.JARVIS_HELPER_AUDIT ?? join(settings.dshHome, 'jarvis-helpers', 'audit.log'),
     notify: (line) => { jeevesNotices.push(line); ctx.logger.info(`jarvis-relay: ${line}`) },
+    // Once a day, one line: what he suggests and whether anything needs the user's yes.
+    briefReady: (line, date) => {
+      notifications.post({ kind: 'jeeves', key: `jeeves:${date}`, title: "Jeeves's brief is ready", lines: [line] })
+      flushNotifications()
+    },
     changed: () => sendJeeves(),
   })
   const sendJeeves = (to?: Client) => {
@@ -672,6 +738,7 @@ export function apply(ctx: Context): void {
   })
   registerReviewTool(ctx, review, () => roomBridge.askerDevice())
   const morningZone = () => jeeves?.settings.zone() ?? process.env.JARVIS_TIMEZONE ?? 'Asia/Kolkata'
+  notifyZone = morningZone
   const morningDir = process.env.JARVIS_MORNING_DIR ?? join(settings.dshHome, 'jarvis-morning')
   const morningSettings = new MorningSettingsStore(join(morningDir, 'settings.json'))
   setDefaultLength(morningSettings.get().length)
@@ -853,6 +920,7 @@ export function apply(ctx: Context): void {
   const reminderDir = process.env.JARVIS_REMINDERS_DIR ?? join(settings.dshHome, 'jarvis-reminders')
   const reminderStore = new ReminderStore(join(reminderDir, 'reminders.json'))
   const reminderSettings = new ReminderSettingsStore(join(reminderDir, 'settings.json'), m => ctx.logger.warn(`jarvis-relay: ${m}`))
+  notifyQuiet = () => reminderSettings.get()
   /** Where a reminder goes: the chosen device if it is connected, else the one used last, else the PC, else a phone. */
   const reminderTarget = (): Client | undefined => {
     const open = [...clients.values()].filter(c => isOpen(c))
@@ -1001,6 +1069,19 @@ export function apply(ctx: Context): void {
     if (h.delivered) return
     notices.push(h)
     scheduleAnnounce(400)
+    // A long helper that produced something: one buzz, so the research, review or diagram is not
+    // left unseen. A helper that failed its lookup quietly is not a notification (docs/notifications.md).
+    const summary = h.result?.summary ?? ''
+    if (h.state === 'done' && summary.trim() !== '') {
+      const role = h.role === 'researcher' ? 'Research' : h.role === 'scholar' ? 'Scholar' : h.role === 'builder' ? 'Build' : h.role === 'files' ? 'Files' : 'Write'
+      notifications.post({
+        kind: 'helper',
+        key: `helper:${h.id}`,
+        title: `${role} finished: ${h.task.replace(/\s+/g, ' ').slice(0, 48)}`,
+        lines: [summary, ...(h.artifacts.size > 0 ? ['The result is ready to open in Dan.'] : [])],
+      })
+      flushNotifications()
+    }
   })
   const takeNotices = (): string => {
     const fresh = notices.splice(0).filter(h => !h.delivered)
@@ -1273,7 +1354,24 @@ export function apply(ctx: Context): void {
     if (helper !== undefined && fileAction === undefined) return 'rejected'
     if (fileAction !== undefined && ours && fileDevice(fileTarget) === undefined) return 'cancelled'
     const asker = fileAction !== undefined ? fileDevice(fileTarget) : turn?.client
-    if (!ours || !isOpen(asker)) return next()
+    if (!ours) return next()
+    if (!isOpen(asker)) {
+      // Nobody to show a card to. The answerer behind us decides — and with approvals set to
+      // never ask, that is a quiet no. The user should hear that an action was turned down
+      // rather than find the work simply missing (docs/notifications.md).
+      const outcome = await next()
+      if (outcome !== 'allowed-once' && fileAction === undefined) {
+        const what = helper === undefined ? req.toolName : `${helpers.label(helper)} (${req.toolName})`
+        notifications.post({
+          kind: 'approval',
+          key: `approval:nobody:${String(req.callId ?? randomUUID())}`,
+          title: 'Dan was stopped: nobody was asked',
+          lines: [`${what} was turned down because no device was there to show you a card.`],
+        })
+        flushNotifications()
+      }
+      return outcome
+    }
     if (approval !== undefined) {
       // One card at a time. Dan's own second card is refused as before; a helper's waits its turn.
       if (helper === undefined) return 'rejected'
@@ -1285,26 +1383,54 @@ export function apply(ctx: Context): void {
     const approvalId = randomUUID()
     if (fileAction !== undefined) fileApprovals.shown(String(req.callId), approvalId)
     const reason = req.reason ?? `Dan wants to run ${req.toolName}.`
+    const shownReason = helper === undefined ? reason : reason.replace(/^Dan wants/, `${helpers.label(helper)} wants`)
     let shownTo: Client = asker
+    /** The card, from the moment it exists until it is answered. */
+    let pending: PendingApproval | undefined
     const outcome = await new Promise<'allowed-once' | 'rejected' | 'cancelled'>((resolve) => {
       const frame: ServerFrame = {
         v: 1, type: 'approval.request', approvalId, toolName: req.toolName,
-        reason: helper === undefined ? reason : reason.replace(/^Dan wants/, `${helpers.label(helper)} wants`),
+        reason: shownReason,
         expiresAt: Date.now() + settings.approvalTimeoutMs,
         ...(fileAction === undefined ? {} : { action: fileAction }),
         ...(helper === undefined ? {} : { helperId: helper.id }),
       }
-      approval = { approvalId, client: asker, frame, resolve }
+      pending = { approvalId, client: asker, frame, others: new Set(), reason: shownReason, resolve }
+      approval = pending
       const timer = setTimeout(() => resolve('cancelled'), settings.approvalTimeoutMs)
       timer.unref()
       req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
       sendTo(asker, frame)
+      // A decision that is not tied to a device (an ordinary tool approval, a Jeeves decision)
+      // is mirrored to a connected phone: a card waiting on the PC has to reach a user who
+      // walked away with their phone. A file change stays on the device that holds the folder.
+      if (fileAction === undefined) {
+        for (const phone of phoneClients()) {
+          if (phone.ws === asker.ws || !sendTo(phone, frame)) continue
+          pending.others.add(phone.ws)
+        }
+      }
     })
+    // The phone is told once per card (the app skips the buzz when the card is already on its
+    // screen). A card that came from a phone that is now locked still matters, so it is sent,
+    // and so is one waiting on the PC: knowing a card is up is useful even from the wrong device.
+    notifications.post({
+      kind: 'approval',
+      key: `approval:${approvalId}`,
+      title: 'Dan is waiting for your yes',
+      lines: [`${shownReason}${fileAction !== undefined && !asker.phone ? ' (on the PC)' : ''}`],
+    })
+    flushNotifications()
     // The device may have come back on a new link while the card was open.
-    shownTo = (approval as PendingApproval | undefined)?.client ?? shownTo
+    shownTo = pending?.client ?? shownTo
     approval = undefined
     for (const resolve of approvalFreed.splice(0)) resolve()
-    sendTo(shownTo, { v: 1, type: 'approval.closed', approvalId, outcome })
+    const closed: ServerFrame = { v: 1, type: 'approval.closed', approvalId, outcome }
+    sendTo(shownTo, closed)
+    for (const ws of pending?.others ?? []) {
+      const other = clients.get(ws)
+      if (other !== undefined && other.ws !== shownTo.ws) sendTo(other, closed)
+    }
     // A no on a helper's card stops that helper only; Dan and the other helpers carry on.
     if (helper !== undefined && outcome === 'rejected') helpers.manager.cancel(helper.id, 'the user said no to its file change')
     return outcome
@@ -1497,11 +1623,15 @@ export function apply(ctx: Context): void {
     })
   })
 
-  /** What is still waiting when a device (re)connects: its reply being written, Alfred needing the user. */
+  /** What is still waiting when a device (re)connects: its reply being written, a card, an Alfred plan. */
   function pendingFor(client: Client): PendingItem[] {
     const out: PendingItem[] = []
     if (turn !== undefined && turn.client === client) {
       out.push({ kind: 'reply', requestId: turn.requestId, text: turn.reply })
+    }
+    // A card the user has not answered: theirs, or one mirrored to this phone from the PC.
+    if (approval !== undefined && (approval.client === client || approval.others.has(client.ws))) {
+      out.push({ kind: 'approval', id: approval.approvalId, text: approval.reason })
     }
     for (const j of alfred?.store.all() ?? []) {
       if (j.id.startsWith('q') || ENDED.has(j.state)) continue
@@ -1545,8 +1675,15 @@ export function apply(ctx: Context): void {
       sendReminders(client)
       // Reminders that came due while no device was connected go out now, marked late.
       void reminderClock.check(true)
-      // An approval card still open for this device (it went away while the card was up).
-      if (approval !== undefined && approval.client === client) send(approval.frame)
+      // An approval card still open for this device (it went away while the card was up), and
+      // one waiting on the PC mirrored to a phone that has just come back.
+      if (approval !== undefined) {
+        const fileCard = approval.frame.type === 'approval.request' && approval.frame.action !== undefined
+        if (approval.client === client) send(approval.frame)
+        else if (client.phone && !fileCard && !approval.others.has(ws) && send(approval.frame)) approval.others.add(ws)
+      }
+      // Notifications held by quiet hours, or waiting for a phone: they go out with the link up.
+      flushNotifications()
       // Helpers that finished while no device was connected.
       if (notices.length > 0 || alfredNotices.length > 0 || reminderNotices.length > 0) scheduleAnnounce(1_500)
     })().catch((error) => {
@@ -1651,7 +1788,8 @@ export function apply(ctx: Context): void {
           if (turn?.requestId === frame.requestId) void stopTurn(`${client.device} pressed stop`)
           return
         case 'approval.answer':
-          if (approval?.approvalId === frame.approvalId && approval.client === client) approval.resolve(frame.outcome)
+          // The device that asked, or a phone the card was mirrored to: both are the user's.
+          if (approval?.approvalId === frame.approvalId && (approval.client === client || approval.others.has(client.ws))) approval.resolve(frame.outcome)
           return
         case 'window.ack': {
           windowAcks.answer(frame.windowId, { ok: frame.ok, ...(frame.error === undefined ? {} : { error: frame.error }) })

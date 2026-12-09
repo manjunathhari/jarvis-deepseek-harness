@@ -1,6 +1,7 @@
 /** Jarvis relay wire protocol v1. See docs/relay-protocol.md. */
 
 import type { Where } from './place.ts'
+import type { NotifyKind } from './notifications.ts'
 
 export const PROTOCOL_VERSION = 1 as const
 
@@ -156,6 +157,8 @@ export interface HistoryLine {
 export type PendingItem =
   | { kind: 'reply'; requestId: string; text: string }
   | { kind: 'alfred'; id: string; text: string }
+  /** An approval card still open for this device (its own, or mirrored from the PC). */
+  | { kind: 'approval'; id: string; text: string }
 
 /** note = plain text; web = a page from Dan's browser (screenshot, address, text); artifact = the artifact panel. */
 export type WindowKind = 'note' | 'web' | 'artifact' | 'morning' | 'work'
@@ -276,6 +279,13 @@ export type ServerFrame =
   | { v: 1; type: 'reminders'; quietStart: string; quietEnd: string; device: 'auto' | 'pc' | 'phone'; mode: 'speak' | 'show'; zone: string }
   /** Reminders coming due, for the phone's notification (the note window is sent too). */
   | { v: 1; type: 'reminder'; items: Array<{ id: number; kind: 'reminder' | 'todo'; time: string; text: string; late?: string }> }
+  /**
+   * A buzz for the phone (docs/notifications.md): an approval card waiting, Alfred needing the
+   * user, Jeeves's brief, a helper with a result, a new fatal error class. Plain short lines;
+   * the gate checks them again. `id` repeats when the record is sent again after a reconnect,
+   * so the app shows it once.
+   */
+  | { v: 1; type: 'notify'; id: string; kind: NotifyKind; title: string; lines: string[]; at: number; urgent: boolean }
 
   /** The morning review's schedule, and when it runs next (local time). */
   | {

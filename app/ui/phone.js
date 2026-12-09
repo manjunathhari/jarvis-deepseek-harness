@@ -251,7 +251,7 @@ function onHistory(f) {
   }
   syncingWith = undefined;
   if (redraw) renderChat();
-  showWaiting((f.pending ?? []).filter((p) => p.kind === 'alfred'));
+  showWaiting((f.pending ?? []).filter((p) => p.kind === 'alfred' || p.kind === 'approval'));
   DanChat.save(chat);
   refreshActivity();
 }
