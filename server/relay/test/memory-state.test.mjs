@@ -118,3 +118,28 @@ test('the dream folder follows JARVIS_DREAM_DIR, then DSH_HOME, then the home fo
   assert.equal(s.stateFile({ JARVIS_DREAM_DIR: '/srv/dream' }), join('/srv/dream', 'state.json'))
   assert.equal(s.auditFile({ JARVIS_DREAM_DIR: '/srv/dream' }), join('/srv/dream', 'audit.jsonl'))
 })
+
+test('an emptied folder leaves a private copy that is pruned after the keep time', async (t) => {
+  const { dir } = scratch(t)
+  const copies = join(dir, 'emptied')
+  const file = s.emptiedFile(copies, 'projects', new Date('2026-12-09T13:00:00Z'))
+  assert.match(file, /emptied\/projects-2026-12-09T13-00-00-000Z\.jsonl$/)
+  s.appendEmptied(file, [{ drawer_id: 'drawer_dan_projects_1', content: 'one', room: 'projects' }])
+  s.appendEmptied(file, [{ drawer_id: 'drawer_dan_projects_2', content: 'two', room: 'projects' }])
+  const lines = readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.deepEqual(lines.map(l => l.content), ['one', 'two'])
+  const { statSync } = await import('node:fs')
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  // Not yet old: kept. Past the keep time: removed.
+  assert.equal(s.pruneEmptied(copies, 30), 0)
+  assert.equal(s.pruneEmptied(copies, 30, Date.now() + 31 * 24 * 60 * 60 * 1000), 1)
+  assert.deepEqual(readdirSync(copies), [])
+  // A missing folder is not an error.
+  assert.equal(s.pruneEmptied(join(dir, 'nope'), 30), 0)
+})
+
+test('a copy that cannot be written throws, so nothing is deleted', (t) => {
+  const { dir } = scratch(t)
+  writeFileSync(join(dir, 'blocked'), 'a file where the folder should be')
+  assert.throws(() => s.appendEmptied(join(dir, 'blocked', 'x.jsonl'), [{ drawer_id: 'drawer_dan_a_1', content: 'x' }]))
+})

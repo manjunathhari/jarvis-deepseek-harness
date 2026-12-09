@@ -83,6 +83,22 @@ export const ROOM_CONFLICT = 'conflict'
 /** Copies replaced by a canonical one. */
 export const ROOM_DUPLICATES = 'duplicates'
 
+/**
+ * The folders Dan may file a remembered fact in (the user's agreed list). Anything
+ * else goes to "facts", so the folders stay few and the nightly pass has a fixed
+ * map to sort against. Older free-form rooms stay readable and can still be emptied.
+ */
+export const FOLDERS: readonly string[] = ['people', 'work', 'projects', 'decisions', 'preferences', 'health', 'home', 'facts']
+
+/** The folder a remember call files into: one of FOLDERS, else "facts". */
+export function folderFor(topic: string | undefined): string {
+  const name = safeName(topic ?? '', 'facts')
+  if (FOLDERS.includes(name)) return name
+  // Plural slips ("preference", "decision", "project") still land in the right folder.
+  if (FOLDERS.includes(`${name}s`)) return `${name}s`
+  return 'facts'
+}
+
 /** Rooms that are bookkeeping, not memories: never shown by recall, never emptied by forget_folder. */
 export const HIDDEN_ROOMS: readonly string[] = [ROOM_LOG]
 export const PROTECTED_ROOMS: readonly string[] = [ROOM_LOG]
@@ -188,9 +204,13 @@ export function authorityOf(hit: RecallHit, entry: MemoryGateEntry | undefined, 
     return { authority: 'uncertain', reason: 'due for a re-check' }
   }
 
-  // A transcript records what was said at a date; the date is already shown, so it needs no label.
-  // A saved fact, though, quietly ages: after a year with no confirmation it is a candidate, not a truth.
-  if (hit.room !== ROOM_TRANSCRIPT && hit.room !== ROOM_LOG) {
+  // A transcript records what was said, by the user and by Dan, at a date. Dan's own earlier
+  // replies are in it, guesses included, so it is never asserted as a confirmed fact.
+  if (hit.room === ROOM_TRANSCRIPT) {
+    return { authority: 'uncertain', reason: 'a past conversation (Dan\'s own replies included), not a confirmed fact' }
+  }
+  // A saved fact quietly ages: after a year with no confirmation it is a candidate, not a truth.
+  if (hit.room !== ROOM_LOG) {
     const at = hit.at ?? Date.parse(hit.when)
     if (Number.isFinite(at) && now - at > OLD_FACT_MS && !Number.isFinite(reviewedAt)) {
       return { authority: 'uncertain', reason: 'over a year old and never confirmed' }
@@ -246,6 +266,9 @@ export function describeHits(query: string, hits: JudgedHit[], hidden = 0): stri
 
 // ── emptying a folder ────────────────────────────────────────────────────────
 
+/** How long the copy of an emptied folder is kept before it is removed. */
+export const EMPTIED_KEEP_DAYS = 30
+
 /** Most memories one "empty this folder" call will delete, so a mistake is bounded. */
 export const MAX_EMPTY = 5_000
 
@@ -262,5 +285,5 @@ export function canEmptyRoom(raw: string): RoomCheck {
 /** The line the orb shows before a folder is emptied. */
 export function emptyApprovalText(room: string, count: number): string {
   const noun = count === 1 ? 'memory' : 'memories'
-  return `Dan wants to empty the "${room}" folder: ${count} ${noun}. This cannot be undone.`
+  return `Dan wants to empty the "${room}" folder: ${count} ${noun}. A copy is kept on the server for ${EMPTIED_KEEP_DAYS} days.`
 }

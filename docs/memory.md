@@ -35,21 +35,27 @@ server, this moves there unchanged (copy the `memory-data` volume).
   matches, each with its id, its folder, and **how much authority it carries**
   (see Dream below). Weak matches (similarity under 0.3) are dropped. `scope` is
   `visible` (default), `hidden` (quarantined or superseded only) or `all`.
-- `remember(fact, topic)`: save one plain sentence ("The user prefers tea after 4pm.").
+- `remember(fact, topic)`: save one plain sentence ("The user prefers tea after 4pm.")
+  into one of the agreed folders: `people`, `work`, `projects`, `decisions`,
+  `preferences`, `health`, `home`, `facts`. Any other topic goes to `facts`.
 - `forget(id)`: delete one memory by the id `recall` showed. Asks on the orb
   first, showing the text. Only ids in Dan's own wing are accepted.
 - `forget_folder(room)`: empty a whole folder. It counts first, shows the count
   on the orb, and the user confirms once. Only Dan's wing; the `dream_log` room
   is protected. Up to 5,000 memories per call, in batches of 500, then it says
-  how many remain.
+  how many remain. Before each batch is deleted, its full text is copied to
+  `$DSH_HOME/dream/emptied/<room>-<time>.jsonl` (owner-only); if the copy fails,
+  nothing more is deleted. Copies are removed after 30 days. To undo, the copy
+  can be re-filed with `mempalace_add_drawer`.
 - `dream_status()`: the folders and their counts, plus how many memories are
   quarantined, conflicted, superseded, derived or due for a re-check.
 - **Auto-filing**: after each completed turn, the relay files "the user said/typed:
   … / Dan replied: …" with a timestamp, in the background. Turn off with
   `JARVIS_MEMORY_AUTOFILE=0`.
 
-Everything lives in one wing, `dan`. Rooms are the folders: `conversations`,
-`facts`, and whatever topic Dan gives to `remember`. A short "how to use memory"
+Everything lives in one wing, `dan`. Rooms are the folders: `conversations`
+(auto-filed exchanges) and the eight agreed folders above. Older free-form rooms
+from before Phase 1 stay readable and can be emptied. A short "how to use memory"
 section is added to Dan's system prompt only when memory is on; it does not
 change the persona or start a fresh conversation.
 
@@ -64,7 +70,7 @@ Every recall hit is labelled:
 | Label | Meaning | What Dan is told |
 |---|---|---|
 | `allowed` | current and uncontested | may be used |
-| `uncertain` | over a year old and never confirmed, or a review came due | use as a candidate and say why |
+| `uncertain` | a past conversation; or a fact over a year old and never confirmed; or a review came due | use as a candidate and say why |
 | `conflicted` | two versions exist | show both and ask which is current |
 | `derived` | a summary the dream wrote, not the user | never a user statement |
 | `quarantined` | set aside until confirmed | hidden by default |
@@ -78,9 +84,10 @@ something was last confirmed — so losing it costs labels, never memories. It i
 written atomically, and an unreadable file is moved aside rather than allowed to
 fail a turn.
 
-Transcripts (`conversations`) are not demoted for age: they record what was said
-at a date, and the date is already shown. A saved fact, which quietly ages, is
-demoted after a year with no confirmation.
+Transcripts (`conversations`) are always `uncertain`: they record what was said,
+and Dan's own earlier replies (guesses included) are in them, so they are never
+asserted as confirmed facts. A saved fact, which quietly ages, is demoted after a
+year with no confirmation.
 
 Emptying a folder is the one destructive action, and it is the user's: one orb
 card with the exact count, then `delete_drawers` in batches. A line is left in
@@ -169,8 +176,9 @@ remove the `memory-data` volume.
 - **Dream Phase 3**: the review surface (confirm / reject), contradiction
   reconciliation through MemPalace's knowledge graph, and a review-after date
   for facts.
-- **Backups** of the `memory-data` volume and the dream directory (nightly copy
-  off the box).
+- **Backups** of the whole `memory-data` volume and the dream directory (nightly
+  copy off the box). Until then, the per-folder copy above covers `forget_folder`;
+  a single `forget` keeps no copy.
 - **Importing** old Jarvis memories or web-assistant's Knowledge Galaxy notes.
 - **Forget everything about X** in one approval, instead of one card per memory.
 - Trying the `rust_exact` backend once there are enough memories to measure.

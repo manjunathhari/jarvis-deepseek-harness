@@ -104,8 +104,12 @@ test('authority: age and review dates demote a fact, not a dated transcript', ()
   assert.match(m.authorityOf(old, undefined, NOW).reason, /never confirmed/)
   // Confirmed after it was saved: allowed again.
   assert.equal(m.authorityOf(old, { reviewedAt: '2026-11-01T00:00:00Z' }, NOW).authority, 'allowed')
-  // A transcript already carries its date, so old words are not "uncertain" for being old.
-  assert.equal(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT, at: NOW - 400 * DAY }), undefined, NOW).authority, 'allowed')
+  // A transcript holds Dan's own earlier replies too, so it is never asserted, new or old.
+  assert.equal(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT, at: NOW - 400 * DAY }), undefined, NOW).authority, 'uncertain')
+  assert.equal(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT, at: NOW - DAY }), undefined, NOW).authority, 'uncertain')
+  assert.match(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT }), undefined, NOW).reason, /past conversation/)
+  // A quarantine still wins over the transcript label.
+  assert.equal(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT }), { status: 'quarantined' }, NOW).authority, 'quarantined')
   // A fact whose review came due is a candidate until it is confirmed.
   assert.equal(m.authorityOf(hit(), { reviewAfter: '2026-12-01T00:00:00Z' }, NOW).authority, 'uncertain')
   assert.equal(m.authorityOf(hit(), { reviewAfter: '2026-12-01T00:00:00Z', reviewedAt: '2026-12-02T00:00:00Z' }, NOW).authority, 'allowed')
@@ -137,7 +141,7 @@ test('only a real, unprotected folder may be emptied, by one approval', () => {
   assert.deepEqual(m.canEmptyRoom('Projects'), { ok: true, room: 'projects' })
   assert.equal(m.canEmptyRoom('dream-log').ok, false)
   assert.equal(m.canEmptyRoom('   ').ok, false)
-  assert.equal(m.emptyApprovalText('projects', 34), 'Dan wants to empty the "projects" folder: 34 memories. This cannot be undone.')
+  assert.equal(m.emptyApprovalText('projects', 34), 'Dan wants to empty the "projects" folder: 34 memories. A copy is kept on the server for 30 days.')
   assert.match(m.emptyApprovalText('facts', 1), /1 memory\./)
 })
 
@@ -153,4 +157,18 @@ test('a real MemPalace server: store, find and delete through the relay\'s MCP c
   await mcp.call('mempalace_delete_drawer', { drawer_id: added.drawer_id })
   const bad = new McpClient(live, { label: 'memory', headers: { authorization: 'Bearer wrong' } })
   await assert.rejects(bad.call('mempalace_status', {}), /memory server answered 401/)
+})
+
+test('remember files only into the agreed folders', () => {
+  assert.deepEqual([...m.FOLDERS], ['people', 'work', 'projects', 'decisions', 'preferences', 'health', 'home', 'facts'])
+  assert.equal(m.folderFor('projects'), 'projects')
+  assert.equal(m.folderFor('Preference'), 'preferences')
+  assert.equal(m.folderFor('People'), 'people')
+  assert.equal(m.folderFor('coffee'), 'facts')
+  assert.equal(m.folderFor(''), 'facts')
+  assert.equal(m.folderFor(undefined), 'facts')
+  // System rooms cannot be written by remember.
+  assert.equal(m.folderFor('dream_log'), 'facts')
+  assert.equal(m.folderFor('conversations'), 'facts')
+  assert.equal(m.folderFor('quarantine'), 'facts')
 })

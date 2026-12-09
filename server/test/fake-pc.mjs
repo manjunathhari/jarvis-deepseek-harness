@@ -515,7 +515,7 @@ if (process.env.EXPECT_MEMORY === '1') {
     c.setApprovalAnswer('rejected')
     const kept = await turn(c, 'empty the projects folder')
     const card = await c.next(f => f.type === 'approval.request', 2_000)
-    assert.match(card.reason, /Dan wants to empty the "projects" folder: 1 memory\. This cannot be undone\./)
+    assert.match(card.reason, /Dan wants to empty the "projects" folder: 1 memory\. A copy is kept on the server for 30 days\./)
     assert.match(kept.reply, /Not emptied/)
     c.setApprovalAnswer('allowed-once')
     assert.match((await turn(c, 'empty the projects folder')).reply, /Emptied the "projects" folder: 1 memory gone\./)

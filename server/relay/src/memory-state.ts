@@ -9,7 +9,7 @@
  * file is moved aside rather than allowed to break a conversation.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { MemoryGateEntry } from './memory-policy.js'
@@ -188,4 +188,44 @@ export function audit(file: string, event: Record<string, unknown>): void {
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`)
   } catch { /* best effort */ }
+}
+
+// ── copies of emptied folders ────────────────────────────────────────────────
+
+/** Where a copy of each emptied folder is kept: <dream dir>/emptied/<room>-<time>.jsonl. */
+export function emptiedDir(env: Record<string, string | undefined> = process.env): string {
+  return join(dreamDir(env), 'emptied')
+}
+
+/** A new copy file for one emptying of one room. */
+export function emptiedFile(dir: string, room: string, now = new Date()): string {
+  const stamp = now.toISOString().replace(/[:.]/g, '-')
+  return join(dir, `${room.replace(/[^a-z0-9_]/g, '_')}-${stamp}.jsonl`)
+}
+
+/**
+ * Append memories to the copy before they are deleted. Unlike the audit this is
+ * NOT best effort: it throws, and the caller must not delete what it could not copy.
+ * Only the owner can read it (the text is the user's own memories).
+ */
+export function appendEmptied(file: string, drawers: Array<Record<string, unknown>>): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const lines = drawers.map(d => JSON.stringify(d)).join('\n')
+  if (lines !== '') appendFileSync(file, `${lines}\n`, { mode: 0o600 })
+  chmodSync(file, 0o600)
+}
+
+/** Remove copies older than keepDays. Returns how many were removed. Never throws. */
+export function pruneEmptied(dir: string, keepDays: number, now = Date.now()): number {
+  let removed = 0
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.jsonl')) continue
+      const file = join(dir, name)
+      try {
+        if (now - statSync(file).mtimeMs > keepDays * 24 * 60 * 60 * 1000) { unlinkSync(file); removed++ }
+      } catch { /* skip one unreadable file */ }
+    }
+  } catch { /* no folder yet */ }
+  return removed
 }
