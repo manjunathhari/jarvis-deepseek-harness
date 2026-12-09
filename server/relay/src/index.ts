@@ -68,6 +68,7 @@ import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from 
 import { ERROR_RULES, ErrorBook, registerErrorTools, takeReport } from './errors.js'
 import { registerErrorsPanel, registerErrorsPanelTool } from './errors-panel.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools } from './eval.js'
+import { registerHistoryTools } from './history.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -563,6 +564,18 @@ export function apply(ctx: Context): void {
     process.env.JARVIS_ACTIVITY_DIR ?? join(settings.dshHome, 'jarvis-activity'), Date.now,
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
+  // ── the chat, searchable (docs/history.md) ──
+  if (process.env.JARVIS_HISTORY !== '0') {
+    const days = Number(process.env.JARVIS_HISTORY_DAYS ?? 90)
+    const history = registerHistoryTools(ctx, {
+      dir: process.env.JARVIS_HISTORY_DIR ?? join(settings.dshHome, 'jarvis-history'),
+      chatFile: process.env.JARVIS_CHAT_LOG ?? join(settings.dshHome, 'jarvis-chat', 'chat.jsonl'),
+      keepDays: Number.isFinite(days) && days > 0 ? days : 90,
+      isDan: agent => ownsAgent(agent),
+    })
+    if (history !== undefined) process.stdout.write(`jarvis-relay: history search on (${history.keepDays} days)\n`)
+  }
+
   // ── the error book: what went wrong on the server, the PC and the phone (docs/errors.md) ──
   let errorBook: ErrorBook | undefined
   let errorBookOffLogged = false
