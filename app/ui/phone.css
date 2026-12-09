@@ -172,10 +172,16 @@ body.ptt .phone .mic { opacity: 1; box-shadow: 0 0 0 6px color-mix(in srgb, var(
 /* The chat saved on this phone, shown while offline; things still waiting for the user. */
 .phone .chat-offline { flex: none; margin: 4px 14px 0; padding: 6px 10px; border-radius: 10px; font-size: 13px; color: #fcd34d; background: rgba(251,191,36,.12); }
 .phone .waiting { flex: none; display: flex; flex-direction: column; gap: 6px; margin: 6px 14px 0; }
-.phone .waiting .wait { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 12px; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); font-size: 14px; }
-.phone .waiting .wait span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.phone .waiting .wait { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 12px; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); font-size: 14px; }
+.phone .waiting .wait .wait-text { flex: 1; min-width: 0; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-right: 4px; }
+.phone .waiting .wait-actions { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .phone .waiting .wait button { flex: none; min-height: 36px; padding: 0 12px; border: 0; border-radius: 10px; background: rgba(56,189,248,.3); color: inherit; font-size: 14px; }
+.phone .waiting .wait .wait-close { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 0; border-radius: 50%; background: rgba(255,255,255,.08); font-size: 20px; line-height: 1; }
 
 /* Force stop, shown when Dan is stuck on a reply (busy). */
 .msg .force-stop { display: inline-block; margin-left: 8px; padding: 6px 14px; border-radius: 999px; border: 1px solid rgba(255,120,120,.6);
   background: rgba(255,80,80,.2); color: #ffd7d7; font: inherit; font-size: 14px; }
+
+/* Alfred questions closed with the X, still unanswered: tap to show them again. */
+.phone .waiting-btn { font-size: 15px !important; color: #fbbf24; }
+.phone .waiting-btn span { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 2px; border-radius: 999px; background: rgba(251,191,36,.2); font-size: 12px; }

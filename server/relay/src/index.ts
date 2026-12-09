@@ -1461,7 +1461,7 @@ export function apply(ctx: Context): void {
     for (const j of alfred?.store.all() ?? []) {
       if (j.id.startsWith('q') || ENDED.has(j.state)) continue
       const what = j.request.replace(/\s+/g, ' ').slice(0, 80)
-      if (j.question) out.push({ kind: 'alfred', id: j.id, text: `Alfred asks (${j.id}, ${what}): ${j.question.slice(0, 600)}` })
+      if (j.question) out.push({ kind: 'alfred', id: j.id, text: `Alfred asks (${j.id}, ${what}): ${j.question.slice(0, 2000)}` })
       else if (j.state === 'awaiting_review') out.push({ kind: 'alfred', id: j.id, text: `Alfred's plan for ${j.id} (${what}) is waiting for your OK.` })
     }
     return out.slice(0, 20)

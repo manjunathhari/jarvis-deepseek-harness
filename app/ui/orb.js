@@ -178,15 +178,45 @@ function renderChat() {
 }
 
 // Things still waiting for the user when the app (re)connects: an Alfred question, a plan to OK.
+// The X hides a card on this device only: the question stays open for Alfred, and Dan and the
+// jobs panel still have it. A new or changed question shows again.
+const WAIT_HIDDEN_KEY = 'dan.waitingHidden';
+const waitKey = (p) => `${p.id}\u0000${p.text}`;
+function hiddenWaits() {
+  try { return new Set(JSON.parse(localStorage.getItem(WAIT_HIDDEN_KEY) || '[]')); } catch { return new Set(); }
+}
+let lastWaiting = [];
 function showWaiting(items) {
+  lastWaiting = items;
+  const hidden = hiddenWaits();
+  // Forget hidden cards whose question is gone, so the list stays small.
+  const live = new Set(items.map(waitKey));
+  const kept = [...hidden].filter((k) => live.has(k));
+  if (kept.length !== hidden.size) localStorage.setItem(WAIT_HIDDEN_KEY, JSON.stringify(kept));
+  const shown = items.filter((p) => !hidden.has(waitKey(p)));
   const box = $('waiting');
-  box.replaceChildren(...items.map((p) => {
+  box.replaceChildren(...shown.map((p) => {
     const row = document.createElement('div');
     row.className = 'wait';
     const t = document.createElement('span');
+    t.className = 'wait-text';
+    t.tabIndex = 0;
     t.textContent = p.text;
+    const actions = document.createElement('div');
+    actions.className = 'wait-actions';
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'wait-close';
+    x.title = 'Close for now (Alfred still waits; the Waiting tab brings it back)';
+    x.setAttribute('aria-label', 'Hide this card');
+    x.textContent = '\u00d7';
+    x.addEventListener('click', () => {
+      localStorage.setItem(WAIT_HIDDEN_KEY, JSON.stringify([...hiddenWaits(), waitKey(p)]));
+      showWaiting(lastWaiting);
+    });
     const b = document.createElement('button');
     b.type = 'button';
+    b.className = 'wait-reply';
     b.textContent = 'Reply';
     b.addEventListener('click', () => {
       const input = $('chat-input');
@@ -194,11 +224,21 @@ function showWaiting(items) {
       input.dispatchEvent(new Event('input'));
       input.focus();
     });
-    row.append(t, b);
+    actions.append(x, b);
+    row.append(t, actions);
     return row;
   }));
-  box.hidden = items.length === 0;
+  box.hidden = shown.length === 0;
+  // The Waiting tab: questions closed with the X, still unanswered. Tapping it shows them again.
+  const closed = items.length - shown.length;
+  $('waiting-count').textContent = String(closed);
+  $('waiting-btn').hidden = closed === 0;
 }
+$('waiting-btn').addEventListener('click', () => {
+  localStorage.removeItem(WAIT_HIDDEN_KEY);
+  showWaiting(lastWaiting);
+  $('waiting').scrollIntoView({ block: 'nearest' });
+});
 
 function showOffline() {
   $('chat-offline').hidden = !(linkStatus === 'offline' || linkStatus === 'refused') || saved.messages.length === 0;
