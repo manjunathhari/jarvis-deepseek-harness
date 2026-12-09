@@ -123,7 +123,11 @@ test('an emptied folder leaves a private copy that is pruned after the keep time
   const { dir } = scratch(t)
   const copies = join(dir, 'emptied')
   const file = s.emptiedFile(copies, 'projects', new Date('2026-12-09T13:00:00Z'))
-  assert.match(file, /emptied\/projects-2026-12-09T13-00-00-000Z\.jsonl$/)
+  assert.match(file, /emptied\/projects-2026-12-09T13-00-00-000Z-[a-z0-9]+\.jsonl$/)
+  assert.notEqual(s.emptiedFile(copies, 'projects', new Date('2026-12-09T13:00:00Z')), file)
+  // Nothing to copy writes nothing (and does not throw).
+  s.appendEmptied(file, [])
+  assert.equal(existsSync(file), false)
   s.appendEmptied(file, [{ drawer_id: 'drawer_dan_projects_1', content: 'one', room: 'projects' }])
   s.appendEmptied(file, [{ drawer_id: 'drawer_dan_projects_2', content: 'two', room: 'projects' }])
   const lines = readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l))

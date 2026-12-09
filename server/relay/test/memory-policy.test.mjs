@@ -98,15 +98,15 @@ test('authority: the first reason wins, and a fresher date does not talk a quara
   assert.equal(m.authorityOf(hit(), { status: 'quarantined', reviewedAt: '2026-12-01T00:00:00Z' }, NOW).authority, 'quarantined')
 })
 
-test('authority: age and review dates demote a fact, not a dated transcript', () => {
+test('authority: age and review dates demote a fact; a transcript has its own label', () => {
   const old = hit({ at: NOW - 400 * DAY, when: '2025-11-01' })
   assert.equal(m.authorityOf(old, undefined, NOW).authority, 'uncertain')
   assert.match(m.authorityOf(old, undefined, NOW).reason, /never confirmed/)
   // Confirmed after it was saved: allowed again.
   assert.equal(m.authorityOf(old, { reviewedAt: '2026-11-01T00:00:00Z' }, NOW).authority, 'allowed')
   // A transcript holds Dan's own earlier replies too, so it is never asserted, new or old.
-  assert.equal(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT, at: NOW - 400 * DAY }), undefined, NOW).authority, 'uncertain')
-  assert.equal(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT, at: NOW - DAY }), undefined, NOW).authority, 'uncertain')
+  assert.equal(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT, at: NOW - 400 * DAY }), undefined, NOW).authority, 'transcript')
+  assert.equal(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT, at: NOW - DAY }), undefined, NOW).authority, 'transcript')
   assert.match(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT }), undefined, NOW).reason, /past conversation/)
   // A quarantine still wins over the transcript label.
   assert.equal(m.authorityOf(hit({ room: m.ROOM_TRANSCRIPT }), { status: 'quarantined' }, NOW).authority, 'quarantined')
@@ -164,6 +164,7 @@ test('remember files only into the agreed folders', () => {
   assert.equal(m.folderFor('projects'), 'projects')
   assert.equal(m.folderFor('Preference'), 'preferences')
   assert.equal(m.folderFor('People'), 'people')
+  assert.equal(m.folderFor('homes'), 'home')
   assert.equal(m.folderFor('coffee'), 'facts')
   assert.equal(m.folderFor(''), 'facts')
   assert.equal(m.folderFor(undefined), 'facts')

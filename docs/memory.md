@@ -44,9 +44,11 @@ server, this moves there unchanged (copy the `memory-data` volume).
   on the orb, and the user confirms once. Only Dan's wing; the `dream_log` room
   is protected. Up to 5,000 memories per call, in batches of 500, then it says
   how many remain. Before each batch is deleted, its full text is copied to
-  `$DSH_HOME/dream/emptied/<room>-<time>.jsonl` (owner-only); if the copy fails,
-  nothing more is deleted. Copies are removed after 30 days. To undo, the copy
-  can be re-filed with `mempalace_add_drawer`.
+  `$DSH_HOME/dream/emptied/<room>-<time>-<tag>.jsonl` (owner-only, flushed to
+  disk); if the copy fails, or a batch deletes nothing, it stops. Copies are
+  removed after 30 days (checked daily). This is an operator's recovery, not an
+  undo Dan can do: re-file lines with `mempalace_add_drawer`. A folder over 5,000
+  memories needs one approval per 5,000; each card shows the count left.
 - `dream_status()`: the folders and their counts, plus how many memories are
   quarantined, conflicted, superseded, derived or due for a re-check.
 - **Auto-filing**: after each completed turn, the relay files "the user said/typed:
@@ -70,7 +72,8 @@ Every recall hit is labelled:
 | Label | Meaning | What Dan is told |
 |---|---|---|
 | `allowed` | current and uncontested | may be used |
-| `uncertain` | a past conversation; or a fact over a year old and never confirmed; or a review came due | use as a candidate and say why |
+| `transcript` | a past conversation (Dan's own replies included) | use when it answers; say when it was said; not confirmed |
+| `uncertain` | a fact over a year old and never confirmed, or a review came due | use as a candidate and say why |
 | `conflicted` | two versions exist | show both and ask which is current |
 | `derived` | a summary the dream wrote, not the user | never a user statement |
 | `quarantined` | set aside until confirmed | hidden by default |
@@ -84,7 +87,7 @@ something was last confirmed — so losing it costs labels, never memories. It i
 written atomically, and an unreadable file is moved aside rather than allowed to
 fail a turn.
 
-Transcripts (`conversations`) are always `uncertain`: they record what was said,
+Transcripts (`conversations`) are always labelled `transcript`: they record what was said,
 and Dan's own earlier replies (guesses included) are in them, so they are never
 asserted as confirmed facts. A saved fact, which quietly ages, is demoted after a
 year with no confirmation.

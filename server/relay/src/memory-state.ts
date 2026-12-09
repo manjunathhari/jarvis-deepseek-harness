@@ -9,7 +9,7 @@
  * file is moved aside rather than allowed to break a conversation.
  */
 
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, closeSync, fsyncSync, openSync, writeSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { MemoryGateEntry } from './memory-policy.js'
@@ -103,7 +103,7 @@ export function saveState(file: string, state: DreamState): void {
   state.updatedAt = new Date().toISOString()
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.tmp`
-  writeFileSync(tmp, JSON.stringify(state))
+  writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 })
   try {
     renameSync(tmp, file)
   } catch (error) {
@@ -200,7 +200,8 @@ export function emptiedDir(env: Record<string, string | undefined> = process.env
 /** A new copy file for one emptying of one room. */
 export function emptiedFile(dir: string, room: string, now = new Date()): string {
   const stamp = now.toISOString().replace(/[:.]/g, '-')
-  return join(dir, `${room.replace(/[^a-z0-9_]/g, '_')}-${stamp}.jsonl`)
+  const tag = Math.random().toString(36).slice(2, 8)
+  return join(dir, `${room.replace(/[^a-z0-9_]/g, '_')}-${stamp}-${tag}.jsonl`)
 }
 
 /**
@@ -209,9 +210,16 @@ export function emptiedFile(dir: string, room: string, now = new Date()): string
  * Only the owner can read it (the text is the user's own memories).
  */
 export function appendEmptied(file: string, drawers: Array<Record<string, unknown>>): void {
+  if (drawers.length === 0) return
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const lines = drawers.map(d => JSON.stringify(d)).join('\n')
-  if (lines !== '') appendFileSync(file, `${lines}\n`, { mode: 0o600 })
+  // Flushed to disk before returning: the caller deletes right after, and a power cut
+  // must not keep the delete while losing the copy.
+  const fd = openSync(file, 'a', 0o600)
+  try {
+    writeSync(fd, `${lines}\n`)
+    fsyncSync(fd)
+  } finally { closeSync(fd) }
   chmodSync(file, 0o600)
 }
 

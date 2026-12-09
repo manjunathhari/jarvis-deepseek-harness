@@ -490,7 +490,7 @@ if (process.env.EXPECT_MEMORY === '1') {
     await turn(c, 'The spare key is under the blue flowerpot.')
     await sleep(1_500) // filing runs in the background after turn.end
     const t = await turn(c, 'recall spare key flowerpot')
-    assert.match(t.reply, /\(conversations, uncertain — a past conversation[^)]*\)[^:]*\): .*the user typed: The spare key is under the blue flowerpot\./)
+    assert.match(t.reply, /\(conversations, transcript — a past conversation[^)]*\)[^:]*\): .*the user typed: The spare key is under the blue flowerpot\./)
   })
 
   await check('memory: forget asks on the orb; no keeps it, yes deletes it', async () => {
