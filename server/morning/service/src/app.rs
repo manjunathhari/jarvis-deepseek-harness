@@ -535,7 +535,7 @@ impl App {
             weather: d.weather.clone(),
             top: d.top.clone(),
             feeds,
-            ticker: news::ticker(&d.feeds, 20),
+            ticker: news::ticker(&self.sources, &d.feeds, 20),
             channels: Vec::new(),
             youtube: self.youtube_key.is_some(),
             search: self.search.lock().unwrap().last.get(device_key(device)).cloned(),

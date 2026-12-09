@@ -39,7 +39,7 @@ This is Phase 1. The plan, with the later phases, is the Claude Doc "Morning Roo
 | `morning_open` | Opens the room on the device the user is using, or refreshes it. Returns a short line: weather, the most-covered story, any feed that is down. |
 | `morning_close` | Closes it (and its player). |
 | `room_tile` | `add`, `remove`, `move`, `resize`, `expand`, `collapse`, `restore`, `reset`, `list`. Tiles are named loosely ("player", "india", "Bengaluru"). On the phone a move's `y` is the place in the list. |
-| `news_digest` | Headlines for `world`, `india` or `local`, with how many outlets carry each story. |
+| `news_digest` | Headlines for `world`, `india`, `local` or `sport`, with how many outlets carry each story. |
 | `top_story` | The story most outlets are covering, and which outlets. |
 | `yt_live` | Lists the channels, or finds one channel's live stream. |
 | `yt_play` | Plays a live stream (or a video id, or result N of the last search) in one of the room's players, muted unless asked. `player` 1 to 3; without it, the player last talked about, else the first idle one, else player 1. |
@@ -64,6 +64,7 @@ binary. `MORNING_SOURCES` may point at another file.
 | World | BBC, The Guardian, NPR, Al Jazeera RSS | 10 min (ETag / Last-Modified) |
 | India | NDTV, The Hindu, Indian Express, BBC India; Google News India when fewer than 8 stories | 10 min |
 | Bengaluru & Karnataka | The Hindu (Bangalore, Karnataka), Deccan Herald (optional); Google News search as fallback | 10 min |
+| Sport | The Hindu Sport RSS | 10 min |
 | Most covered | GDELT's article list, checked against Google News top stories; falls back to the room's own feeds | 15 min, and right after the first feeds land |
 | YouTube | public uploads feeds (free) + one batched `videos.list` (1 unit); a live `search.list` (100 units) at most every 6 h per all-day channel, at most 20 a day | 5 min |
 

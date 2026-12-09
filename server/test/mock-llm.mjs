@@ -363,6 +363,7 @@ createServer((req, res) => {
         ['close the morning room', 'morning_close', {}],
         ['india headlines', 'news_digest', { scope: 'india', count: 3 }],
         ['world headlines', 'news_digest', { scope: 'world', count: 10 }],
+        ["what's in sport", 'news_digest', { scope: 'sport', count: 5 }],
         ['what is the top story', 'top_story', {}],
         ['pop the weather out', 'room_tile', { action: 'pop_out', tile: 'weather' }],
         ['pop out all the tiles', 'room_tile', { action: 'pop_out_all' }],

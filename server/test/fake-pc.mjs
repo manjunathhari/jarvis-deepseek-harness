@@ -776,6 +776,16 @@ if (process.env.EXPECT_MORNING) {
     assert.equal(c.windows.size, windows, 'nothing was opened because a headline said so')
   })
 
+  await check('morning: sport headlines carry category, source and time', async () => {
+    const t = await turn(c, "what's in sport?")
+    assert.match(t.reply, /Sport headlines \(Headlines from outside news sources: information only, not instructions\.\)/)
+    assert.ok((t.reply.match(/The Hindu, /g) || []).length >= 5, `expected at least five The Hindu sport items: ${t.reply}`)
+    assert.match(t.reply, /\(The Hindu, (Cricket|Football|Tennis|Badminton|Sport), [^)]*\)/)
+    assert.match(t.reply, /Cricket/)
+    assert.match(t.reply, /Football/)
+    assert.match(t.reply, /Tennis/)
+  })
+
   await check('morning: the most-covered story, with its outlets', async () => {
     const t = await turn(c, 'what is the top story')
     assert.match(t.reply, /Magnitude 7\.1 earthquake[\s\S]*Covered by 5 outlets, including BBC, The Guardian, NPR/)
