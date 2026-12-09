@@ -54,7 +54,7 @@ import { guardSettings, onRequestWhileBusy, overLimit } from './turn-guard.js'
 import { WindowAcks } from './window-acks.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
-import { programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
+import { cookiesInfo, programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
 import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
@@ -782,6 +782,7 @@ export function apply(ctx: Context): void {
         missing: VIDEO_TOOLS.filter(name => ctx.tools.get(name) === undefined),
         ...videoPluginVersion(),
         version: (tool, signal) => programVersion(tool, signal),
+        cookies: () => cookiesInfo(),
       },
       todo: {
         summary: () => todoStore.summary(clockOf(morningZone(), Date.now())),

@@ -314,7 +314,8 @@ test('video.ytdlp / video.ffmpeg: version when found, fail when the tools are lo
   const found = { 'yt-dlp': { ok: true, version: '2026.12.06', path: '/usr/local/bin/yt-dlp' }, ffmpeg: { ok: true, version: '5.1.8-0+deb12u1', path: 'ffmpeg' } }
   const video = (loaded, answers, extra = {}) => ({ video: { loaded, missing: loaded ? [] : ['video_probe', 'video_storyboard', 'video_subtitles', 'video_zoom'], plugin: '0.8.5', version: async tool => answers[tool], ...extra } })
   let out = await run(video(true, found), 'video')
-  assert.deepEqual(Object.keys(out).sort(), ['video.ffmpeg', 'video.tools', 'video.ytdlp'])
+  assert.deepEqual(Object.keys(out).sort(), ['video.cookies', 'video.ffmpeg', 'video.tools', 'video.ytdlp'])
+  assert.equal(out['video.cookies'].status, 'skipped')
   assert.equal(out['video.tools'].status, 'ok')
   assert.equal(out['video.tools'].detail, 'video tools loaded (dsh-video-storyboard 0.8.5): video_probe, video_storyboard, video_subtitles, video_zoom')
   assert.equal(out['video.ytdlp'].status, 'ok')
@@ -341,6 +342,27 @@ test('video.tools: names the missing tools and why (not installed, or installed 
   out = await run({ video: { ...base, loaded: false, missing: ['video_probe', 'video_storyboard'] } }, 'video')
   assert.match(out['video.tools'].detail, /^not loaded: video_probe, video_storyboard; the dsh-video-storyboard plugin is not installed/)
   assert.equal((await run({}, 'video'))['video.tools'].status, 'skipped')
+})
+
+test('video.cookies: none warns, a signed-in file is ok until it expires, never shows a value', async () => {
+  const day = 86_400_000
+  const with_ = c => ({ video: { loaded: true, missing: [], version: async () => ({ ok: true, version: 'x' }), cookies: () => c } })
+  let out = await run(with_({ set: false }), 'video')
+  assert.equal(out['video.cookies'].status, 'warn')
+  assert.match(out['video.cookies'].detail, /^none set up: YouTube may refuse the server .* JARVIS_YT_COOKIES/)
+  out = await run(with_({ set: true, error: 'the file is missing' }), 'video')
+  assert.equal(out['video.cookies'].status, 'fail')
+  out = await run(with_({ set: true, youtube: 0 }), 'video')
+  assert.equal(out['video.cookies'].status, 'fail')
+  out = await run(with_({ set: true, youtube: 9 }), 'video')
+  assert.equal(out['video.cookies'].status, 'warn')
+  assert.match(out['video.cookies'].detail, /no sign-in cookie/)
+  out = await run(with_({ set: true, youtube: 9, loginExpiresMs: NOW + 30 * day }), 'video')
+  assert.equal(out['video.cookies'].status, 'ok')
+  assert.equal(out['video.cookies'].detail, `9 youtube.com cookies, signed in until ${new Date(NOW + 30 * day).toISOString().slice(0, 10)} (YouTube can end the session sooner)`)
+  out = await run(with_({ set: true, youtube: 9, loginExpiresMs: NOW - day }), 'video')
+  assert.equal(out['video.cookies'].status, 'fail')
+  assert.match(out['video.cookies'].detail, /sign-in expired/)
 })
 
 test('relay.errors: quiet is ok, new or fatal errors warn, no book is skipped', async () => {

@@ -52,8 +52,28 @@ set. Neither is set up for Dan, so a video without captions gets a storyboard wi
 ## Known limits
 
 - CI result (7 Dec): from a GitHub runner, YouTube asked for a signed-in session, as expected for cloud IPs. The VPS is untested until deploy.
-- YouTube may ask a server's IP to sign in ("confirm you're not a bot"). Then the plugin needs a
-  `cookies.txt` (`DSH_VIDEO_COOKIES`); none is set up. Try the link first.
+- 9 Dec: from the VPS too, YouTube refused both test links ("needs a signed-in session"). The fix is
+  YouTube cookies, below.
+
+## YouTube cookies
+
+YouTube refuses the server's IP without a signed-in session, so the video tools get a `cookies.txt`.
+
+1. Use a spare Google account, never the main one (YouTube can flag accounts used from servers).
+2. In a private browser window: sign in, open youtube.com, play a video for a few seconds, export the
+   youtube.com cookies with the "Get cookies.txt LOCALLY" extension, then close the window without
+   signing out (signing out ends the session the cookies belong to).
+3. The thread that deploys sets `JARVIS_YT_COOKIES` to the file in base64 (`base64 -w0 cookies.txt`) in
+   jarvis-brain's env (vps_docker_get, keep every other line; never in hPanel's Docker Manager) and restarts.
+
+At start the entrypoint writes it to `/data/secrets/youtube-cookies.txt` (0600, folder 0700) only when the
+value is new, so cookies yt-dlp refreshes survive restarts; points `DSH_VIDEO_COOKIES` at it; and removes
+`JARVIS_YT_COOKIES` from the environment before DSH starts. A value that is not a base64 cookies.txt with
+youtube.com cookies is ignored. The log says `video cookies: N youtube.com cookies in use`, never a value.
+`health_check video` shows `video.cookies`: none = warn, signed in until a date = ok, expired = fail.
+When YouTube ends the session (it can, any time), make a new file the same way.
+
+The file is a login: never in git, the project files or a chat log once deployed.
 
 ## Review of dsh-video-storyboard 0.8.5 (7 Dec)
 
