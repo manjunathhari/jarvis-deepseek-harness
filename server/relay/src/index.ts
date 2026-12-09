@@ -34,6 +34,8 @@ import { deviceLine, placesStatus, type Where } from './place.js'
 interface TurnContext { screen?: Screen; clock?: Clock; where?: Where }
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
+import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
+import { PERFORMANCE_RULES, registerPerformanceTool } from './performance.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
@@ -790,6 +792,29 @@ export function apply(ctx: Context): void {
     }
   }
   registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })
+  // Performance numbers from the activity log (docs/performance.md). Off with JARVIS_PERFORMANCE=0.
+  const performanceOn = process.env.JARVIS_PERFORMANCE !== '0'
+  if (performanceOn) registerPerformanceTool(ctx, hours => activity.read(hours))
+  process.stdout.write(`jarvis-relay: performance ${performanceOn ? 'on' : 'off'}\n`)
+  // Document library (docs/documents.md): Dan's index of files in his library and workspace. Off with JARVIS_DOCUMENTS=0.
+  const documentsOn = process.env.JARVIS_DOCUMENTS !== '0'
+  if (documentsOn) {
+    const library = new Library(
+      process.env.JARVIS_DOCUMENTS_DIR ?? join(settings.dshHome, 'jarvis-documents', 'library'),
+      [settings.workspace, ...(process.env.JARVIS_DOCUMENTS_ROOTS ?? '').split(':')],
+    )
+    registerDocumentTools(ctx, {
+      library,
+      async admit(images) {
+        const store = (ctx as unknown as { get(name: string): unknown }).get('attachments') as
+          { saveImages(images: Array<{ data: Uint8Array; mediaType: string }>): Promise<readonly unknown[]> } | undefined
+        return store === undefined ? undefined : [...await store.saveImages(images)]
+      },
+    })
+    process.stdout.write(`jarvis-relay: documents on (${library.dir})\n`)
+  } else {
+    process.stdout.write('jarvis-relay: documents off\n')
+  }
 
   // ── todo: the user's list, one JSON file on the server (docs/todo.md) ──
   registerTodoTool(ctx, {
@@ -1114,6 +1139,23 @@ export function apply(ctx: Context): void {
           name: 'deployment:errors',
           order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
           text: ERROR_RULES,
+          interpolate: false,
+        })
+      }
+      // Documents and performance: their own sections, only when their tools exist.
+      if (documentsOn) {
+        agentCtx.systemPrompt.section({
+          name: 'deployment:documents',
+          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+          text: DOCUMENT_RULES,
+          interpolate: false,
+        })
+      }
+      if (performanceOn) {
+        agentCtx.systemPrompt.section({
+          name: 'deployment:performance',
+          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+          text: PERFORMANCE_RULES,
           interpolate: false,
         })
       }

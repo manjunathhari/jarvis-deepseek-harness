@@ -166,7 +166,7 @@ const BASE_TILE_TYPES = new Set(['weather', 'top-story', 'headlines', 'ticker', 
 
 /** Did a device refuse a room because its app predates one of the room's fields or tile types? */
 export function isOlderAppRefusal(error: string | undefined): boolean {
-  return !!error && /unknown room field|unknown variant|room must|tile type/i.test(error)
+  return !!error && /unknown room field|unknown variant|room must|tile type|room field \S+ has the wrong type/i.test(error)
 }
 
 /** The room as an app built before phase 2B accepts it: base fields only, no Search tile. */
@@ -176,6 +176,44 @@ export function olderAppRoom(room: Record<string, unknown>): Record<string, unkn
   const layout = out.layout as { tiles?: Array<{ type?: string }> } | undefined
   if (layout && Array.isArray(layout.tiles)) out.layout = { ...layout, tiles: layout.tiles.filter(t => BASE_TILE_TYPES.has(String(t.type))) }
   return out
+}
+
+/** The room field an app refused by name ("unknown room field quota", "room field quota has the wrong type"). */
+export function refusedField(error: string | undefined): string | undefined {
+  const e = error ?? ''
+  return (/unknown room field\W*([A-Za-z_][A-Za-z0-9_]*)/i.exec(e) ?? /room field\W*([A-Za-z_][A-Za-z0-9_]*)\W*has the wrong type/i.exec(e))?.[1]
+}
+
+/** The room without the named fields. */
+export function withoutFields(room: Record<string, unknown>, drop: ReadonlySet<string>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(room).filter(([k]) => !drop.has(k)))
+}
+
+/**
+ * Send a room to a device whose app may be older (or newer) than some of its fields. The first
+ * "older app" refusal falls back to the fields and tiles every app knows, without the field it
+ * named; each later refusal that names a field still in the room drops that field too. A field
+ * the layout needs is never dropped. A server update never blocks the room.
+ */
+export async function sendRoom(
+  send: (room: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>,
+  full: Record<string, unknown>,
+  onOlder?: (error: string) => void,
+): Promise<{ ok: boolean; error?: string }> {
+  const dropped = new Set<string>()
+  let room = full
+  let based = false
+  for (let i = 0; i < 8; i++) {
+    const r = await send(room)
+    if (r.ok || !isOlderAppRefusal(r.error)) return r
+    onOlder?.(r.error!)
+    const field = refusedField(r.error)
+    if (field && field !== 'layout' && field in room) dropped.add(field)
+    else if (based) return r
+    room = withoutFields(based ? room : olderAppRoom(full), dropped)
+    based = true
+  }
+  return { ok: false, error: 'the app refused the room' }
 }
 
 const warnedOlder = new Set<string>()
@@ -559,12 +597,8 @@ export function makeRoomOps(client: MorningClient, bridge: RoomBridge, room: Roo
     const full = snapshot as unknown as Record<string, unknown>
     // An app built before a room field existed refuses the whole room ("unknown room field
     // quota"); send it the fields it knows instead, so a server update never blocks the room.
-    const send = async (frame: (room: Record<string, unknown>) => Record<string, unknown>, timeout: number) => {
-      const r = await bridge.windows.command(frame(full) as never, timeout)
-      if (r.ok || !isOlderAppRefusal(r.error)) return r
-      noteOlderApp(device, r.error!)
-      return bridge.windows.command(frame(olderAppRoom(full)) as never, timeout)
-    }
+    const send = (frame: (room: Record<string, unknown>) => Record<string, unknown>, timeout: number) =>
+      sendRoom(roomData => bridge.windows.command(frame(roomData) as never, timeout), full, e => noteOlderApp(device, e))
     const existing = openOn(device)
     if (existing) {
       const r = await send(room => ({ v: 1, type: 'window.update', windowId: existing, room }), 8_000)
@@ -778,9 +812,7 @@ export function registerMorningTools(ctx: Context, client: MorningClient, bridge
         const layout = await client.layoutOp(device, op)
         const id = openOn(device)
         if (id) {
-          const update = (room: Record<string, unknown>) => bridge.windows.command({ v: 1, type: 'window.update', windowId: id, room }, 5_000)
-          const r = await update({ layout } as unknown as Record<string, unknown>)
-          if (!r.ok && isOlderAppRefusal(r.error)) await update(olderAppRoom({ layout } as unknown as Record<string, unknown>))
+          await sendRoom(room => bridge.windows.command({ v: 1, type: 'window.update', windowId: id, room }, 5_000), { layout } as unknown as Record<string, unknown>)
         }
         return { ok: true, ...(id ? { windowId: id } : {}), message: `Done (${args.action}). Tiles on the ${device} now: ${layoutText(layout)}.${id ? '' : ' The room is not open there; it will look like this when it opens.'}` }
       } catch (e) { return failed(e) }

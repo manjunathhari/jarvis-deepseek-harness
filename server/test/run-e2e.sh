@@ -127,6 +127,11 @@ elif [ "${VIDEO_E2E:-1}" = 1 ]; then
   echo "SKIP video tools: no ffmpeg on this machine"
 fi
 
+# Dan's document library (docs/documents.md): two files to index, and one outside it that must stay out.
+mkdir -p "$DSH_HOME/jarvis-documents/library/Bills"
+echo "BESCOM electricity bill, March 2026: Rs 1,240" > "$DSH_HOME/jarvis-documents/library/Bills/electricity-march.txt"
+echo "Water bill paid" > "$DSH_HOME/jarvis-documents/library/Bills/water.txt"
+
 node "$ROOT/server/test/mock-llm.mjs" &
 JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" JARVIS_MODEL_CHOICES="mock-george,mock-fast" \
   JARVIS_TURN_STALE_MS=4000 JARVIS_TURN_GRACE_MS=3000 \

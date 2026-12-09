@@ -80,3 +80,48 @@ test('MCP answers are read from JSON and SSE bodies', () => {
   assert.equal(pickMessage('data: {"id":2}\n\n', 'text/event-stream', 3), undefined)
   assert.deepEqual(pickMessage('{"jsonrpc":"2.0","id":1,"error":{"message":"x"}}', 'application/json', 1)?.error, { message: 'x' })
 })
+
+// ── browse_fill and browse_scroll (the moves taken from Dan's live-browser plugin) ──
+
+const form = `- textbox "Search flights" [ref=e1]
+  - textbox "Full name" [ref=e2]
+  - checkbox "I agree to the terms" [ref=e3]
+  - checkbox "Window seat" [ref=e4]
+  - combobox "Class" [ref=e5]
+  - textbox "Card number" [ref=e6]`
+
+test('a form with only search boxes and harmless ticks fills without asking', () => {
+  assert.deepEqual(p.fillGate(form, [
+    { ref: 'e1', element: 'Search flights', kind: 'textbox', value: 'BLR to MYS' },
+    { ref: 'e4', element: 'Window seat', kind: 'checkbox', value: 'true' },
+    { ref: 'e5', element: 'Class', kind: 'combobox', value: 'Economy' },
+  ], 'https://example.com/'), { needsApproval: false })
+})
+
+test('a form with a name, an "I agree" tick or a card number asks once, card hidden', () => {
+  const g = p.fillGate(form, [
+    { ref: 'e2', element: 'Full name', kind: 'textbox', value: 'Dan' },
+    { ref: 'e3', element: 'Terms', kind: 'checkbox', value: 'true' },
+    { ref: 'e6', element: 'Card number', kind: 'textbox', value: '4111111111111111' },
+  ], 'https://shop.example.com/checkout')
+  assert.equal(g.needsApproval, true)
+  assert.match(g.reason, /fill 3 fields on shop\.example\.com/)
+  assert.match(g.reason, /"Dan"/)
+  assert.match(g.reason, /I agree/)
+  assert.doesNotMatch(g.reason, /4111/)
+  assert.match(g.reason, /hidden/)
+})
+
+test('a field not on the last page read always asks', () => {
+  assert.equal(p.fillGate(form, [{ ref: 'e99', element: 'Search', kind: 'textbox', value: 'x' }], 'https://a.com').needsApproval, true)
+  assert.equal(p.fillGate(form, [{ ref: 'e99', element: 'Box', kind: 'checkbox', value: 'true' }], 'https://a.com').needsApproval, true)
+})
+
+test('the scroll script carries only clamped numbers, never model text', () => {
+  assert.match(p.scrollScript(undefined, undefined, undefined), /scrollBy\(0, 600\)/)
+  assert.match(p.scrollScript(undefined, 10, -300), /scrollBy\(10, -300\)/)
+  assert.match(p.scrollScript(undefined, 1e9, -1e9), /scrollBy\(20000, -20000\)/)
+  assert.match(p.scrollScript(undefined, NaN, '1); alert(1'), /scrollBy\(0, 600\)/)
+  assert.match(p.scrollScript('top'), /scrollTo\(0, 0\)/)
+  assert.match(p.scrollScript('bottom'), /scrollHeight\)/)
+})

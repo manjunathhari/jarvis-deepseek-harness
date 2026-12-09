@@ -12,8 +12,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import {
-  ALLOWED_KEYS, checkUrl, clickGate, findElement, hostOf, isSecretField, pageFacts, snapshotBody, trimSnapshot, typeGate, type Gate,
+  ALLOWED_KEYS, checkUrl, clickGate, fillGate, findElement, hostOf, isSecretField, pageFacts, scrollScript, snapshotBody, trimSnapshot, typeGate,
+  type FillField, type Gate,
 } from './browse-policy.js'
+import { registerBrowseLive } from './browse-live.js'
 import { McpClient, McpError, type McpResult } from './mcp.js'
 import type { WindowBridge } from './tools.js'
 
@@ -70,7 +72,18 @@ export function registerBrowseTools(ctx: Context, bridge: WindowBridge, settings
   let page: PageState | undefined
   let webWindow: string | undefined
 
-  async function call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; text: string; result?: McpResult }> {
+  /** One browser job at a time: the page cannot take two clicks at once, and the live view's pictures queue behind Dan's moves. */
+  let tail: Promise<unknown> = Promise.resolve()
+  let lastMove = 0
+  function call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; text: string; result?: McpResult }> {
+    const run = () => callNow(name, args, signal)
+    const next = tail.then(run, run)
+    tail = next.catch(() => undefined)
+    return next
+  }
+
+  async function callNow(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; text: string; result?: McpResult }> {
+    if (name !== 'browser_take_screenshot') lastMove = Date.now()
     try {
       const result = await mcp.call(name, args, signal)
       const text = textOf(result)
@@ -182,22 +195,29 @@ export function registerBrowseTools(ctx: Context, bridge: WindowBridge, settings
   ctx.tools.register(defineTool({
     name: 'browse_click',
     description: 'Click a link or button on the open page, by its ref from the last page you read. '
+      + 'Set double for a double click. '
       + 'Buttons that buy, pay, sign in, send, submit, delete and the like wait for the user\'s yes on the orb.',
-    parameters: { ref: refParam, element: elementParam },
+    parameters: {
+      ref: refParam,
+      element: elementParam,
+      double: { type: 'boolean', description: 'Double click instead of a single click (opens an item, selects a word).' },
+    },
     output: pageOutput,
     async execute(args, exec) {
       if (page === undefined) return { ok: false, message: 'No page is open. Use browse_open or web_search first.' }
       const el = findElement(page.snapshot, args.ref)
       const refused = await approve(clickGate(el, args.element, page.url), 'browse_click', exec)
       if (refused !== undefined) return { ok: false, message: refused }
-      const clicked = await call('browser_click', { element: args.element.slice(0, 200), target: args.ref }, exec.signal)
+      const clicked = await call('browser_click', {
+        element: args.element.slice(0, 200), target: args.ref, ...(args.double === true ? { doubleClick: true } : {}),
+      }, exec.signal)
       if (!clicked.ok) return { ok: false, message: `Could not click ${args.element}: ${errorLine(clicked.text)}` }
       const landed = pageFacts(clicked.text).url
       if (landed !== '' && !landed.startsWith('about:') && !checkUrl(landed).ok) {
         await call('browser_navigate_back', {}, exec.signal)
         return { ok: false, message: `That led to ${landed}, which is off limits, so I went back.` }
       }
-      return await read(exec.signal, `Clicked ${args.element}.`)
+      return await read(exec.signal, `${args.double === true ? 'Double-clicked' : 'Clicked'} ${args.element}.`)
     },
   }))
 
@@ -287,6 +307,221 @@ export function registerBrowseTools(ctx: Context, bridge: WindowBridge, settings
       if (!r.ok) return { ok: false, message: `Could not open the web window: ${r.error ?? 'unknown error'}` }
       webWindow = windowId
       return { ok: true, message: `Opened web window ${windowId} showing ${url}.` }
+    },
+  }))
+
+  // ── More moves (from Dan's own live-browser plugin, 8 Dec), under the same rules ──
+
+  ctx.tools.register(defineTool({
+    name: 'browse_fill',
+    description: 'Fill several fields of a form on the open page at once, by their refs. Text fields take text, checkboxes and radios '
+      + '"true" or "false", dropdowns the visible option text. Unless every field is a search box, the whole form waits for one yes on the orb. '
+      + 'It never presses the submit button: click that afterwards with browse_click.',
+    parameters: {
+      fields: {
+        type: 'array', required: true, description: 'The fields, at most 30.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            ref: refParam,
+            element: elementParam,
+            kind: { type: 'string', enum: ['textbox', 'checkbox', 'radio', 'combobox', 'slider'], description: 'What kind of field (default textbox).' },
+            value: { type: 'string', required: true, description: 'Text, "true"/"false" for a tick box, or the option text.' },
+          },
+        },
+      },
+    },
+    output: pageOutput,
+    async execute(args, exec) {
+      if (page === undefined) return { ok: false, message: 'No page is open. Use browse_open or web_search first.' }
+      const raw = (Array.isArray(args.fields) ? args.fields : []) as Array<{ ref?: unknown; element?: unknown; kind?: unknown; value?: unknown }>
+      if (raw.length === 0) return { ok: false, message: 'Give at least one field.' }
+      if (raw.length > 30) return { ok: false, message: 'At most 30 fields at once.' }
+      const kinds = ['textbox', 'checkbox', 'radio', 'combobox', 'slider'] as const
+      const fields: FillField[] = raw.map(f => ({
+        ref: String(f.ref ?? ''),
+        element: String(f.element ?? f.ref ?? '').slice(0, 200),
+        kind: kinds.includes(f.kind as never) ? f.kind as FillField['kind'] : 'textbox',
+        value: String(f.value ?? '').slice(0, 2_000),
+      }))
+      const bad = fields.find(f => !/^[a-z0-9_-]{1,32}$/i.test(f.ref))
+      if (bad !== undefined) return { ok: false, message: `"${bad.ref.slice(0, 40)}" is not a ref from the page; read the page and use refs like e12.` }
+      const refused = await approve(fillGate(page.snapshot, fields, page.url), 'browse_fill', exec)
+      if (refused !== undefined) return { ok: false, message: refused }
+      const filled = await call('browser_fill_form', {
+        fields: fields.map(f => ({ target: f.ref, name: f.element, type: f.kind, value: f.value })),
+      }, exec.signal)
+      if (!filled.ok) return { ok: false, message: `Could not fill the form: ${errorLine(filled.text)}` }
+      return await read(exec.signal, `Filled ${fields.length} field${fields.length === 1 ? '' : 's'}: ${fields.map(f => f.element).join(', ').slice(0, 300)}.`)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'browse_select',
+    description: 'Choose an option in a dropdown on the open page, by its ref and the option\'s visible text.',
+    parameters: {
+      ref: refParam,
+      element: elementParam,
+      values: { type: 'array', required: true, items: { type: 'string' }, description: 'The option text (or texts, for a list that takes several).' },
+    },
+    output: pageOutput,
+    async execute(args, exec) {
+      if (page === undefined) return { ok: false, message: 'No page is open. Use browse_open or web_search first.' }
+      const values = (Array.isArray(args.values) ? args.values : []).map(v => String(v).slice(0, 200)).slice(0, 20)
+      if (values.length === 0) return { ok: false, message: 'Give the option to choose.' }
+      const el = findElement(page.snapshot, args.ref)
+      // Choosing "Subscribe" or "Delete account" from a list is the same as clicking it.
+      const refused = await approve(clickGate(el, `${args.element} ${values.join(' ')}`, page.url), 'browse_select', exec)
+      if (refused !== undefined) return { ok: false, message: refused }
+      const chosen = await call('browser_select_option', { element: args.element.slice(0, 200), target: args.ref, values }, exec.signal)
+      if (!chosen.ok) return { ok: false, message: `Could not choose in ${args.element}: ${errorLine(chosen.text)}` }
+      return await read(exec.signal, `Chose ${values.join(', ')} in ${args.element}.`)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'browse_hover',
+    description: 'Move the mouse over an element on the open page, to open a menu or show a tooltip.',
+    parameters: { ref: refParam, element: elementParam },
+    output: pageOutput,
+    async execute(args, exec) {
+      if (page === undefined) return { ok: false, message: 'No page is open. Use browse_open or web_search first.' }
+      const hovered = await call('browser_hover', { element: args.element.slice(0, 200), target: args.ref }, exec.signal)
+      if (!hovered.ok) return { ok: false, message: `Could not hover over ${args.element}: ${errorLine(hovered.text)}` }
+      return await read(exec.signal, `Hovering over ${args.element}.`)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'browse_scroll',
+    description: 'Scroll the open page: dy pixels down (negative goes up), dx sideways, or to the top or bottom. Says where the page ended up.',
+    parameters: {
+      dy: { type: 'number', description: 'Pixels down (default 600); negative scrolls up.' },
+      dx: { type: 'number', description: 'Pixels sideways (default 0).' },
+      to: { type: 'string', enum: ['top', 'bottom'], description: 'Jump to the top or the bottom instead.' },
+    },
+    output: pageOutput,
+    async execute(args, exec) {
+      if (page === undefined) return { ok: false, message: 'No page is open. Use browse_open or web_search first.' }
+      const out = await call('browser_evaluate', { function: scrollScript(args.to as 'top' | 'bottom' | undefined, args.dx, args.dy) }, exec.signal)
+      if (!out.ok) return { ok: false, message: `Could not scroll: ${errorLine(out.text)}` }
+      const where = (/### Result\n([\s\S]*?)(?:\n### |$)/.exec(out.text)?.[1] ?? '').replace(/\s+/g, '')
+      return { ok: true, message: `Scrolled.${where ? ` Position: ${where.slice(0, 200)}` : ''} Use browse_read to read what is on screen now.` }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'browse_tabs',
+    description: 'Your browser\'s tabs: list them, open a new one (optionally at an address), switch to one, or close one.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['list', 'new', 'select', 'close'] },
+      index: { type: 'integer', description: 'The tab\'s number from list, for select and close.' },
+      url: { type: 'string', description: 'Address for a new tab.' },
+    },
+    output: pageOutput,
+    async execute(args, exec) {
+      let url: string | undefined
+      if (args.action === 'new' && typeof args.url === 'string' && args.url.trim() !== '') {
+        const verdict = checkUrl(args.url)
+        if (!verdict.ok) return { ok: false, message: `Not opened: ${verdict.reason}.` }
+        url = verdict.url
+      }
+      const out = await call('browser_tabs', {
+        action: args.action,
+        ...(Number.isInteger(args.index) && (args.index as number) >= 0 ? { index: args.index } : {}),
+        ...(url !== undefined ? { url } : {}),
+      }, exec.signal)
+      if (!out.ok) return { ok: false, message: `Could not ${args.action} the tab: ${errorLine(out.text)}` }
+      if (args.action === 'list') return { ok: true, message: trimSnapshot(out.text, 4_000).text }
+      return await read(exec.signal, args.action === 'new' ? 'Opened a new tab.' : args.action === 'select' ? 'Switched tab.' : 'Closed the tab.')
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'browse_wait',
+    description: 'Wait on the open page: some seconds (at most 30), or until a text appears or disappears. Use it after a click that loads slowly.',
+    parameters: {
+      seconds: { type: 'number', description: 'How long, in seconds (default 2, at most 30).' },
+      text: { type: 'string', description: 'Wait until this text appears.' },
+      gone: { type: 'string', description: 'Wait until this text disappears.' },
+    },
+    output: pageOutput,
+    async execute(args, exec) {
+      if (page === undefined) return { ok: false, message: 'No page is open. Use browse_open or web_search first.' }
+      const params: Record<string, unknown> = {}
+      if (typeof args.text === 'string' && args.text !== '') params.text = args.text.slice(0, 200)
+      if (typeof args.gone === 'string' && args.gone !== '') params.textGone = args.gone.slice(0, 200)
+      // Seconds alone is a plain wait; with a text it is only the limit, and only when given.
+      if ((params.text === undefined && params.textGone === undefined) || args.seconds !== undefined) {
+        params.time = Math.max(0.5, Math.min(30, Number(args.seconds ?? 2) || 2))
+      }
+      const out = await call('browser_wait_for', params, exec.signal)
+      if (!out.ok) return { ok: false, message: `Stopped waiting: ${errorLine(out.text)}` }
+      return await read(exec.signal, 'Waited.')
+    },
+  }))
+
+  const lookOutput = {
+    schema: {
+      type: 'object', additionalProperties: false,
+      properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true }, images: { type: 'array', items: { type: 'json' } } },
+    },
+    render: (_args: unknown, value: { ok: boolean; message: string; images?: unknown[] }) => {
+      const blocks: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: value.message }]
+      for (const attachment of value.images ?? []) blocks.push({ type: 'image', attachment } as never)
+      return blocks
+    },
+  } as const
+
+  ctx.tools.register(defineTool({
+    name: 'browse_look',
+    description: 'Look at the open page yourself: a picture of the screen (or the whole page, or one element by ref) that you can see. '
+      + 'For charts, images, layouts. To show the user instead, use browse_show or browse_live.',
+    parameters: {
+      full: { type: 'boolean', description: 'The whole scrollable page, not just the visible screen.' },
+      ref: { type: 'string', description: 'Only this element, by its ref.' },
+    },
+    output: lookOutput,
+    async execute(args, exec) {
+      if (page === undefined) return { ok: false, message: 'No page is open. Use browse_open or web_search first.' }
+      const ref = typeof args.ref === 'string' && /^[a-z0-9_-]{1,32}$/i.test(args.ref) ? args.ref : undefined
+      const shot = await call('browser_take_screenshot', {
+        type: 'jpeg', ...(ref !== undefined ? { target: ref, element: ref } : args.full === true ? { fullPage: true } : {}),
+      }, exec.signal)
+      const image = shot.result?.content.find(c => c.type === 'image' && typeof c.data === 'string')
+      if (!shot.ok || image?.data === undefined) return { ok: false, message: `Could not take a picture: ${errorLine(shot.text)}` }
+      const store = (ctx as unknown as { get(name: string): unknown }).get('attachments') as
+        { saveImages(images: Array<{ data: Uint8Array; mediaType: string }>): Promise<readonly unknown[]> } | undefined
+      if (store === undefined) return { ok: false, message: 'There is no attachment store on this server, so the picture cannot be shown to you.' }
+      const images = [...await store.saveImages([{ data: Uint8Array.from(Buffer.from(image.data, 'base64')), mediaType: image.mimeType ?? 'image/jpeg' }])]
+      return { ok: true, message: `A picture of ${page.title || page.url}.`, images } as never
+    },
+  }))
+
+  // The live view: a page in the admin screen that follows the browser, about a picture a second.
+  const live = registerBrowseLive(ctx, {
+    hasPage: () => page !== undefined,
+    idleMs: () => Date.now() - lastMove,
+    async shot(signal) {
+      const out = await call('browser_take_screenshot', { type: 'jpeg' }, signal)
+      const image = out.result?.content.find(c => c.type === 'image' && typeof c.data === 'string')
+      if (!out.ok || image?.data === undefined) return undefined
+      return { body: Buffer.from(image.data, 'base64'), type: image.mimeType ?? 'image/jpeg', url: page?.url ?? '', title: page?.title ?? '' }
+    },
+  })
+
+  ctx.tools.register(defineTool({
+    name: 'browse_live',
+    description: 'Give the user a live view of your browser: an address that keeps showing what the browser is doing (a fresh picture about every second), '
+      + 'so they can watch you click and type. It opens in the admin screen\'s right-side Browser panel or any browser tab on their tailnet.',
+    parameters: {},
+    output: pageOutput,
+    async execute() {
+      lastMove = Date.now()
+      const address = live.address()
+      if (address === undefined) return { ok: false, message: 'The live view is not being served (the admin web server is not available).' }
+      return { ok: true, message: `Live view: ${address}\nIt follows the browser while a page is open. It pauses after 30 minutes without a move by you (so a forgotten tab never keeps the browser awake); any browse_ move, or calling browse_live again, wakes it.` }
     },
   }))
 

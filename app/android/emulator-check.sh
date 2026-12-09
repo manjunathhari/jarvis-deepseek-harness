@@ -24,7 +24,28 @@ adb exec-out screencap -p > emulator-out/dan-phone.png || true
 # Turn the screen off: the app must stay alive, the page must keep running (its heartbeat
 # "dan: awake hidden" every 20 s) and the CPU lock "dan:awake" must be held. Screen back on:
 # the lock is let go (the screen keeps the phone awake then).
+# The emulator image's Play services sometimes restart com.google.android.gms.persistent
+# while the screen is off. The WebView holds a connection to its FontsProvider, so Android
+# kills every app using it ("depends on provider ...FontsProvider in dying proc"). That is the
+# emulator, not Dan: when that exact line is the reason Dan went, open it again and repeat the
+# screen-off check once. Any other death still fails.
+gms_kill() { adb logcat -d -v brief | grep -q "Killing [0-9]*:$pkg/.*in dying proc com.google.android.gms"; }
+reopen() {
+  # Android may already have restarted Dan on its own (the service is sticky), and its
+  # "page ready" line would then be gone with the cleared log: stop it for a clean start.
+  adb shell am force-stop "$pkg"
+  sleep 2
+  adb logcat -c
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+  page=no
+  for _ in $(seq 1 36); do
+    sleep 5
+    adb logcat -d -v brief | grep -q "dan: phone page ready" && { page=yes; break; }
+  done
+  echo "reopened: page=$page"
+}
 service=no; offalive=no; heartbeat=no; lock=no; released=no
+for attempt in 1 2; do
 if [ "$page" = yes ]; then
   sleep 3
   adb shell dumpsys activity services "$pkg" > emulator-out/services.txt 2>&1 || true
@@ -44,6 +65,15 @@ if [ "$page" = yes ]; then
   echo "screen on again: lock released=$released"
   adb logcat -d -v brief | grep -E "dan-awake|dan: awake|dan: native" | tail -40 > emulator-out/awake.txt || true
 fi
+if [ "$attempt" = 1 ] && [ "$offalive" = no ] && [ "$page" = yes ] && gms_kill; then
+  echo "::warning::Play services died with the screen off and Android took Dan with it (emulator); repeating the screen-off check once"
+  adb logcat -d -v brief > emulator-out/logcat-first-try.txt || true
+  service=no; heartbeat=no; lock=no; released=no
+  reopen
+  continue
+fi
+break
+done
 adb logcat -d -v brief | grep -E "AndroidRuntime|FATAL|panicked|Tauri|Wry|RustStdoutStderr|chromium|Console|dan:|dan-awake|UnsatisfiedLink|ActivityManager.*$pkg" | tail -200 | tee emulator-out/logcat.txt
 echo "RESULT: running=$alive page=$page service=$service screen-off: running=$offalive heartbeat=$heartbeat wakelock=$lock released=$released"
 [ "$released" = yes ] || echo "::warning::the wake lock was not seen released after the screen came back on (see emulator-out/awake.txt)"

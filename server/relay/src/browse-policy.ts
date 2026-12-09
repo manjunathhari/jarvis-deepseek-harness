@@ -166,3 +166,40 @@ export function snapshotBody(text: string): string {
   const body = m?.[1] ?? ''
   return body.split('\n').filter(l => !/^\s*- (generic|group|none|presentation)( \[ref=[^\]]+\])*:?$/.test(l)).join('\n').trimEnd()
 }
+
+/** One field for browse_fill. */
+export interface FillField { ref: string; element: string; kind: 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'slider'; value: string }
+
+/**
+ * Filling a form: one yes for the whole form when any field would need one on its own.
+ * Text goes through typeGate (search boxes free), ticks and choices through clickGate
+ * ("I agree", "Subscribe" ask), so a form never gets round the rules a field at a time would meet.
+ */
+export function fillGate(snapshot: string, fields: FillField[], pageUrl: string): Gate {
+  const reasons: string[] = []
+  for (const f of fields) {
+    const el = findElement(snapshot, f.ref)
+    const gate = f.kind === 'textbox'
+      ? typeGate(el, f.element, f.value, false, pageUrl)
+      : clickGate(el, `${f.element} ${f.value}`, pageUrl)
+    if (gate.needsApproval) {
+      reasons.push(f.kind === 'textbox'
+        ? `${label(el, f.element)}: ${isSecretField(el, f.element) ? '(hidden)' : `"${f.value.slice(0, 60)}${f.value.length > 60 ? '…' : ''}"`}`
+        : `${label(el, f.element)}: ${f.value.slice(0, 40)}`)
+    }
+  }
+  if (reasons.length === 0) return { needsApproval: false }
+  return { needsApproval: true, reason: `Dan wants to fill ${fields.length} field${fields.length === 1 ? '' : 's'} on ${hostOf(pageUrl)}: ${reasons.slice(0, 8).join('; ')}${reasons.length > 8 ? '; …' : ''}.` }
+}
+
+/**
+ * The page script behind browse_scroll. Only numbers reach the page, clamped, so the
+ * model never supplies code (there is no general "run a script" tool on purpose).
+ */
+export function scrollScript(to: 'top' | 'bottom' | undefined, dx: number | undefined, dy: number | undefined): string {
+  const report = 'return { x: Math.round(window.scrollX), y: Math.round(window.scrollY), height: document.documentElement.scrollHeight }'
+  if (to === 'top') return `() => { window.scrollTo(0, 0); ${report} }`
+  if (to === 'bottom') return `() => { window.scrollTo(0, document.documentElement.scrollHeight); ${report} }`
+  const clamp = (n: number | undefined, d: number) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(-20_000, Math.min(20_000, Math.round(n))) : d)
+  return `() => { window.scrollBy(${clamp(dx, 0)}, ${clamp(dy, 600)}); ${report} }`
+}
