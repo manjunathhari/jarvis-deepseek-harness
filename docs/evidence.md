@@ -20,8 +20,10 @@ does the evidence say" questions, Dan uses PubMed Ai.
 | `evidence_status(run_id?)` | State, searches, selected studies and latest step. Without an id, the latest run. |
 | `evidence_show(run_id?)` | Opens the answer as Markdown in the artifact panel: the bottom line, outcomes with certainty, clinical practice and references. It returns the link to the run's page in PubMed Ai, which has the PDF, the forest plots and the checks. |
 
-Dan's windows can't show a PDF, so the PDF opens from that link in the user's own browser,
-where they are signed in to PubMed Ai.
+| `evidence_save_pdf(run_id?, target?)` | Fetches the answer's PDF (the full report: studies, outcomes, forest plots) through the same link and saves it in the user's Dan folder as `PubMed Ai/<date> <question>.pdf`, after a yes card on the device ("pc", the default, or "phone"). It uses the folder tools' `save` action (docs/pc-folder.md), so the path guard, the audit log and the pause switch apply. Dan does this after `evidence_show` unless told not to. |
+
+Dan's windows can't show a PDF, so the PDF lands in the Dan folder (open it like any file),
+and the link opens the full page in the user's own browser, where they are signed in to PubMed Ai.
 
 ## How it connects
 

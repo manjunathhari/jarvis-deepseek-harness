@@ -10,6 +10,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { createHash } from 'node:crypto'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type { FileAction, FsOp } from './protocol.js'
@@ -17,6 +18,8 @@ import type { DeskAnswer } from './tools.js'
 
 /** Changes travel twice (on the card and in the command) through 2 MB frames. */
 export const MAX_WRITE_CHARS = 500_000
+/** Largest whole file `save` may put in place: its base64 fits one 2 MB frame (the PC's limit too). */
+export const MAX_SAVE_BYTES = 1_400_000
 
 /** Which device's Dan folder: the PC's, or the phone app's private one. */
 export type FsTarget = 'pc' | 'phone'
@@ -126,6 +129,7 @@ export function reasonFor(action: FileAction, target: FsTarget = 'pc'): string {
   switch (action.op) {
     case 'write': return `Dan wants to save ${action.path} in ${folder} (${size(action.content?.length ?? 0)}): "${firstLines(action.content ?? '')}"`
     case 'append': return `Dan wants to add to ${action.path} in ${folder}: "${firstLines(action.content ?? '')}"`
+    case 'save': return `Dan wants to save ${action.path} in ${folder} (${size(action.bytes ?? 0)}).`
     case 'move': return `Dan wants to move ${action.path} to ${action.dst} in ${folder}.`
     case 'copy': return `Dan wants to copy ${action.path} to ${action.dst} in ${folder}.`
     case 'delete': return target === 'phone' ? `Dan wants to move ${action.path} to Dan's bin on this phone.` : `Dan wants to send ${action.path} to the Recycle Bin.`
@@ -150,7 +154,15 @@ function targetOf(args: { target?: string }): FsTarget {
   return args.target === 'phone' ? 'phone' : 'pc'
 }
 
-export function registerFileTools(ctx: Context, bridge: FileBridge, approvals: FileApprovals): void {
+/** Exec details a tool call hands on, for the approval card. */
+export interface ChangeExec { agent?: unknown; callId: unknown; signal?: AbortSignal }
+
+export interface FileSaver {
+  /** Save a whole file (e.g. a PDF) in the Dan folder: the user's yes on the device first, as fs_write. */
+  saveBytes(target: FsTarget, path: string, bytes: Uint8Array, exec: ChangeExec): Promise<{ ok: boolean; message: string }>
+}
+
+export function registerFileTools(ctx: Context, bridge: FileBridge, approvals: FileApprovals): FileSaver {
   const offline = (target: FsTarget) => ({ ok: false, message: unreachable(target, bridge.connected(target === 'pc' ? 'phone' : 'pc')) })
   const device = (target: FsTarget) => (target === 'phone' ? 'The phone' : 'The PC')
 
@@ -165,6 +177,8 @@ export function registerFileTools(ctx: Context, bridge: FileBridge, approvals: F
     target: FsTarget,
     action: FileAction,
     exec: { agent?: ApprovalRequest['agent']; callId: ApprovalRequest['callId']; signal?: AbortSignal },
+    /** What the device gets, when not the action's own fields (save: the bytes, not their fingerprint). */
+    commandArgs?: Record<string, unknown>,
   ) {
     if (!bridge.connected(target)) return offline(target)
     if (exec.agent === undefined) throw new ToolContextUnavailableError(`fs_${action.op} needs an agent session`)
@@ -187,7 +201,7 @@ export function registerFileTools(ctx: Context, bridge: FileBridge, approvals: F
       return { ok: false, message: `File changes can only be approved on ${target === 'phone' ? 'the phone app' : 'the PC\'s orb'}, so nothing was changed.` }
     }
     const { op, ...rest } = action
-    const answer = await bridge.files(target, op, rest, approvalId, 30_000)
+    const answer = await bridge.files(target, op, commandArgs ?? rest, approvalId, 30_000)
     return answer.ok ? { ok: true, message: describe(op, answer.data) } : { ok: false, message: `${device(target)} refused: ${answer.error ?? 'unknown error'}.` }
   }
 
@@ -286,4 +300,13 @@ export function registerFileTools(ctx: Context, bridge: FileBridge, approvals: F
     output,
     async execute(args, exec) { return await change(targetOf(args), { op: 'mkdir', path: args.path }, exec) },
   }))
+
+  return {
+    async saveBytes(target, path, bytes, exec) {
+      if (bytes.length > MAX_SAVE_BYTES) return { ok: false, message: `That file is ${size(bytes.length)}, over the ${size(MAX_SAVE_BYTES)} save limit.` }
+      const sha256 = createHash('sha256').update(bytes).digest('hex')
+      const data = Buffer.from(bytes).toString('base64')
+      return await change(target, { op: 'save', path, sha256, bytes: bytes.length }, exec as Parameters<typeof change>[2], { path, data })
+    },
+  }
 }

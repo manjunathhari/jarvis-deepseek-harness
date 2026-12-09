@@ -60,13 +60,13 @@ pub const DESK_OPS: &[&str] = &["move", "resize", "snap", "state", "focus", "arr
 
 /// Dan's folder on the PC (`fs.command`). The PC checks every path, approval and limit itself.
 pub const FS_OPS: &[&str] = &[
-    "list", "read", "search", "info", "write", "append", "move", "copy", "delete", "mkdir",
+    "list", "read", "search", "info", "write", "append", "save", "move", "copy", "delete", "mkdir",
     // Sync between the PC's and the phone's folders: each device runs these only with its own sync switch on.
     "sync_manifest", "sync_get", "sync_put", "sync_mkdir", "sync_delete", "sync_rename", "sync_base",
 ];
 const FS_SYNC_PREFIX: &str = "sync_";
 /// Changes; their approval card carries the exact action.
-const FS_CHANGE_OPS: &[&str] = &["write", "append", "move", "copy", "delete", "mkdir"];
+const FS_CHANGE_OPS: &[&str] = &["write", "append", "save", "move", "copy", "delete", "mkdir"];
 fn id(obj: &Map<String, Value>, key: &str) -> Result<String, String> {
     match obj.get(key) {
         Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_ID => Ok(s.clone()),
@@ -947,7 +947,8 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
 /// The file change shown on an approval card: a known change, text paths, optional text content.
 fn check_file_action(action: &Value) -> Result<(), String> {
     let obj = action.as_object().ok_or("approval action must be an object")?;
-    only_keys(obj, &["op", "path", "dst", "content"])?;
+    // `save` (a whole file from bytes) carries the bytes' fingerprint and size, never the bytes.
+    only_keys(obj, &["op", "path", "dst", "content", "sha256", "bytes"])?;
     if !obj.get("op").and_then(Value::as_str).is_some_and(|op| FS_CHANGE_OPS.contains(&op)) {
         return Err("approval action op is not allowed".into());
     }
@@ -960,6 +961,12 @@ fn check_file_action(action: &Value) -> Result<(), String> {
     }
     if !obj.get("content").is_none_or(Value::is_string) {
         return Err("approval action content must be text".into());
+    }
+    if !obj.get("sha256").is_none_or(|v| v.as_str().is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))) {
+        return Err("approval action sha256 must be 64 hex characters".into());
+    }
+    if !obj.get("bytes").is_none_or(|v| v.as_u64().is_some_and(|n| n <= 2 * 1024 * 1024)) {
+        return Err("approval action bytes must be a size".into());
     }
     Ok(())
 }
@@ -1180,6 +1187,13 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5,"action":{"op":"list","path":"."}}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5,"action":{"op":"move","path":"a","dst":7}}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5,"action":{"op":"delete","path":"a","run":"x"}}"#).is_err());
+        // save: the card carries the bytes' fingerprint and size, the command the bytes.
+        let save = r#"{"v":1,"type":"approval.request","approvalId":"a2","toolName":"evidence_save_pdf","reason":"r","expiresAt":5,"action":{"op":"save","path":"PubMed Ai/x.pdf","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bytes":47385}}"#;
+        assert_eq!(check_server(save), Ok(ServerFrame::ApprovalRequest { approval_id: "a2".into(), expires_at_ms: 5 }));
+        assert!(check_server(&save.replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "zz")).is_err());
+        assert!(check_server(&save.replace("47385", "\"big\"")).is_err());
+        assert!(check_server(&save.replace("47385", "99999999")).is_err());
+        assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f2","op":"save","args":{"path":"PubMed Ai/x.pdf","data":"JVBERg=="},"approvalId":"a2"}"#).is_ok());
     }
 
     #[test]

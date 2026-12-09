@@ -19,12 +19,15 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { FileSaver } from './files.js'
 
 export const EVIDENCE_TOOLS = ['evidence_ask', 'evidence_status', 'evidence_show'] as const
 
-export const EVIDENCE_RULES = `PubMed evidence: for a clinical question about treatments, operations, techniques or outcomes (e.g. "robotic vs laparoscopic ventral hernia repair", "drain or no drain after thyroidectomy"), use evidence_ask: it runs PubMed Ai, the user's own evidence researcher (PubMed and Europe PMC, the key trials and meta-analyses, every number checked against the abstracts, GRADE certainty). Prefer it to a web search or a scholar helper for such questions; scholar is for writing or reviewing papers. Write the question in plain clinical words, with the comparison; never put a patient's name, id, dates, phone or address in it (PubMed Ai refuses those). It runs in the background for a few minutes: say you've asked PubMed Ai, then stop. When it finishes you get a line starting "[evidence update]" (not from the user): tell the user in one short sentence and open the answer with evidence_show. The PDF lives in PubMed Ai: say so and give the link evidence_show returns. "How is the evidence search going" means evidence_status.`
+export const EVIDENCE_RULES = `PubMed evidence: for a clinical question about treatments, operations, techniques or outcomes (e.g. "robotic vs laparoscopic ventral hernia repair", "drain or no drain after thyroidectomy"), use evidence_ask: it runs PubMed Ai, the user's own evidence researcher (PubMed and Europe PMC, the key trials and meta-analyses, every number checked against the abstracts, GRADE certainty). Prefer it to a web search or a scholar helper for such questions; scholar is for writing or reviewing papers. Write the question in plain clinical words, with the comparison; never put a patient's name, id, dates, phone or address in it (PubMed Ai refuses those). It runs in the background for a few minutes: say you've asked PubMed Ai, then stop. When it finishes you get a line starting "[evidence update]" (not from the user): tell the user in one short sentence and open the answer with evidence_show. Then save its PDF into the user's Dan folder with evidence_save_pdf (the user gets a yes card on the PC; target "phone" when they asked from the phone and the PC is offline), unless they said not to; the link evidence_show returns opens the full page in PubMed Ai. "How is the evidence search going" means evidence_status.`
 
 const QUICK_MS = 15_000
+/** Building the PDF (charts and all) takes PubMed Ai a few seconds. */
+const PDF_MS = 60_000
 const POLL_MS = 15_000
 /** PubMed Ai's own hard stop is shorter; past this the run is reported as not finished. */
 const MAX_WAIT_MS = 25 * 60_000
@@ -133,6 +136,15 @@ export class EvidenceClient {
     const res = await this.call('GET', `/runs/${encodeURIComponent(runId)}`)
     if (!res.ok) return EvidenceClient.fail(res)
     return await res.json() as RunSummary
+  }
+
+  /** The answer's PDF (PubMed Ai builds it on request). */
+  async pdf(runId: string): Promise<Uint8Array> {
+    const res = await this.call('GET', `/runs/${encodeURIComponent(runId)}/pdf`, undefined, PDF_MS)
+    if (!res.ok) return EvidenceClient.fail(res)
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    if (bytes.length < 5 || String.fromCharCode(...bytes.subarray(0, 5)) !== '%PDF-') throw new EvidenceError('not_pdf', 'PubMed Ai did not send a PDF')
+    return bytes
   }
 
   async text(runId: string): Promise<string> {
@@ -260,6 +272,20 @@ export class Evidence {
     }
   }
 
+  /** A finished answer's PDF and the file name to save it under (in a "PubMed Ai" folder). */
+  async pdf(runId?: string): Promise<{ ok: true; bytes: Uint8Array; path: string } | { ok: false; message: string }> {
+    const r = this.find(runId)
+    const id = r?.runId ?? runId
+    if (id === undefined || id === '') return { ok: false, message: 'No PubMed Ai answer to save yet.' }
+    try {
+      const bytes = await this.d.client.pdf(id)
+      return { ok: true, bytes, path: pdfPath(r?.question ?? id, new Date(this.d.now())) }
+    } catch (e) {
+      const why = e instanceof EvidenceError ? e.message : 'PubMed Ai did not answer'
+      return { ok: false, message: `Could not get the PDF for run ${id}: ${why}` }
+    }
+  }
+
   async show(runId?: string): Promise<{ ok: boolean; message: string; markdown?: string; title?: string; link?: string }> {
     const r = this.find(runId)
     const id = r?.runId ?? runId
@@ -275,6 +301,16 @@ export class Evidence {
       return { ok: false, message: `No answer to show for run ${id}: ${why}` }
     }
   }
+}
+
+/** "PubMed Ai/2026-12-09 robotic vs laparoscopic ventral hernia repair.pdf": safe on Windows and Android. */
+export function pdfPath(question: string, when: Date): string {
+  const day = when.toISOString().slice(0, 10)
+  const words = question
+    .replace(/^\s*use the evidence tool\s*[:,-]?\s*/i, '')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ')
+    .replace(/[.\s]+/g, ' ').trim().slice(0, 70).trim()
+  return `PubMed Ai/${day} ${words || 'evidence'}.pdf`
 }
 
 function short(s: string, n = 80): string {
@@ -303,6 +339,8 @@ export interface EvidenceHost {
   asker: () => unknown
   /** Open Markdown in the artifact panel; returns an error text when it could not. */
   showMarkdown: (title: string, markdown: string) => Promise<string | undefined>
+  /** Save a whole file in the Dan folder after the user's yes (files.ts saveBytes). */
+  saveFile?: FileSaver['saveBytes']
 }
 
 export function registerEvidenceTools(ctx: Context, host: EvidenceHost): void {
@@ -355,4 +393,23 @@ export function registerEvidenceTools(ctx: Context, host: EvidenceHost): void {
         : { ok: false, message: `The answer is ready but could not be shown (${error}).${link}` }
     },
   }))
+  const saveFile = host.saveFile
+  if (saveFile !== undefined) {
+    ctx.tools.register(defineTool({
+      name: 'evidence_save_pdf',
+      description: 'Save a finished PubMed Ai answer\'s PDF (the full report: studies, outcomes, forest plots) into the user\'s Dan folder, under "PubMed Ai/". The user says yes on the device first. Without run_id, the latest one.',
+      parameters: {
+        run_id: { type: 'string', description: 'The run id (optional).' },
+        target: { type: 'string', enum: ['pc', 'phone'], description: 'Which Dan folder: "pc" (default) or "phone".' },
+      },
+      output,
+      async execute(args, exec) {
+        if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
+        const got = await host.evidence.pdf(args.run_id === undefined ? undefined : String(args.run_id))
+        if (!got.ok) return { ok: false, message: got.message }
+        const r = await saveFile(args.target === 'phone' ? 'phone' : 'pc', got.path, got.bytes, exec)
+        return { ok: r.ok, message: r.message }
+      },
+    }))
+  }
 }
