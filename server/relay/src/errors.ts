@@ -174,6 +174,7 @@ export class ErrorBook {
     this.db = new DatabaseSync(this.path)
     this.db.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 2000;
       CREATE TABLE IF NOT EXISTS book_entries (
         id TEXT PRIMARY KEY, at INTEGER NOT NULL, received INTEGER NOT NULL, source TEXT NOT NULL,
