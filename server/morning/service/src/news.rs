@@ -56,6 +56,7 @@ fn to_items(feed: &FeedSource, entries: Vec<Entry>) -> Vec<Item> {
                 outlets: 1,
                 cluster_id: String::new(),
                 via_google: feed.via_google,
+                category: e.category.clone(),
             };
             h.sanitize().then(|| Item { headline: h, summary: clean_text(&e.summary, 400) })
         })
@@ -297,6 +298,35 @@ mod tests {
         assert!(feed.stale);
         assert_eq!(feed.note, "NDTV feed is down");
         assert!(!feed.items.is_empty());
+    }
+
+    #[test]
+    fn sport_entries_carry_category() {
+        let feed = FeedSource { scope: "sport".into(), source: "The Hindu".into(), country: "IN".into(), url: "https://www.thehindu.com/sport/feeder/default.rss".into(), via_google: false, fallback: false, optional: false };
+        let entries = vec![Entry { title: "India win the series".into(), link: "https://www.thehindu.com/sport/cricket/1".into(), summary: String::new(), published: 100, source: String::new(), video_id: String::new(), category: "Cricket".into() }];
+        let items = to_items(&feed, entries);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].headline.category, "Cricket");
+        assert_eq!(items[0].headline.source, "The Hindu");
+        assert_eq!(items[0].headline.published, 100);
+    }
+
+    #[test]
+    fn sport_scope_serves_stale_when_its_feed_is_down() {
+        let sources = Sources::load().unwrap();
+        let mut states = HashMap::new();
+        for f in feeds_for(&sources, "sport") {
+            let mut s = FeedState { items: vec![item("India win the series", &f.source, 100)], ok_at: now_s() - 2000, error: None };
+            if f.source == "The Hindu" {
+                s.error = Some("thehindu.com answered 503".into());
+            }
+            states.insert(f.url.clone(), s);
+        }
+        let feed = build_feed(&sources, &states, "sport", 10);
+        assert!(feed.stale);
+        assert_eq!(feed.note, "The Hindu feed is down");
+        assert!(!feed.items.is_empty(), "last good items are served");
+        assert!(feed.as_of > 0);
     }
 
     #[test]

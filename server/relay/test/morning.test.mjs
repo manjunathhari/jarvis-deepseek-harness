@@ -36,6 +36,8 @@ test('scopes are read loosely', () => {
   assert.equal(scopeOf('India'), 'india')
   assert.equal(scopeOf(undefined), 'world')
   assert.equal(scopeOf('international news'), 'world')
+  assert.equal(scopeOf('sport'), 'sport')
+  assert.equal(scopeOf('sports'), 'sport')
   assert.equal(scopeOf('Mars!'), 'mars')
 })
 
@@ -53,6 +55,15 @@ test('headlines reach the model as plain, marked information', () => {
   assert.doesNotMatch(text, /[<>`‮]/)
   assert.match(text, /NDTV feed is down/)
   assert.equal(digestText({ scope: 'local', items: [], stale: false, asOf: 0 }), 'No Bengaluru & Karnataka headlines yet.')
+})
+
+test('sport headlines carry the feed category between source and time', () => {
+  const text = digestText({
+    scope: 'sport', stale: false, asOf: s(0),
+    items: [{ title: 'India win the series', source: 'The Hindu', country: 'IN', url: 'https://x', published: s(3), outlets: 1, clusterId: '', viaGoogle: false, category: 'Cricket' }],
+  }, now)
+  assert.match(text, /^Sport headlines /)
+  assert.match(text, /1\. India win the series \(The Hindu, Cricket, 3 min ago\)/)
 })
 
 test('the top story names its outlets and says when it was worked out from the feeds only', () => {

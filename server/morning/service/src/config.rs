@@ -139,6 +139,7 @@ mod tests {
         assert!(s.feeds.iter().any(|f| f.scope == "world"));
         assert!(s.feeds.iter().any(|f| f.scope == "india"));
         assert!(s.feeds.iter().any(|f| f.scope == "local"));
+        assert!(s.feeds.iter().any(|f| f.scope == "sport"));
         let allow = s.allowlist();
         assert!(allow.contains("feeds.bbci.co.uk"));
         assert!(allow.contains("api.open-meteo.com"));

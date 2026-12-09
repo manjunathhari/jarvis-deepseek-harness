@@ -26,6 +26,8 @@ pub struct Headline {
     /// How many different outlets carried this story (1 when not clustered).
     pub outlets: u32,
     pub cluster_id: String,
+    /// The feed's own category ("Cricket", "Football", "Tennis"...), or empty.
+    pub category: String,
     /// The link goes through Google News rather than straight to the outlet.
     pub via_google: bool,
 }
@@ -40,6 +42,7 @@ impl Headline {
         }
         self.url = safe_url(&self.url).unwrap_or_default();
         self.cluster_id = self.cluster_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect();
+        self.category = clean_text(&self.category, 60);
         self.outlets = self.outlets.clamp(1, 999);
         !self.title.is_empty() && !self.url.is_empty()
     }

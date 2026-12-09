@@ -17,7 +17,9 @@
     { "scope": "local", "source": "The Hindu", "country": "IN", "url": "https://www.thehindu.com/news/cities/bangalore/feeder/default.rss" },
     { "scope": "local", "source": "The Hindu", "country": "IN", "url": "https://www.thehindu.com/news/national/karnataka/feeder/default.rss" },
     { "scope": "local", "source": "Deccan Herald", "country": "IN", "url": "https://www.deccanherald.com/stories.rss?section=karnataka", "optional": true },
-    { "scope": "local", "source": "Google News", "country": "IN", "url": "https://news.google.com/rss/search?q=Bengaluru+OR+Karnataka&hl=en-IN&gl=IN&ceid=IN:en", "viaGoogle": true, "fallback": true }
+    { "scope": "local", "source": "Google News", "country": "IN", "url": "https://news.google.com/rss/search?q=Bengaluru+OR+Karnataka&hl=en-IN&gl=IN&ceid=IN:en", "viaGoogle": true, "fallback": true },
+
+    { "scope": "sport", "source": "The Hindu", "country": "IN", "url": "https://www.thehindu.com/sport/feeder/default.rss" }
   ],
   "topStory": {
     "gdelt": "https://api.gdeltproject.org/api/v2/doc/doc?query=sourcelang:english&mode=artlist&maxrecords=250&timespan=6h&sort=hybridrel&format=json",

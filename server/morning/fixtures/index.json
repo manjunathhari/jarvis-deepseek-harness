@@ -8,6 +8,7 @@
  "https://feeds.bbci.co.uk/news/world/asia/india/rss.xml": "bbc-india.xml",
  "https://www.thehindu.com/news/cities/bangalore/feeder": "hindu-bangalore.xml",
  "https://www.thehindu.com/news/national/karnataka/feeder": "hindu-karnataka.xml",
+ "https://www.thehindu.com/sport/feeder": "hindu-sport.xml",
  "https://news.google.com/rss/search?q=Bengaluru": "gnews-local.xml",
  "https://news.google.com/rss/headlines/section/topic/WORLD": "gnews-world.xml",
  "https://api.gdeltproject.org/": "gdelt.json",

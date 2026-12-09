@@ -18,6 +18,8 @@ pub struct Entry {
     pub source: String,
     /// YouTube upload feeds: <yt:videoId>.
     pub video_id: String,
+    /// The feed's own <category> ("Cricket", "Football"...), or empty.
+    pub category: String,
 }
 
 /// Unix seconds from an RFC 2822 or RFC 3339 date; 0 when it cannot be read.
@@ -155,6 +157,7 @@ fn store_field(entry: &mut Entry, field: &str, raw: &str) {
         "description" | "summary" | "encoded" if entry.summary.is_empty() => entry.summary = clean_text(raw, 600),
         "pubDate" | "published" | "date" | "updated" if entry.published == 0 => entry.published = parse_date(raw),
         "source" => entry.source = clean_text(raw, 60),
+        "category" => entry.category = clean_text(raw, 60),
         "videoId" => entry.video_id = raw.trim().to_string(),
         _ => {}
     }
@@ -213,6 +216,16 @@ mod tests {
         assert_eq!(e[0].video_id, "abcdefghijk");
         assert_eq!(e[0].link, "https://www.youtube.com/watch?v=abcdefghijk");
         assert!(e[0].published > 0);
+    }
+
+    #[test]
+    fn reads_category() {
+        let xml = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Sport</title>
+          <item><title>India win the series</title><link>https://www.thehindu.com/sport/1</link>
+            <category><![CDATA[Cricket]]></category><pubDate>Sun, 06 Dec 2026 08:00:00 +0000</pubDate></item>
+        </channel></rss>"#;
+        let e = usable(parse_feed(xml.as_bytes()).unwrap());
+        assert_eq!(e[0].category, "Cricket");
     }
 
     #[test]
