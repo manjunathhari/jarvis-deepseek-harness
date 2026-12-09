@@ -68,11 +68,14 @@ export function summarise(events: readonly ActivityEvent[], from: number, to: nu
       name,
       calls: list.length,
       failures: list.filter(c => !c.ok).length,
-      p95: pct(list.map(c => c.ms), 95),
-      average: Math.round(list.reduce((a, c) => a + c.ms, 0) / list.length),
+      p95: pct(timesOf(list), 95),
+      average: timesOf(list).length === 0 ? 0 : Math.round(timesOf(list).reduce((a, n) => a + n, 0) / timesOf(list).length),
     })).sort((a, b) => b.p95 - a.p95),
   }
 }
+
+/** Tool times, skipping a line without one (a NaN would spoil every number). */
+const timesOf = (list: Tool[]) => list.flatMap(c => (typeof c.ms === 'number' && Number.isFinite(c.ms) ? [c.ms] : []))
 
 const ms = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${Math.round(n)} ms`)
 
@@ -87,7 +90,7 @@ export function change(now: number, before: number): string {
 export function report(now: Period, before: Period, days: number, by?: 'device' | 'tool'): string {
   const lines: string[] = []
   const span = `${days} day${days === 1 ? '' : 's'}`
-  lines.push(`Performance, last ${span} (against the ${span} before):`)
+  lines.push(`Performance, last ${span} (against the ${span} before; your own requests only, not Jeeves's or helpers' background turns):`)
   lines.push(`Turns: ${now.turns} (${now.completed} completed, ${now.failedTurns} failed, ${now.cancelled} cancelled), ${change(now.turns, before.turns)}`)
   lines.push(`First word: p50 ${ms(now.firstP50)}, p95 ${ms(now.firstP95)}, p95 ${change(now.firstP95, before.firstP95)}`
     + `${now.firstP95 > FIRST_WORD_BUDGET_MS ? ` (over the ${ms(FIRST_WORD_BUDGET_MS)} budget)` : ''}`)

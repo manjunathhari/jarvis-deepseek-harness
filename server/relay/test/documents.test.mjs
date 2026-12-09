@@ -170,3 +170,33 @@ test('an entry indexed before the limit, outside the allowed folders, stays clos
   assert.equal(admitted.length, 0)
   void readFileSync
 })
+
+test('an old entry from outside the allowed folders never shows in a search, not even its excerpt, and a scan drops it', async () => {
+  const { library, lib, secret } = setup()
+  writeFileSync(join(lib, 'index.json'), JSON.stringify({ version: 1, docs: { bbbbbbbbbbbbbbbb: {
+    id: 'bbbbbbbbbbbbbbbb', root: secret, path: join(secret, 'bill.pdf'), name: 'bill.pdf', ext: '.pdf', kind: 'pdf',
+    size: 10, mtime: 0, date: '2026-12-08', chars: 40, excerpt: 'electricity bill SECRET-EXCERPT',
+  } } }))
+  mkdirSync(join(lib, 'text'), { recursive: true })
+  writeFileSync(join(lib, 'text', 'bbbbbbbbbbbbbbbb.txt'), 'electricity bill SECRET-EXCERPT')
+  const { run } = await tools(library)
+  const found = await run('documents_find', { query: 'electricity' })
+  assert.doesNotMatch(found.message, /SECRET-EXCERPT|bill\.pdf/)
+  assert.doesNotMatch((await run('documents_find', {})).message, /bill\.pdf/)
+  await run('documents_scan', {})
+  assert.equal(library.data.docs.bbbbbbbbbbbbbbbb, undefined)
+  assert.equal(existsSync(join(lib, 'text', 'bbbbbbbbbbbbbbbb.txt')), false)
+  assert.ok(!readFileSync(join(lib, 'index.json'), 'utf8').includes('SECRET'))
+})
+
+test('saving the same title twice in one second keeps both', async () => {
+  const fixed = Date.UTC(2026, 11, 9, 1, 0, 0)
+  const { lib } = setup()
+  const library = new Library(lib, [], () => fixed)
+  const a = await library.saveDocument('Same title', 'one', 'Research')
+  const b = await library.saveDocument('Same title', 'two', 'Research')
+  assert.notEqual(a.path, b.path)
+  assert.match(b.path, /-2\.md$/)
+  assert.match(readFileSync(a.path, 'utf8'), /one/)
+  assert.match(readFileSync(b.path, 'utf8'), /two/)
+})

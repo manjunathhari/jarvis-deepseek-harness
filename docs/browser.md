@@ -29,7 +29,7 @@ orb (PC) ──Tailscale── gate ── relay (DSH plugin) ──HTTP/MCP─�
   screen, tailnet only) serves `/jarvis-browser/watch` (and `/jarvis-browser/live`),
   a page that shows a fresh picture of the browser about once a second, with the
   page's title and address; it fits the admin screen's right-side Browser panel.
-  Pictures are taken only while a page is open and Dan moved in the last 10 minutes,
+  Pictures are taken only while a page is open and Dan moved in the last 30 minutes,
   one at a time and shared by every viewer, so a forgotten tab never keeps Chromium
   awake. Anyone who can open the admin screen's address can open this page.
 - `server/relay/src/browse-policy.ts`: the rules (unit tested).

@@ -4,7 +4,7 @@
  * second, with the page's title and address. Taken from the live-browser plugin Dan wrote
  * for himself on 8 Dec, now part of the relay so it survives a restart.
  *
- * Pictures are taken only while a page is open and Dan moved in the last 10 minutes, so an
+ * Pictures are taken only while a page is open and Dan moved in the last 30 minutes, so an
  * open viewer tab never keeps the browser awake (it closes itself when idle) or busy.
  * One picture at a time, shared by every viewer, and queued behind Dan's own moves.
  */
@@ -15,7 +15,7 @@ export const LIVE_PATHS = ['/jarvis-browser/watch', '/jarvis-browser/live'] as c
 /** A picture younger than this is reused for every viewer. */
 export const FRESH_MS = 800
 /** No pictures after this long without a move by Dan. */
-export const IDLE_MS = 10 * 60_000
+export const IDLE_MS = 30 * 60_000
 
 export interface Frame { body: Buffer; type: string; url: string; title: string }
 
@@ -44,13 +44,14 @@ export class ShotCache {
     this.now = now
   }
 
-  async get(signal?: AbortSignal): Promise<LiveAnswer> {
+  /** One viewer leaving does not spoil the picture the others wait for, so no viewer's signal is used. */
+  async get(): Promise<LiveAnswer> {
     if (!this.deps.hasPage()) return { none: 'no page' }
     if (this.deps.idleMs() > IDLE_MS) return { none: 'idle' }
     if (this.last !== undefined && this.now() - this.last.at < FRESH_MS) return { frame: this.last.frame }
     this.pending ??= (async (): Promise<LiveAnswer> => {
       try {
-        const frame = await this.deps.shot(signal)
+        const frame = await this.deps.shot(AbortSignal.timeout(15_000))
         if (frame === undefined) return { none: 'failed' }
         this.last = { at: this.now(), frame }
         return { frame }
@@ -125,7 +126,7 @@ export function liveHtml(): string {
       } else {
         const why = (await response.json().catch(() => ({}))).why;
         dot.classList.add('off');
-        where.textContent = why === 'idle' ? 'Paused: Dan has not moved for 10 minutes' : why === 'failed' ? 'The browser gave no picture' : 'No page open';
+        where.textContent = why === 'idle' ? 'Paused: Dan has not moved for 30 minutes' : why === 'failed' ? 'The browser gave no picture' : 'No page open';
         if (why !== 'failed') { img.hidden = true; empty.hidden = false; }
         wait = 2500;
       }
@@ -144,6 +145,18 @@ export function liveHtml(): string {
 
 interface WebServerLike {
   register(route: { kind: 'exact'; path: string; resource: (request: Request) => Promise<Response> }): () => void
+  getOrigin?(): string
+}
+
+/** Where the user opens the live view: the admin screen's tailnet name, else DSH_WEB_URL, else the server's own origin. */
+export function liveAddress(path: string, env: { adminHost?: string; webUrl?: string }, origin?: () => string): string {
+  if (env.adminHost) return `https://${env.adminHost}${path}`
+  if (env.webUrl) return `${env.webUrl.replace(/\/+$/, '')}${path}`
+  try {
+    const o = origin?.()
+    if (o) return `${o.replace(/\/+$/, '')}${path}`
+  } catch { /* not listening yet */ }
+  return path
 }
 
 /** Serve the live view on DSH's web server, once it is there. address() is undefined until then. */
@@ -152,7 +165,8 @@ export function registerBrowseLive(ctx: Context, deps: LiveDeps): { address(): s
   const html = liveHtml()
   const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }
   const picture = async (request: Request): Promise<Response> => {
-    const answer = await cache.get(request.signal)
+    void request
+    const answer = await cache.get()
     if ('none' in answer) {
       return new Response(JSON.stringify({ why: answer.none }), { status: 503, headers: { ...headers, 'content-type': 'application/json' } })
     }
@@ -166,20 +180,29 @@ export function registerBrowseLive(ctx: Context, deps: LiveDeps): { address(): s
     })
   }
   let served: string | undefined
+  let web: WebServerLike | undefined
   ctx.inject(['webServer'], (webCtx) => {
-    const web = (webCtx as unknown as { webServer: WebServerLike }).webServer
-    for (const path of LIVE_PATHS) {
+    web = (webCtx as unknown as { webServer: WebServerLike }).webServer
+    const take = (path: string, resource: (request: Request) => Promise<Response>): boolean => {
       try {
-        webCtx.effect(() => web.register({ kind: 'exact', path, resource: async () => new Response(html, { headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } }) }))
-        webCtx.effect(() => web.register({ kind: 'exact', path: `${path}/shot.jpg`, resource: picture }))
-        served ??= path
+        webCtx.effect(() => web!.register({ kind: 'exact', path, resource }))
+        return true
       } catch (error) {
         ctx.logger.warn(`jarvis-relay: ${path} is already served (${error instanceof Error ? error.message : String(error)})`)
+        return false
       }
     }
+    // Each route on its own; the address names a path only when both its page and its picture are ours.
+    for (const path of LIVE_PATHS) {
+      const page = take(path, async () => new Response(html, { headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } }))
+      const shot = take(`${path}/shot.jpg`, picture)
+      if (page && shot) served ??= path
+    }
     if (served !== undefined) ctx.logger.info(`jarvis-relay: browser live view at ${served}`)
-    webCtx.effect(() => () => { served = undefined })
+    webCtx.effect(() => () => { served = undefined; web = undefined })
   })
-  const host = process.env.JARVIS_ADMIN_HOST ?? ''
-  return { address: () => (served === undefined ? undefined : host !== '' ? `https://${host}${served}` : served) }
+  return {
+    address: () => (served === undefined ? undefined
+      : liveAddress(served, { adminHost: process.env.JARVIS_ADMIN_HOST, webUrl: process.env.DSH_WEB_URL }, () => web?.getOrigin?.() ?? '')),
+  }
 }

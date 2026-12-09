@@ -18,7 +18,7 @@
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { mkdir, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { inflateRawSync, inflateSync } from 'node:zlib'
 
@@ -327,6 +327,11 @@ export class Library {
       }
     }
     await walk(base)
+    // Entries from folders the library may no longer read (indexed before the limit) leave the index.
+    const roots = await this.roots()
+    for (const [id, doc] of Object.entries(this.data.docs)) {
+      if (!within(resolve(doc.path), roots)) { delete this.data.docs[id]; await rm(join(this.textDir, `${id}.txt`), { force: true }) }
+    }
     const known = new Map(Object.values(this.data.docs).filter(d => d.root === base).map(d => [d.path, d]))
     let added = 0; let changed = 0; let failed = 0
     for (const file of found) {
@@ -393,17 +398,28 @@ export class Library {
     const dir = join(this.dir, safeFolder(folder))
     await mkdir(dir, { recursive: true })
     const stamp = new Date(this.now()).toISOString().slice(0, 19).replace(/[:T]/g, '-')
-    const path = join(dir, `${slugOf(title)}-${stamp}.md`)
-    await writeFile(path, `# ${title}\n\n${text}\n`, { flag: 'wx' })
+    // Never overwrite: a second save of the same title in the same second gets -2, -3, ...
+    let path = join(dir, `${slugOf(title)}-${stamp}.md`)
+    for (let n = 2; ; n += 1) {
+      try {
+        await writeFile(path, `# ${title}\n\n${text}\n`, { flag: 'wx' })
+        break
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || n > 50) throw error
+        path = join(dir, `${slugOf(title)}-${stamp}-${n}.md`)
+      }
+    }
     const r = await this.scan(dir)
     return { path, indexed: r.added + r.changed, total: r.total }
   }
 
   /** Every word in `query` must appear in the name or excerpt; name matches count more. */
-  find(query: string, opts: { kind?: string; since?: string; until?: string; limit?: number } = {}): Doc[] {
+  find(query: string, opts: { kind?: string; since?: string; until?: string; limit?: number; roots?: readonly string[] } = {}): Doc[] {
     const words = String(query ?? '').toLowerCase().split(/\s+/).filter(w => w.length > 1)
     const out: Array<{ doc: Doc; score: number }> = []
     for (const doc of Object.values(this.data.docs)) {
+      // Never show (not even an excerpt of) a document outside the folders the library may read.
+      if (opts.roots !== undefined && !within(resolve(doc.path), opts.roots)) continue
       if (opts.kind && doc.kind !== opts.kind) continue
       if (opts.since && doc.date < opts.since) continue
       if (opts.until && doc.date > opts.until) continue
@@ -497,7 +513,7 @@ export function registerDocumentTools(ctx: Context, deps: DocumentDeps): void {
     async execute(args) {
       return await guarded('documents_find', async (): Promise<Output> => {
         await library.load()
-        const docs = library.find(args.query ?? '', { kind: args.kind, since: args.since, until: args.until, limit: args.limit ?? 8 })
+        const docs = library.find(args.query ?? '', { kind: args.kind, since: args.since, until: args.until, limit: args.limit ?? 8, roots: await library.roots() })
         if (docs.length === 0) {
           return { ok: true, message: `Nothing in the library matches "${String(args.query ?? '').slice(0, 80)}". ${Object.keys(library.data.docs).length} documents are indexed; documents_scan adds a folder.` }
         }

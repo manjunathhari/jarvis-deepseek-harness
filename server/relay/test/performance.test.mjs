@@ -56,3 +56,12 @@ test('the tool reads twice the period and answers when there is nothing', async 
   assert.equal(asked, 30 * 2 * 24)
   void clamp
 })
+
+test('a tool line without a time does not spoil the numbers, and the reply says user turns only', () => {
+  const p = summarise([tool(NOW, 'x', 100), { t: NOW, kind: 'tool', name: 'x', ok: true }, turn(NOW, 900)], 0, NOW + 1)
+  assert.equal(p.tools[0].p95, 100)
+  assert.equal(p.tools[0].average, 100)
+  assert.equal(p.tools[0].calls, 2)
+  assert.match(report(p, p, 7), /your own requests only/)
+  assert.doesNotMatch(report(p, p, 7), /NaN/)
+})

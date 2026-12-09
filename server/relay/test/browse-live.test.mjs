@@ -55,3 +55,19 @@ test('the page asks for its own path\'s picture and writes titles as text', () =
   assert.doesNotMatch(html, /innerHTML\s*=\s*[^']/)
   assert.match(html, /textContent = title/)
 })
+
+test('the live view address: admin host, then DSH_WEB_URL, then the server origin, then the bare path', async () => {
+  const { liveAddress } = await import('../src/browse-live.ts')
+  assert.equal(liveAddress('/jarvis-browser/watch', { adminHost: 'jarvis-brain.tail.ts.net', webUrl: 'http://x' }), 'https://jarvis-brain.tail.ts.net/jarvis-browser/watch')
+  assert.equal(liveAddress('/jarvis-browser/watch', { webUrl: 'https://admin.example/' }), 'https://admin.example/jarvis-browser/watch')
+  assert.equal(liveAddress('/jarvis-browser/watch', {}, () => 'http://127.0.0.1:3080'), 'http://127.0.0.1:3080/jarvis-browser/watch')
+  assert.equal(liveAddress('/jarvis-browser/watch', {}, () => { throw new Error('not listening') }), '/jarvis-browser/watch')
+})
+
+test('the picture is taken with its own deadline, not a viewer\'s', async () => {
+  let got
+  const cache = new ShotCache({ hasPage: () => true, idleMs: () => 0, async shot(signal) { got = signal; return { body: Buffer.from([1]), type: 'image/jpeg', url: '', title: '' } } })
+  await cache.get()
+  assert.ok(got instanceof AbortSignal)
+  assert.equal(got.aborted, false)
+})

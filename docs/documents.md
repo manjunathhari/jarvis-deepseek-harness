@@ -14,7 +14,7 @@ with the same folder and index format, so everything he already indexed and save
 | `documents_scan` | Index a folder (the whole library by default). Only new and changed files are read again. |
 | `documents_find` | Search names and text by words, kind (pdf, office, text, image) or file date. |
 | `documents_open` | The text of one document (default 4,000 characters, at most 20,000), or the picture for an image. |
-| `documents_save` | Keep notes or a report as markdown in the library, in `Research/` unless asked otherwise. |
+| `documents_save` | Keep notes or a report as markdown in the library, in `Research/` unless asked otherwise. Never overwrites: a second save in the same second gets `-2`. |
 
 ## What it reads
 
@@ -29,7 +29,8 @@ Only inside the library (`$DSH_HOME/jarvis-documents/library`, or `JARVIS_DOCUME
 workspace (`JARVIS_WORKSPACE`), and any folders listed in `JARVIS_DOCUMENTS_ROOTS` (colon separated).
 Never the rest of the server, where keys and passwords live. Real paths are checked, so a link cannot
 lead out, and links inside a folder are not followed. An entry indexed before this limit existed, from
-another folder, stays closed. `documents_save` writes one plain folder inside the library (`..` and paths
+another folder, never shows in a search (not even its excerpt), cannot be opened, and is dropped from
+the index (with its extracted text) at the next scan. `documents_save` writes one plain folder inside the library (`..` and paths
 are stripped). Nothing it scans is changed.
 
 Limits: files over 25 MB are skipped, a scan looks at 20,000 files at most, a PDF stream or Office part

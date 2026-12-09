@@ -429,7 +429,7 @@ export function registerBrowseTools(ctx: Context, bridge: WindowBridge, settings
       }
       const out = await call('browser_tabs', {
         action: args.action,
-        ...(Number.isInteger(args.index) ? { index: args.index } : {}),
+        ...(Number.isInteger(args.index) && (args.index as number) >= 0 ? { index: args.index } : {}),
         ...(url !== undefined ? { url } : {}),
       }, exec.signal)
       if (!out.ok) return { ok: false, message: `Could not ${args.action} the tab: ${errorLine(out.text)}` }
@@ -449,10 +449,13 @@ export function registerBrowseTools(ctx: Context, bridge: WindowBridge, settings
     output: pageOutput,
     async execute(args, exec) {
       if (page === undefined) return { ok: false, message: 'No page is open. Use browse_open or web_search first.' }
-      const time = Math.max(0.5, Math.min(30, Number(args.seconds ?? 2) || 2))
-      const params: Record<string, unknown> = { time }
+      const params: Record<string, unknown> = {}
       if (typeof args.text === 'string' && args.text !== '') params.text = args.text.slice(0, 200)
       if (typeof args.gone === 'string' && args.gone !== '') params.textGone = args.gone.slice(0, 200)
+      // Seconds alone is a plain wait; with a text it is only the limit, and only when given.
+      if ((params.text === undefined && params.textGone === undefined) || args.seconds !== undefined) {
+        params.time = Math.max(0.5, Math.min(30, Number(args.seconds ?? 2) || 2))
+      }
       const out = await call('browser_wait_for', params, exec.signal)
       if (!out.ok) return { ok: false, message: `Stopped waiting: ${errorLine(out.text)}` }
       return await read(exec.signal, 'Waited.')
@@ -462,7 +465,7 @@ export function registerBrowseTools(ctx: Context, bridge: WindowBridge, settings
   const lookOutput = {
     schema: {
       type: 'object', additionalProperties: false,
-      properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true }, images: { type: 'array' } },
+      properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true }, images: { type: 'array', items: { type: 'json' } } },
     },
     render: (_args: unknown, value: { ok: boolean; message: string; images?: unknown[] }) => {
       const blocks: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: value.message }]
@@ -515,9 +518,10 @@ export function registerBrowseTools(ctx: Context, bridge: WindowBridge, settings
     parameters: {},
     output: pageOutput,
     async execute() {
+      lastMove = Date.now()
       const address = live.address()
       if (address === undefined) return { ok: false, message: 'The live view is not being served (the admin web server is not available).' }
-      return { ok: true, message: `Live view: ${address}\nIt follows the browser while a page is open, and pauses after 10 minutes without a move.` }
+      return { ok: true, message: `Live view: ${address}\nIt follows the browser while a page is open. It pauses after 30 minutes without a move by you (so a forgotten tab never keeps the browser awake); any browse_ move, or calling browse_live again, wakes it.` }
     },
   }))
 
