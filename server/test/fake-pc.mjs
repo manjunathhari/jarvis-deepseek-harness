@@ -1633,6 +1633,22 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     return `${h.lines.length} lines, latest ${h.latestSeq}`
   })
 
+  await check('eval: run_eval runs a case in its own session; its tool call is refused, so no device gets a window and the chat has no test line', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await p.next(x => x.type === 'ready')
+    p.drain()
+    const t = await turn(p, 'run the eval case c06')
+    assert.equal(t.status, 'completed')
+    assert.match(t.reply, /^Eval: Eval: \d+ passed, \d+ failed/)
+    assert.match(t.reply, /of 1 cases/)
+    // The case's own request never reached a device or the chat.
+    assert.equal(await p.next(f => f.type === 'room' || f.type === 'window.open', 300).catch(() => 'none'), 'none')
+    const h = await history(p, { limit: 20 })
+    assert.ok(!h.lines.some(l => /what is the top story in the world/i.test(l.text)), 'the test request is not in the chat')
+    assert.ok(!h.lines.some(l => /This is a test run/.test(l.text)), 'the refusal is not in the chat')
+    p.close?.()
+  })
+
   await check('history: secrets are redacted in the chat log', async () => {
     const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
     await p.next(x => x.type === 'ready')

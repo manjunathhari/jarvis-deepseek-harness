@@ -63,3 +63,17 @@ activity-log cursors so those lines are not counted twice. His tables are left u
 `health_check` has a `relay.errors` line: errors of the last 24 h; it warns on anything fatal, or on a
 new class once it has happened 3 times (one new message after a release is not a warning).
 `errors_forget` also corrects each class's first and last time and sample from what is left.
+
+## The Errors panel
+
+Written by Dan (DSH admin chat, 9 Dec 2026). `errors_panel` gives the user an address: a page
+served by the admin screen's web server (`/jarvis-errors/panel`, data at
+`/jarvis-errors/panel/panel.json`), reachable on the tailnet only, like the live browser view.
+It shows the busiest classes (and which are new), the newest entries, and filters for period
+(up to the 14 days entries are kept), source, severity and words, refreshing every 5 seconds.
+
+- Read-only: nothing on the page writes to the book.
+- It serves only the cleaned message, class and sample, never an entry's `detail`.
+- The page writes everything as text (no HTML from the book), with `nosniff` and `no-store`.
+- Like the live browser view, anyone who can open the admin screen's address can open it.
+- The class table counts whole days (the book keeps day counts); entries use the exact hours.

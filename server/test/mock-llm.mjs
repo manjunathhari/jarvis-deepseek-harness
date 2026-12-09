@@ -43,6 +43,7 @@
 //                            "turn the volume to 30", "pause the news", "what is playing", "stop the news",
 //                            "close the morning room" call the morning tools; the reply repeats the tool's result
 //   health                -> "run a health check" calls health_check; the reply repeats the checklist's summary line
+//   eval                  -> "run the eval case c06" calls run_eval only c06 (its test turn asks "what is the top story", which is refused)
 //   work map              -> "map: add the area X", "map: put NAME at TARGET in AREA", "map: where is X", "map: show X", "map: check" call map_*;
 //   work window           -> "work: open", "work: show the area X", "work: focus on X", "work: refresh", "work: close" call work_*;
 //   to-do list            -> "add buy milk to my list" calls todo add (home); "what is on my list" calls todo list;
@@ -314,6 +315,7 @@ createServer((req, res) => {
       else if (lastCall.startsWith('work_')) await streamText(res, `Work: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'health_check' && /video tools/.test(lastUserText(messages))) await streamText(res, `Health check: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'health_check') await streamText(res, `Health check: ${text.split('\n')[0]}`)
+      else if (lastCall === 'run_eval') await streamText(res, `Eval: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('video_')) await streamText(res, `Video: ${text.replace(/\n/g, ' | ').slice(0, 1500)}`)
       else if (/Morning Room|headlines \(|Most covered story|^Done \(|^Done: |^Playing |^Player |cannot be played inside the room|^Nothing is playing/.test(text)) await streamText(res, `Morning: ${text}`)
       else if (/^(Moved|Resized|Snapped|Arranged|Brought|Could not|w-|Monitor|No windows)/.test(text) || /is now/.test(text)) await streamText(res, `Done. ${text}`)
@@ -352,6 +354,7 @@ createServer((req, res) => {
       ].find(([phrase]) => lower.includes(phrase))
       const morning = [
         ['run a health check', 'health_check', {}],
+        ['run the eval case c06', 'run_eval', { only: 'c06' }],
         ['open the morning room', 'morning_open', {}],
         ['make suvarna my default indian channel', 'yt_channel', { action: 'default', slot: 'indian', channel: 'suvarna' }],
         ['give player two the sound', 'yt_control', { action: 'unmute', player: '2' }],

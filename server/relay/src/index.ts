@@ -66,6 +66,9 @@ import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaul
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
 import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from './evidence.js'
 import { ERROR_RULES, ErrorBook, registerErrorTools, takeReport } from './errors.js'
+import { registerErrorsPanel, registerErrorsPanelTool } from './errors-panel.js'
+import { SEED_CASES, isolatedRunner, registerEvalTools } from './eval.js'
+import { registerHistoryTools } from './history.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -561,6 +564,18 @@ export function apply(ctx: Context): void {
     process.env.JARVIS_ACTIVITY_DIR ?? join(settings.dshHome, 'jarvis-activity'), Date.now,
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
+  // ── the chat, searchable (docs/history.md) ──
+  if (process.env.JARVIS_HISTORY !== '0') {
+    const days = Number(process.env.JARVIS_HISTORY_DAYS ?? 90)
+    const history = registerHistoryTools(ctx, {
+      dir: process.env.JARVIS_HISTORY_DIR ?? join(settings.dshHome, 'jarvis-history'),
+      chatFile: process.env.JARVIS_CHAT_LOG ?? join(settings.dshHome, 'jarvis-chat', 'chat.jsonl'),
+      keepDays: Number.isFinite(days) && days > 0 ? days : 90,
+      isDan: agent => ownsAgent(agent),
+    })
+    if (history !== undefined) process.stdout.write(`jarvis-relay: history search on (${history.keepDays} days)\n`)
+  }
+
   // ── the error book: what went wrong on the server, the PC and the phone (docs/errors.md) ──
   let errorBook: ErrorBook | undefined
   let errorBookOffLogged = false
@@ -581,6 +596,9 @@ export function apply(ctx: Context): void {
       setTimeout(readLog, 5_000).unref()
       setInterval(readLog, 60_000).unref()
       registerErrorTools(ctx, { isDan: agent => ownsAgent(agent), book })
+      // The Errors panel: a read-only page on the admin screen (docs/errors.md).
+      const panel = registerErrorsPanel(ctx, () => errorBook)
+      registerErrorsPanelTool(ctx, { isDan: agent => ownsAgent(agent), address: () => panel.address() })
       process.stdout.write(`jarvis-relay: error book on (${book.path})\n`)
     } catch (error) {
       errorBook = undefined
@@ -1037,165 +1055,170 @@ export function apply(ctx: Context): void {
   }
   const ownsAgent = (agent: unknown) => handle !== undefined && agent === handle.agent
 
+  // Dan's prompt sections: his session, and the eval's test sessions (eval.ts), get the same ones.
+  function danPrompt(agentCtx: Context): void {
+    // The user's persona (Settings) for this session only, read fresh on every step,
+    // followed by the fixed house rules that keep windows and model switching working.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:persona-prefix',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+      text: () => `${brain.get().persona}\n\n${HOUSE_RULES}`,
+      interpolate: false,
+    })
+    // How to use long-term memory, only when it is switched on. A separate section, so
+    // turning memory on or off does not start a fresh conversation (the persona hash ignores it).
+    // Dan's folder on the PC: its own section, like memory, so the persona hash ignores it.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:files',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 2,
+      text: FILE_RULES,
+      interpolate: false,
+    })
+    // Artifacts: their own section too, so adding them does not start a fresh conversation.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:artifacts',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 3,
+      text: ARTIFACT_RULES,
+      interpolate: false,
+    })
+    // Archify: only when its tools exist, so the prompt never names tools Dan lacks.
+    if (archifyDir) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:archify',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
+        text: ARCHIFY_RULES,
+        interpolate: false,
+      })
+    }
+    // Servier Medical Art: only when its tools exist.
+    if (servierOn) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:servier',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
+        text: SERVIER_RULES,
+        interpolate: false,
+      })
+    }
+    // Video tools (the pinned dsh-video-storyboard plugin): only when they are registered,
+    // so the prompt never names tools Dan lacks.
+    if (VIDEO_TOOLS.some(name => ctx.tools.get(name) !== undefined)) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:video',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
+        text: VIDEO_RULES,
+        interpolate: false,
+      })
+    }
+    // Morning Room: its own section too.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:morning',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 5,
+      text: `${MORNING_RULES}\n${REVIEW_RULES}`,
+      interpolate: false,
+    })
+    // PubMed Ai: only when its tools exist.
+    if (evidenceOn) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:evidence',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
+        text: EVIDENCE_RULES,
+        interpolate: false,
+      })
+    }
+    // Helpers: their own section too.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:helpers',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
+      text: HELPER_RULES,
+      interpolate: false,
+    })
+    if (jeeves !== undefined) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:jeeves',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 6,
+        text: JEEVES_RULES,
+        interpolate: false,
+      })
+    }
+    // Alfred: only when he is switched on; its own section too.
+    if (alfred !== undefined) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:alfred',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 5,
+        text: ALFRED_RULES,
+        interpolate: false,
+      })
+    }
+    // Health check: its own section too.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:health',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+      text: HEALTH_RULES,
+      interpolate: false,
+    })
+    // The error book: its own section.
+    if (errorBook !== undefined) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:errors',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+        text: ERROR_RULES,
+        interpolate: false,
+      })
+    }
+    // Documents and performance: their own sections, only when their tools exist.
+    if (documentsOn) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:documents',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+        text: DOCUMENT_RULES,
+        interpolate: false,
+      })
+    }
+    if (performanceOn) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:performance',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+        text: PERFORMANCE_RULES,
+        interpolate: false,
+      })
+    }
+    // Reminders: their own section.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:reminders',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
+      text: REMINDER_RULES,
+      interpolate: false,
+    })
+    // To-do list: its own section too.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:todo',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
+      text: TODO_RULES,
+      interpolate: false,
+    })
+    // The work map: its own section.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:work-map',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
+      text: `${WORK_MAP_RULES}\n\n${WORK_RULES}`,
+      interpolate: false,
+    })
+    if (memoryEnabled(memorySettings)) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:memory',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 1,
+        text: MEMORY_RULES,
+        interpolate: false,
+      })
+    }
+  }
+
   async function openSession(): Promise<AgentHandle> {
     const selection = ctx.agentDefaultModel.currentSelection()
     model = `${selection.provider}/${selection.model}`
     const setup = (agentCtx: Context) => {
       installModelSelection(agentCtx)
-      // The user's persona (Settings) for this session only, read fresh on every step,
-      // followed by the fixed house rules that keep windows and model switching working.
-      agentCtx.systemPrompt.section({
-        name: 'deployment:persona-prefix',
-        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
-        text: () => `${brain.get().persona}\n\n${HOUSE_RULES}`,
-        interpolate: false,
-      })
-      // How to use long-term memory, only when it is switched on. A separate section, so
-      // turning memory on or off does not start a fresh conversation (the persona hash ignores it).
-      // Dan's folder on the PC: its own section, like memory, so the persona hash ignores it.
-      agentCtx.systemPrompt.section({
-        name: 'deployment:files',
-        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 2,
-        text: FILE_RULES,
-        interpolate: false,
-      })
-      // Artifacts: their own section too, so adding them does not start a fresh conversation.
-      agentCtx.systemPrompt.section({
-        name: 'deployment:artifacts',
-        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 3,
-        text: ARTIFACT_RULES,
-        interpolate: false,
-      })
-      // Archify: only when its tools exist, so the prompt never names tools Dan lacks.
-      if (archifyDir) {
-        agentCtx.systemPrompt.section({
-          name: 'deployment:archify',
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
-          text: ARCHIFY_RULES,
-          interpolate: false,
-        })
-      }
-      // Servier Medical Art: only when its tools exist.
-      if (servierOn) {
-        agentCtx.systemPrompt.section({
-          name: 'deployment:servier',
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
-          text: SERVIER_RULES,
-          interpolate: false,
-        })
-      }
-      // Video tools (the pinned dsh-video-storyboard plugin): only when they are registered,
-      // so the prompt never names tools Dan lacks.
-      if (VIDEO_TOOLS.some(name => ctx.tools.get(name) !== undefined)) {
-        agentCtx.systemPrompt.section({
-          name: 'deployment:video',
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
-          text: VIDEO_RULES,
-          interpolate: false,
-        })
-      }
-      // Morning Room: its own section too.
-      agentCtx.systemPrompt.section({
-        name: 'deployment:morning',
-        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 5,
-        text: `${MORNING_RULES}\n${REVIEW_RULES}`,
-        interpolate: false,
-      })
-      // PubMed Ai: only when its tools exist.
-      if (evidenceOn) {
-        agentCtx.systemPrompt.section({
-          name: 'deployment:evidence',
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
-          text: EVIDENCE_RULES,
-          interpolate: false,
-        })
-      }
-      // Helpers: their own section too.
-      agentCtx.systemPrompt.section({
-        name: 'deployment:helpers',
-        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 4,
-        text: HELPER_RULES,
-        interpolate: false,
-      })
-      if (jeeves !== undefined) {
-        agentCtx.systemPrompt.section({
-          name: 'deployment:jeeves',
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 6,
-          text: JEEVES_RULES,
-          interpolate: false,
-        })
-      }
-      // Alfred: only when he is switched on; its own section too.
-      if (alfred !== undefined) {
-        agentCtx.systemPrompt.section({
-          name: 'deployment:alfred',
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 5,
-          text: ALFRED_RULES,
-          interpolate: false,
-        })
-      }
-      // Health check: its own section too.
-      agentCtx.systemPrompt.section({
-        name: 'deployment:health',
-        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
-        text: HEALTH_RULES,
-        interpolate: false,
-      })
-      // The error book: its own section.
-      if (errorBook !== undefined) {
-        agentCtx.systemPrompt.section({
-          name: 'deployment:errors',
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
-          text: ERROR_RULES,
-          interpolate: false,
-        })
-      }
-      // Documents and performance: their own sections, only when their tools exist.
-      if (documentsOn) {
-        agentCtx.systemPrompt.section({
-          name: 'deployment:documents',
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
-          text: DOCUMENT_RULES,
-          interpolate: false,
-        })
-      }
-      if (performanceOn) {
-        agentCtx.systemPrompt.section({
-          name: 'deployment:performance',
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
-          text: PERFORMANCE_RULES,
-          interpolate: false,
-        })
-      }
-      // Reminders: their own section.
-      agentCtx.systemPrompt.section({
-        name: 'deployment:reminders',
-        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
-        text: REMINDER_RULES,
-        interpolate: false,
-      })
-      // To-do list: its own section too.
-      agentCtx.systemPrompt.section({
-        name: 'deployment:todo',
-        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
-        text: TODO_RULES,
-        interpolate: false,
-      })
-      // The work map: its own section.
-      agentCtx.systemPrompt.section({
-        name: 'deployment:work-map',
-        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
-        text: `${WORK_MAP_RULES}\n\n${WORK_RULES}`,
-        interpolate: false,
-      })
-      if (memoryEnabled(memorySettings)) {
-        agentCtx.systemPrompt.section({
-          name: 'deployment:memory',
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 1,
-          text: MEMORY_RULES,
-          interpolate: false,
-        })
-      }
+      danPrompt(agentCtx)
     }
     let agent: AgentHandle
     try {
@@ -1297,6 +1320,28 @@ export function apply(ctx: Context): void {
     turnDone = settled
     void settled.finally(() => { if (turnDone === settled) turnDone = undefined })
     return done
+  }
+
+  // The yardstick (docs/eval.md): each case is a test turn in a session of its own with
+  // Dan's prompt and typed-request model; its tool calls are recorded and refused, so a
+  // case touches nothing (no window, file, memory, chat line or activity-log entry).
+  if (process.env.JARVIS_EVAL !== '0') {
+    const evalHome = process.env.JARVIS_EVAL_DIR ?? join(settings.dshHome, 'jarvis-eval')
+    registerEvalTools(ctx, {
+      dir: join(evalHome, 'cases'),
+      runsDir: join(evalHome, 'runs'),
+      seed: SEED_CASES,
+      runCase: isolatedRunner({
+        ctx,
+        workspace: settings.workspace,
+        setup: danPrompt,
+        agentOptions: () => routeOf(brain.modelFor('text'), fallback.provider),
+      }),
+      isDan: agent => ownsAgent(agent),
+      hasTool: name => ctx.tools.get(name) !== undefined,
+      touch: () => { if (turn !== undefined) turn.lastActivity = Date.now() },
+      model: () => brain.modelFor('text'),
+    })
   }
 
   // A reply that never ends must not block Dan for good (see turn-guard.ts).

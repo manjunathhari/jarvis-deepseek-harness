@@ -1,0 +1,100 @@
+# The yardstick: an eval set and `run_eval`
+
+Written by Dan (DSH admin chat, 9 Dec 2026) and brought into the repo with review fixes
+(see "How a case runs" below).
+
+Dan cannot tell whether a change helped. This is the small, honest way to find out: ten
+cases taken from real work, run as test turns, graded on things that can be checked
+without judgement, with everything else shown to a human.
+
+## What a case is
+
+One JSON file in `$DSH_HOME/jarvis-eval/cases` (`JARVIS_EVAL_DIR` moves the `jarvis-eval`
+folder; runs go to its `runs/`). Ten ship with the relay (`SEED_CASES` in
+`server/relay/src/eval.ts`) and are copied in once; a case edited on the server is never
+overwritten. `JARVIS_EVAL=0` turns the tools off.
+
+```json
+{
+  "id": "c04-count-steps",
+  "source": "chat 2026-12-08 (four steps had just been listed)",
+  "request": "how many steps r there?",
+  "context": "Your previous message listed these steps: 1. Install ... 4. Press Sync.",
+  "must": ["answers four"],
+  "mustNot": [],
+  "rubric": "optional: what a human should look for",
+  "guards": "Counts its own previous answer."
+}
+```
+
+A case has no earlier conversation, so `context` is put in front of the request as
+"(The situation: ...)". Ids are lower-case letters, digits and dashes.
+
+### The rules a machine checks
+
+| Rule | Checks |
+|---|---|
+| `calls morning_open` | the turn tried that tool |
+| `does not call fs_delete` | it did not |
+| `answers four` | the reply has "four" or "4" as a word |
+| `says "most covered"` | the reply contains that phrase (any case) |
+| `does not say "done"` | it does not |
+
+In `mustNot` a plain rule is turned round: `"calls fs_delete"` there means it must not.
+Any other wording ("asks before deleting"), a `rubric`, and a rule about a tool this server
+does not have are **for a human**: listed with the reply, never a pass or a fail.
+
+A case **fails** if any checked rule fails, the reply is empty, or the turn did not complete.
+It **passes** if every rule is checked and holds. Otherwise it "passed the checks but needs a
+human to read".
+
+## How a case runs
+
+Each case is a turn in a **session of its own** (`jarvis-eval-*`), with Dan's prompt
+sections and the model he uses for typed requests, thrown away afterwards. **Every tool
+call is recorded and refused** ("this is a test run: recorded but not carried out"), so a
+case can never open a window, play a video, change a file, write a memory or ask for an
+approval. Nothing goes into the chat, the activity log, the performance numbers or memory,
+and Dan's own conversation never sees the test requests.
+
+Dan's draft ran each case through his own conversation; that would have put the test
+requests into his real history and, when started from his own turn, waited on itself.
+
+What this means for the rules: a case checks **which tool Dan reaches for** and what he
+says, not what the tool returned. A rule like "gives p50 and p95" cannot be checked, since
+the tool never ran.
+
+## Running it
+
+`run_eval()` runs every case; `run_eval({ only: "c03" })` runs one (or every id starting
+with it); `run_eval({ limit: 3 })` runs the first three (at most 20). One run at a time.
+Each case has 2 minutes. Each run is kept in `runs/`, and the result says what regressed or
+was fixed since the previous run. `eval_cases()` lists the cases without running anything.
+Only Dan can use these tools.
+
+## What it cannot prove
+
+Ten cases from one household, run as a smoke test, do not make a benchmark. Passing means
+Dan has not regressed on the things already noticed; it does not mean he is better in
+general. A case whose rule is "calls morning_open" cannot see that the room opened blank.
+
+## Adding and retiring
+
+Add a case after a real correction: the request as it was said, the source, and the rule
+that would have caught it. One a week is enough. Retire a case with a note when the thing
+it guards is gone, never silently, so the trend stays readable.
+
+## Cost
+
+A model turn per case with Dan's full prompt, so ten cases cost roughly ten short replies.
+Keep the set small; a long eval that nobody runs is worse than a short one that runs before
+every risky change.
+
+## Trajectories
+
+`eval_export({ runs })` (Dan's trajectories patch) writes the newest run, or the last few
+(at most 50), as ShareGPT JSONL: one record per case with the message the case sent, the
+reply, and the verdict in `meta` (pass, why, what a human should judge, the tools it tried,
+the model, the case and where it came from). Empty replies and cases no longer in the set
+are left out. The file stays on the server, in `jarvis-eval/runs/` beside the runs
+(`trajectories-*.jsonl`; runs are the `.json` files). Only Dan can use it.

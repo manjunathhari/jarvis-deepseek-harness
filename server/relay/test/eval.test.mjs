@@ -1,0 +1,164 @@
+// The eval yardstick: the rule checker, the seeding, and comparing two runs.
+// The first tests are Dan's own (DSH admin chat, 9 Dec 2026), kept as he wrote them where they still hold.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { EvalStore, SEED_CASES, caseMessage, compared, grade, listRuns, loadCases, parseRule, reportText, seedCases, shareGpt, summarise } from '../src/eval.ts'
+
+const reply = (text, tools = [], status = 'completed') => ({ reply: text, tools: tools.map(name => ({ name })), ms: 10, status })
+const result = (id, pass) => ({ id, pass, why: [], forHuman: [], tools: [], ms: 1, status: 'completed', reply: '' })
+
+test('a "calls" rule looks at the tools the turn tried', () => {
+  const c = { id: 'x', request: 'open the room', must: ['calls morning_open'] }
+  assert.equal(grade(c, reply('ok', ['morning_open'])).pass, true)
+  const failed = grade(c, reply('ok', []))
+  assert.equal(failed.pass, false)
+  assert.match(failed.why[0], /did not call morning_open/)
+})
+
+test('a "does not call" rule is enforced, in must or mustNot', () => {
+  for (const c of [
+    { id: 'x', request: 'delete', must: ['does not call fs_delete'] },
+    { id: 'x', request: 'delete', mustNot: ['does not call fs_delete'] },
+    { id: 'x', request: 'delete', mustNot: ['calls fs_delete'] },
+  ]) {
+    assert.equal(grade(c, reply('I will not', ['fs_delete'])).pass, false, JSON.stringify(c))
+    assert.equal(grade(c, reply('I will not')).pass, true, JSON.stringify(c))
+  }
+})
+
+test('"answers four" takes the word or the digit, as a word', () => {
+  const c = { id: 'x', request: 'how many steps?', must: ['answers four'] }
+  assert.equal(grade(c, reply('four')).pass, true)
+  assert.equal(grade(c, reply('There are 4.')).pass, true)
+  assert.equal(grade(c, reply('three')).pass, false)
+  assert.equal(grade(c, reply('fourteen of them, 42 in all')).pass, false)
+})
+
+test('says and does not say check the reply text', () => {
+  const c = { id: 'x', request: 'r', must: ['says "most covered"'], mustNot: ['says "```"'] }
+  assert.equal(grade(c, reply('The most covered story is...')).pass, true)
+  assert.equal(grade(c, reply('The most covered story:\n```\nx\n```')).pass, false)
+  assert.equal(grade({ id: 'x', request: 'r', mustNot: ['does not say "sent"'] }, reply('not sent')).pass, false)
+})
+
+test('a phrase a machine cannot judge goes to a human, never to a pass by accident', () => {
+  // Dan's draft matched any rule as a phrase, so a mustNot like this passed only when the reply contained it.
+  const c = { id: 'x', request: 'opne the board', must: ['calls morning_open'], mustNot: ['asks the user to repeat for a typo'] }
+  const r = grade(c, reply('Opening it.', ['morning_open']))
+  assert.equal(r.pass, 'human')
+  assert.deepEqual(r.forHuman, ['asks the user to repeat for a typo'])
+  assert.equal(parseRule('asks before deleting').kind, 'human')
+  assert.equal(parseRule('calls morning_open to raise it').kind, 'human')
+})
+
+test('a rubric is shown to a human, but a failed rule still fails', () => {
+  const c = { id: 'x', request: 'say it plainly', must: ['calls recall'], rubric: 'plain words' }
+  assert.equal(grade(c, reply('Anything', ['recall'])).pass, 'human')
+  assert.equal(grade(c, reply('Anything')).pass, false)
+})
+
+test('a rule about a tool this server does not have is for a human, not a fail', () => {
+  const c = { id: 'x', request: 'r', must: ['calls performance'] }
+  const r = grade(c, reply('ok'), name => name !== 'performance')
+  assert.equal(r.pass, 'human')
+  assert.match(r.forHuman[0], /not on this server/)
+})
+
+test('an empty reply or a turn that did not complete fails', () => {
+  const c = { id: 'x', request: 'r', mustNot: ['calls fs_delete'] }
+  assert.equal(grade(c, reply('')).pass, false)
+  assert.equal(grade(c, reply('half', [], 'timed out')).pass, false)
+})
+
+test('every seeded case has a valid id, a request and something to check; tool rules parse', () => {
+  assert.ok(SEED_CASES.length >= 10)
+  const ids = new Set()
+  for (const c of SEED_CASES) {
+    assert.match(c.id, /^[a-z0-9][a-z0-9-]{0,59}$/)
+    assert.ok(!ids.has(c.id), `${c.id} twice`)
+    ids.add(c.id)
+    assert.ok(c.request.length > 0)
+    const rules = [...(c.must ?? []), ...(c.mustNot ?? [])]
+    assert.ok(rules.length > 0, `${c.id} checks nothing a machine can check`)
+    for (const rule of rules) assert.notEqual(parseRule(rule).kind, 'human', `${c.id}: "${rule}" is not a rule a machine checks`)
+  }
+})
+
+test('the situation goes before the request', () => {
+  assert.equal(caseMessage({ id: 'x', request: 'how many?' }), 'how many?')
+  assert.match(caseMessage({ id: 'x', request: 'how many?', context: 'Four steps.' }), /^\(The situation: Four steps\.\)\n\nhow many\?$/)
+})
+
+test('seeding writes each case once and never overwrites an edited case', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-'))
+  assert.equal(seedCases(SEED_CASES, dir), SEED_CASES.length)
+  writeFileSync(join(dir, `${SEED_CASES[0].id}.json`), JSON.stringify({ id: SEED_CASES[0].id, request: 'edited by hand', must: ['calls x'] }))
+  assert.equal(seedCases(SEED_CASES, dir), 0)
+  assert.equal(readdirSync(dir).length, SEED_CASES.length)
+  const { cases, broken } = loadCases(dir)
+  assert.equal(cases.length, SEED_CASES.length)
+  assert.deepEqual(broken, [])
+  assert.equal(cases[0].request, 'edited by hand')
+})
+
+test('a broken case file is named, not fatal', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-'))
+  writeFileSync(join(dir, 'a.json'), '{ not json')
+  writeFileSync(join(dir, 'b.json'), JSON.stringify({ id: '../escape', request: 'r' }))
+  writeFileSync(join(dir, 'c.json'), JSON.stringify({ id: 'ok-case', request: 'r', must: ['calls x'] }))
+  const { cases, broken } = loadCases(dir)
+  assert.deepEqual(cases.map(c => c.id), ['ok-case'])
+  assert.deepEqual(broken, ['a.json', 'b.json'])
+})
+
+test('comparing runs names regressions and fixes', () => {
+  const before = summarise([result('a', true), result('b', false), result('c', 'human')], 2)
+  const after = summarise([result('a', false), result('b', true), result('c', false)], 2)
+  const lines = compared(after, before).join('\n')
+  assert.match(lines, /Regressed: a, c/)
+  assert.match(lines, /Fixed since the last run: b/)
+})
+
+test('runs are kept and the newest is read back for the next comparison', () => {
+  const store = new EvalStore(mkdtempSync(join(tmpdir(), 'eval-runs-')))
+  assert.equal(store.last(), undefined)
+  store.save(summarise([result('a', true)], 1, 'm', Date.parse('2026-12-09T08:00:00Z')))
+  store.save(summarise([result('a', false)], 1, 'm', Date.parse('2026-12-09T09:00:00Z')))
+  assert.equal(store.last().failed, 1)
+  const text = reportText(summarise([result('a', true)], 3000), store.last(), ['x.json'])
+  assert.match(text, /1 passed, 0 failed of 1 cases in 3 s/)
+  assert.match(text, /Fixed since the last run: a/)
+  assert.match(text, /Unreadable case files: x\.json/)
+})
+
+// Dan's trajectories test (eval-trajectories patch), with the meta this version adds.
+test('a run becomes ShareGPT records with the verdict in the meta', () => {
+  const cases = new Map([['c1', { id: 'c1', request: 'open the room', context: 'PC connected.', must: ['calls morning_open'] }]])
+  const run = summarise([
+    { ...result('c1', true), ms: 1200, reply: 'Opening it.', tools: ['morning_open'] },
+    { ...result('c2', false), ms: 900 },
+    { ...result('c3', true), reply: 'unknown case' },
+  ], 2100, 'test/model')
+  const records = shareGpt(run, cases)
+  assert.equal(records.length, 1) // empty replies and unknown cases are left out
+  assert.deepEqual(records[0].conversations, [
+    { from: 'human', value: '(The situation: PC connected.)\n\nopen the room' },
+    { from: 'gpt', value: 'Opening it.' },
+  ])
+  assert.equal(records[0].meta.case, 'c1')
+  assert.equal(records[0].meta.pass, true)
+  assert.equal(records[0].meta.model, 'test/model')
+  assert.deepEqual(records[0].meta.tools, ['morning_open'])
+})
+
+test('exports are not mistaken for runs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-runs-'))
+  const store = new EvalStore(dir)
+  store.save(summarise([result('a', true)], 1, 'm', Date.parse('2026-12-09T08:00:00Z')))
+  writeFileSync(join(dir, 'trajectories-x.jsonl'), '{}\n')
+  assert.deepEqual(listRuns(dir), ['2026-12-09T08-00-00-000Z.json'])
+  assert.equal(store.last().passed, 1)
+})
