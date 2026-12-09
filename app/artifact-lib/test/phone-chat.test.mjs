@@ -108,8 +108,24 @@ test('five messages come back after the app is closed, in order, at the bottom; 
   assert.match(await again.page.textContent('#waiting'), /Alfred asks \(j7/)
   assert.equal(await again.page.isVisible('#waiting'), true)
   // Answering the waiting question starts a reply to Dan about it.
-  await again.page.click('#waiting button')
+  await again.page.click('#waiting .wait-reply')
   assert.match(await again.page.inputValue('#chat-input'), /^About Alfred's j7: /)
+  // The X hides the card without answering; it stays hidden on the next sync, and a new question shows.
+  await again.page.click('#waiting .wait-close')
+  assert.equal(await again.page.isVisible('#waiting'), false, 'card hidden')
+  assert.equal(await again.page.textContent('#waiting-btn'), 'Waiting 1', 'the Waiting tab counts it')
+  const j7 = { kind: 'alfred', id: 'j7', text: 'Alfred asks (j7, add a to-do tool): SQLite or a JSON file?' }
+  await again.page.evaluate((j7) => window.__frame({ type: 'history', lines: [], latestSeq: 10, reset: false, pending: [j7] }), j7)
+  assert.equal(await again.page.isVisible('#waiting'), false, 'still hidden after a resync')
+  await again.page.evaluate((j7) => window.__frame({ type: 'history', lines: [], latestSeq: 10, reset: false, pending: [j7, { kind: 'alfred', id: 'j8', text: 'Alfred asks (j8, x): ' + 'long question. '.repeat(200) }] }), j7)
+  assert.equal(await again.page.locator('#waiting .wait').count(), 1, 'only the new question shows')
+  assert.match(await again.page.textContent('#waiting'), /j8/)
+  const scrolls = await again.page.$eval('#waiting .wait-text', (el) => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === 'auto')
+  assert.ok(scrolls, 'long question scrolls inside the card')
+  // The Waiting tab brings the closed question back to answer later.
+  await again.page.click('#waiting-btn')
+  assert.equal(await again.page.locator('#waiting .wait').count(), 2, 'closed question back')
+  assert.equal(await again.page.isVisible('#waiting-btn'), false, 'tab gone when nothing is closed')
   // The next reconnect asks only for lines after 10.
   await again.page.evaluate(() => window.__frame({ type: 'ready', relayVersion: 'x', dshVersion: 'x', sessionId: 's', model: 'm' }))
   assert.deepEqual(await again.page.evaluate(() => window.__calls.filter(c => c.cmd === 'chat_history').at(-1).args), { afterSeq: 10 })

@@ -343,9 +343,11 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 /* The chat saved on this PC, shown while offline; things still waiting for the user. */
 .chat-offline { flex: none; margin: 6px 14px 0; padding: 5px 9px; border-radius: 8px; font-size: 12px; color: #fcd34d; background: rgba(251,191,36,.12); }
 .waiting { flex: none; display: flex; flex-direction: column; gap: 5px; margin: 6px 14px 0; }
-.waiting .wait { display: flex; gap: 8px; align-items: center; padding: 6px 9px; border-radius: 9px; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); font-size: 13px; }
-.waiting .wait span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.waiting .wait { display: flex; gap: 8px; align-items: flex-start; padding: 6px 9px; border-radius: 9px; background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.35); font-size: 13px; }
+.waiting .wait .wait-text { flex: 1; min-width: 0; overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-right: 4px; }
+.waiting .wait-actions { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .waiting .wait button { flex: none; padding: 4px 10px; border: 0; border-radius: 7px; background: rgba(56,189,248,.3); color: inherit; font-size: 12px; cursor: pointer; }
+.waiting .wait .wait-close { width: 24px; min-width: 24px; height: 24px; min-height: 24px; padding: 0; border-radius: 50%; background: rgba(255,255,255,.08); font-size: 15px; line-height: 1; }
 .channel-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow: auto; }
 .channel-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; padding: 2px 4px; border-radius: 6px; }
 .channel-list li:hover { background: rgba(255, 255, 255, .05); }
@@ -356,3 +358,7 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .reply .force-stop { margin-left: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid rgba(255,120,120,.6);
   background: rgba(255,80,80,.18); color: #ffd7d7; font: inherit; font-size: 12px; cursor: pointer; }
 .reply .force-stop:hover { background: rgba(255,80,80,.32); }
+
+/* Alfred questions closed with the X, still unanswered: tap to show them again. */
+.waiting-btn { margin-right: 6px; padding: 2px 8px; border: 1px solid rgba(251,191,36,.45); border-radius: 999px; background: rgba(251,191,36,.12); color: #fbbf24; font-size: 11.5px; cursor: pointer; }
+.waiting-btn span { font-weight: 600; }
