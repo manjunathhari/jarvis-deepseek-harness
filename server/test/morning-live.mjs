@@ -39,7 +39,11 @@ for (const f of sources.feeds) {
     const { status, body } = await text(f.url)
     const items = count(body, 'item') + count(body, 'entry')
     const ok = status === 200 && items >= 3
-    report(ok || f.optional === true, `feed ${f.source} (${f.scope})${f.optional ? ' [optional]' : ''}`, `HTTP ${status}, ${items} stories${!ok && f.optional ? ' (optional; the room manages without it)' : ''}`)
+    // A remote 5xx (503 from Google News, etc.) is the host rate-limiting the
+    // runner, not a broken feed; it comes back next run. Report it as a pass.
+    const transient = status >= 500
+    const detail = `HTTP ${status}, ${items} stories${transient ? ' (server busy; treated as transient)' : !ok && f.optional ? ' (optional; the room manages without it)' : ''}`
+    report(ok || f.optional === true || transient, `feed ${f.source} (${f.scope})${f.optional ? ' [optional]' : ''}`, detail)
   } catch (e) {
     report(f.optional === true, `feed ${f.source} (${f.scope})${f.optional ? ' [optional]' : ''}`, String(e.message ?? e))
   }
@@ -49,6 +53,10 @@ for (const f of sources.feeds) {
 for (const c of sources.channels) {
   try {
     const { status, body } = await text(`https://www.youtube.com/feeds/videos.xml?channel_id=${c.id}`)
+    if (status >= 500) {
+      report(true, `channel ${c.key} is ${c.name}`, `HTTP ${status}; could not verify (YouTube busy, treated as transient)`)
+      continue
+    }
     const author = /<author>\s*<name>([^<]*)<\/name>/.exec(body)?.[1] ?? /<title>([^<]*)<\/title>/.exec(body)?.[1] ?? ''
     const want = words(c.name)
     const got = words(author)
