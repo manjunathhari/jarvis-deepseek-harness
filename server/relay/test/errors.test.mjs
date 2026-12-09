@@ -207,3 +207,22 @@ test("Dan's hand-built tables in the same file are imported once, with his activ
   book.close()
   assert.equal(new ErrorBook(dir, { now: () => T0 }).find({ limit: 10 }).length, 2, 'not again after a restart')
 })
+
+test('a new class is announced once, after the entries are kept', () => {
+  const seen = []
+  let book
+  book = new ErrorBook(mkdtempSync(join(tmpdir(), 'errs-')), {
+    now: () => Date.parse('2026-12-09T06:00:00Z'),
+    // The entry is already readable when the listener runs: the write was committed first.
+    onNewClass: (cls) => { seen.push({ ...cls, kept: book.find({ limit: 10 }).length }) },
+  })
+  book.add([{ source: 'relay', severity: 'fatal', kind: 'relay.crash', message: 'boom' }])
+  book.add([{ source: 'relay', severity: 'fatal', kind: 'relay.crash', message: 'boom' }])
+  assert.equal(seen.length, 1, 'only the first of a class')
+  assert.equal(seen[0].severity, 'fatal')
+  assert.equal(seen[0].kept, 1)
+  // A listener that throws does not lose the entry.
+  const bad = new ErrorBook(mkdtempSync(join(tmpdir(), 'errs-')), { onNewClass: () => { throw new Error('x') } })
+  bad.add([{ source: 'relay', severity: 'error', kind: 'a.b', message: 'kept anyway' }])
+  assert.equal(bad.find({ limit: 10 }).length, 1)
+})

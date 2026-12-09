@@ -448,6 +448,18 @@ fn answer_approval(app: AppHandle, approval_id: String, approve: bool) {
     send_frame(&app, json!({ "v": 1, "type": "approval.answer", "approvalId": approval_id, "outcome": outcome }));
 }
 
+/// The page showed a phone notification (or its card is already on screen): the relay stops
+/// holding it for a resend (docs/notifications.md). Acked by the page, not on receipt, so a
+/// frame that arrives before the page listens, or that Android refuses, is sent again.
+#[tauri::command]
+fn notify_ack(app: AppHandle, id: String) -> Result<(), String> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("not a notification id".into());
+    }
+    send_frame(&app, json!({ "v": 1, "type": "notify.ack", "id": id }));
+    Ok(())
+}
+
 #[tauri::command]
 fn link_status(app: AppHandle) -> String {
     shared(&app).status.lock().unwrap().clone()
@@ -726,7 +738,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -990,6 +1002,7 @@ fn run_phone() {
             cancel,
             cancel_helper,
             answer_approval,
+            notify_ack,
             link_status,
             link_kick,
             errlog::net_changed,
@@ -1136,6 +1149,7 @@ fn run_desktop() {
             cancel,
             cancel_helper,
             answer_approval,
+            notify_ack,
             link_status,
             link_kick,
             errlog::net_changed,

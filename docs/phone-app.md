@@ -82,6 +82,18 @@ review carries on, and an Alfred or helper update is read out and lands in the c
 - **Setting off:** no service, no notification, the old behaviour: Android may pause Dan when
   the screen goes off.
 
+## What the phone tells you about, unasked
+
+Besides reminders, five things reach the phone as a notification, with the screen off and the
+app in the background ([notifications.md](notifications.md)): an **approval card waiting** (also
+mirrored from the PC, and answerable on the phone), **Alfred** needing a decision, a plan, a
+failure or a pull request, **Jeeves's brief** once a day, a **helper** that finished with a
+result, and a **new fatal error class**. Two channels: "Dan needs you" (an approval or Alfred:
+sound, vibration, heads-up) and "Dan" (the rest), so the quiet ones can be silenced in Android's
+settings without silencing a card. They are deduped and held during quiet hours by the relay, so
+a dropped link, a restart or a repeated event never buzzes twice. With the app killed they wait
+for it to be opened: there is no push service behind them.
+
 How it is built: `app/android/kotlin/DanService.kt` (the service, notification, CPU lock, audio
 focus, network watch) and `DanAwake.kt` (its rules, no Android calls), copied into the Android
 project by `app/android/patch.py`, which also keeps the web view running and its renderer

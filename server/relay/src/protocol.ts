@@ -1,6 +1,7 @@
 /** Jarvis relay wire protocol v1. See docs/relay-protocol.md. */
 
 import type { Where } from './place.ts'
+import type { NotifyKind } from './notifications.ts'
 
 export const PROTOCOL_VERSION = 1 as const
 
@@ -13,6 +14,8 @@ export type ClientFrame =
   | { v: 1; type: 'approval.answer'; approvalId: string; outcome: ApprovalAnswer }
   | { v: 1; type: 'window.ack'; windowId: string; ok: boolean; error?: string }
   | { v: 1; type: 'window.closed'; windowId: string }
+  /** The phone app received a `notify` frame; the relay stops sending it (docs/notifications.md). */
+  | { v: 1; type: 'notify.ack'; id: string }
   | { v: 1; type: 'desk.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'fs.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'ping'; at?: number }
@@ -276,6 +279,14 @@ export type ServerFrame =
   | { v: 1; type: 'reminders'; quietStart: string; quietEnd: string; device: 'auto' | 'pc' | 'phone'; mode: 'speak' | 'show'; zone: string }
   /** Reminders coming due, for the phone's notification (the note window is sent too). */
   | { v: 1; type: 'reminder'; items: Array<{ id: number; kind: 'reminder' | 'todo'; time: string; text: string; late?: string }> }
+  /**
+   * A buzz for the phone (docs/notifications.md): an approval card waiting, Alfred needing the
+   * user, Jeeves's brief, a helper with a result, a new fatal error class. Plain short lines;
+   * the gate checks them again. `id` repeats when the record is sent again after a reconnect,
+   * so the app shows it once. `tag` is the record's key: the app posts under it, so a card's
+   * buzz ("approval:<id>") can be cleared from the shade on approval.closed.
+   */
+  | { v: 1; type: 'notify'; id: string; tag: string; kind: NotifyKind; title: string; lines: string[]; at: number; urgent: boolean }
 
   /** The morning review's schedule, and when it runs next (local time). */
   | {
@@ -347,6 +358,9 @@ export function parseClientFrame(raw: string): ClientFrame {
         v: 1, type: 'window.ack', windowId: f.windowId, ok: f.ok,
         ...(typeof f.error === 'string' ? { error: f.error.slice(0, 500) } : {}),
       }
+    case 'notify.ack':
+      if (!str(f.id)) throw new Error('invalid notify.ack')
+      return { v: 1, type: 'notify.ack', id: f.id }
     case 'window.closed':
       if (!str(f.windowId)) throw new Error('invalid window.closed')
       return { v: 1, type: 'window.closed', windowId: f.windowId }
