@@ -47,6 +47,7 @@ import { findArs, scholarTools } from './scholar.js'
 import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
+import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, isCorrection } from './activity.js'
 import { ChatLog } from './chat-log.js'
@@ -923,7 +924,7 @@ export function apply(ctx: Context): void {
     if (!st) return []
     return [{ id, name, when, next: st.next, ...(st.last ? { last: st.last.at, outcome: st.last.outcome, ...(st.last.note ? { note: st.last.note.slice(0, 120) } : {}) } : {}) }]
   }
-  registerWorkTools(ctx, {
+  const workTools = registerWorkTools(ctx, {
     isDan: agent => ownsAgent(agent),
     map: workMap,
     dir: workDir,
@@ -949,6 +950,7 @@ export function apply(ctx: Context): void {
       if (j.state === 'awaiting_review') return [{ what: `Alfred's plan for ${j.id} (${what}) needs your OK on the orb`, who: 'you' }]
       return [{ what: `Alfred ${j.id}: ${what} (${j.state})`, who: 'Alfred' }]
     }),
+    ...(alfred === undefined ? {} : { jobs: () => alfred.store.all().filter(j => !j.id.startsWith('q')).map(jobRow) }),
     askerDevice: () => roomBridge.askerDevice(),
     windows: {
       openWindows: () => bridge.openWindows(),
@@ -960,6 +962,8 @@ export function apply(ctx: Context): void {
     },
     log: m => ctx.logger.info(`jarvis-relay: ${m}`),
   })
+  // The Work window's Jobs panel follows Alfred's jobs live while it is open.
+  alfred?.store.onSave(() => workTools.jobsChanged())
 
   // Running badges tick their seconds; finished rows drop off after a minute.
   setInterval(() => {

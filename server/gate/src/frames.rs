@@ -601,7 +601,7 @@ fn check_reminder(obj: &Map<String, Value>) -> Result<(), String> {
 /// strings, bounded lists and depth. Paths are shown as text, never opened by the window.
 fn check_work(work: &Value) -> Result<(), String> {
     let obj = work.as_object().ok_or("work must be an object")?;
-    only_keys(obj, &["view", "zone", "today", "brain", "status", "next", "waiting", "routines", "activity"])?;
+    only_keys(obj, &["view", "zone", "today", "brain", "status", "next", "waiting", "routines", "activity", "jobs"])?;
     if let Some(v) = obj.get("view") {
         check_work_view(v)?;
     }
@@ -1216,6 +1216,10 @@ mod tests {
             check_server(r#"{"v":1,"type":"work.cmd","windowId":"w-1","action":"view","view":{"view":"rings","area":"clinic","kind":"file","search":"reg","focus":"clinic:4","names":true,"motion":false},"fit":true}"#),
             Ok(ServerFrame::Other)
         );
+        // Alfred's jobs, alone in an update: steps and their states as flat lists (five levels deep at most).
+        let jobs = r#"{"v":1,"type":"window.update","windowId":"w-1","work":{"jobs":{"items":[{"id":"j13","what":"sports feed","state":"building","section":"running","steps":["Plan","Write the tile"],"stepState":["d","r"],"action":"cargo test","tests":{"passed":3,"failed":1,"last":"npm test","lastPass":false},"failure":{"step":"e2e","error":"boom","log":"a\\nb"},"spent":1.2,"budget":25,"at":1}],"asOf":1}}}"#;
+        assert_eq!(check_server(jobs), Ok(ServerFrame::Other));
+        assert!(check_server(&jobs.replace(r#""steps":["Plan","Write the tile"]"#, r#""steps":[{"text":{"deep":["x"]}}]"#)).is_err(), "too deep");
         assert!(check_server(r#"{"v":1,"type":"work.cmd","windowId":"w-1","action":"open","view":{"view":"rings"}}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"work.cmd","windowId":"w-1","action":"view"}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"work.cmd","windowId":"w-1","action":"view","view":{"view":"rings","names":"yes"}}"#).is_err());

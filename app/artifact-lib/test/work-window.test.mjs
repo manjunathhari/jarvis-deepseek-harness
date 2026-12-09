@@ -29,7 +29,7 @@ function makeBrain(areas = ['Clinic', 'Research', 'Registry', 'Learning', 'Perso
     add({ id: `${slug}:5`, kind: 'skill', label: `${title} audit`, area: slug, layer: 'skills', path: 'memory:audit' }, hub)
     add({ id: `${slug}:6`, kind: 'app', label: `${title} portal`, area: slug, layer: 'apps', path: 'https://example.org' }, hub)
     const n = Math.round(files / areas.length) - a * 5
-    for (let i = 0; i < n; i++) add({ id: `f:${slug}/f${i}.md`, kind: 'file', label: `f${i}.md`, area: slug, layer: 'memory', path: `dan:${slug}/f${i}.md`, changed: 1765000000 }, thing)
+    for (let i = 0; i < n; i++) add({ id: `f:${slug}/f${i}.md`, kind: 'file', label: `f${i}.md`, area: slug, layer: 'memory', path: `dan:${slug}/f${i}.md`, changed: Math.floor(Date.now() / 1000) - ((i * 37 + a * 11) % 45) * 86_400 }, thing)
     info.push({ slug, title, count: n + 3 })
   })
   for (const r of ['morning-review', 'work-map-check', 'jeeves-daily']) add({ id: `routine:${r}`, kind: 'routine', label: r, area: '', layer: 'routines' }, 0)
@@ -47,8 +47,20 @@ function workData(brain = makeBrain()) {
     waiting: { items: [{ what: "Alfred's plan for j9 needs your OK on the orb", who: 'you' }], asOf: NOW },
     routines: { items: [{ id: 'morning-review', name: 'Morning review', when: 'daily 07:30', next: NOW + 3_600_000, last: NOW - 60_000, outcome: 'ran' }, { id: 'jeeves-daily', name: 'Jeeves idea scout', when: 'daily', next: NOW + 7_200_000 }], asOf: NOW - 3_600_000 },
     activity: { items: [{ at: NOW - 86_400_000, op: 'add', message: 'Added Registry to Clinic.' }], asOf: NOW },
+    jobs: { items: JOBS, asOf: NOW },
   }
 }
+const JOBS = [
+  { id: 'j12', what: 'Add a health_check tool for Dan', state: 'awaiting_review', section: 'waiting', ask: 'Plan v1 is ready for your yes, changes or no.', steps: [], stepState: [], spent: 0.4, budget: 5, at: NOW - 120_000 },
+  {
+    id: 'j11', what: 'Reminder snooze <img src=x>', state: 'testing', section: 'running', spent: 2.15, budget: 8, at: NOW - 30_000,
+    steps: ['Read the reminder code', 'Write a failing test', 'Add snooze', 'Wire the tool', 'Run the tests', 'Open the PR', 'Fix CI'],
+    stepState: ['d', 'd', 'd', 'r', 'p', 'p', 'p'],
+    action: 'npm test -- reminders', tests: { passed: 3, failed: 1, last: 'npm test', lastPass: false },
+    failure: { step: 'Run the tests', error: 'expected snoozed, got due', log: 'not ok 4 - snooze\n  at reminders.test.mjs:88' },
+  },
+  { id: 'j10', what: 'Phone battery tile', state: 'done', section: 'recent', steps: [], stepState: [], spent: 1.1, pr: 86, at: NOW - 7_200_000 },
+]
 
 let browser
 before(async () => {
@@ -177,6 +189,65 @@ test('the mouse: a click on a dot opens its card, chips filter, the wheel zooms'
   await page.close()
 })
 
+test('the six views: tabs and Dan switch them, each draws, the camera keeps a focus', async () => {
+  const { page, errors } = await openWork()
+  await drawn(page)
+  const shots = {}
+  for (const name of ['circle', 'areas', 'links', 'timeline', 'orbit', 'rings']) {
+    await page.locator(`.wk-tab[data-view="${name}"]`).click()
+    await page.waitForFunction((n) => document.querySelector('.wk-tab.on')?.dataset.view === n, name)
+    await page.waitForTimeout(150)
+    shots[name] = await painted(page)
+    assert.ok(shots[name] > 3000, `${name} has dots on the canvas (${shots[name]})`)
+    // Every view puts the Registry hub somewhere on the canvas (the timeline keeps hubs off it).
+    const at = await page.evaluate(() => window.WorkWindow.screenOf('f:clinic/f3.md'))
+    assert.ok(at.every(Number.isFinite), `${name}: a file has a place`)
+  }
+  assert.equal(new Set(Object.values(shots)).size, 6, 'each view draws differently')
+  // Dan switches the view, and a focus survives the switch (the card stays, the camera flies there).
+  await page.evaluate(() => window.__emit('work-cmd', { view: { view: 'areas', focus: 'clinic:5', names: false, motion: false } }))
+  await page.waitForFunction(() => document.querySelector('.wk-tab.on')?.dataset.view === 'areas')
+  await page.waitForSelector('#card:not([hidden])')
+  await page.evaluate(() => window.__emit('work-cmd', { view: { view: 'orbit', focus: 'clinic:5', names: false, motion: true } }))
+  await page.waitForFunction(() => document.querySelector('.wk-tab.on')?.dataset.view === 'orbit')
+  await page.waitForTimeout(600)
+  assert.match(await page.locator('#card h3').innerText(), /^Clinic audit$/)
+  // The globe turns with motion on.
+  const a = await page.evaluate(() => window.WorkWindow.screenOf('f:clinic/f3.md'))
+  await page.waitForTimeout(400)
+  const b = await page.evaluate(() => window.WorkWindow.screenOf('f:clinic/f3.md'))
+  assert.notDeepEqual(a, b, 'the orbit turns')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('search lists the best matches, Enter flies to the first; the card lists linked things', async () => {
+  const { page, errors } = await openWork()
+  await drawn(page)
+  await page.locator('#t-search').fill('audit')
+  await page.waitForSelector('#found:not([hidden]) li')
+  const list = await page.locator('#found li').allInnerTexts()
+  assert.ok(list.length >= 6 && list.length <= 8, list.join(' | '))
+  assert.match(list[0], /audit/i)
+  await page.keyboard.press('ArrowDown')
+  assert.match(await page.locator('#found li.sel').innerText(), /audit/i)
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('#card:not([hidden])')
+  assert.match(await page.locator('#card h3').innerText(), /audit$/)
+  assert.equal(await page.locator('#found').isHidden(), true)
+  // The card's linked list: its hub first, each a button that moves the focus.
+  const first = page.locator('#card .wk-linked button').first()
+  const hub = await first.innerText()
+  assert.match(hub, /^(Clinic|Research|Registry|Learning|Personal|Home)$/)
+  await first.click()
+  await page.waitForFunction((h) => document.querySelector('#card h3')?.textContent === h, hub)
+  assert.match(await page.locator('#card .wk-linked').innerText(), /MAP.md/, 'a hub links to MAP.md')
+  await page.locator('#t-search').fill('zzzz')
+  await page.waitForSelector('#found li.none')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
 test('an empty map says how to start, and a big brain stays quick', async () => {
   const empty = workData({ nodes: [{ id: 'root', kind: 'root', label: 'MAP.md', area: '', layer: 'core', path: '', note: '', changed: 0, links: 0 }], links: [], areas: [], dropped: 0 })
   const a = await openWork(empty)
@@ -198,17 +269,69 @@ test('an empty map says how to start, and a big brain stays quick', async () => 
     return performance.now() - t
   })
   assert.ok(ms < 1000, `20 hovers took ${ms} ms`)
+  // Every other view of the big brain lays out and draws quickly too (links is the force layout).
+  for (const name of ['circle', 'areas', 'links', 'timeline', 'orbit']) {
+    const t1 = Date.now()
+    await b.page.locator(`.wk-tab[data-view="${name}"]`).click()
+    await b.page.waitForFunction(async (n) => document.querySelector('.wk-tab.on')?.dataset.view === n, name)
+    await b.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    assert.ok(Date.now() - t1 < 3000, `${name} within 3 s (${Date.now() - t1} ms)`)
+  }
   assert.deepEqual(b.errors, [])
   await b.page.close()
 })
 
+test("Alfred's jobs: waiting first, live steps round the current one, tests and where it stopped; updates come alone", async () => {
+  const { page, errors } = await openWork()
+  await drawn(page)
+  const jobs = page.locator('#jobs-list')
+  assert.match(await page.locator('#jobs-count').innerText(), /2 live · 1 finished/)
+  assert.equal(await jobs.locator('.wk-job').count(), 3)
+  assert.match(await jobs.locator('.wk-job').nth(0).innerText(), /j12[\s\S]*your yes[\s\S]*\$0\.40 of \$5[\s\S]*Plan v1 is ready/)
+  const run = jobs.locator('.wk-job').nth(1)
+  assert.match(await run.innerText(), /j11[\s\S]*Reminder snooze <img src=x>[\s\S]*\$2\.15 of \$8/)
+  assert.equal(await jobs.locator('img').count(), 0, 'job text is never markup')
+  assert.deepEqual(await run.locator('.wk-steps li').allInnerTexts(), ['✓ +2 done', '✓ Add snooze', '● Wire the tool', '○ Run the tests', '○ Open the PR', '○ Fix CI'])
+  assert.match(await run.locator('.wk-job-now').innerText(), /Now: npm test -- reminders/)
+  assert.match(await run.locator('.wk-job-tests.bad').innerText(), /3 passed · 1 failed · last failed: npm test/)
+  assert.match(await run.locator('.wk-job-fail').innerText(), /Stopped at: Run the tests[\s\S]*expected snoozed, got due[\s\S]*not ok 4 - snooze\s+at reminders/)
+  assert.match(await jobs.locator('.wk-job').nth(2).innerText(), /j10[\s\S]*done[\s\S]*PR 86 · \$1\.10/)
+  assert.match(await page.locator('#p-jobs .wk-age').innerText(), /server · /)
+  // A jobs-only update (the app merges it into the window's data): the panel follows, the brain stays.
+  const calls = await page.evaluate(() => window.__calls.length)
+  await page.evaluate(() => {
+    window.__data = { ...window.__data, jobs: { items: [{ id: 'j11', what: 'Reminder snooze', state: 'pushing', section: 'running', steps: ['a', 'b'], stepState: ['d', 'r'], action: 'git push', at: Date.now() }], asOf: Date.now() } }
+    window.__emit('content-updated', {})
+  })
+  await page.waitForFunction(() => document.getElementById('jobs-count').textContent === '1 live · 0 finished')
+  assert.match(await jobs.innerText(), /pushing[\s\S]*✓ a[\s\S]*● b[\s\S]*Now: git push/)
+  assert.ok(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'window_content').length) >= 1)
+  assert.ok(calls > 0)
+  assert.match(await page.locator('#counts').innerText(), /items/)
+  // Alfred off on the server; no jobs yet.
+  await page.evaluate(() => { window.__data = { ...window.__data, jobs: { items: [], asOf: Date.now(), off: true } }; window.__emit('content-updated', {}) })
+  await page.waitForFunction(() => document.getElementById('jobs-count').textContent === 'Alfred is off on this server.')
+  await page.evaluate(() => { window.__data = { ...window.__data, jobs: { items: [], asOf: Date.now() } }; window.__emit('content-updated', {}) })
+  await page.waitForFunction(() => document.getElementById('jobs-list').textContent.includes('No jobs yet'))
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
 // WORK_SHOT=path: a picture of the window with a full brain (for a person to look at).
-if (process.env.WORK_SHOT) test('screenshot', async () => {
+// WORK_SHOT_VIEWS=dir: one picture per view, dir/<view>.png.
+if (process.env.WORK_SHOT || process.env.WORK_SHOT_VIEWS) test('screenshot', async () => {
   const { page } = await openWork()
   await page.setViewportSize({ width: 1500, height: 940 })
   await drawn(page)
   await page.addStyleTag({ content: 'html, body { background: radial-gradient(ellipse at 30% 0%,#2a3fb0 0,#13207a 45%,#0a0f4a 100%) !important }' })
   await page.waitForTimeout(300)
-  await page.screenshot({ path: process.env.WORK_SHOT })
+  if (process.env.WORK_SHOT) await page.screenshot({ path: process.env.WORK_SHOT })
+  if (process.env.WORK_SHOT_VIEWS) {
+    for (const name of ['rings', 'circle', 'areas', 'links', 'timeline', 'orbit']) {
+      await page.evaluate((n) => window.__emit('work-cmd', { view: { view: n, names: false, motion: false } }), name)
+      await page.waitForTimeout(400)
+      await page.screenshot({ path: join(process.env.WORK_SHOT_VIEWS, `${name}.png`) })
+    }
+  }
   await page.close()
 })

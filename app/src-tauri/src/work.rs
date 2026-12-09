@@ -13,7 +13,7 @@ use crate::{shared, valid_window_id};
 
 /// The gate passes server frames up to 2 MB; the relay keeps the Work data under 1.6 MB.
 const MAX_WORK_BYTES: usize = 2_000_000;
-const WORK_KEYS: &[&str] = &["view", "zone", "today", "brain", "status", "next", "waiting", "routines", "activity"];
+const WORK_KEYS: &[&str] = &["view", "zone", "today", "brain", "status", "next", "waiting", "routines", "activity", "jobs"];
 const VIEWS: &[&str] = &["rings", "circle", "areas", "links", "timeline", "orbit"];
 const VIEW_KEYS: &[&str] = &["view", "area", "kind", "search", "focus", "names", "motion"];
 
@@ -121,6 +121,9 @@ mod tests {
         assert_eq!(w.data["today"], "2026-12-09");
         assert!(w.data.contains_key("brain"), "an update keeps the sections it does not carry");
         assert!(w.apply_update(&json!({ "work": { "nope": 1 } })).is_err());
+        w.apply_update(&json!({ "work": { "jobs": { "items": [{ "id": "j1", "steps": ["a"], "stepState": ["r"] }], "asOf": 1 } } })).unwrap();
+        assert_eq!(w.data["jobs"]["items"][0]["id"], "j1");
+        assert!(w.data.contains_key("brain"), "a jobs update keeps the brain");
         assert_eq!(w.data["today"], "2026-12-09");
         let big = "x".repeat(MAX_WORK_BYTES);
         assert!(Work::from_open(&json!({ "work": { "zone": big } })).is_err());

@@ -33,7 +33,7 @@ export const MAX_WORK_BYTES = 1_600_000
 export const NEXT_DAYS = 14
 export const MAX_ACTIVITY = 30
 
-export const VIEWS = ['rings'] as const
+export const VIEWS = ['rings', 'circle', 'areas', 'links', 'timeline', 'orbit'] as const
 export const KINDS = ['area', 'file', 'skill', 'routine', 'app'] as const
 
 export interface BrainNode { id: string; kind: string; label: string; area: string; layer: string; path: string; note: string; changed: number; links: number }
@@ -45,6 +45,30 @@ export interface RoutineRow { id: string; name: string; when: string; next?: num
 export interface TodoRow { id: number; text: string; due?: string; time?: string; tag?: string; done?: string }
 export interface WaitRow { what: string; who: string; since?: number }
 export interface ActivityRow { at: number; op: string; message: string }
+/**
+ * One of Alfred's jobs as the Jobs panel shows it (from the same worker board as his Jobs
+ * dashboard). Steps and their states are two flat lists: the gate allows the Work data only
+ * five levels deep.
+ */
+export interface JobRow {
+  id: string; what: string; state: string
+  section: 'waiting' | 'running' | 'recent'
+  /** What the user is asked for, when the job waits on them. */
+  ask?: string
+  steps: string[]
+  /** Per step: d (done), r (running now), p (pending). */
+  stepState: string[]
+  action?: string
+  tests?: { passed: number; failed: number; last?: string; lastPass?: boolean }
+  /** Where a stopped job stopped; log is its last lines, one string (depth limit). */
+  failure?: { step: string; error: string; log: string }
+  spent?: number; budget?: number
+  pr?: number
+  at: number
+}
+/** Jobs shown: everything waiting or running, then the newest finished ones. */
+export const MAX_JOBS = 8
+export const RECENT_JOBS = 3
 
 /** What the window's controls are set to. Dan's work_view and the user's clicks change it. */
 export interface ViewState {
@@ -63,6 +87,8 @@ export interface WorkHost {
   routines(): RoutineRow[]
   todos(): Promise<TodoRow[]>
   waiting(): WaitRow[]
+  /** Alfred's jobs for the Jobs panel (none when Alfred is off). */
+  jobs?(): JobRow[]
   /** The device the current request came from. */
   askerDevice(): 'pc' | 'phone' | undefined
   windows: {
@@ -232,14 +258,25 @@ export async function snapshot(host: WorkHost, store: BrainStore, view: ViewStat
     waiting: { items: [...host.waiting(), ...checkWaiting(check)].slice(0, 20), asOf: now },
     routines: { items: routines.slice(0, 20), asOf: now },
     activity: { items: activityOf(log, now), asOf: now },
+    jobs: jobsPart(host, now),
   }
+}
+
+/** The Jobs panel's part of the data: waiting first, then running, then the newest finished. */
+export function jobsPart(host: Pick<WorkHost, 'jobs'>, now: number): { items: JobRow[]; asOf: number; off?: boolean } {
+  if (!host.jobs) return { items: [], asOf: now, off: true }
+  const all = host.jobs()
+  const order = { waiting: 0, running: 1, recent: 2 }
+  const live = all.filter(j => j.section !== 'recent').sort((a, b) => order[a.section] - order[b.section] || b.at - a.at)
+  const recent = all.filter(j => j.section === 'recent').sort((a, b) => b.at - a.at).slice(0, RECENT_JOBS)
+  return { items: [...live, ...recent].slice(0, MAX_JOBS), asOf: now }
 }
 
 // ── the window and Dan's tools ──
 
 export interface WorkWindow { id?: string; view: ViewState }
 
-export function registerWorkTools(ctx: Context, host: WorkHost): { refresh(): Promise<SavedBrain>; scheduler: Scheduler } {
+export function registerWorkTools(ctx: Context, host: WorkHost): { refresh(): Promise<SavedBrain>; scheduler: Scheduler; jobsChanged(): void } {
   const store = new BrainStore(host.dir)
   const win: WorkWindow = { view: { ...DEFAULT_VIEW } }
   const isOpen = () => win.id !== undefined && host.windows.openWindows().some(w => w.windowId === win.id && w.kind === 'work')
@@ -263,6 +300,21 @@ export function registerWorkTools(ctx: Context, host: WorkHost): { refresh(): Pr
     const saved = await buildBrain(host, store)
     if (isOpen()) await host.windows.command({ v: 1, type: 'window.update', windowId: win.id, work: await snapshot(host, store, win.view) }, 8_000)
     return saved
+  }
+
+  // Alfred's jobs move on their own: while the window is open, send just the Jobs part
+  // (small) at most every 3 s, so the panel follows his checklist live.
+  let jobsTimer: ReturnType<typeof setTimeout> | undefined
+  function jobsChanged(): void {
+    if (jobsTimer !== undefined || !isOpen()) return
+    jobsTimer = setTimeout(() => {
+      jobsTimer = undefined
+      if (!isOpen()) return
+      const jobs = jobsPart(host, (host.now ?? Date.now)())
+      host.windows.command({ v: 1, type: 'window.update', windowId: win.id, work: { jobs } }, 5_000)
+        .catch(e => host.log(`work jobs: ${e instanceof Error ? e.message : String(e)}`))
+    }, 3_000)
+    jobsTimer.unref?.()
   }
 
   const scheduler = new Scheduler(join(host.dir, 'brain-schedule.json'), Date.now, m => host.log(m))
@@ -300,11 +352,13 @@ export function registerWorkTools(ctx: Context, host: WorkHost): { refresh(): Pr
 
   ctx.tools.register(defineTool({
     name: 'work_view',
-    description: 'Change what the Work window shows (it must be open). area: show one area (its name or short name; "all" for every area). '
+    description: 'Change what the Work window shows (it must be open). view: how the brain is drawn: rings (layers as bands round MAP.md), '
+      + 'circle (every dot on one ring, links across), areas (a cluster per area), links (clusters pulled by their links), '
+      + 'timeline (by last change), orbit (a turning globe). area: show one area (its name or short name; "all" for every area). '
       + `kind: only one kind of dot (${KINDS.join(', ')}; "all" for every kind). search: light up dots whose name has these words ("" clears). `
       + 'focus: centre on one thing and show its card (its name; "" clears). names: labels on every dot. motion: slow drift on or off. fit: zoom to fit.',
     parameters: {
-      area: { type: 'string' }, kind: { type: 'string' }, search: { type: 'string' }, focus: { type: 'string' },
+      view: { type: 'string', description: `One of ${VIEWS.join(', ')}.` }, area: { type: 'string' }, kind: { type: 'string' }, search: { type: 'string' }, focus: { type: 'string' },
       names: { type: 'boolean' }, motion: { type: 'boolean' }, fit: { type: 'boolean' },
     },
     output: { schema: RESULT, render },
@@ -315,6 +369,11 @@ export function registerWorkTools(ctx: Context, host: WorkHost): { refresh(): Pr
         const saved = await store.read()
         const v = { ...win.view }
         let focusLabel = saved?.brain.nodes.find(n => n.id === v.focus)?.label
+        if (typeof args.view === 'string') {
+          const name = args.view.trim().toLowerCase().replace(/^3d ?/, '').replace(/ view$/, '')
+          if (!(VIEWS as readonly string[]).includes(name)) return { ok: false, message: `view is one of ${VIEWS.join(', ')}.` }
+          v.view = name as ViewState['view']
+        }
         if (typeof args.area === 'string') {
           const a = args.area.trim().toLowerCase()
           if (a === '' || a === 'all') delete v.area
@@ -376,9 +435,9 @@ export function registerWorkTools(ctx: Context, host: WorkHost): { refresh(): Pr
     },
   }))
 
-  return { refresh, scheduler }
+  return { refresh, scheduler, jobsChanged }
 }
 
 export const WORK_RULES = 'Work window: work_open shows the user\'s work as a brain on the PC (every area, project and file on the work map as a dot), '
-  + 'with to-dos for the next 14 days, what is waiting, routines and the map\'s changes. Use work_view to show one area, one kind, search, '
+  + 'with to-dos for the next 14 days, what is waiting, routines, Alfred\'s jobs (live steps, tests, where one stopped) and the map\'s changes. Use work_view to switch the view (rings, circle, areas, links, timeline, orbit), show one area, one kind, search, '
   + 'focus on a thing, names or motion, and work_refresh after big map changes. The window only shows; only the user ticks a to-do done.'

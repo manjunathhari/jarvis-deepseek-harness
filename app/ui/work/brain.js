@@ -1,5 +1,6 @@
 // The Work window's brain on a canvas: every node of brain.json as a dot where the layout
-// (Rust, as WebAssembly in a worker) put it. This file only draws and answers the mouse:
+// (Rust, as WebAssembly in a worker) put it, in one of six views (rings, circle, areas,
+// links, timeline, orbit). This file only draws and answers the mouse:
 // hover dims all but a dot and its neighbours, a click opens its card, the wheel zooms,
 // a drag pans. Every string is drawn on the canvas or set as textContent, never as markup.
 window.WorkBrain = (() => {
@@ -13,6 +14,7 @@ window.WorkBrain = (() => {
     const ctx = canvas.getContext('2d');
     let brain = { nodes: [], links: [], areas: [] };
     let placed = { xy: [], size: [], wedges: [], bands: [] };
+    let mode = 'rings';
     let view = { view: 'rings', names: false, motion: true };
     let colour = new Map();
     let titles = new Map();
@@ -28,14 +30,34 @@ window.WorkBrain = (() => {
     let fly = null;
 
     // ── geometry ──
-    const R = () => Math.min(w, h) * 0.46;
-    function toScreen(i) {
+    // The timeline is wide, so it uses the width; the round views fit the smaller side.
+    const R = () => mode === 'timeline' ? Math.min(w * 0.5, h * 0.48) : Math.min(w, h) * 0.46;
+    const TILT = 0.38;
+    /** A node's place in unit space after the view's turn: [x, y, depth -1..1]. */
+    function world(i) {
       const x = placed.xy[i * 2] ?? 0, y = placed.xy[i * 2 + 1] ?? 0;
-      const c = Math.cos(rot), s = Math.sin(rot);
-      const r = R() * cam.scale;
-      return [w / 2 + (x * c - y * s) * r + cam.x, h / 2 + (x * s + y * c) * r + cam.y];
+      if (mode === 'orbit') {
+        const z = placed.z?.[i] ?? 0;
+        const c = Math.cos(rot), s = Math.sin(rot);
+        const x1 = x * c - z * s, z1 = x * s + z * c;
+        const ct = Math.cos(TILT), st = Math.sin(TILT);
+        const y2 = y * ct - z1 * st, z2 = y * st + z1 * ct;
+        return [x1, y2, Math.max(-1, Math.min(1, z2))];
+      }
+      if (mode === 'rings' || mode === 'circle') {
+        const c = Math.cos(rot), s = Math.sin(rot);
+        return [x * c - y * s, x * s + y * c, 0];
+      }
+      return [x, y, 0];
     }
-    const dotR = (i) => Math.max(1.6, (placed.size[i] ?? 0.005) * R() * cam.scale);
+    function toScreen(i) {
+      const [x, y] = world(i);
+      const r = R() * cam.scale;
+      return [w / 2 + x * r + cam.x, h / 2 + y * r + cam.y];
+    }
+    let depths = null;   // the globe's depth per dot, worked out once per frame
+    const depthOf = (i) => mode !== 'orbit' ? 0 : depths ? depths[i] : world(i)[2];
+    const dotR = (i) => Math.max(1.6, (placed.size[i] ?? 0.005) * R() * cam.scale * (mode === 'orbit' ? 0.75 + 0.45 * (depthOf(i) + 1) / 2 : 1));
 
     function resize() {
       const rect = canvas.getBoundingClientRect();
@@ -112,18 +134,73 @@ window.WorkBrain = (() => {
         }
       };
       linkPass(false);
+      // The circle and links views draw every link, faintly: that is what they are for.
+      if (mode === 'circle' || mode === 'links') {
+        ctx.lineWidth = 0.7;
+        const cap = Math.min(brain.links.length, 4000);
+        for (let k = 0; k < cap; k++) {
+          const l = brain.links[k];
+          const a = brain.nodes[l.s], b = brain.nodes[l.t];
+          if (!a || !b || a.kind === 'root') continue;
+          if (lit && !(lit.has(l.s) && lit.has(l.t))) continue;
+          const [x1, y1] = toScreen(l.s), [x2, y2] = toScreen(l.t);
+          ctx.beginPath(); ctx.moveTo(x1, y1);
+          if (mode === 'circle') ctx.quadraticCurveTo(cx, cy, x2, y2); else ctx.lineTo(x2, y2);
+          ctx.strokeStyle = colour.get(b.area) ?? colour.get(a.area) ?? SERVER;
+          ctx.globalAlpha = near ? 0.04 : 0.13; ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
       if (near) linkPass(true);
 
-      // Dots.
-      for (let i = 0; i < n; i++) {
+      // The timeline's axis and its words; a dim ring round the globe.
+      if (mode === 'timeline') {
+        ctx.beginPath(); ctx.moveTo(cx - 0.9 * r0, cy); ctx.lineTo(cx + 0.92 * r0, cy);
+        ctx.strokeStyle = 'rgba(165,180,252,.35)'; ctx.lineWidth = 1; ctx.stroke();
+      }
+      if (mode === 'orbit') {
+        ctx.beginPath(); ctx.ellipse(cx, cy, 0.92 * r0, 0.92 * r0 * Math.sin(TILT), 0, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(165,180,252,.22)'; ctx.lineWidth = 1; ctx.stroke();
+        ctx.beginPath(); ctx.arc(cx, cy, 0.62 * r0, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(165,180,252,.10)'; ctx.stroke();
+      }
+      for (const m of placed.marks ?? []) {
+        const mx = cx + m.x * r0, my = cy + m.y * r0;
+        if (m.kind === 'title') label(m.text, mx, my, { size: 10, weight: 700, colour: '#a5b4fc', align: 'left' });
+        else label(m.text, mx, my + 12, { size: 9.5, weight: 500, colour: '#8e96c8', align: 'center' });
+      }
+
+      // Dots (the globe back to front).
+      depths = null;
+      if (mode === 'orbit') { const d = new Float32Array(n); for (let i = 0; i < n; i++) d[i] = world(i)[2]; depths = d; }
+      const order = depths ? [...Array(n).keys()].sort((a, b) => depths[a] - depths[b]) : null;
+      const root = brain.nodes.findIndex(x => x.kind === 'root');
+      let rootDrawn = false;
+      const drawRoot = () => {
+        rootDrawn = true;
+        if (root < 0 || mode === 'timeline') return;
+        const [x, y] = toScreen(root);
+        const gr = (mode === 'orbit' ? 0.2 : 0.15) * r0;
+        const g = ctx.createRadialGradient(x, y, 0, x, y, gr);
+        g.addColorStop(0, 'rgba(199,210,254,.55)'); g.addColorStop(1, 'rgba(99,102,241,0)');
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, gr, 0, Math.PI * 2); ctx.fill();
+        ctx.font = '600 12px Inter, "Segoe UI", system-ui, sans-serif';
+        const tw = ctx.measureText(brain.nodes[root].label).width + 20;
+        ctx.beginPath(); ctx.roundRect(x - tw / 2, y - 12, tw, 24, 12);
+        ctx.fillStyle = 'rgba(10,12,70,.92)'; ctx.fill(); ctx.strokeStyle = 'rgba(224,231,255,.6)'; ctx.lineWidth = 1; ctx.stroke();
+        label(brain.nodes[root].label, x, y, { size: 12, align: 'center' });
+      };
+      for (let k = 0; k < n; k++) {
+        const i = order ? order[k] : k;
         const node = brain.nodes[i];
+        if (order && !rootDrawn && depthOf(i) > 0) drawRoot();
         if (node.kind === 'root' || node.kind === 'area') continue;
         const [x, y] = toScreen(i);
         if (x < -20 || y < -20 || x > w + 20 || y > h + 20) continue;
         const dim = (lit && !lit.has(i)) || (near && !near.has(i));
         const c = colour.get(node.area) ?? SERVER;
         const r = dotR(i);
-        ctx.globalAlpha = dim ? 0.12 : 1;
+        const fade = order ? 0.3 + 0.7 * (depthOf(i) + 1) / 2 : 1;
+        ctx.globalAlpha = (dim ? 0.12 : 1) * fade;
         shape(node.kind, x, y, r);
         if (node.kind === 'routine' || node.kind === 'app') {
           ctx.strokeStyle = c; ctx.lineWidth = 1.6; ctx.stroke();
@@ -133,22 +210,12 @@ window.WorkBrain = (() => {
       }
       ctx.globalAlpha = 1;
 
-      // The core: a glow, MAP.md, and the area hubs with their names and counts.
-      const root = brain.nodes.findIndex(x => x.kind === 'root');
-      if (root >= 0) {
-        const [x, y] = toScreen(root);
-        const g = ctx.createRadialGradient(x, y, 0, x, y, 0.15 * r0);
-        g.addColorStop(0, 'rgba(199,210,254,.55)'); g.addColorStop(1, 'rgba(99,102,241,0)');
-        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, 0.15 * r0, 0, Math.PI * 2); ctx.fill();
-        ctx.font = '600 12px Inter, "Segoe UI", system-ui, sans-serif';
-        const tw = ctx.measureText(brain.nodes[root].label).width + 20;
-        ctx.beginPath(); ctx.roundRect(x - tw / 2, y - 12, tw, 24, 12);
-        ctx.fillStyle = 'rgba(10,12,70,.92)'; ctx.fill(); ctx.strokeStyle = 'rgba(224,231,255,.6)'; ctx.lineWidth = 1; ctx.stroke();
-        label(brain.nodes[root].label, x, y, { size: 12, align: 'center' });
-      }
+      // The core: a glow, MAP.md, and the area hubs with their names and counts. (The
+      // timeline has no middle: the area chips are its key.)
+      if (!rootDrawn) drawRoot();
       for (let i = 0; i < n; i++) {
         const node = brain.nodes[i];
-        if (node.kind !== 'area') continue;
+        if (node.kind !== 'area' || mode === 'timeline') continue;
         const [x, y] = toScreen(i);
         const dim = (lit && !lit.has(i)) || (near && !near.has(i));
         ctx.globalAlpha = dim ? 0.25 : 1;
@@ -170,6 +237,7 @@ window.WorkBrain = (() => {
           const node = brain.nodes[i];
           if (node.kind === 'root' || node.kind === 'area') continue;
           if ((lit && !lit.has(i)) || (near && !near.has(i))) continue;
+          if (order && depthOf(i) < -0.2 && !near) continue;
           if (!view.names && !near && node.kind === 'file' && cam.scale < 3) continue;
           const [x, y] = toScreen(i);
           if (x < 0 || y < 0 || x > w || y > h) continue;
@@ -184,7 +252,10 @@ window.WorkBrain = (() => {
     function tick(t) {
       const dt = Math.min(100, t - (last || t)); last = t;
       let busy = false;
-      if (view.motion && !document.hidden && hover < 0 && !drag) { rot += dt * 0.00003; busy = true; }
+      // Only the round views turn: the globe faster, the rings slowly.
+      if (view.motion && !document.hidden && hover < 0 && !drag && (mode === 'rings' || mode === 'circle' || mode === 'orbit')) {
+        rot += dt * (mode === 'orbit' ? 0.00012 : 0.00003); busy = true;
+      }
       if (fly) {
         const k = Math.min(1, (t - fly.t0) / 450), e = 1 - (1 - k) ** 3;
         cam.x = fly.from.x + (fly.to.x - fly.from.x) * e; cam.y = fly.from.y + (fly.to.y - fly.from.y) * e;
@@ -198,9 +269,8 @@ window.WorkBrain = (() => {
     requestAnimationFrame(tick);
 
     function flyTo(i, scale = Math.max(cam.scale, 2.6)) {
-      const x = placed.xy[i * 2] ?? 0, y = placed.xy[i * 2 + 1] ?? 0;
-      const c = Math.cos(rot), s = Math.sin(rot);
-      const to = { scale, x: -(x * c - y * s) * R() * scale, y: -(x * s + y * c) * R() * scale };
+      const [x, y] = world(i);
+      const to = { scale, x: -x * R() * scale, y: -y * R() * scale };
       fly = { t0: performance.now(), from: { ...cam }, to };
     }
     function fit() { fly = { t0: performance.now(), from: { ...cam }, to: { x: 0, y: 0, scale: 1 } }; }
@@ -271,8 +341,8 @@ window.WorkBrain = (() => {
     }
 
     return {
-      setBrain(b, p) {
-        brain = b; placed = p;
+      setBrain(b, p, m = 'rings') {
+        brain = b; placed = p; mode = m; depths = null;
         colour = new Map(); titles = new Map();
         b.areas.forEach((a, i) => { colour.set(a.slug, PALETTE[i % PALETTE.length]); titles.set(a.slug, a.title); });
         adj = b.nodes.map(() => []);
@@ -293,12 +363,27 @@ window.WorkBrain = (() => {
         }
         redraw();
       },
+      /** Another view of the same brain: new places, same dots, camera back to fit. */
+      setPlaced(p, m) {
+        placed = p; mode = m; hover = -1; depths = null;
+        cam.x = 0; cam.y = 0; cam.scale = 1; fly = null;
+        if (focus >= 0) flyTo(focus);
+        redraw();
+      },
+      get mode() { return mode; },
       fit, redraw,
       flyTo(id) { const i = brain.nodes.findIndex(n => n.id === id); if (i >= 0) flyTo(i); },
       colourOf: (slug) => colour.get(slug) ?? SERVER,
       titleOf: (slug) => titles.get(slug) ?? '',
       visibleCount,
       neighbours: (id) => { const i = brain.nodes.findIndex(n => n.id === id); return i >= 0 ? adj[i].length : 0; },
+      /** The nodes linked to one (hubs and things first, then files), at most `max`. */
+      linked: (id, max = 12) => {
+        const i = brain.nodes.findIndex(n => n.id === id);
+        if (i < 0) return [];
+        const rank = (n) => n.kind === 'root' ? 0 : n.kind === 'area' ? 1 : n.kind === 'file' ? 3 : 2;
+        return [...new Set(adj[i])].map(j => brain.nodes[j]).sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label)).slice(0, max);
+      },
       // For tests: where a node is on screen now.
       screenOf: (id) => { const i = brain.nodes.findIndex(n => n.id === id); return i >= 0 ? toScreen(i) : null; },
       get camera() { return { ...cam }; },

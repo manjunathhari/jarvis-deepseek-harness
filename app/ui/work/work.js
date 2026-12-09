@@ -7,10 +7,14 @@ const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
 const KINDS = [['file', '○ file'], ['skill', '◆ skill'], ['routine', '◎ routine'], ['app', '⬡ app']];
+const VIEWS = ['rings', 'circle', 'areas', 'links', 'timeline', 'orbit'];
 let data = null;
 let view = { view: 'rings', names: false, motion: true };
 let shownAt = Date.now();
 let layoutKey = '';
+// Each view's layout of the current brain, worked out once and kept until the brain changes.
+const placedBy = new Map();
+let shownView = '';
 
 function toast(text) {
   const t = $('toast');
@@ -103,6 +107,19 @@ function card(node) {
   row('changed', node.changed ? new Date(node.changed * 1000).toLocaleString() : '');
   row('links', String(brain.neighbours(node.id)));
   c.append(dl);
+  const linked = brain.linked(node.id, 12);
+  if (linked.length) {
+    c.append(el('div', 'wk-linked-h', `LINKED TO${brain.neighbours(node.id) > linked.length ? ` (first ${linked.length})` : ''}`));
+    const ul = el('ul', 'wk-linked');
+    for (const m of linked) {
+      const b = el('button'); b.type = 'button'; b.title = `Go to ${m.label}`;
+      const dot = el('i'); dot.style.background = m.kind === 'root' ? '#e0e7ff' : brain.colourOf(m.area);
+      b.append(dot, document.createTextNode(m.label.slice(0, 48)));
+      b.addEventListener('click', () => setView({ ...view, focus: m.id }));
+      const li = el('li'); li.append(b); ul.append(li);
+    }
+    c.append(ul);
+  }
   const acts = el('div', 'wk-acts2');
   if (node.path) {
     const copy = el('button', 'wk-btn', 'Copy path'); copy.type = 'button';
@@ -154,15 +171,76 @@ function counts() {
 }
 
 function setView(v, { fit = false } = {}) {
-  view = { view: 'rings', names: !!v.names, motion: v.motion !== false };
+  view = { view: VIEWS.includes(v.view) ? v.view : 'rings', names: !!v.names, motion: v.motion !== false };
   for (const k of ['area', 'kind', 'search', 'focus']) if (v[k]) view[k] = v[k];
   brain.setView(view);
+  for (const t of document.querySelectorAll('.wk-tab')) t.classList.toggle('on', t.dataset.view === view.view);
+  if (data && view.view !== shownView) show(view.view);
   $('t-names').classList.toggle('on', view.names);
   $('t-motion').classList.toggle('on', view.motion);
   if (document.activeElement !== $('t-search')) $('t-search').value = view.search ?? '';
   if (data) { chips(); counts(); }
   if (fit) brain.fit();
   if (!view.focus) card(null);
+}
+
+/** The layout of the current brain in one view (from the worker; kept per view). */
+function placedFor(name) {
+  if (!placedBy.has(name)) {
+    const b = data.brain;
+    const nodes = b.nodes.map(n => ({ kind: n.kind, area: n.area, layer: n.layer, links: n.links ?? 0, changed: n.changed ?? 0 }));
+    const p = layout('view', { view: name, nodes, areas: b.areas.map(a => a.slug), links: b.links.map(l => [l.s, l.t]), now: Math.floor(Date.now() / 1000) });
+    p.catch(() => placedBy.delete(name));
+    placedBy.set(name, p);
+  }
+  return placedBy.get(name);
+}
+let showing = 0;
+/** Switch the brain to another view (the last switch wins if several are in flight). */
+async function show(name) {
+  const ticket = ++showing;
+  shownView = name;
+  try {
+    const p = await placedFor(name);
+    if (ticket === showing) brain.setPlaced(p, name);
+  } catch (e) { toast(`The ${name} view could not be laid out: ${e.message ?? e}`); }
+}
+
+// ── search: the box lights matching dots and lists the best ones; Enter flies to the first ──
+let found = [];
+let foundSel = 0;
+function matches(q) {
+  q = q.trim().toLowerCase();
+  if (!q || !data) return [];
+  const score = (n) => {
+    const l = n.label.toLowerCase();
+    if (l === q) return 0;
+    if (l.startsWith(q)) return 1;
+    if (l.includes(q)) return 2;
+    return `${n.path} ${n.note}`.toLowerCase().includes(q) ? 3 : -1;
+  };
+  const rank = (n) => n.kind === 'area' ? 0 : n.kind === 'file' ? 2 : 1;
+  return data.brain.nodes.filter(n => n.kind !== 'root').map(n => [score(n), n]).filter(([s]) => s >= 0)
+    .sort((a, b) => a[0] - b[0] || rank(a[1]) - rank(b[1]) || a[1].label.localeCompare(b[1].label)).slice(0, 8).map(([, n]) => n);
+}
+function showFound() {
+  const ul = $('found');
+  ul.replaceChildren();
+  const q = $('t-search').value.trim();
+  if (!q || document.activeElement !== $('t-search')) { ul.hidden = true; return; }
+  if (!found.length) { ul.append(el('li', 'none', 'Nothing matches.')); ul.hidden = false; return; }
+  found.forEach((n, k) => {
+    const li = el('li', k === foundSel ? 'sel' : '');
+    const dot = el('i'); dot.style.background = brain.colourOf(n.area);
+    li.append(dot, el('span', '', n.label.slice(0, 40)), el('small', '', n.kind === 'file' ? (n.path || '').replace(/^dan:/, '') : (brain.titleOf(n.area) || n.kind)));
+    li.addEventListener('mousedown', (e) => { e.preventDefault(); pick(n); });
+    ul.append(li);
+  });
+  ul.hidden = false;
+}
+function pick(n) {
+  $('found').hidden = true;
+  setView({ ...view, focus: n.id });
 }
 
 // ── the side panels ──
@@ -187,6 +265,7 @@ function clock() {
   age('p-today', 'PC', Date.now(), Infinity);
   age('p-next', 'server', data.next?.asOf, 30 * 60_000);
   age('p-activity', 'server', data.activity?.asOf, 30 * 60_000);
+  age('p-jobs', 'server', data.jobs?.asOf, 30 * 60_000);
   age('p-waiting', 'server', data.waiting?.asOf, 30 * 60_000);
   age('p-routines', 'server', data.routines?.asOf, 30 * 60_000);
   status();
@@ -228,6 +307,7 @@ function panels() {
     li.append(d, el('span', '', a.message)); al.append(li);
   }
   if (!acts.length) al.append(el('li', 'wk-none', 'No changes to the map this week.'));
+  jobs();
   // Waiting.
   const wl = $('waiting-list'); wl.replaceChildren();
   for (const x of data.waiting?.items ?? []) {
@@ -250,6 +330,69 @@ function panels() {
     tr.append(el('td', '', nextAt), name, td); tb.append(tr);
   }
   if (!rs.length) { const tr = el('tr'); const td = el('td', 'wk-none', 'No routines yet.'); td.colSpan = 3; tr.append(td); tb.append(tr); }
+}
+
+// Alfred's jobs: what each is doing now, its steps, tests and where it stopped. Text only
+// (textContent): job text comes from Alfred's worker and is never read as markup.
+const JOB_STATE = { discussing: 'talking', awaiting_review: 'your yes', approved: 'approved', building: 'building', testing: 'testing', pushing: 'pushing', checking: 'checks', done: 'done', failed: 'failed', cancelled: 'stopped' };
+const STEP_MARK = { d: '✓', r: '●', p: '○' };
+function jobs() {
+  const list = $('jobs-list'); list.replaceChildren();
+  const part = data.jobs ?? {};
+  const items = part.items ?? [];
+  const live = items.filter(j => j.section !== 'recent');
+  $('jobs-count').textContent = part.off ? 'Alfred is off on this server.' : live.length ? `${live.length} live · ${items.length - live.length} finished` : items.length ? 'Nothing running now' : '';
+  if (part.off) return;
+  if (!items.length) { list.append(el('li', 'wk-none', 'No jobs yet. Ask Dan to give Alfred a job.')); return; }
+  for (const j of items) {
+    const stateCls = j.failure || j.state === 'failed' ? 'bad' : j.section === 'waiting' ? 'wait' : j.section === 'running' ? 'run' : 'ok';
+    const li = el('li', `wk-job ${j.section}`);
+    const head = el('div', 'wk-job-h');
+    head.append(el('b', '', j.id), el('span', 'wk-job-what', j.what), el('span', `wk-st ${stateCls}`, JOB_STATE[j.state] ?? j.state));
+    head.title = j.what;
+    li.append(head);
+    if (j.section === 'recent') {
+      const bits = [ago(j.at)];
+      if (j.pr) bits.push(`PR ${j.pr}`);
+      if (typeof j.spent === 'number') bits.push(`$${j.spent.toFixed(2)}`);
+      li.append(el('small', '', bits.join(' · ')));
+      if (j.failure?.error) li.append(el('div', 'wk-job-err', j.failure.error));
+      list.append(li); continue;
+    }
+    const meta = [];
+    if (typeof j.spent === 'number') meta.push(typeof j.budget === 'number' ? `$${j.spent.toFixed(2)} of $${j.budget}` : `$${j.spent.toFixed(2)}`);
+    if (j.pr) meta.push(`PR ${j.pr}`);
+    meta.push(ago(j.at));
+    li.append(el('small', '', meta.join(' · ')));
+    if (j.ask) li.append(el('div', 'wk-job-ask', j.ask));
+    // Steps: done ones before the window fold into "+N done", then a window round the current one.
+    const steps = j.steps ?? [], st = j.stepState ?? [];
+    if (steps.length) {
+      const doneN = st.filter(s => s === 'd').length;
+      let cur = st.indexOf('r'); if (cur < 0) cur = st.indexOf('p'); if (cur < 0) cur = steps.length;
+      const from = Math.max(0, Math.min(cur, steps.length) - 1), to = Math.min(steps.length, from + 5);
+      const ul = el('ul', 'wk-steps');
+      const hiddenDone = st.slice(0, from).filter(s => s === 'd').length;
+      if (hiddenDone) ul.append(el('li', 'd more', `✓ +${hiddenDone} done`));
+      for (let i = from; i < to; i++) ul.append(el('li', st[i] ?? 'p', `${STEP_MARK[st[i]] ?? '○'} ${steps[i]}`));
+      if (to < steps.length) ul.append(el('li', 'p more', `○ +${steps.length - to} more`));
+      ul.title = `${doneN} of ${steps.length} steps done`;
+      li.append(ul);
+    }
+    if (j.action) li.append(el('div', 'wk-job-now', `Now: ${j.action}`));
+    if (j.tests) {
+      const last = j.tests.last ? ` · last ${j.tests.lastPass ? 'passed' : 'failed'}: ${j.tests.last}` : '';
+      li.append(el('div', `wk-job-tests ${j.tests.lastPass === false ? 'bad' : j.tests.lastPass ? 'ok' : ''}`, `Tests: ${j.tests.passed} passed · ${j.tests.failed} failed${last}`));
+    }
+    if (j.failure) {
+      const f = el('div', 'wk-job-fail');
+      if (j.failure.step) f.append(el('b', '', `Stopped at: ${j.failure.step}`));
+      if (j.failure.error) f.append(el('div', '', j.failure.error));
+      if (j.failure.log) f.append(el('pre', '', j.failure.log));
+      li.append(f);
+    }
+    list.append(li);
+  }
 }
 
 function status() {
@@ -278,15 +421,16 @@ async function load() {
     empty.textContent = 'The brain is empty: the work map has no areas yet. Ask Dan to set up your work map ("let\'s map my work"), then "refresh the work window".';
     empty.hidden = false;
   } else empty.hidden = true;
+  const cmd = w.work?.cmd;
   if (key !== layoutKey) {
+    placedBy.clear();
+    layoutKey = key;
+    const want = VIEWS.includes((cmd?.view ?? data.view ?? view).view) ? (cmd?.view ?? data.view ?? view).view : 'rings';
     try {
-      const nodes = b.nodes.map(n => ({ kind: n.kind, area: n.area, layer: n.layer, links: n.links ?? 0 }));
-      const placed = await layout('rings', { nodes, areas: b.areas.map(a => a.slug) });
-      brain.setBrain(b, placed);
-      layoutKey = key;
+      brain.setBrain(b, await placedFor(want), want);
+      shownView = want;
     } catch (e) { toast(`The brain could not be laid out: ${e.message ?? e}`); }
   }
-  const cmd = w.work?.cmd;
   setView(cmd?.view ?? data.view ?? view, { fit: !!cmd?.fit });
   panels();
   clock();
@@ -304,8 +448,18 @@ $('t-full').addEventListener('click', () => { $('lay').classList.toggle('full');
 let searchTimer = 0;
 $('t-search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
+  found = matches(e.target.value); foundSel = 0; showFound();
   searchTimer = setTimeout(() => setView({ ...view, search: e.target.value.trim().slice(0, 60) || undefined }), 150);
 });
+$('t-search').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (found.length) { foundSel = (foundSel + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length; showFound(); }
+  } else if (e.key === 'Enter' && found[foundSel]) { e.preventDefault(); pick(found[foundSel]); }
+});
+$('t-search').addEventListener('focus', showFound);
+$('t-search').addEventListener('blur', () => { $('found').hidden = true; });
+for (const t of document.querySelectorAll('.wk-tab')) t.addEventListener('click', () => setView({ ...view, view: t.dataset.view }));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('t-search').value = ''; setView({ ...view, search: undefined, focus: undefined }); } });
 
 listen('content-updated', load);
