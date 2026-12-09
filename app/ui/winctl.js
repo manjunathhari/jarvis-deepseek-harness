@@ -9,19 +9,30 @@ window.DanWindow = (() => {
     if (ctl) return ctl;
     ctl = document.createElement('div');
     ctl.className = 'win-ctl';
-    const add = (cls, glyph, label, fn) => {
+    // Small 12 px line icons (no text glyphs), drawn with DOM calls: no markup strings.
+    const NS = 'http://www.w3.org/2000/svg';
+    const icon = (d) => {
+      const svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 12 12');
+      svg.setAttribute('aria-hidden', 'true');
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', d);
+      svg.append(p);
+      return svg;
+    };
+    const add = (cls, d, label, fn) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `win-btn ${cls}`;
-      b.textContent = glyph;
+      b.append(icon(d));
       b.title = label;
       b.setAttribute('aria-label', label);
       b.addEventListener('click', () => { fn().catch(() => {}); });
       ctl.append(b);
     };
-    add('', '—', 'Minimise', () => appWindow.minimize());
-    add('', '☐', 'Maximise', () => appWindow.toggleMaximize());
-    add('win-close', '✕', 'Close', () => appWindow.close());
+    add('win-min', 'M2 6.5h8', 'Minimise', () => appWindow.minimize());
+    add('win-max', 'M3.5 2.5h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z', 'Maximise', () => appWindow.toggleMaximize());
+    add('win-close', 'M3 3l6 6M9 3l-6 6', 'Close', () => appWindow.close());
     return ctl;
   }
   /**

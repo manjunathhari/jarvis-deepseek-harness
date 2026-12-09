@@ -233,7 +233,9 @@ test('the PC window has no title bar: the header moves it and holds its buttons'
   const { page } = await openRoom()
   const ctl = page.locator('.mr-head .win-ctl')
   assert.equal(await ctl.locator('button').count(), 3)
-  assert.equal(await ctl.evaluate(e => getComputedStyle(e).opacity), '0')
+  // Always in view, but quiet (like a modern player's title bar); full strength on hover.
+  assert.equal(await ctl.evaluate(e => getComputedStyle(e).opacity), '0.9')
+  assert.equal(await ctl.locator('button svg').count(), 3, 'line icons, not text glyphs')
   await page.hover('.mr-title')
   await page.waitForFunction(() => getComputedStyle(document.querySelector('.win-ctl')).opacity === '1')
   // A plain click (or a double click) never starts the native move: only a press that moves does.
