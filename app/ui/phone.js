@@ -1032,7 +1032,12 @@ function showBrain(f) {
   if (!personaDirty) $('persona').value = f.persona;
   $('persona-reset').disabled = f.personaIsDefault;
   if ($('brain-note').textContent === 'Connect to change these.') note('');
+  $('open-admin').hidden = !f.adminUrl;
 }
+$('open-admin').addEventListener('click', async () => {
+  try { await invoke('open_admin'); note('Opening the admin screen in Chrome…'); }
+  catch (error) { note(String(error), true); }
+});
 async function changeBrain(change, done) {
   note('Saving…');
   try { await invoke('brain_settings', change); note(done); }

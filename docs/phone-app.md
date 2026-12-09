@@ -10,8 +10,12 @@ Settings (server, token, brain models, Dan's prompt) is a sheet.
   notes go to the device that asked. Desk commands (move, arrange, screens) never go to a phone.
 - **Same voice.** Hearing and Dan's voice (Kokoro) run on the server; the phone records the
   microphone and plays the sound in its web view, exactly as the PC does (docs/voice-protocol.md).
-- **Not in the first version:** a wake word with the screen off, notifications, and opening
-  the admin screen from the phone.
+- **Not in the first version:** a wake word with the screen off.
+- **Admin screen.** Settings > Brain > "Open admin screen" opens DSH's admin chat in the phone's
+  browser, already signed in. The DSH web UI fits a phone (its side menu becomes a drawer). The
+  login link (it changes on every server restart) comes in the settings frame and stays in the
+  app's Rust side: the page only gets `adminUrl: true` to show the button, and the app opens
+  only an `https://*.ts.net` link, so it needs Tailscale on the phone like Dan does.
 
 ## Set it up
 

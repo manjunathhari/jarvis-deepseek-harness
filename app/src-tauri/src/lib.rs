@@ -389,11 +389,31 @@ fn open_in_browser(url: &str) -> Result<(), String> {
     result.map(|_| ()).map_err(|e| format!("I couldn't open the browser: {e}"))
 }
 
-/// On the phone the admin screen is a desktop page: open it from the PC.
+/// Open the server's admin screen in the phone's browser (Chrome), signed in with the
+/// login link the server sent. The link stays here, never in the page, and only a
+/// Tailscale address (*.ts.net) is opened, so it never leaves the tailnet.
 #[cfg(mobile)]
 #[tauri::command]
-fn open_admin() -> Result<(), String> {
-    Err("Open the admin screen from your PC.".into())
+fn open_admin(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = shared(&app).admin_url.lock().unwrap().clone()
+        .ok_or_else(|| "Connect to Dan first.".to_string())?;
+    if !is_tailnet_url(&url) {
+        return Err("The admin screen isn't on a Tailscale address, so I won't open it on the phone.".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| format!("I couldn't open the browser: {e}"))
+}
+
+/// The host of an https link ends in .ts.net (Tailscale's MagicDNS names).
+#[cfg_attr(not(mobile), allow(dead_code))]
+fn is_tailnet_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') { return false }
+    let host = authority.rsplit_once(':').map_or(authority, |(h, port)| {
+        if port.bytes().all(|b| b.is_ascii_digit()) { h } else { authority }
+    });
+    host.len() > ".ts.net".len() && host.to_ascii_lowercase().ends_with(".ts.net")
 }
 
 #[tauri::command]
@@ -756,7 +776,13 @@ fn handle_frame(app: &AppHandle, raw: &str) {
         "settings" => {
             // Keep the admin link here, never in the page: the orb only asks to open it.
             let url = frame["adminUrl"].as_str().filter(|u| is_admin_url(u)).map(str::to_string);
+            // The page only learns that there is one (to show the button), not the login link.
+            let has_url = url.is_some();
             *shared(app).admin_url.lock().unwrap() = url;
+            if let Some(f) = frame.as_object_mut() {
+                f.remove("adminUrl");
+                if has_url { f.insert("adminUrl".into(), Value::Bool(true)); }
+            }
         }
         "text" => {
             if let Some(id) = frame["requestId"].as_str() {
@@ -914,6 +940,7 @@ fn run_phone() {
     tauri::Builder::default()
         .register_uri_scheme_protocol("artifact", artifact::serve)
         .plugin(tauri_plugin_geolocation::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(Shared::default())
         .manage(voice::Voice::default())
         .manage(files::FilesState::default())
@@ -1151,5 +1178,23 @@ mod jeeves_tests {
         assert_eq!(f["meetingTime"], "12:00");
         assert!(jeeves_frame(&json!({ "installPlugin": "x" })).is_err());
         assert!(jeeves_frame(&json!("12:00")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod admin_tests {
+    use super::is_tailnet_url;
+
+    #[test]
+    fn tailnet_urls() {
+        assert!(is_tailnet_url("https://jarvis-brain.tail60283a.ts.net/?token=abc"));
+        assert!(is_tailnet_url("https://jarvis-brain.tail60283a.ts.net:8443/"));
+        assert!(is_tailnet_url("https://JARVIS-BRAIN.tail1.TS.NET"));
+        assert!(!is_tailnet_url("http://jarvis-brain.tail60283a.ts.net/"));
+        assert!(!is_tailnet_url("https://evil.example.com/?x=.ts.net"));
+        assert!(!is_tailnet_url("https://jarvis-brain.ts.net.evil.com/"));
+        assert!(!is_tailnet_url("https://a.ts.net@evil.com/"));
+        assert!(!is_tailnet_url("https://.ts.net/"));
+        assert!(!is_tailnet_url("https://127.0.0.1:3080/?token=x"));
     }
 }

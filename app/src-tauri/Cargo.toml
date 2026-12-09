@@ -32,6 +32,8 @@ tauri-plugin-single-instance = "2"
 # The phone's location (approximate by default), when Location is on in its Settings.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-geolocation = "2"
+# Opens the admin screen in the phone's browser (from Rust; the page never gets the link).
+tauri-plugin-opener = "2"
 
 # Measures the invisible resize borders of a window so snapping is flush, and
 # tells when a drag of the orb has ended (mouse button up).
