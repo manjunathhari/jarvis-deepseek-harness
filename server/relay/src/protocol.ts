@@ -24,7 +24,15 @@ export type ClientFrame =
   | { v: 1; type: 'spoken'; requestId: string }
   /** The chat lines after `afterSeq` (or the newest `limit`), and what is waiting for the user. */
   | { v: 1; type: 'history.get'; afterSeq?: number; limit?: number }
+  /** Errors the device kept (a crash, a page error, a refused link), sent when the link is up (docs/errors.md). */
+  | { v: 1; type: 'errors.report'; entries: DeviceError[] }
   | RoomEventFrame
+
+export const ERROR_SEVERITIES = ['debug', 'info', 'warn', 'error', 'fatal'] as const
+/** One error a device kept; it forgets it when the relay answers errors.ack with its id. */
+export interface DeviceError {
+  id: string; at: number; severity: typeof ERROR_SEVERITIES[number]; kind: string; message: string; detail?: string; version?: string
+}
 
 /** A change to Jeeves's settings from the orb's or phone's Settings panel. */
 export interface JeevesChange {
@@ -242,6 +250,8 @@ export type ServerFrame =
   /** Answer to history.get: lines in order; reset when the device's afterSeq was unknown here. */
   | { v: 1; type: 'history'; lines: HistoryLine[]; latestSeq: number; reset: boolean; pending: PendingItem[] }
   | { v: 1; type: 'window.close'; windowId: string }
+  /** The error book kept these entries of an errors.report: the device may forget them. */
+  | { v: 1; type: 'errors.ack'; ids: string[] }
   /** activeRequestId: the reply Dan is busy with, so any device can stop it (cancel with that id). */
   | { v: 1; type: 'busy'; requestId: string; activeRequestId?: string }
   | { v: 1; type: 'error'; code: string; message: string; requestId?: string }
@@ -414,11 +424,33 @@ export function parseClientFrame(raw: string): ClientFrame {
         ...(f.limit === undefined ? {} : { limit: f.limit as number }),
       }
     }
+    case 'errors.report':
+      return { v: 1, type: 'errors.report', entries: parseErrorEntries(f.entries) }
     case 'room.event':
       return parseRoomEvent(f)
     default:
       throw new Error('unknown frame type')
   }
+}
+
+/** The same limits as the gate's (server/gate/src/frames.rs). */
+function parseErrorEntries(raw: unknown): DeviceError[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 20) throw new Error('invalid errors.report')
+  return raw.map((e: unknown) => {
+    if (typeof e !== 'object' || e === null || Array.isArray(e)) throw new Error('invalid errors.report')
+    const r = e as Record<string, unknown>
+    const ok = str(r.id) && typeof r.at === 'number' && Number.isInteger(r.at) && r.at > 0
+      && ERROR_SEVERITIES.includes(r.severity as DeviceError['severity'])
+      && typeof r.kind === 'string' && /^[a-z0-9._-]{1,64}$/.test(r.kind)
+      && typeof r.message === 'string' && r.message.trim() !== '' && [...r.message].length <= 400
+      && (r.detail === undefined || (typeof r.detail === 'string' && [...r.detail].length <= 1000))
+      && (r.version === undefined || str(r.version, 40))
+    if (!ok) throw new Error('invalid errors.report')
+    return {
+      id: r.id as string, at: r.at as number, severity: r.severity as DeviceError['severity'], kind: r.kind as string, message: r.message as string,
+      ...(r.detail === undefined ? {} : { detail: r.detail as string }), ...(r.version === undefined ? {} : { version: r.version as string }),
+    }
+  })
 }
 
 const PLAYER_STATES = ['idle', 'unstarted', 'playing', 'paused', 'buffering', 'cued', 'ended', 'error']

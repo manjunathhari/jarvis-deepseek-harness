@@ -22,6 +22,7 @@ fn main() {
             "reminder_settings",
             "review_spoken",
             "chat_history",
+            "report_error",
             "open_admin",
             "open_window_url",
             "window_content",

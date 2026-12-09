@@ -168,6 +168,8 @@ export interface HealthDeps {
   /** The to-do list file (local, no network): readable, counts, backups of unreadable files. */
   todo?: { summary(): Promise<{ ok: boolean; error?: string; total: number; open: number; done: number; overdue: number; backups: string[] }> }
   devices?: () => string[]
+  /** The error book (docs/errors.md): what was kept in the last hours. */
+  errors?: { recent(hours: number): { entries: number; fatal: number; classes: number; newClasses: number; top?: { kind: string; message: string; count: number } } }
   /** The user's turns (not helper announcements) of the last 24 hours. */
   turns?: () => Array<{ firstTextMs: number | null; status: string }>
 }
@@ -394,6 +396,14 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
     if (!t.ok) return fail(`the to-do file cannot be read: ${t.error ?? 'unknown error'}`)
     const text = `${t.open} open (${t.overdue} overdue), ${t.done} done`
     return t.backups.length > 0 ? warn(`${text}; ${t.backups.length} unreadable ${t.backups.length === 1 ? 'copy' : 'copies'} set aside (${t.backups.at(-1)})`) : ok(text)
+  })
+  add('relay.errors', 'Errors (24 h)', () => {
+    if (deps.errors === undefined) return skipped('the error book is off')
+    const r = deps.errors.recent(24)
+    if (r.entries === 0) return ok('no errors kept in the last 24 hours')
+    const top = r.top === undefined ? '' : `; most: ${r.top.kind} ${r.top.count}× (${r.top.message.slice(0, 60)})`
+    const text = `${r.entries} in ${r.classes} ${r.classes === 1 ? 'class' : 'classes'}${r.newClasses ? `, ${r.newClasses} new` : ''}${r.fatal ? `, ${r.fatal} fatal` : ''}${top}`
+    return r.fatal > 0 || r.newClasses > 0 ? warn(text) : ok(text)
   })
   add('relay.replies', 'Reply speed (24 h)', () => {
     if (deps.turns === undefined) return skipped('not available')

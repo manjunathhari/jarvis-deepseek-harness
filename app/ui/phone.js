@@ -5,6 +5,16 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
+// Errors on this page go to the error book (errlog.rs keeps them until the brain has them).
+function reportPageError(kind, message, detail) {
+  invoke('report_error', { kind, message: String(message || 'unknown error').slice(0, 400), detail: detail ? String(detail).slice(0, 1000) : null }).catch(() => {});
+}
+window.addEventListener('error', (e) => reportPageError('page.error', e.message, `${e.filename || ''}:${e.lineno || 0}:${e.colno || 0}`));
+window.addEventListener('unhandledrejection', (e) => {
+  const r = e.reason;
+  reportPageError('page.rejection', r && r.message ? r.message : r, r && r.stack ? r.stack : null);
+});
+
 const $ = (id) => document.getElementById(id);
 const app = $('app'), statusEl = $('status'), log = $('log');
 

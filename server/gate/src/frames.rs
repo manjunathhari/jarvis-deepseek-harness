@@ -49,6 +49,7 @@ pub enum ClientFrame {
     Spoken,
     RoomEvent,
     HistoryGet,
+    ErrorsReport,
 }
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
@@ -322,6 +323,12 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
                 return Err(format!("limit must be 1 to {MAX_HISTORY_LINES}"));
             }
             Ok(ClientFrame::HistoryGet)
+        }
+        // Errors the device kept (a crash, a failed page, a lost link), sent when the link is up.
+        "errors.report" => {
+            only_keys(obj, &["v", "type", "entries"])?;
+            check_error_entries(obj)?;
+            Ok(ClientFrame::ErrorsReport)
         }
         "cancel" => {
             only_keys(obj, &["v", "type", "requestId"])?;
@@ -654,10 +661,52 @@ pub enum ServerFrame {
     Other,
 }
 
+/// The error book (`errors.report` up, `errors.ack` down): at most this many entries a frame.
+pub const MAX_ERROR_ENTRIES: usize = 20;
+const ERROR_SEVERITIES: &[&str] = &["debug", "info", "warn", "error", "fatal"];
+const MAX_ERROR_MESSAGE: usize = 400;
+const MAX_ERROR_DETAIL: usize = 1_000;
+
+/// An error kind is a short dotted name: "panic", "page.error", "link.refused".
+fn error_kind(k: &str) -> bool {
+    !k.is_empty() && k.len() <= 64 && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+}
+
+fn check_error_entries(obj: &Map<String, Value>) -> Result<(), String> {
+    let entries = obj.get("entries").and_then(Value::as_array).ok_or("entries must be a list")?;
+    if entries.is_empty() || entries.len() > MAX_ERROR_ENTRIES {
+        return Err(format!("entries must hold 1 to {MAX_ERROR_ENTRIES} errors"));
+    }
+    for entry in entries {
+        let e = entry.as_object().ok_or("an error entry must be an object")?;
+        only_keys(e, &["id", "at", "severity", "kind", "message", "detail", "version"])?;
+        id(e, "id")?;
+        if !e.get("at").and_then(Value::as_u64).is_some_and(|n| n > 0 && n <= MAX_SAFE_INTEGER) {
+            return Err("an error's at must be a time in milliseconds".into());
+        }
+        if !e.get("severity").and_then(Value::as_str).is_some_and(|s| ERROR_SEVERITIES.contains(&s)) {
+            return Err("an error's severity must be debug, info, warn, error or fatal".into());
+        }
+        if !e.get("kind").and_then(Value::as_str).is_some_and(error_kind) {
+            return Err("an error's kind must be a short dotted name".into());
+        }
+        if !e.get("message").and_then(Value::as_str).is_some_and(|m| !m.trim().is_empty() && m.chars().count() <= MAX_ERROR_MESSAGE) {
+            return Err(format!("an error's message must be 1 to {MAX_ERROR_MESSAGE} characters"));
+        }
+        if e.get("detail").is_some_and(|d| !d.as_str().is_some_and(|d| d.chars().count() <= MAX_ERROR_DETAIL)) {
+            return Err(format!("an error's detail must be at most {MAX_ERROR_DETAIL} characters"));
+        }
+        if e.get("version").is_some_and(|v| !v.as_str().is_some_and(|v| !v.is_empty() && v.len() <= 40)) {
+            return Err("an error's version must be a short string".into());
+        }
+    }
+    Ok(())
+}
+
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
-    "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder",
+    "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "errors.ack",
 ];
 
 const MAX_HISTORY_LINES: u64 = 300;
@@ -770,6 +819,15 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         "history" => {
             check_history(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        // The brain kept these errors: the device may forget them.
+        "errors.ack" => {
+            only_keys(obj, &["v", "type", "ids"])?;
+            let ids = obj.get("ids").and_then(Value::as_array).ok_or("errors.ack ids must be a list")?;
+            if ids.len() > MAX_ERROR_ENTRIES || ids.iter().any(|i| !i.as_str().is_some_and(|s| !s.is_empty() && s.len() <= MAX_ID)) {
+                return Err("errors.ack ids must be error ids".into());
+            }
             Ok(ServerFrame::Other)
         }
         "approval.closed" => Ok(ServerFrame::ApprovalClosed { approval_id: id(obj, "approvalId")? }),
@@ -1287,5 +1345,22 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[{"seq":1,"id":"a","who":"me","text":"x","at":1,"device":"pc","html":"<b>"}],"pending":[]}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[],"pending":[{"kind":"approval","id":"a","text":"x"}]}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"lines":[],"pending":[]}"#).is_err());
+    }
+    #[test]
+    fn error_reports_are_checked() {
+        let ok = r#"{"v":1,"type":"errors.report","entries":[{"id":"e1","at":1796750806000,"severity":"fatal","kind":"panic","message":"index out of bounds","detail":"src/room.rs:12","version":"0.1.0"}]}"#;
+        assert_eq!(check_client(ok), Ok(ClientFrame::ErrorsReport));
+        assert!(check_client(r#"{"v":1,"type":"errors.report","entries":[]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"errors.report","entries":[{"id":"e1","at":1,"severity":"panic","kind":"panic","message":"x"}]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"errors.report","entries":[{"id":"e1","at":1,"severity":"error","kind":"Not A Kind","message":"x"}]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"errors.report","entries":[{"id":"e1","at":1,"severity":"error","kind":"x","message":"x","device":"pc"}]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"errors.report","entries":[{"id":"e1","at":1,"severity":"error","kind":"x","message":"  "}]}"#).is_err());
+        let long = format!(r#"{{"v":1,"type":"errors.report","entries":[{{"id":"e1","at":1,"severity":"error","kind":"x","message":"{}"}}]}}"#, "a".repeat(401));
+        assert!(check_client(&long).is_err());
+        let many: Vec<String> = (0..21).map(|i| format!(r#"{{"id":"e{i}","at":1,"severity":"error","kind":"x","message":"m"}}"#)).collect();
+        assert!(check_client(&format!(r#"{{"v":1,"type":"errors.report","entries":[{}]}}"#, many.join(","))).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"errors.ack","ids":["e1","e2"]}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"errors.ack","ids":[1]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"errors.ack","ids":["e1"],"text":"x"}"#).is_err());
     }
 }

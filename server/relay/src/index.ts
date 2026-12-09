@@ -64,6 +64,7 @@ import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handle
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
 import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from './evidence.js'
+import { ERROR_RULES, ErrorBook, registerErrorTools, takeReport } from './errors.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -556,6 +557,34 @@ export function apply(ctx: Context): void {
     process.env.JARVIS_ACTIVITY_DIR ?? join(settings.dshHome, 'jarvis-activity'), Date.now,
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
+  // ── the error book: what went wrong on the server, the PC and the phone (docs/errors.md) ──
+  let errorBook: ErrorBook | undefined
+  let errorBookOffLogged = false
+  if (process.env.JARVIS_ERRORS !== '0') {
+    try {
+      errorBook = new ErrorBook(process.env.JARVIS_ERRORS_DIR ?? join(settings.dshHome, 'jarvis-errors'))
+      const book = errorBook
+      const activityDir = activity.dir
+      const readLog = () => {
+        try {
+          activity.flush()
+          book.ingestActivity(activityDir)
+          book.trim()
+        } catch (error) {
+          ctx.logger.warn(`jarvis-relay: error book: ${errorText(error)}`)
+        }
+      }
+      setTimeout(readLog, 5_000).unref()
+      setInterval(readLog, 60_000).unref()
+      registerErrorTools(ctx, { isDan: agent => ownsAgent(agent), book })
+      process.stdout.write(`jarvis-relay: error book on (${book.path})\n`)
+    } catch (error) {
+      errorBook = undefined
+      process.stdout.write(`jarvis-relay: error book off (${errorText(error)})\n`)
+    }
+  } else {
+    process.stdout.write('jarvis-relay: error book off\n')
+  }
   /** Lines for Dan's next request from the user: Jeeves never starts a turn of his own. */
   const jeevesNotices: string[] = []
   const jeeves = process.env.JARVIS_JEEVES === 'disabled' ? undefined : startJeeves({
@@ -758,6 +787,7 @@ export function apply(ctx: Context): void {
         summary: () => todoStore.summary(clockOf(morningZone(), Date.now())),
       },
       devices: () => [...clients.values()].filter(c => isOpen(c)).map(c => c.device),
+      ...(errorBook === undefined ? {} : { errors: { recent: (hours: number) => errorBook!.recent(hours) } }),
       turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
     }
   }
@@ -1103,6 +1133,15 @@ export function apply(ctx: Context): void {
         text: HEALTH_RULES,
         interpolate: false,
       })
+      // The error book: its own section.
+      if (errorBook !== undefined) {
+        agentCtx.systemPrompt.section({
+          name: 'deployment:errors',
+          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+          text: ERROR_RULES,
+          interpolate: false,
+        })
+      }
       // Documents and performance: their own sections, only when their tools exist.
       if (documentsOn) {
         agentCtx.systemPrompt.section({
@@ -1568,6 +1607,14 @@ export function apply(ctx: Context): void {
         case 'spoken':
           review.spoken(frame.requestId)
           return
+        case 'errors.report': {
+          // Every entry seen is acknowledged (errors.ts takeReport), so a device never sends the same batch forever.
+          const r = takeReport(errorBook, { device: client.device, phone: client.phone }, frame.entries)
+          if (r.error !== undefined) ctx.logger.warn(`jarvis-relay: error book: ${r.error}`)
+          if (r.bookOff && !errorBookOffLogged) { errorBookOffLogged = true; ctx.logger.warn('jarvis-relay: error reports from devices are acknowledged but not kept: the error book is off') }
+          if (r.ids.length > 0) send({ v: 1, type: 'errors.ack', ids: r.ids })
+          return
+        }
         case 'history.get': {
           const { lines, reset } = chat.since(client.device, frame.afterSeq, frame.limit)
           send({ v: 1, type: 'history', lines, latestSeq: chat.latestSeq, reset, pending: pendingFor(client) })
