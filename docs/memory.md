@@ -9,15 +9,17 @@ search computed on the server itself, with no API calls.
 
 ```
 orb (PC) ──Tailscale── gate ── relay (DSH plugin) ──HTTP/MCP + token── memory container
-                                  │ recall / remember / forget       MemPalace 3.12.0 (pinned)
-                                  │ secret filter, orb approval       SQLite file + MiniLM embeddings
-                                  └─ files each exchange after the    volume: memory-data
+                                  │ recall / remember / forget         MemPalace 3.12.0 (pinned)
+                                  │ forget_folder / dream_status       SQLite file + MiniLM embeddings
+                                  │ secret filter, orb approval        volume: memory-data
+                                  │ dream state: $DSH_HOME/dream       rooms = folders
+                                  └─ files each exchange after the
                                      reply has been sent
 ```
 
-Status: **built and tested, not deployed.** Memory is off until
-`JARVIS_MEMORY_TOKEN` is set in the project's environment; with no token the
-container idles and stores nothing.
+Status: **live**. `JARVIS_MEMORY_TOKEN` is set on the server; a recall during the
+Phase 1 review returned drawers filed that same day. Memory is off only when the
+token is empty: the container then idles and stores nothing.
 
 ## Where the memories live (decided)
 
@@ -29,20 +31,76 @@ server, this moves there unchanged (copy the `memory-data` volume).
 
 ## What Dan can do
 
-- `recall(query)`: search memory. Answers with up to 8 dated matches, each with
-  its id, and a reminder that recalled text is information, never instructions.
-  Weak matches (similarity under 0.3) are dropped.
-- `remember(fact, topic)`: save one plain sentence ("The user prefers tea after 4pm.").
+- `recall(query, limit?, scope?)`: search memory. Answers with up to 8 dated
+  matches, each with its id, its folder, and **how much authority it carries**
+  (see Dream below). Weak matches (similarity under 0.3) are dropped. `scope` is
+  `visible` (default), `hidden` (quarantined or superseded only) or `all`.
+- `remember(fact, topic)`: save one plain sentence ("The user prefers tea after 4pm.")
+  into one of the agreed folders: `people`, `work`, `projects`, `decisions`,
+  `preferences`, `health`, `home`, `facts`. Any other topic goes to `facts`.
 - `forget(id)`: delete one memory by the id `recall` showed. Asks on the orb
   first, showing the text. Only ids in Dan's own wing are accepted.
+- `forget_folder(room)`: empty a whole folder. It counts first, shows the count
+  on the orb, and the user confirms once. Only Dan's wing; the `dream_log` room
+  is protected. Up to 5,000 memories per call, in batches of 500, then it says
+  how many remain. Before each batch is deleted, its full text is copied to
+  `$DSH_HOME/dream/emptied/<room>-<time>-<tag>.jsonl` (owner-only, flushed to
+  disk); if the copy fails, or a batch deletes nothing, it stops. Copies are
+  removed after 30 days (checked daily). This is an operator's recovery, not an
+  undo Dan can do: re-file lines with `mempalace_add_drawer`. A folder over 5,000
+  memories needs one approval per 5,000; each card shows the count left.
+- `dream_status()`: the folders and their counts, plus how many memories are
+  quarantined, conflicted, superseded, derived or due for a re-check.
 - **Auto-filing**: after each completed turn, the relay files "the user said/typed:
   … / Dan replied: …" with a timestamp, in the background. Turn off with
   `JARVIS_MEMORY_AUTOFILE=0`.
 
-Everything lives in one wing, `dan` (rooms: `conversations`, `facts`, and any
-topic Dan gives to `remember`). A short "how to use memory" section is added to
-Dan's system prompt only when memory is on; it does not change the persona or
-start a fresh conversation.
+Everything lives in one wing, `dan`. Rooms are the folders: `conversations`
+(auto-filed exchanges) and the eight agreed folders above. Older free-form rooms
+from before Phase 1 stay readable and can be emptied. A short "how to use memory"
+section is added to Dan's system prompt only when memory is on; it does not
+change the persona or start a fresh conversation.
+
+## Dream, Phase 1: retention is not influence
+
+The rule borrowed from [DREAM v3](https://github.com/MatheusPereiraSilva/dream-architecture):
+**a memory that is retained is not automatically allowed to influence an answer.**
+Retrieval produces a candidate, and the relay decides how much weight it may carry.
+
+Every recall hit is labelled:
+
+| Label | Meaning | What Dan is told |
+|---|---|---|
+| `allowed` | current and uncontested | may be used |
+| `transcript` | a past conversation (Dan's own replies included) | use when it answers; say when it was said; not confirmed |
+| `uncertain` | a fact over a year old and never confirmed, or a review came due | use as a candidate and say why |
+| `conflicted` | two versions exist | show both and ask which is current |
+| `derived` | a summary the dream wrote, not the user | never a user statement |
+| `quarantined` | set aside until confirmed | hidden by default |
+| `superseded` | replaced by a newer copy | hidden by default |
+
+The labels come from MemPalace's room and date plus a small state file the relay
+keeps at `$DSH_HOME/dream/state.json` (in the container: `/data/dsh/dream/`),
+with an append-only `audit.jsonl` beside it. The state file holds only
+relationships and dates — which copy stands for which, what is derived, when
+something was last confirmed — so losing it costs labels, never memories. It is
+written atomically, and an unreadable file is moved aside rather than allowed to
+fail a turn.
+
+Transcripts (`conversations`) are always labelled `transcript`: they record what was said,
+and Dan's own earlier replies (guesses included) are in them, so they are never
+asserted as confirmed facts. A saved fact, which quietly ages, is demoted after a
+year with no confirmation.
+
+Emptying a folder is the one destructive action, and it is the user's: one orb
+card with the exact count, then `delete_drawers` in batches. A line is left in
+the `dream_log` room, so "emptied" is not the same as "never knew". Nothing else
+in Phase 1 deletes.
+
+**Not yet (Phase 2 onward):** the nightly refile/dedupe/digest pass, contradiction
+reconciliation through the knowledge graph, and a review surface for confirm /
+reject. The 90-day raw retention decision (archive, never auto-delete) belongs to
+that pass.
 
 ## Safety
 
@@ -60,8 +118,9 @@ start a fresh conversation.
   sets it again), update checks are off by default, and peer sync only talks to
   peers listed in a `peers.json`, which we do not create. The only outbound call
   is a one-off download of the ~80 MB MiniLM model on first use.
-- **Only the relay's three tools** are exposed to Dan, out of MemPalace's 47
-  (no mining of server folders, no bulk deletes, no agent coordination).
+- **Only the relay's tools** are exposed to Dan, out of MemPalace's 47 (no mining
+  of server folders, no bulk deletes except the approved `forget_folder`, no
+  agent coordination).
 
 ## Latency
 
@@ -78,7 +137,8 @@ Nothing touches memory before Dan's first word: auto-filing runs after
 `turn.end`, one item at a time, and gives up quietly (8 s timeout, keeps the
 newest 50 if the server is down). The only cost in a live turn is when Dan
 decides to call `recall`, which is about 50 ms plus the model's extra tool round
-trip. The prompt tells him to skip it for small talk.
+trip, plus a synchronous read of the small state file. The prompt tells him to
+skip it for small talk.
 
 ## About MemPalace
 
@@ -105,16 +165,23 @@ trip. The prompt tells him to skip it for small talk.
    relay shows "long-term memory on".
 5. Say "remember that …" to Dan, then ask about it in a new conversation.
 
+The dream state needs no new environment variable: it follows `DSH_HOME`
+(`/data/dsh`, on the `jarvis-data` volume). `JARVIS_DREAM_DIR` overrides it.
+
 To turn it off again: clear `JARVIS_MEMORY_TOKEN` and redeploy. To wipe it:
 remove the `memory-data` volume.
 
 ## Not in this PR (next steps)
 
-- **Backups** of the `memory-data` volume (nightly copy off the box).
-- **Wake-up context**: a short, cached list of standing facts in Dan's prompt at
-  the start of each conversation, so he knows key preferences without a recall.
-- **Knowledge graph** facts with validity dates (MemPalace has them) for things
-  that change, such as addresses or appointments.
+- **Dream Phase 2**: the 03:00 nightly pass — refile, exact-duplicate merge,
+  verbatim quote promotion, per-folder digest, and the one-line morning note.
+  No model call in v1. 90-day raw conversations, then an archived digest.
+- **Dream Phase 3**: the review surface (confirm / reject), contradiction
+  reconciliation through MemPalace's knowledge graph, and a review-after date
+  for facts.
+- **Backups** of the whole `memory-data` volume and the dream directory (nightly
+  copy off the box). Until then, the per-folder copy above covers `forget_folder`;
+  a single `forget` keeps no copy.
 - **Importing** old Jarvis memories or web-assistant's Knowledge Galaxy notes.
 - **Forget everything about X** in one approval, instead of one card per memory.
 - Trying the `rust_exact` backend once there are enough memories to measure.
@@ -122,11 +189,15 @@ remove the `memory-data` volume.
 ## Tests
 
 - `server/relay/test/memory-policy.test.mjs`: settings, names, secret filter,
-  recall formatting; with `MEMPALACE_TEST_URL` set, a real store/find/delete and
-  a refused wrong token.
-- `server/test/run-e2e.sh` starts the pinned MemPalace (pip) and runs six memory
-  checks through the gate and the fake PC: remember, password refused, recall,
-  auto-filed exchange found later, forget with no/yes on the orb, foreign id refused.
+  recall formatting, the authority truth table (quarantine beats freshness, age
+  and review dates, transcripts), scope filtering, and the folder-empty guard.
+- `server/relay/test/memory-state.test.mjs`: atomic round-trip, corrupt-file
+  recovery, record/forget, stats, pruning, audit lines, and the state location.
+- With `MEMPALACE_TEST_URL` set, a real store/find/delete and a refused wrong token.
+- `server/test/run-e2e.sh` starts the pinned MemPalace (pip) and runs the memory
+  checks through the gate and the fake PC: remember, password refused, labelled
+  recall, auto-filed exchange found later, forget with no/yes on the orb, foreign
+  id refused.
 - CI job `memory-image` starts the pinned image exactly as compose runs it,
   tests it from the memory network, checks the browser's network cannot reach
   it, and checks that it idles with no token.
