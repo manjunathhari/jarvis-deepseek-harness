@@ -68,11 +68,14 @@ pub struct Job {
     pub pr: Option<PullRequest>,
     #[serde(default)]
     pub merged: bool,
+    /// The job's latest failed model call (provider, status, code, model; never prompt text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_failure: Option<ModelFailure>,
 }
 
 impl Job {
     pub fn new(id: &str, budget_usd: f64, budget_tokens: u64) -> Self {
-        Self { id: id.into(), budget_usd, budget_tokens, spent_usd: 0.0, tokens: 0, cancelled: false, approval: None, pr: None, merged: false }
+        Self { id: id.into(), budget_usd, budget_tokens, spent_usd: 0.0, tokens: 0, cancelled: false, approval: None, pr: None, merged: false, model_failure: None }
     }
 
     /// Why a model call for this job is refused, if it is.
@@ -128,7 +131,9 @@ pub fn parse_prices(spec: &str) -> Vec<Price> {
         .collect()
 }
 
-pub const DEFAULT_PRICES: &str = "claude-haiku-5-5=1:5,claude-sonnet-5-5=3:15,claude-opus-5-5=5:25,default=5:25";
+/// Dollars per million input:output tokens. DeepSeek's are its peak-hour prices (off-peak is half),
+/// so the budget errs on the safe side.
+pub const DEFAULT_PRICES: &str = "claude-haiku-5-5=1:5,claude-sonnet-5-5=3:15,claude-opus-5-5=5:25,deepseek-v4-pro=1.32:3.96,deepseek-flash=0.3:1.2,default=5:25";
 
 pub fn price_for<'a>(prices: &'a [Price], model: &str) -> Option<&'a Price> {
     prices
@@ -253,6 +258,94 @@ pub fn checks_summary(runs: &[serde_json::Value]) -> &'static str {
     if pending { "pending" } else { "passed" }
 }
 
+// ── model call failures, made readable ─────────────────────────────────────
+
+/// The provider's name for people, from the upstream URL the gate forwards to.
+pub fn provider_name(upstream: &str) -> String {
+    let host = upstream.split("://").nth(1).unwrap_or(upstream).split(['/', ':']).next().unwrap_or("").to_ascii_lowercase();
+    if host.ends_with("anthropic.com") {
+        "Anthropic".into()
+    } else if host.ends_with("deepseek.com") {
+        "DeepSeek".into()
+    } else if host.ends_with("openrouter.ai") {
+        "OpenRouter".into()
+    } else if host.is_empty() {
+        "the model provider".into()
+    } else {
+        host
+    }
+}
+
+/// One failed model call, in the fields the job message, the audit log and the error book need.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelFailure {
+    pub provider: String,
+    pub model: String,
+    /// The provider's HTTP status; 0 when it could not be reached at all.
+    pub http_status: u16,
+    /// The provider's own error type (e.g. `invalid_request_error`, `authentication_error`), or a short one of ours.
+    pub error_code: String,
+    /// The provider's own words, cut to 300 characters on one line.
+    pub error_message: String,
+    pub request_id: String,
+}
+
+fn one_line(text: &str, max: usize) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max { flat } else { format!("{}…", flat.chars().take(max).collect::<String>()) }
+}
+
+/// Reads a provider's error reply (Anthropic shape `{"error":{"type","message"}}`, OpenAI shape
+/// `{"error":{"code","message"}}`, a bare `{"message"}`, or plain text).
+pub fn model_failure(provider: &str, model: &str, status: u16, body: &[u8], request_id: &str) -> ModelFailure {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+    let e = v.get("error").filter(|e| e.is_object()).unwrap_or(&v);
+    let text = |k: &str| e.get(k).and_then(|x| x.as_str().map(str::to_string).or_else(|| x.as_i64().map(|n| n.to_string())));
+    let code = text("type").or_else(|| text("code")).unwrap_or_default();
+    let message = text("message")
+        .or_else(|| v.get("error").and_then(|x| x.as_str()).map(str::to_string))
+        .unwrap_or_else(|| if v.is_null() { String::from_utf8_lossy(body).into_owned() } else { String::new() });
+    ModelFailure {
+        provider: provider.into(),
+        model: if model.is_empty() { "unknown model".into() } else { model.into() },
+        http_status: status,
+        error_code: one_line(&code, 60),
+        error_message: one_line(&message, 300),
+        request_id: one_line(request_id, 80),
+    }
+}
+
+impl ModelFailure {
+    /// A plain reason when the status alone says what is wrong.
+    fn plain(&self) -> Option<&'static str> {
+        let m = self.error_message.to_ascii_lowercase();
+        Some(match self.http_status {
+            401 => "invalid API key (gate settings)",
+            402 => "out of credit",
+            403 => "the key may not use this model",
+            404 => "model not found (check ALFRED_MODEL)",
+            429 => "rate limited",
+            529 => "provider overloaded",
+            400 if m.contains("credit balance") => "out of credit",
+            _ => return None,
+        })
+    }
+
+    /// One readable line: "Anthropic 401 invalid API key (gate settings): <their words> (model X, request Y)".
+    pub fn line(&self) -> String {
+        let head = if self.http_status == 0 { format!("{} unreachable", self.provider) } else { format!("{} {}", self.provider, self.http_status) };
+        let what = match (self.plain(), self.error_message.is_empty()) {
+            (Some(p), true) => p.to_string(),
+            (Some(p), false) => format!("{p}: {}", self.error_message),
+            (None, false) => self.error_message.clone(),
+            (None, true) if !self.error_code.is_empty() => self.error_code.clone(),
+            (None, true) => "no reason given".into(),
+        };
+        let req = if self.request_id.is_empty() { String::new() } else { format!(", request {}", self.request_id) };
+        format!("{head} {what} (model {}{req})", self.model)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,5 +457,30 @@ mod tests {
         assert_eq!(checks_summary(&[json!({"status":"completed","conclusion":"success"}), json!({"status":"completed","conclusion":"skipped"})]), "passed");
         assert_eq!(checks_summary(&[json!({"status":"in_progress"}), json!({"status":"completed","conclusion":"success"})]), "pending");
         assert_eq!(checks_summary(&[json!({"status":"in_progress"}), json!({"status":"completed","conclusion":"failure"})]), "failed");
+    }
+
+    #[test]
+    fn provider_names() {
+        assert_eq!(provider_name("https://api.anthropic.com"), "Anthropic");
+        assert_eq!(provider_name("https://api.deepseek.com/anthropic"), "DeepSeek");
+        assert_eq!(provider_name("http://mock:9000/x"), "mock");
+    }
+
+    #[test]
+    fn readable_model_failures() {
+        let credit = br#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."},"request_id":"req_1"}"#;
+        let f = model_failure("Anthropic", "claude-sonnet-5-5", 400, credit, "req_1");
+        assert_eq!(f.error_code, "invalid_request_error");
+        assert_eq!(f.line(), "Anthropic 400 out of credit: Your credit balance is too low to access the Anthropic API. (model claude-sonnet-5-5, request req_1)");
+        let key = br#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
+        assert_eq!(model_failure("Anthropic", "m", 401, key, "").line(), "Anthropic 401 invalid API key (gate settings): invalid x-api-key (model m)");
+        let openai = br#"{"error":{"code":"insufficient_quota","message":"Insufficient Balance"}}"#;
+        let f = model_failure("DeepSeek", "deepseek-v4-pro", 402, openai, "");
+        assert_eq!(f.error_code, "insufficient_quota");
+        assert!(f.line().starts_with("DeepSeek 402 out of credit: Insufficient Balance"));
+        let text = model_failure("X", "", 502, b"Bad Gateway\n", "");
+        assert_eq!(text.line(), "X 502 Bad Gateway (model unknown model)");
+        let down = ModelFailure { http_status: 0, error_code: "connect".into(), error_message: "dns error".into(), ..model_failure("Anthropic", "m", 0, b"", "") };
+        assert_eq!(down.line(), "Anthropic unreachable dns error (model m)");
     }
 }

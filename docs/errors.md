@@ -13,6 +13,7 @@ same store folder, same tools, plus the PC and phone halves.
 |---|---|---|
 | The relay's activity log | Read every minute with a byte cursor per day file (`$DSH_HOME/jarvis-activity/*.jsonl`): nothing read twice, a half-written last line read next time | `tool.<name>` (a failed tool call), `turn.failed` (a failed reply, with its device) |
 | The PC and the phone | `errors.report` frames (relay-protocol.md) from a queue on disk (`errlog.rs`) | `panic` (fatal, from a Rust panic hook), `page.error` / `page.rejection` (the orb's or phone's page), `link.refused` (the token was refused, once per refusal), `link.offline` (info: the link was down 2 min or more), `errors.dropped` (the queue was full) |
+| Alfred (relay, `alfred-model.ts`) | When alfred-gate's model probe fails before a job, or a job stops after a failed model call (the gate's `model_failure`) | `alfred.model.call.failed`, source `alfred`: message `<provider> <status> <code> (model <id>)`, detail where it happened, the provider's reason and request id; never the user's words |
 | Dan, by hand | `errors_report` | `report` (or a kind he names), for a fault with no log line of its own |
 
 ## The device queue (PC and phone)

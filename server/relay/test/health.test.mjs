@@ -201,7 +201,7 @@ test('room: closed room skips the player; a stuck player warns, labelled unverif
 
 test('Alfred and Jeeves off are skipped; Jeeves paused and a failed last run warn', async () => {
   const r = await run({})
-  for (const id of ['alfred.worker', 'alfred.gate', 'alfred.jobs', 'jeeves.state', 'jeeves.next']) assert.equal(r[id].status, 'skipped', id)
+  for (const id of ['alfred.worker', 'alfred.gate', 'alfred.model', 'alfred.jobs', 'jeeves.state', 'jeeves.next']) assert.equal(r[id].status, 'skipped', id)
   const paused = await run({ jeeves: { paused: true, next: '2026-12-07 12:00', last: { outcome: 'failed', at: NOW - 3600_000 } } })
   assert.equal(paused['jeeves.state'].status, 'warn')
   assert.equal(paused['jeeves.next'].status, 'warn')
@@ -219,6 +219,17 @@ test('Alfred on: worker down is a fail, jobs are counted', async () => {
   assert.equal(r['alfred.worker'].status, 'fail')
   assert.equal(r['alfred.gate'].status, 'ok')
   assert.match(r['alfred.jobs'].detail, /2 open; latest: j5 building, j4 done/)
+  assert.equal(r['alfred.model'].status, 'skipped')
+})
+
+test("Alfred's model: ok names provider and model; a failure gives the gate's line", async () => {
+  const good = await run({ alfred: { ping: async () => ({ ok: true }), jobs: () => ({ open: 0, recent: [] }), probeModel: async () => ({ ok: true, provider: 'DeepSeek', model: 'deepseek-v4-pro', ms: 420 }) } })
+  assert.equal(good['alfred.model'].status, 'ok')
+  assert.equal(good['alfred.model'].detail, 'DeepSeek deepseek-v4-pro answered in 420 ms')
+  const line = 'DeepSeek 401 invalid API key (gate settings): Authentication Fails (model deepseek-v4-pro)'
+  const bad = await run({ alfred: { ping: async () => ({ ok: true }), jobs: () => ({ open: 0, recent: [] }), probeModel: async () => ({ ok: false, line }) } })
+  assert.equal(bad['alfred.model'].status, 'fail')
+  assert.equal(bad['alfred.model'].detail, line)
 })
 
 test('memory off is skipped; a failing probe is a fail', async () => {

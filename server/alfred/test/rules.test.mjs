@@ -1,7 +1,7 @@
 // Unit tests for Alfred's rules: plans, receipts, branches and the tool guard.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { changesCode, failedRun, checkPlan, isTestRun, classifyShell, shellParts, planTestCommands, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
+import { describeError, changesCode, failedRun, checkPlan, isTestRun, classifyShell, shellParts, planTestCommands, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
 
 const plan = `# Dark mode for the sketch pad
 
@@ -186,4 +186,20 @@ test('job j5: edits dressed up as test runs no longer count, and piped runs are 
   // Looking around never counts as a change.
   for (const c of ['grep -rn foo src | head -20', 'sed -n 1,40p src/a.ts', 'cat a.ts | wc -l', 'git diff --stat', 'ls -la && pwd']) assert.equal(changesCode('bash', { command: c }), false, c)
   for (const c of ['cat a > b', 'echo x | tee a.ts', 'node scripts/gen.mjs', 'npm install']) assert.equal(changesCode('bash', { command: c }), true, c)
+})
+
+test('describeError: DSH turn errors are objects, never "[object Object]"', () => {
+  assert.equal(describeError(new Error('boom')), 'boom')
+  assert.equal(describeError({ message: 'DeepSeek 401 invalid API key (gate settings): Authentication Fails (model deepseek-v4-pro)', code: 'AUTHENTICATION', status: 401 }),
+    'DeepSeek 401 invalid API key (gate settings): Authentication Fails (model deepseek-v4-pro) (AUTHENTICATION)')
+  assert.equal(describeError({ message: 'Connection error.', code: 'UNKNOWN' }), 'Connection error.')
+  assert.equal(describeError({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }), 'Overloaded')
+  assert.equal(describeError({ status: 500 }), '{"status":500}')
+  assert.equal(describeError('plain'), 'plain')
+  assert.notEqual(describeError({}), '[object Object]')
+  // An SDK message carrying the provider's JSON body: the gate's one line is used.
+  const line = '127.0.0.1 401 invalid API key (gate settings): Authentication Fails (model mock-alfred, request req_mock_chat)'
+  assert.equal(describeError({ message: `401: ${JSON.stringify({ message: line })}`, code: 'AUTHENTICATION', status: 401 }), line)
+  assert.equal(describeError({ message: `400 ${JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: line } })}` }), line)
+  assert.equal(describeError({ message: 'Bad {json', status: 502 }), 'Bad {json (502)')
 })

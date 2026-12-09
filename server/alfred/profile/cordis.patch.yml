@@ -8,6 +8,15 @@
       anthropic:
         apiKeyEnv: ALFRED_LLM_PLACEHOLDER
         baseURL: !!js "process.env.ALFRED_LLM_BASE_URL ?? 'http://alfred-gate:8795/llm'"
+        # DeepSeek's Anthropic-style API (what the gate forwards to since 9 Dec 2026). The anthropic
+        # catalog does not know these names, so they are declared here; Claude names still work.
+        models:
+          - id: deepseek-v4-pro
+            contextWindow: 1000000
+            maxTokens: 64000
+          - id: deepseek-flash
+            contextWindow: 1000000
+            maxTokens: 64000
         retryPolicy:
           mode: normal
           maxRetries: 2
@@ -15,7 +24,7 @@
 - id: agent-default-model
   config:
     provider: anthropic
-    model: !!js "process.env.ALFRED_MODEL ?? 'claude-sonnet-5-5'"
+    model: !!js "process.env.ALFRED_MODEL ?? 'deepseek-v4-pro'"
 
 # Session titles would be extra model calls that belong to no job.
 - id: session-title-llm

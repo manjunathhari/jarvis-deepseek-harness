@@ -216,7 +216,7 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       ALFRED_GATE_URL: http://alfred-gate:8795
-      ALFRED_MODEL: ${ALFRED_MODEL:-claude-sonnet-5-5}
+      ALFRED_MODEL: ${ALFRED_MODEL:-deepseek-v4-pro}
       ALFRED_JOB_MAX_MINUTES: ${ALFRED_JOB_MAX_MINUTES:-180}
     networks: [alfred]
     volumes:
@@ -243,7 +243,11 @@ services:
       ALFRED_SECRET: ${ALFRED_SECRET:-}
       ALFRED_REPO: ${ALFRED_REPO:-manjunathhari/jarvis-deepseek-harness}
       ALFRED_BASE_BRANCH: ${ALFRED_BASE_BRANCH:-main}
-      # Dan's key is the fallback when the file has no ALFRED_ANTHROPIC_API_KEY.
+      # Alfred's model: DeepSeek's Anthropic-style API (the gate's default upstream) with the server's
+      # DeepSeek key. For Claude again: ALFRED_LLM_UPSTREAM=https://api.anthropic.com + ALFRED_MODEL.
+      ALFRED_MODEL: ${ALFRED_MODEL:-deepseek-v4-pro}
+      ALFRED_DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      # Dan's key is the Anthropic fallback when the file has no ALFRED_ANTHROPIC_API_KEY.
       ALFRED_LLM_KEY: ${ANTHROPIC_API_KEY:-}
       ALFRED_JOB_BUDGET_USD: ${ALFRED_JOB_BUDGET_USD:-5}
       ALFRED_MEMORY_URL: http://alfred-memory:8765/mcp
