@@ -306,6 +306,8 @@ await check('9. the developer loop: helpers (checked, at most 5), a failing test
   for (const sec of ['## Review', '## Developer loop']) assert.ok(receipt.includes(sec), sec)
   assert.match(receipt, /FAIL: `node --test`/)
   assert.match(receipt, /Checks fix rounds: 1/)
+  assert.match(receipt, /^Helpers: \d \((reviewer|tester-\d)(, (reviewer|tester-\d))*\)$/m)
+  assert.match(receipt, /^- reviewer: review git diff against the plan/m)
   const gh = await github()
   assert.equal(gh.failing.length, 1, 'one failing check run, then green')
   const pr = gh.prs.find(p => p.head.ref.startsWith('alfred/j4-'))
@@ -331,6 +333,8 @@ await check('9. the developer loop: helpers (checked, at most 5), a failing test
   assert.match(page, /Stopped at:<\/b>/)
   assert.match(page, /over budget/)
   assert.match(page, /today \$\d+\.\d\d on \d+ jobs/)
+  assert.match(page, /<h4>Helpers <span class="dim">\d \(/)
+  assert.match(page, /<b>reviewer<\/b> <span class="dim">review git diff against the plan/)
   return `${helpers.length} helpers, fixed a failing test and a failing check`
 })
 
@@ -381,6 +385,39 @@ await check("10. a broken model key: the job is refused in a second with a reada
   } finally {
     writeFileSync(process.env.MOCK_LLM_BROKEN, '')
   }
+})
+
+// 11 ────────────────────────────────────────────────────────────────────────
+await check("11. the worker runs the plan's checks itself: passes recorded, a failing one goes back to Alfred once, then the job finishes with it named", async () => {
+  const t = await turn('ask alfred for a verify job')
+  const id = /Opened Alfred job (j\d+)/.exec(t.reply)?.[1]
+  assert.ok(id, t.reply)
+  await heard(new RegExp(`alfred ${id} \\(awaiting_review\\): plan v1`))
+  const a = await turn(`approve alfred's plan v1 for ${id}`)
+  assert.match(a.reply, /Approved plan v1/)
+  await heard(/Job done\. PR \d+ is ready/, 300_000)
+  const receipt = readFileSync(file(id, 'receipt.md'), 'utf8')
+  assert.match(receipt, /## Checks run by the worker/)
+  assert.ok(receipt.indexOf('## Checks run by the worker') < receipt.indexOf('## Files changed'), 'before the files')
+  assert.match(receipt, /- pass \(Alfred's run after the last change, not repeated\): `true`/)
+  assert.match(receipt, /- pass \(the worker's earlier run after the last change, not repeated\): `grep -n palette sketch\.js`/)
+  assert.match(receipt, /- FAIL: `false` \(\d[^)]*exit code 1\)/)
+  assert.match(receipt, /not about this change/)
+  assert.doesNotMatch(receipt, /no test runs recorded/)
+  const audit = readFileSync(join(process.env.ALFRED_WORK, 'jobs', id, 'audit.log'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+  const worker = audit.filter(l => l.event === 'tests' && l.by === 'worker')
+  assert.deepEqual(worker.map(l => [l.cmd, l.pass]), [['grep -n palette sketch.js', true], ['false', false], ['false', false]], 'the failing check ran twice, the passing one once')
+  assert.equal(audit.filter(l => l.event === 'verify.fix').length, 1, 'one round back to Alfred')
+  assert.ok(audit.some(l => l.event === 'tests' && l.by === 'alfred' && l.pass === true && /pipefail/.test(l.cmd)), 'his piped run with pipefail was recorded')
+  assert.ok(audit.some(l => l.tool === 'create_goal' && /the worker sets this build's goal/.test(l.refused ?? '')), 'create_goal is refused')
+  const board = JSON.parse(readFileSync(join(process.env.ALFRED_WORK, 'jobs', id, 'state.json'), 'utf8')).board
+  assert.doesNotMatch(JSON.stringify(board.lastError ?? {}), /goal/i, 'the refused create_goal is not the board\'s last error')
+  assert.ok(board.runs.some(r => r.by === 'worker' && r.cmd === 'false' && !r.pass), 'the worker\'s FAIL row is on the board')
+  const view = await workerJob(id)
+  assert.equal(view.state, 'done')
+  const pr = (await github()).prs.find(p => p.head.ref.startsWith(`alfred/${id}-`))
+  assert.match(pr.body, /## Checks run by the worker/)
+  return `${worker.length} worker runs, receipt names the failure`
 })
 
 ws.close()

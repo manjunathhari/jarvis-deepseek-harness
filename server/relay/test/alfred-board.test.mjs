@@ -61,3 +61,25 @@ test('dayOf uses the user\'s time zone', () => {
   assert.equal(dayOf(Date.parse('2026-12-06T20:00:00Z'), 'Asia/Kolkata'), '2026-12-07')
   assert.equal(dayOf(Date.parse('2026-12-06T20:00:00Z'), 'UTC'), '2026-12-06')
 })
+
+test('helpers: parsed from the worker, shown under the checklist, and summed up on the Work row', async () => {
+  const { jobRow, helpersSummary } = await import('../src/alfred-board.ts')
+  const board = cleanBoard({
+    todos: [{ content: 'Build', status: 'in_progress' }], runs: [{ cmd: 'true', pass: true, by: 'worker', at: '2026-12-06T16:59:00Z' }],
+    helpers: [
+      { name: 'survey', task: 'how the relay renders jobs', action: 'reading server/relay/src/alfred-board.ts', at: '2026-12-06T16:58:00Z', done: true },
+      { name: 'reviewer', task: 'review the diff', action: 'running git diff', at: '2026-12-06T16:59:30Z', done: false, extra: 1 },
+      { task: 'no name: dropped' },
+    ],
+  })
+  assert.equal(board.helpers.length, 2)
+  assert.equal(helpersSummary(board), '2 (survey, reviewer)')
+  assert.equal(helpersSummary(cleanBoard({ todos: [], runs: [] })), undefined)
+  const page = renderJobsBoard([job({ approved: { version: 1, branch: 'alfred/j1-x' }, board })], { now: NOW, timeZone: 'Asia/Kolkata' })
+  assert.match(page, /<h4>Helpers <span class="dim">2 \(survey, reviewer\), 1 working<\/span><\/h4>/)
+  assert.match(page, /<b>reviewer<\/b> <span class="dim">review the diff<\/span><div class="hact">▶ running git diff/)
+  assert.match(page, /class="h-done"><span class="mark">✓<\/span><b>survey<\/b>/)
+  assert.match(page, /PASS<\/span> <code>true<\/code> <span class="dim">\(worker\)/)
+  assert.equal(jobRow(job({ board })).helpers, '2 (survey, reviewer)')
+  assert.equal(jobRow(job({ board: cleanBoard({ todos: [], runs: [] }) })).helpers, undefined)
+})

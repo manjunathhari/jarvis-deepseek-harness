@@ -60,6 +60,8 @@ export interface JobRow {
   stepState: string[]
   action?: string
   tests?: { passed: number; failed: number; last?: string; lastPass?: boolean }
+  /** Alfred's helpers, one line: "2 (survey, reviewer)". */
+  helpers?: string
   /** Where a stopped job stopped; log is its last lines, one string (depth limit). */
   failure?: { step: string; error: string; log: string }
   spent?: number; budget?: number

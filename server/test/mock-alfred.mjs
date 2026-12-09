@@ -6,9 +6,11 @@
 //                             commits, runs the tests, write_receipt
 //   "expensive"               writes a plan at once; the build burns tokens until the gate stops it
 //   "slow"                    writes a plan at once; the build runs `sleep 60` (for cancel)
+//   "verify job"              plan checks `true`, `grep -n palette sketch.js` and `false`: the worker runs them
+//                             itself; after the failed one he says it is not his change and finishes again
 // Every reply ends with a usage line, so alfred-gate can count the job's cost.
 
-const planFor = (job, name, extra = '') => `# ${name}
+const planFor = (job, name, extra = '', tests = '\`node --test\`') => `# ${name}
 
 ## Goal
 ${name}.
@@ -25,7 +27,7 @@ ${name}.
 Low: one file.
 
 ## Tests
-\`node --test\`
+${tests}
 
 ## Rollback
 Revert the pull request.
@@ -68,17 +70,19 @@ function goalArgs(messages) {
 
 // The messages a scripted turn starts from; anything else a user message carries (clock notes,
 // reminders, helper completion notices) does not restart the script.
-const TRIGGER = /^(Job j\d+ from Dan|Read-only question q\d+|Dan: |<goal_round>|The user approved|GitHub's checks failed|Run the plan's tests)|asked for changes/
+// A build brief starts with the money and minutes left ("Budget: ...").
+const BUDGET = /^Budget: [^\n]*\n\n/
+const TRIGGER = /^(Budget: [^\n]*\n\n)?(Job j\d+ from Dan|Read-only question q\d+|Dan: |<goal_round>|The user approved|GitHub's checks failed|Run the plan's tests|The worker ran the plan's checks)|asked for changes/
 
 export async function alfredReply(res, messages, { streamText, streamToolCall, lastUserText }) {
   const lastUser = messages.findLastIndex(m => m.role === 'user' && TRIGGER.test(text(m)))
-  const said = lastUser >= 0 ? text(messages[lastUser]) : lastUserText(messages)
+  const said = (lastUser >= 0 ? text(messages[lastUser]) : lastUserText(messages)).replace(BUDGET, '')
   const steps = messages.slice(lastUser + 1).filter(m => m.role === 'tool').length
   const job = /\b(j\d+)\b/.exec(messages.map(m => typeof m.content === 'string' ? m.content : '').join('\n'))?.[1] ?? 'j0'
   const all = messages.map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')).join('\n').toLowerCase()
   const kind = all.includes('expensive') ? 'expensive' : all.includes('slow job') ? 'slow'
     : all.includes("jeeves's idea") ? 'jeeves'
-    : all.includes('developer loop job') ? 'loop' : 'normal'
+    : all.includes('developer loop job') ? 'loop' : all.includes('verify job') ? 'verify' : 'normal'
   const usage = { prompt_tokens: 1200, completion_tokens: 300 }
   const run = async (script, last) => {
     if (steps < script.length) { const [tool, args] = script[steps]; streamToolCall(res, tool, typeof args === 'function' ? args() : args) }
@@ -109,7 +113,9 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
     }
   } else if (/^Job j\d+ from Dan/.test(said)) {
     if (kind !== 'normal') {
-      if (steps === 0) streamToolCall(res, 'write_plan', { markdown: planFor(job, { slow: 'Slow job', expensive: 'Expensive job', loop: 'Developer loop job', jeeves: 'Phone folder fallback' }[kind]) })
+      if (steps === 0) streamToolCall(res, 'write_plan', { markdown: kind === 'verify'
+        ? planFor(job, 'Verify job', '', '- `true`\n- `grep -n palette sketch.js`\n- `false`')
+        : planFor(job, { slow: 'Slow job', expensive: 'Expensive job', loop: 'Developer loop job', jeeves: 'Phone folder fallback' }[kind]) })
       else await streamText(res, 'Plan v1 is written.')
     } else if (steps === 0) streamToolCall(res, 'read', { file_path: 'sketch.js' })
     else await streamText(res, 'I have read sketch.js. One question: should dark mode follow the system setting, or be a toggle?')
@@ -121,6 +127,12 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
     else await streamText(res, 'Plan v1 is written.')
   } else if (/^<goal_round>/.test(said)) {
     await run(finishGoal, 'Still working.')
+  } else if (/^The worker ran the plan's checks/.test(said)) {
+    // The check `false` is not about his change: he says so and finishes, changing nothing.
+    await run([
+      ['write_receipt', { markdown: `${RECEIPT()}\n\nThe check \`false\` fails whatever the code is: not about this change.` }],
+      ...finishGoal,
+    ], 'The failing check is not about my change; noted in the receipt.')
   } else if (/^GitHub's checks failed/.test(said)) {
     await run([
       ['bash', { command: 'echo "// checked" >> sketch.js && git commit -qam "Add the checked marker for lint"', description: 'Fix the lint check' }],
@@ -135,6 +147,15 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
     } else if (kind === 'expensive') {
       usage.completion_tokens = 400_000
       streamToolCall(res, 'bash', { command: 'echo working hard', description: 'Work' })
+    } else if (kind === 'verify') {
+      await run([
+        ['create_goal', { objective: 'my own goal' }],
+        ['write', { file_path: 'sketch.js', content: DARK }],
+        ['bash', { command: 'git add -A && git commit -q -m "Dark palette"', description: 'Commit' }],
+        ['bash', { command: 'set -o pipefail; true 2>&1 | tail -5', description: 'Run the first check' }],
+        ['write_receipt', { markdown: RECEIPT() }],
+        ...finishGoal,
+      ], 'Done.')
     } else if (kind === 'loop') {
       const helper = (name, task) => ['subagent', { description: task, name, prompt: `Helper task from Alfred: ${task}` }]
       await run([

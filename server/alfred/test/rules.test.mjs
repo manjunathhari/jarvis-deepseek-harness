@@ -212,3 +212,41 @@ test('planModel: pro and flash; a family with no allowed id does not stop the se
   assert.equal(planModel('# T\n\n## Model\nsonnet\n', allowed), undefined)
   assert.equal(describeError({ message: 'could not read GitHub: 404 {"message":"Not Found"}' }), 'could not read GitHub: 404 Not Found')
 })
+
+test('a piped test run counts with set -o pipefail (the shape Alfred uses), and pipefail is not a code change', () => {
+  assert.equal(isTestRun('set -o pipefail; cd server/x && cargo test --locked 2>&1 | tail -30'), true)
+  assert.equal(isTestRun('cd server/x && cargo test --locked 2>&1 | tail -30'), false)
+  assert.equal(changesCode('bash', { command: 'set -o pipefail; cd server/alfred && npm test 2>&1 | tail -40' }), false)
+  assert.equal(changesCode('bash', { command: 'set -e; npm test' }), false)
+})
+
+test('create_goal is the worker\'s: refused in every mode', () => {
+  for (const mode of ['discuss', 'build', 'waiting', 'closed']) {
+    assert.match(refusal(mode, 'create_goal', { objective: 'x' }, '/work/jobs/j1/repo'), /the worker sets this build's goal; mark it complete with update_goal/)
+  }
+})
+
+test('the prompt asks for pipefail, helpers for reading, deciding within the plan, and watching the budget, and stays small', async () => {
+  const { ALFRED_PROMPT, PLAN_SECTIONS } = await import('../src/rules.ts')
+  assert.match(ALFRED_PROMPT, /set -o pipefail;/)
+  assert.match(ALFRED_PROMPT, /\/tmp\/<job>-notes\.md/)
+  assert.match(ALFRED_PROMPT, /delegate the reading/)
+  assert.match(ALFRED_PROMPT, /never a question: name it in the receipt and finish/)
+  assert.match(ALFRED_PROMPT, /Your brief tells you the money and the minutes left/)
+  for (const sec of PLAN_SECTIONS) assert.ok(ALFRED_PROMPT.includes(sec), sec)
+  assert.ok(ALFRED_PROMPT.length < 8800, `prompt is ${ALFRED_PROMPT.length} characters`)
+})
+
+test('stale jobs: only a discussion idle past the limit; never a plan waiting for the user, a build, a PR or a question', async () => {
+  const { isStale } = await import('../src/rules.ts')
+  const H = 3_600_000
+  const now = Date.parse('2026-12-09T12:00:00Z')
+  const old = { state: 'discussing', createdAt: now - 60 * H }
+  assert.equal(isStale(old, now, 12), true)
+  assert.equal(isStale({ ...old, lastActivity: now - 2 * H }, now, 12), false)
+  assert.equal(isStale({ ...old, lastEventAt: new Date(now - 11 * H).toISOString() }, now, 12), false)
+  for (const state of ['awaiting_review', 'approved', 'building', 'testing', 'pushing', 'checking', 'done', 'failed', 'cancelled']) assert.equal(isStale({ ...old, state }, now, 12), false, state)
+  assert.equal(isStale({ ...old, pr: { number: 1 } }, now, 12), false)
+  assert.equal(isStale({ ...old, ask: true }, now, 12), false)
+  assert.equal(isStale(old, now, 12, true), false, 'an open question')
+})

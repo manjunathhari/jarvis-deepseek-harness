@@ -8,8 +8,12 @@
 export type TodoStatus = 'pending' | 'in_progress' | 'completed'
 export interface BoardTodo { content: string; status: TodoStatus }
 export interface BoardRun { cmd: string; pass: boolean; by: string; at: string; tail?: string[] }
+/** One of Alfred's helpers (subagents): who, what it was given, what it did last, and whether it has finished. */
+export interface BoardHelper { name: string; task?: string; action?: string; at?: string; done: boolean }
 export interface Board {
   todos: BoardTodo[]
+  /** His helpers, in the order he started them. */
+  helpers?: BoardHelper[]
   action?: string
   actionAt?: string
   runs: BoardRun[]
@@ -90,4 +94,47 @@ export function failureOf(b: Board, error: string): NonNullable<Board['failure']
     ? [`$ ${lastRun.cmd}`, ...lastRun.tail]
     : b.lastError !== undefined ? [`${b.lastError.what}:`, ...b.lastError.lines] : []
   return { step: step.slice(0, 200), error: error.slice(0, 500), log }
+}
+
+export const MAX_HELPERS = 12
+
+/** A helper has started (named by its short id until its real name is known). */
+export function addHelper(b: Board, name: string, task?: string): void {
+  const list = (b.helpers ??= [])
+  if (list.some(h => h.name === name)) return
+  list.push({ name: name.slice(0, 40), ...(task ? { task: task.slice(0, 120) } : {}), done: false })
+  if (list.length > MAX_HELPERS) list.splice(0, list.length - MAX_HELPERS)
+}
+
+/** The helper's real name (reviewer, survey-1...) once DSH publishes it. */
+export function renameHelper(b: Board, from: string, to: string): void {
+  const h = b.helpers?.find(x => x.name === from)
+  if (h !== undefined && !b.helpers!.some(x => x.name === to)) h.name = to.slice(0, 40)
+}
+
+/** What a helper is doing now (and that it is working again, if it had gone idle). */
+export function helperAction(b: Board, name: string, action: string, at: string): void {
+  const h = b.helpers?.find(x => x.name === name)
+  if (h === undefined) return
+  h.action = action.slice(0, 160)
+  h.at = at
+  h.done = false
+  if (h.task === undefined) h.task = action.slice(0, 120)
+}
+
+export function helperDone(b: Board, name: string, done = true): void {
+  const h = b.helpers?.find(x => x.name === name)
+  if (h !== undefined) h.done = done
+}
+
+/** One line for the receipt and the dashboard row: "2 (survey, reviewer)". */
+export function helpersLine(helpers: readonly BoardHelper[] | undefined): string {
+  if (!helpers?.length) return 'none'
+  return `${helpers.length} (${helpers.map(h => h.name).join(', ')})`
+}
+
+/** The receipt's Helpers section: each helper, its task and the last thing it did. */
+export function helpersReceipt(helpers: readonly BoardHelper[] | undefined): string {
+  if (!helpers?.length) return 'Helpers: none.'
+  return [`Helpers: ${helpersLine(helpers)}`, ...helpers.map(h => `- ${h.name}: ${h.task ?? 'no task given'}${h.action && h.action !== h.task ? ` (last: ${h.action})` : ''}`)].join('\n')
 }
