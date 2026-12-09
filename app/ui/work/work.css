@@ -62,7 +62,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 .wk-title { display: flex; justify-content: center; align-items: center; gap: 12px; margin-bottom: 4px; }
 .wk-title h1 { margin: 0; font-size: 22px; font-weight: 600; color: #dfe4ff; letter-spacing: .04em; }
 .wk-orb { width: 20px; height: 20px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #e0d7ff, #6366f1 50%, #1e1b4b); box-shadow: 0 0 14px rgba(129, 140, 248, .9); }
-.wk-tabs { display: flex; gap: 14px; align-items: center; font-size: 12px; color: #9ea6d6; border-bottom: 1px solid rgba(165, 180, 252, .14); padding-bottom: 6px; }
+.wk-tabs { display: flex; flex-wrap: wrap; row-gap: 8px; gap: 12px; align-items: center; font-size: 12px; color: #9ea6d6; border-bottom: 1px solid rgba(165, 180, 252, .14); padding-bottom: 6px; }
 .wk-tab, .wk-tg { border: 0; background: none; padding: 0; color: #9ea6d6; }
 .wk-tab { letter-spacing: .08em; }
 .wk-tab.on { color: #fff; border-bottom: 2px solid #a5b4fc; padding-bottom: 5px; margin-bottom: -7px; }
@@ -96,3 +96,40 @@ ul { list-style: none; margin: 0; padding: 0; }
 .wk-btn:hover { background: rgba(129, 140, 248, .28); }
 .wk-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 40px; color: #9ea6d6; font-size: 14px; line-height: 1.6; pointer-events: none; }
 .wk-toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); padding: 7px 14px; border-radius: 9px; background: #0a0c46; border: 1px solid rgba(165, 180, 252, .3); font-size: 12.5px; }
+
+/* Phase 2: search results under the box, the card's linked things. */
+.wk-find { position: relative; }
+.wk-found { position: absolute; z-index: 5; top: calc(100% + 4px); right: 0; width: 280px; margin: 0; padding: 4px; list-style: none;
+  background: rgba(8, 10, 64, .96); border: 1px solid rgba(165, 180, 252, .35); border-radius: 10px; box-shadow: 0 10px 28px rgba(2, 0, 30, .6); }
+.wk-found li { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px; border-radius: 7px; cursor: pointer; font-size: 12.5px; }
+.wk-found li:hover, .wk-found li.sel { background: rgba(129, 140, 248, .28); }
+.wk-found li i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.wk-found li small { margin-left: auto; color: #8e96c8; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
+.wk-found li.none { cursor: default; color: #8e96c8; }
+.wk-linked { margin: 6px 0 0; padding: 0; list-style: none; max-height: 132px; overflow: auto; }
+.wk-linked li button { all: unset; cursor: pointer; display: flex; gap: 6px; align-items: center; font-size: 12px; padding: 2px 4px; border-radius: 6px; color: #dfe4ff; }
+.wk-linked li button:hover { background: rgba(129, 140, 248, .25); }
+.wk-linked li i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.wk-linked-h { font-size: 10.5px; letter-spacing: .1em; color: #8e96c8; margin-top: 8px; }
+/* Alfred's jobs */
+.wk-jobs { list-style: none; margin: 6px 0 0; padding: 0; }
+.wk-job { padding: 6px 0 7px; border-top: 1px solid rgba(165, 180, 252, .09); font-size: 12px; }
+.wk-job:first-child { border-top: 0; }
+.wk-job-h { display: flex; gap: 6px; align-items: baseline; }
+.wk-job-h b { color: #c7d2fe; font-size: 11px; font-weight: 600; }
+.wk-job-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e0e7ff; }
+.wk-job small { display: block; color: #8e96c8; font-size: 10.5px; margin-top: 2px; }
+.wk-st.run { background: rgba(96, 165, 250, .18); color: #93c5fd; }
+.wk-job-ask { margin-top: 4px; padding: 3px 6px; border-left: 2px solid #fcd34d; color: #fde68a; font-size: 11.5px; }
+.wk-steps { list-style: none; margin: 4px 0 0; padding: 0; font-size: 11.5px; }
+.wk-steps li { color: #9ea6d6; padding: 1px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-steps li.d { color: #86efac; opacity: .75; }
+.wk-steps li.r { color: #e0e7ff; font-weight: 600; }
+.wk-steps li.more { font-style: italic; opacity: .7; }
+.wk-job-now { margin-top: 3px; color: #93c5fd; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-job-tests { margin-top: 2px; color: #9ea6d6; font-size: 11px; }
+.wk-job-tests.ok { color: #86efac; }
+.wk-job-tests.bad { color: #fda4af; }
+.wk-job-fail, .wk-job-err { margin-top: 4px; padding: 4px 6px; border-radius: 6px; background: rgba(251, 113, 133, .12); color: #fecdd3; font-size: 11.5px; }
+.wk-job-fail b { display: block; color: #fda4af; font-weight: 600; }
+.wk-job-fail pre { margin: 3px 0 0; white-space: pre-wrap; word-break: break-word; font: 10.5px/1.35 ui-monospace, Consolas, monospace; color: #fbcfe8; max-height: 70px; overflow: auto; }

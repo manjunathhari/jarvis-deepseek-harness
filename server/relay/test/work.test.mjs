@@ -8,8 +8,9 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { WorkMapStore, runEdit } from '../src/work-map.ts'
+import { jobRow } from '../src/alfred-board.ts'
 import {
-  BrainStore, activityOf, addDays, brainText, buildBrain, checkWaiting, findNode, fitBrain, registerWorkTools, snapshot, upcoming, viewText, DEFAULT_VIEW,
+  BrainStore, activityOf, addDays, brainText, buildBrain, checkWaiting, findNode, fitBrain, jobsPart, registerWorkTools, snapshot, upcoming, viewText, DEFAULT_VIEW,
 } from '../src/work.ts'
 
 process.env.JARVIS_WORK_MAP_SCHEDULE = 'off'
@@ -31,7 +32,7 @@ let n = 0
 const NOW = Date.UTC(2026, 11, 8, 7, 30)
 
 /** A Work host with a fake PC (folders and their files) and fake windows. */
-function host({ online = true, folders = {}, todos = [], asker = 'pc' } = {}) {
+function host({ online = true, folders = {}, todos = [], asker = 'pc', jobs } = {}) {
   const dir = join(root, `case-${++n}`)
   const sent = []
   const open = new Map()
@@ -48,6 +49,7 @@ function host({ online = true, folders = {}, todos = [], asker = 'pc' } = {}) {
     todos: async () => todos,
     waiting: () => [{ what: 'Alfred\'s plan for j9 needs your OK on the orb', who: 'you' }],
     askerDevice: () => asker,
+    ...(jobs ? { jobs: () => jobs } : {}),
     windows: {
       openWindows: () => [...open].map(([windowId, kind]) => ({ windowId, kind })),
       async command(frame) {
@@ -184,6 +186,17 @@ test('the tools: Dan only, phone refused, open, view, refresh, close', async () 
   assert.equal(h.sent.at(-1).fit, true)
   assert.equal(h.sent.at(-1).view.area, undefined)
   assert.match((await defs.work_view.execute({ focus: 'zzz' }, { agent: 'dan' })).message, /Nothing called "zzz"/)
+  // The six views.
+  const o = await defs.work_view.execute({ view: 'Timeline' }, { agent: 'dan' })
+  assert.equal(o.ok, true, o.message)
+  assert.match(o.message, /^The Work window shows: timeline view/)
+  assert.equal(h.sent.at(-1).view.view, 'timeline')
+  assert.equal(h.sent.at(-1).view.focus, 'clinic:4', 'switching the view keeps the rest')
+  assert.equal((await defs.work_view.execute({ view: '3D orbit' }, { agent: 'dan' })).ok, true)
+  assert.equal(h.sent.at(-1).view.view, 'orbit')
+  assert.match((await defs.work_view.execute({ view: 'pie' }, { agent: 'dan' })).message, /view is one of rings, circle, areas, links, timeline, orbit/)
+  assert.equal(h.sent.at(-1).view.view, 'orbit', 'a refused view changes nothing')
+  await defs.work_view.execute({ view: 'rings' }, { agent: 'dan' })
 
   // Reopening updates the same window; refresh redraws it.
   assert.match((await defs.work_open.execute({}, { agent: 'dan' })).message, /up to date/)
@@ -208,4 +221,70 @@ test('helpers', () => {
   assert.equal(findNode(brain, 'regis').id, 'a')
   assert.equal(findNode(brain, ''), undefined)
   assert.match(brainText(undefined, 0), /not been built/)
+})
+
+const job = (over = {}) => ({
+  id: 'j1', request: 'Add a   health check tool', trusted: false, state: 'building', note: '', rounds: 0, plans: [{ version: 1 }],
+  seq: 0, createdAt: NOW - 600_000, updatedAt: NOW - 60_000, ...over,
+})
+
+test('jobRow: steps, action, tests, failure, money', () => {
+  const r = jobRow(job({
+    spentUsd: 1.234, budgetUsd: 5,
+    board: {
+      todos: [{ content: 'Write the tool', status: 'completed' }, { content: 'Run the tests', status: 'in_progress' }, { content: 'Open the PR', status: 'pending' }],
+      action: 'npm test', runs: [{ cmd: 'npm test', pass: false, by: 'alfred', at: 'x' }, { cmd: 'npm test', pass: true, by: 'alfred', at: 'y' }],
+      failure: { step: 'Run the tests', error: 'expected 2, got 3', log: ['a', 'b', 'c', 'd', 'e'] },
+    },
+  }))
+  assert.equal(r.what, 'Add a health check tool')
+  assert.equal(r.section, 'running')
+  assert.deepEqual(r.steps, ['Write the tool', 'Run the tests', 'Open the PR'])
+  assert.deepEqual(r.stepState, ['d', 'r', 'p'])
+  assert.equal(r.action, 'npm test')
+  assert.deepEqual(r.tests, { passed: 1, failed: 1, last: 'npm test', lastPass: true })
+  assert.deepEqual(r.failure, { step: 'Run the tests', error: 'expected 2, got 3', log: 'b\nc\nd\ne' })
+  assert.equal(r.spent, 1.23)
+  assert.equal(r.budget, 5)
+  const w = jobRow(job({ state: 'awaiting_review' }))
+  assert.equal(w.section, 'waiting')
+  assert.match(w.ask, /Plan v1 is ready/)
+  const f = jobRow(job({ state: 'failed', error: 'worker died', board: { todos: [], runs: [], action: 'x' } }))
+  assert.equal(f.section, 'recent')
+  assert.equal(f.action, undefined)
+  assert.deepEqual(f.failure, { step: '', error: 'worker died', log: '' })
+})
+
+test('jobsPart: off without Alfred; waiting, running, then 3 newest finished', () => {
+  assert.deepEqual(jobsPart({}, NOW), { items: [], asOf: NOW, off: true })
+  const rows = [
+    ...[1, 2, 3, 4, 5].map(i => ({ id: `r${i}`, section: 'recent', at: NOW - i })),
+    { id: 'run', section: 'running', at: NOW },
+    { id: 'wait', section: 'waiting', at: NOW - 100 },
+  ]
+  const p = jobsPart({ jobs: () => rows }, NOW)
+  assert.deepEqual(p.items.map(j => j.id), ['wait', 'run', 'r1', 'r2', 'r3'])
+})
+
+test('jobsChanged: one small jobs-only update while the window is open', async () => {
+  const rows = [jobRow(job())]
+  const h = host({ jobs: rows })
+  await clinicMap(h)
+  const defs = {}
+  const w = registerWorkTools({ tools: { register: d => { defs[d.name] = d } } }, h)
+  w.jobsChanged()
+  await new Promise(r => setTimeout(r, 50))
+  assert.equal(h.sent.length, 0, 'nothing while the window is shut')
+  assert.equal((await defs.work_open.execute({}, { agent: 'dan' })).ok, true)
+  const opened = h.sent.find(f => f.type === 'window.open')
+  assert.equal(opened.work.jobs.items[0].id, 'j1')
+  const before = h.sent.length
+  w.jobsChanged(); w.jobsChanged(); w.jobsChanged()
+  await new Promise(r => setTimeout(r, 3_300))
+  const ups = h.sent.slice(before)
+  assert.equal(ups.length, 1)
+  assert.equal(ups[0].type, 'window.update')
+  assert.equal(ups[0].windowId, opened.windowId)
+  assert.deepEqual(Object.keys(ups[0].work), ['jobs'])
+  w.scheduler.stop?.()
 })

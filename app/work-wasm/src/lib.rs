@@ -7,6 +7,8 @@
 //!
 //! Requests ({"fn": ...}):
 //!   rings  {nodes: [{kind, area, layer, links}], areas: [slug]}   where each dot sits
+//!   view   {view, nodes: [{kind, area, layer, links, changed}], areas, links: [[s, t]], now}
+//!          the same for any of the six views (rings, circle, areas, links, timeline, orbit)
 //! Answers: {"ok": true, "value": ...} or {"ok": false, "error": "..."}.
 
 use serde::Deserialize;
@@ -21,7 +23,20 @@ const MAX_NODES: usize = 8_000;
 #[serde(tag = "fn", rename_all = "lowercase")]
 enum Request {
     Rings { nodes: Vec<LNode>, #[serde(default)] areas: Vec<String> },
+    View {
+        view: String,
+        nodes: Vec<LNode>,
+        #[serde(default)]
+        areas: Vec<String>,
+        #[serde(default)]
+        links: Vec<(u32, u32)>,
+        #[serde(default)]
+        now: i64,
+    },
 }
+
+/// More links than the brain ever holds is refused too.
+const MAX_LINKS: usize = 16_000;
 
 /// The whole API, as a function of JSON text (also used by the native tests).
 pub fn call(request: &str) -> String {
@@ -29,6 +44,10 @@ pub fn call(request: &str) -> String {
         Err(e) => Err(format!("bad request: {e}")),
         Ok(Request::Rings { nodes, .. }) if nodes.len() > MAX_NODES => Err("too many dots".into()),
         Ok(Request::Rings { nodes, areas }) => serde_json::to_value(layout::rings(&nodes, &areas)).map_err(|e| e.to_string()),
+        Ok(Request::View { nodes, links, .. }) if nodes.len() > MAX_NODES || links.len() > MAX_LINKS => Err("too many dots".into()),
+        Ok(Request::View { view, nodes, areas, links, now }) => {
+            layout::view(&view, &nodes, &areas, &links, now).and_then(|p| serde_json::to_value(p).map_err(|e| e.to_string()))
+        }
     };
     match answer {
         Ok(value) => json!({ "ok": true, "value": value }).to_string(),
@@ -91,6 +110,15 @@ mod tests {
         assert_eq!(r["value"]["xy"].as_array().unwrap().len(), 602 * 2);
         assert_eq!(r["value"]["wedges"][0]["area"], "a");
         assert_eq!(serde_json::from_str::<Value>(&call("nonsense")).unwrap()["ok"], false);
+        for view in ["rings", "circle", "areas", "links", "timeline", "orbit"] {
+            let req = json!({ "fn": "view", "view": view, "nodes": nodes, "areas": ["a"], "links": [[0, 1], [1, 2]], "now": 1_800_000_000 });
+            let r: Value = serde_json::from_str(&call(&req.to_string())).unwrap();
+            assert_eq!(r["ok"], true, "{view}: {r}");
+            assert_eq!(r["value"]["xy"].as_array().unwrap().len(), 602 * 2);
+            assert_eq!(r["value"]["z"].is_array(), view == "orbit");
+        }
+        let r: Value = serde_json::from_str(&call(&json!({ "fn": "view", "view": "pie", "nodes": [] }).to_string())).unwrap();
+        assert_eq!(r["ok"], false);
         assert_eq!(serde_json::from_str::<Value>(&call(r#"{"fn":"nope"}"#)).unwrap()["ok"], false);
     }
 }

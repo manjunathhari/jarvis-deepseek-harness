@@ -47,10 +47,15 @@
         </div>
         <nav class="wk-tabs" id="tabs">
           <button type="button" class="wk-tab on" data-view="rings">RINGS</button>
+          <button type="button" class="wk-tab" data-view="circle">CIRCLE</button>
+          <button type="button" class="wk-tab" data-view="areas">AREAS</button>
+          <button type="button" class="wk-tab" data-view="links">LINKS</button>
+          <button type="button" class="wk-tab" data-view="timeline">TIMELINE</button>
+          <button type="button" class="wk-tab" data-view="orbit">3D ORBIT</button>
           <span class="wk-sp"></span>
           <button type="button" class="wk-tg" id="t-names">names</button>
           <button type="button" class="wk-tg" id="t-motion">motion</button>
-          <input type="search" id="t-search" placeholder="search" aria-label="Search the brain" maxlength="60">
+          <span class="wk-find"><input type="search" id="t-search" placeholder="search" aria-label="Search the brain" maxlength="60" autocomplete="off"><ul class="wk-found" id="found" hidden></ul></span>
           <button type="button" class="wk-tg" id="t-fit">⛶ fit</button>
           <button type="button" class="wk-tg" id="t-full">⤢ full</button>
         </nav>
@@ -66,6 +71,11 @@
         </div>
       </main>
       <aside class="wk-col wk-right">
+        <section class="wk-t" id="p-jobs">
+          <h2>ALFRED'S JOBS <span class="wk-age"></span></h2>
+          <div class="wk-m" id="jobs-count"></div>
+          <ul class="wk-jobs" id="jobs-list"></ul>
+        </section>
         <section class="wk-t" id="p-waiting">
           <h2>WAITING <span class="wk-age"></span></h2>
           <ul class="wk-wait" id="waiting-list"></ul>

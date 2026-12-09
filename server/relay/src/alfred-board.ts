@@ -7,6 +7,7 @@
  */
 
 import type { AlfredJob, JobState } from './alfred.js'
+import type { JobRow } from './work.js'
 
 /** As alfred.ts (kept here as a value so the tests run straight from the source). */
 const ENDED: ReadonlySet<JobState> = new Set(['done', 'failed', 'cancelled'])
@@ -72,6 +73,30 @@ function waitingFor(j: BoardJob): string {
   if (j.pr && !j.merged && j.state === 'done') return `PR ${j.pr.number} is ready: merging needs your yes.`
   if (j.pr && j.state === 'checking') return `PR ${j.pr.number} is open; GitHub's checks are running.`
   return ''
+}
+
+/** A job as the Work window's Jobs panel shows it: the same board, flattened and short. */
+export function jobRow(j: BoardJob): JobRow {
+  const b = j.board
+  const row: JobRow = {
+    id: j.id, what: j.request.replace(/\s+/g, ' ').slice(0, 90), state: j.state, section: sectionOf(j),
+    steps: (b?.todos ?? []).slice(0, 30).map(t => t.content.slice(0, 120)),
+    stepState: (b?.todos ?? []).slice(0, 30).map(t => t.status === 'completed' ? 'd' : t.status === 'in_progress' ? 'r' : 'p'),
+    at: j.updatedAt,
+  }
+  const ask = waitingFor(j)
+  if (ask) row.ask = ask.slice(0, 200)
+  if (b?.action && !ENDED.has(j.state)) row.action = b.action.slice(0, 160)
+  if (b?.runs.length) {
+    const last = b.runs.at(-1)!
+    row.tests = { passed: b.runs.filter(r => r.pass).length, failed: b.runs.filter(r => !r.pass).length, last: last.cmd.slice(0, 120), lastPass: last.pass }
+  }
+  if (b?.failure) row.failure = { step: b.failure.step.slice(0, 160), error: b.failure.error.slice(0, 300), log: b.failure.log.slice(-4).map(l => l.slice(0, 200)).join('\n') }
+  else if (j.state === 'failed' && j.error) row.failure = { step: '', error: j.error.slice(0, 300), log: '' }
+  if (typeof j.spentUsd === 'number') row.spent = Math.round(j.spentUsd * 100) / 100
+  if (typeof j.budgetUsd === 'number') row.budget = j.budgetUsd
+  if (j.pr) row.pr = j.pr.number
+  return row
 }
 
 /** Day key (YYYY-MM-DD) in the user's time zone. */
