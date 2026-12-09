@@ -116,6 +116,8 @@ export function checklistText(outcomes: CheckOutcome[]): string {
 // ── what the standard checks need from the relay (every part optional: missing = skipped) ──
 
 export interface ToolVersion { ok: boolean; version?: string; path?: string; error?: string }
+/** The YouTube cookies.txt Dan's video tools use (DSH_VIDEO_COOKIES): counts and expiry only, never a value. */
+export interface CookiesInfo { set: boolean; error?: string; youtube?: number; loginExpiresMs?: number }
 export interface FolderAnswer { ok: boolean; error?: string; /** How many entries the listing returned. */ entries?: number }
 export interface HealthDeps {
   now?: () => number
@@ -166,6 +168,8 @@ export interface HealthDeps {
     /** The plugin's installed version in Dan's profile, or undefined when it is not installed. */
     plugin?: string
     version(tool: 'yt-dlp' | 'ffmpeg', signal: AbortSignal): Promise<ToolVersion>
+    /** The YouTube cookies (JARVIS_YT_COOKIES, written to DSH_VIDEO_COOKIES at start). */
+    cookies?: () => CookiesInfo
   }
   /** The to-do list file (local, no network): readable, counts, backups of unreadable files. */
   todo?: { summary(): Promise<{ ok: boolean; error?: string; total: number; open: number; done: number; overdue: number; backups: string[] }> }
@@ -392,6 +396,18 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
       return video.loaded ? ok(text) : warn(`${text}, but the video tools are not loaded`)
     }, 8_000) // yt-dlp is Python: its first start after a restart can take a few seconds
   }
+  add('video.cookies', 'video: YouTube cookies', (ctx) => {
+    if (video?.cookies === undefined) return skipped('not available')
+    const c = video.cookies()
+    const fix = 'set JARVIS_YT_COOKIES to a new cookies.txt from a spare account (docs/video-tools.md)'
+    if (!c.set) return warn(`none set up: YouTube may refuse the server ("needs a signed-in session"); ${fix}`)
+    if (c.error !== undefined) return fail(`cookies.txt: ${c.error}; ${fix}`)
+    if (!c.youtube) return fail(`cookies.txt has no youtube.com cookies; ${fix}`)
+    if (c.loginExpiresMs === undefined) return warn(`${c.youtube} youtube.com cookies, but no sign-in cookie: YouTube may still refuse; ${fix}`)
+    const day = new Date(c.loginExpiresMs).toISOString().slice(0, 10)
+    if (c.loginExpiresMs <= ctx.now()) return fail(`the YouTube sign-in expired on ${day}; ${fix}`)
+    return ok(`${c.youtube} youtube.com cookies, signed in until ${day} (YouTube can end the session sooner)`)
+  })
 
   // the relay itself
   add('relay.devices', 'Connected devices', () => {

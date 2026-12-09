@@ -141,10 +141,35 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
     return `${f.provider} ${f.http_status || 'unreachable'}`
   }
 
+  /**
+   * A job that ended failed goes into the error book once: as the model's failure when the
+   * gate has one (bookJobFailure), else as alfred.job.failed with why it stopped (tests,
+   * checks, Alfred unreachable), so every failed job is in the book.
+   */
+  async function noteFailed(j: AlfredJob): Promise<void> {
+    if (booked.has(j.id)) return
+    const model = await bookJobFailure(j.id, 'job').catch(() => undefined)
+    if (model !== undefined || booked.has(j.id)) return
+    // The request stays in the detail (the panel shows only the message).
+    const what = j.request.replace(/\s+/g, ' ').slice(0, 200)
+    try {
+      host.reportError?.({ source: 'alfred', device: 'server', severity: 'error', kind: 'alfred.job.failed', message: `${j.id} stopped: ${j.note || 'no reason given'}`, detail: `request: ${what}` })
+      booked.add(j.id) // only once it is kept: a failed write does not count as booked
+    } catch (e) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(e)}`) }
+  }
+
   const setState = (j: AlfredJob, state: JobState, note: string) => {
+    const before = j.state
     j.state = state
     j.note = note
     store.save(j)
+    if (state === 'failed' && before !== 'failed') {
+      void noteFailed(j)
+      // A job that died is one of the Alfred moments worth a buzz (docs/notifications.md);
+      // every path to 'failed' comes through here, so none is missed and none is sent twice.
+      // An ask (q<N>, a read-only source check for Jeeves) is not a job the user is waiting on.
+      if (!j.id.startsWith('q')) host.phone({ id: j.id, what: 'failed', ref: 'failed', line: `Stopped: ${note || 'see the receipt'}.` })
+    }
   }
 
   /** The job's plan artifact: one per job, a version per plan version. */
@@ -231,13 +256,11 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         if (state === 'awaiting_review' || state === 'checking' || (state === 'done' && j.state !== 'done')) { j.note = e.text ?? j.note; store.save(j); break }
         setState(j, state, e.text ?? '')
         store.audit(j, { event: 'state', state, note: e.text })
-        if (state === 'failed') void bookJobFailure(j.id, 'job').catch(() => undefined)
         if (state !== before && (state === 'building' || state === 'failed' || state === 'cancelled')) {
           say(j, state === 'building' ? `Alfred started building (${e.text || 'on the approved branch'}).`
             : state === 'failed' ? `the job stopped: ${e.text}.${j.receiptArtifact ? ` Partial receipt: artifact ${j.receiptArtifact}.` : ''}`
               : 'the job is cancelled.')
           // A job that died with a reason is one of the three Alfred states worth a buzz.
-          if (state === 'failed') host.phone({ id: j.id, what: 'failed', ref: 'failed', line: `Stopped: ${e.text ?? j.note}.` })
         }
         if (state === 'testing' && before !== 'testing') say(j, `Alfred is running the tests (${e.text}).`)
         break
@@ -297,7 +320,6 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
           if (res.status === 404 || failures > 60) {
             setState(j, 'failed', res.status === 404 ? 'Alfred has no record of this job (his box was reset)' : 'Alfred cannot be reached')
             say(j, `the job stopped: ${j.note}.`)
-            host.phone({ id: j.id, what: 'failed', ref: 'failed', line: `Stopped: ${j.note}.` })
             break
           }
           await sleep(Math.min(30_000, 1000 * failures))
@@ -307,12 +329,7 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         const v = res.body as WorkerView
         for (const e of v.events ?? []) await take(j, e)
         if (v.state && ENDED.has(v.state) && j.state !== v.state && v.state !== 'done') {
-          const before = j.state
           setState(j, v.state, v.note ?? '')
-          if (v.state === 'failed') {
-            void bookJobFailure(j.id, 'job').catch(() => undefined)
-            if (before !== 'failed') host.phone({ id: j.id, what: 'failed', ref: 'failed', line: `Stopped: ${j.note ?? 'see the receipt'}.` })
-          }
         }
         if (ENDED.has(j.state)) break
       }

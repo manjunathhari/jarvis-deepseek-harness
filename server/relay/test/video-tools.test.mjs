@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { programPath, programVersion, VIDEO_RULES, videoPluginVersion } from '../src/video-tools.ts'
+import { cookiesInfo, programPath, programVersion, VIDEO_RULES, videoPluginVersion } from '../src/video-tools.ts'
 import { VIDEO_TOOLS } from '../src/health.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'video-tools-'))
@@ -60,4 +60,22 @@ test('the plugin version is read from Dan\'s profile; missing or unreadable is n
 test('the prompt names only the video tools health_check checks', () => {
   const named = [...new Set(VIDEO_RULES.match(/\bvideo_[a-z]+/g))].sort()
   assert.deepEqual(named, [...VIDEO_TOOLS].sort())
+})
+
+test('cookies: counts youtube.com cookies and the latest sign-in expiry, never a value', () => {
+  assert.deepEqual(cookiesInfo({}), { set: false })
+  assert.deepEqual(cookiesInfo({ DSH_VIDEO_COOKIES: join(dir, 'none.txt') }), { set: true, error: 'the file is missing' })
+  const path = join(dir, 'cookies.txt')
+  writeFileSync(path, [
+    '# Netscape HTTP Cookie File',
+    '.youtube.com\tTRUE\t/\tTRUE\t1800000000\tPREF\tsecret-pref',
+    '#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1830000000\t__Secure-3PSID\tsecret-sid',
+    '.youtube.com\tTRUE\t/\tTRUE\t1820000000\tLOGIN_INFO\tsecret-login',
+    '.google.com\tTRUE\t/\tTRUE\t1900000000\tSID\tsecret-google',
+    'not a cookie line',
+    '',
+  ].join('\n'))
+  const info = cookiesInfo({ DSH_VIDEO_COOKIES: path })
+  assert.deepEqual(info, { set: true, youtube: 3, loginExpiresMs: 1830000000 * 1000 })
+  assert.doesNotMatch(JSON.stringify(info), /secret/)
 })

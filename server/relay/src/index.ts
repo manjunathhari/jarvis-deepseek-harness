@@ -55,7 +55,7 @@ import { guardSettings, onRequestWhileBusy, overLimit } from './turn-guard.js'
 import { WindowAcks } from './window-acks.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
-import { programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
+import { cookiesInfo, programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { REMINDER_DEFAULTS, REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
 import { NotificationCenter, type NotifyRecord } from './notifications.js'
@@ -67,6 +67,7 @@ import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaul
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
 import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from './evidence.js'
 import { ERROR_RULES, ErrorBook, registerErrorTools, takeReport } from './errors.js'
+import { LINK_RULES, LinkLog, endOf, registerLinkTool } from './links.js'
 import { registerErrorsPanel, registerErrorsPanelTool } from './errors-panel.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools } from './eval.js'
 import { registerHistoryTools } from './history.js'
@@ -112,6 +113,10 @@ interface Client {
   ws: WebSocket
   device: string
   phone: boolean
+  /** Its row in the link log (links.ts), while the error book is on. */
+  linkId?: number
+  /** Set when the relay itself ends the link, so the log says why. */
+  ownEnd?: 'silent' | 'replaced' | 'restart'
 }
 
 interface ActiveTurn {
@@ -163,6 +168,13 @@ function errorText(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'message' in error) return String((error as { message: unknown }).message)
   return String(error)
 }
+
+/** What Dan may claim, and what he must look up first. */
+const HONESTY_RULES = 'Be straight about what you know and what you did. '
+  + 'Call the tool that knows before you claim anything about the user\'s past, their files or a measurement (recall, history_search, documents_find, performance), and if it comes back empty, say plainly that you have nothing on it. '
+  + 'If a tool does not exist or did not run, say so in one line and offer what you can do instead; never imply it happened. '
+  + 'For the most-covered story say "most covered" and give the number of outlets. '
+  + 'A missing result is an answer: say it.'
 
 export function apply(ctx: Context): void {
   const settings = readSettings()
@@ -626,6 +638,7 @@ export function apply(ctx: Context): void {
 
   // ── the error book: what went wrong on the server, the PC and the phone (docs/errors.md) ──
   let errorBook: ErrorBook | undefined
+  let linkLog: LinkLog | undefined
   let errorBookOffLogged = false
   if (process.env.JARVIS_ERRORS !== '0') {
     try {
@@ -644,6 +657,12 @@ export function apply(ctx: Context): void {
         },
       })
       const book = errorBook
+      // Every link of every device, and how it ended (links.ts): the panel's Connections.
+      try {
+        linkLog = new LinkLog(book.path)
+      } catch (error) {
+        ctx.logger.warn(`jarvis-relay: link log off: ${errorText(error)}`)
+      }
       const activityDir = activity.dir
       const readLog = () => {
         try {
@@ -658,8 +677,9 @@ export function apply(ctx: Context): void {
       setInterval(readLog, 60_000).unref()
       registerErrorTools(ctx, { isDan: agent => ownsAgent(agent), book })
       // The Errors panel: a read-only page on the admin screen (docs/errors.md).
-      const panel = registerErrorsPanel(ctx, () => errorBook)
+      const panel = registerErrorsPanel(ctx, () => errorBook, () => linkLog)
       registerErrorsPanelTool(ctx, { isDan: agent => ownsAgent(agent), address: () => panel.address() })
+      if (linkLog !== undefined) registerLinkTool(ctx, { isDan: agent => ownsAgent(agent), log: linkLog })
       process.stdout.write(`jarvis-relay: error book on (${book.path})\n`)
     } catch (error) {
       errorBook = undefined
@@ -872,6 +892,7 @@ export function apply(ctx: Context): void {
         missing: VIDEO_TOOLS.filter(name => ctx.tools.get(name) === undefined),
         ...videoPluginVersion(),
         version: (tool, signal) => programVersion(tool, signal),
+        cookies: () => cookiesInfo(),
       },
       todo: {
         summary: () => todoStore.summary(clockOf(morningZone(), Date.now())),
@@ -1237,12 +1258,19 @@ export function apply(ctx: Context): void {
       text: HEALTH_RULES,
       interpolate: false,
     })
+    // What Dan may claim, and what he must look up first.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:honesty',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 6,
+      text: HONESTY_RULES,
+      interpolate: false,
+    })
     // The error book: its own section.
     if (errorBook !== undefined) {
       agentCtx.systemPrompt.section({
         name: 'deployment:errors',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
-        text: ERROR_RULES,
+        text: linkLog === undefined ? ERROR_RULES : `${ERROR_RULES}\n${LINK_RULES}`,
         interpolate: false,
       })
     }
@@ -1646,11 +1674,15 @@ export function apply(ctx: Context): void {
     // A device that reconnects replaces its own older link; other devices stay connected.
     for (const other of clients.values()) {
       if (other.device === device) {
+        // The reply being written (if any) follows the device to this link below, so the
+        // old link's end is not a reply cut off.
+        other.ownEnd = 'replaced'
         clients.delete(other.ws)
         other.ws.close(4000, 'replaced by a newer connection')
       }
     }
     const client: Client = { ws, device, phone: isPhone(device) }
+    try { client.linkId = linkLog?.up(device, client.phone) } catch (error) { ctx.logger.warn(`jarvis-relay: link log: ${errorText(error)}`) }
     clients.set(ws, client)
     const send = (frame: ServerFrame) => sendTo(client, frame)
     // The same device back on a new link (the phone's link drops every minute or so): a reply
@@ -1661,7 +1693,10 @@ export function apply(ctx: Context): void {
     setTimeout(() => { void syncRound() }, 3_000).unref()
     let lastSeen = Date.now()
     const heartbeat = setInterval(() => {
-      if (Date.now() - lastSeen > 45_000) ws.terminate()
+      if (Date.now() - lastSeen > 45_000) {
+        client.ownEnd ??= 'silent'
+        ws.terminate()
+      }
     }, 15_000)
     heartbeat.unref()
 
@@ -1894,8 +1929,18 @@ export function apply(ctx: Context): void {
       }
     })
 
-    ws.on('close', () => {
+    ws.on('close', (code: number, reason: Buffer) => {
       clearInterval(heartbeat)
+      if (client.linkId !== undefined && linkLog !== undefined) {
+        try {
+          const how = endOf(code, reason.toString('utf8'), client.ownEnd)
+          const midReply = turn !== undefined && turn.client === client
+          const entries = linkLog.down(client.linkId, { ...how, midReply })
+          if (entries.length > 0) errorBook?.add(entries)
+        } catch (error) {
+          ctx.logger.warn(`jarvis-relay: link log: ${errorText(error)}`)
+        }
+      }
       if (clients.get(ws) === client) {
         clients.delete(ws)
         // A dropped link keeps its open approval card until it expires: the device may be back
@@ -1923,6 +1968,7 @@ export function apply(ctx: Context): void {
   })
 
   ctx.effect(() => () => {
+    for (const c of clients.values()) c.ownEnd = 'restart'
     for (const client of wss.clients) client.close(1001, 'relay unloading')
     server.close()
     void handle?.dispose().catch(() => undefined)
