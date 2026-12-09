@@ -41,6 +41,14 @@
   function setTown(t) {
     const v = String(t || '').replace(/[\[\]\r\n\t]/g, ' ').trim().slice(0, 80);
     if (v) localStorage.setItem(TOWN_KEY, v); else localStorage.removeItem(TOWN_KEY);
+    settle();
+  }
+
+  // Show the pin as soon as we know a place would go with the next request (a position, or
+  // the typed town), not only after the first message: a fresh start used to hide it.
+  function settle() {
+    const m = mode();
+    notify(m !== 'off' && ((cached && cached.mode === m) || !!town()));
   }
 
   function notify(shared) {
@@ -51,7 +59,7 @@
   // Ask the device again (at most one ask at a time). Errors leave the cache empty.
   function refresh() {
     const m = mode();
-    if (m === 'off' || !getPosition) return Promise.resolve(null);
+    if (m === 'off' || !getPosition) { settle(); return Promise.resolve(null); }
     if (inflight) return inflight;
     inflight = (async () => {
       try {
@@ -63,6 +71,7 @@
       } finally {
         inflight = null;
       }
+      settle();
       return cached;
     })();
     return inflight;
