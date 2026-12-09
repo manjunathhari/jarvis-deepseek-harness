@@ -68,6 +68,9 @@ import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from 
 import { ERROR_RULES, ErrorBook, registerErrorTools, takeReport } from './errors.js'
 import { LINK_RULES, LinkLog, endOf, registerLinkTool } from './links.js'
 import { registerErrorsPanel, registerErrorsPanelTool } from './errors-panel.js'
+import { Board, readSettings as readSightglassSettings, registerSightglassPage } from './sightglass.js'
+import { SIGHTGLASS_RULES, registerSightglassTools } from './sightglass-tools.js'
+import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools } from './eval.js'
 import { registerHistoryTools } from './history.js'
 
@@ -836,6 +839,51 @@ export function apply(ctx: Context): void {
     }
   }
   registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })
+  // ── Sightglass, the board (docs/sightglass.md): a read-only window into the harness that only
+  // the user opens, from the admin screen. Dan gets status/ask/propose and no opener. Off with SIGHTGLASS=0.
+  const sightglass = (() => {
+    const sgSettings = readSightglassSettings(process.env, settings.dshHome)
+    let board: Board | undefined
+    if (sgSettings.on) {
+      try {
+        board = new Board({
+          settings: sgSettings,
+          deps: {
+            now: Date.now,
+            tool: name => ctx.tools.get(name) !== undefined,
+            env: process.env,
+            book: () => errorBook,
+            turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ status: e.event.status }] : [])),
+            health: () => buildChecks(healthDeps(undefined)),
+            profileDir: process.env.DSH_PROFILE_DIR || (process.env.DSH_HOME ? join(process.env.DSH_HOME, 'profiles', process.env.DSH_PROFILE || 'jarvis') : undefined),
+            dshVersion: () => dshVersion,
+            model: () => {
+              const text = routeOf(brain.modelFor('text'), fallback.provider)
+              return { provider: text.provider, id: text.model, voiceId: routeOf(brain.modelFor('voice'), fallback.provider).model }
+            },
+          },
+          report: entry => { errorBook?.add([entry]) },
+        })
+        for (const note of sgSettings.notes) process.stdout.write(`jarvis-relay: sightglass: ${note}\n`)
+        if (sgSettings.serverLog.rejected) process.stdout.write(`jarvis-relay: sightglass: SIGHTGLASS_SERVER_LOG rejected (${sgSettings.serverLog.rejected})\n`)
+        process.stdout.write(`jarvis-relay: sightglass on (idle ${sgSettings.idleSeconds} s, grace ${sgSettings.graceSeconds} s${board.removedOnStart ? `, ${board.removedOnStart} old session files removed` : ''})\n`)
+      } catch (error) {
+        board = undefined
+        process.stdout.write(`jarvis-relay: sightglass off (${errorText(error)})\n`)
+      }
+    } else {
+      process.stdout.write('jarvis-relay: sightglass off\n')
+    }
+    const page = registerSightglassPage(ctx, board, { adminHost: process.env.JARVIS_ADMIN_HOST, webUrl: process.env.DSH_WEB_URL })
+    registerSightglassTools(ctx, {
+      isDan: agent => ownsAgent(agent),
+      board: () => board,
+      offReason: () => (!sgSettings.on ? 'board off (SIGHTGLASS=0)' : board === undefined ? 'the board could not start' : !page.served() ? 'no admin web server' : undefined),
+      address: () => page.address(),
+    })
+    ctx.effect(() => () => board?.dispose())
+    return { on: board !== undefined }
+  })()
   // Performance numbers from the activity log (docs/performance.md). Off with JARVIS_PERFORMANCE=0.
   const performanceOn = process.env.JARVIS_PERFORMANCE !== '0'
   if (performanceOn) registerPerformanceTool(ctx, hours => activity.read(hours))
@@ -1190,6 +1238,15 @@ export function apply(ctx: Context): void {
         name: 'deployment:errors',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
         text: linkLog === undefined ? ERROR_RULES : `${ERROR_RULES}\n${LINK_RULES}`,
+        interpolate: false,
+      })
+    }
+    // Sightglass, the board: its own section.
+    if (sightglass.on) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:sightglass',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+        text: SIGHTGLASS_RULES,
         interpolate: false,
       })
     }

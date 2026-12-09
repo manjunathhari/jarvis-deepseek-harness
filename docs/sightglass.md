@@ -1,0 +1,162 @@
+# Sightglass · the board
+
+A read-only window into Dan's own harness. While the user has it open, Dan can ask the DeepSeek
+Harness platform a **fixed set of factual questions** (which plugins loaded, which tools are
+registered, what a few allowed settings say, the newest errors, whether a capability exists) and
+the platform answers from its own state. No model writes an answer. The user sees every question
+and answer as it happens. Nothing on the board changes the system.
+
+The everyday word is "the board": "open the board", "ask the board". The code name is `sightglass`
+(a sightglass is the small window on the side of a machine: you can look, you cannot reach in).
+
+It fixes one thing: Dan guessing about the machine he runs on instead of checking. That is the
+whole claim.
+
+Spec: the "Sightglass · the board" pack written with the DSH admin chat on 9 Dec 2026 (SPEC,
+ARCHITECTURE, API, UI, PLAN, DEMO, NAMES). Where this file and the pack differ, this file is what
+was built.
+
+## Where it is
+
+`https://<admin host>/jarvis-sightglass/` on the tailnet: the admin screen's web server serves it,
+exactly like the Errors panel. Open it in the admin screen's right-side Browser panel or any browser
+tab on the tailnet, on the PC or the phone (a browser tab is the phone's v1; there is no native card).
+
+## Who can do what
+
+| Who | Can | Cannot |
+|---|---|---|
+| The user | open the board (the page's **Open the board** button), watch, approve or reject proposals, close it | — |
+| Dan | `sightglass_status`, `sightglass_ask`, `sightglass_propose` while it is open | open it, close it, apply anything, ask free text |
+| The platform | answer from its own state, in fixed shapes | call a model, write anywhere but its own session log and summary |
+
+There is **no tool that opens the board**. Only `POST /jarvis-sightglass/session` from the page (a
+user action on a tailnet device) creates a session.
+
+## Presence: it closes when you go
+
+- **Heartbeat** (is the page still there?): the page posts every 15 s while it is visible. No
+  heartbeat for **90 s** (`SIGHTGLASS_GONE_SECONDS`) and the board closes itself (`no-heartbeat`).
+  A hidden tab or a locked phone stops the heartbeat.
+- **Idle** (is anyone using it?): no click or key for **15 min** (`SIGHTGLASS_IDLE_SECONDS`) and it
+  closes (`idle`), even with heartbeats. The header warns at 3 min and 1 min left.
+- **Close is final.** A closed board is never reopened; **Open a new board** starts a new session.
+- **One at a time.** A second device gets "A board is already open since …. Close it there first."
+  It sees the holder, not the transcript, and cannot heartbeat or close it.
+- **A relay restart ends it** (`relay-restart`); afterwards there is no session until the user opens one.
+- Leaving or reloading the page does not close it: a reload re-attaches (the browser keeps its page cookie), and a page that is really gone is closed by the heartbeat clock as "stepped away".
+
+## The questions
+
+`sightglass_ask(kind, why?, …)`. No free text, no paths, no commands. The page shows the platform's
+own wording of the question, plus Dan's one-line "why" labelled as his.
+
+| kind | Parameters | Answers from |
+|---|---|---|
+| `capability` | `name` (1–60 letters, digits, spaces, `._-`) | the capability manifest (`server/relay/src/sightglass-capabilities.ts`): present (with evidence), absent (declared, with the reason), or not known |
+| `tools` | `group` (optional, a manifest group) | the manifest's expected tools against the tool registry: registered and missing. It never claims a complete list |
+| `plugins` | none | the profile's `package.json` (`DSH_PROFILE_DIR`, else `$DSH_HOME/profiles/$DSH_PROFILE`), each module's installed version, and load failures from the server log, **only from this start** (lines after the entrypoint's last `relay: shipped …` banner). "loaded" only with evidence (the relay itself; a tool the bundle registers); "failed" only when the newest line about it from this start says so; a failure from an earlier start is "unknown"; the entrypoint's `bundles: not loading X (added at runtime …)` makes X "not loaded", never "failed" |
+| `errors` | `hours` 1–24 (24), `limit` 1–20 (10) | the error book's newest entries and the busiest class today |
+| `config` | `keys` (≤ 12, from the allowlist; default all) | the allowlist below. Anything else is refused and never read |
+| `model` | none | Dan's model, the newest failure in 24 h among `alfred.model.call.failed`, `alfred.job.failed` and `turn.failed` (a failed reply carries no provider detail yet, and says so), and 24 h counts (Dan's replies ok/failed from the activity log; Alfred's counts read at most 200 each and say "at least 200" at the cap) |
+| `logs` | `pattern` (required: `startup`, `plugin`, `tool`, `model`), `since` 1–60 min (10) | `SIGHTGLASS_SERVER_LOG` only, the last 512 KB, at most 40 lines, each shown as quoted data behind a `│` gutter. Lines with a leading ISO time get the window; lines without one are counted and shown apart as "with no timestamp (possibly older)" |
+| `health` | `scope` (health_check's scopes, default all) | the same checks `health_check` runs: the summary line and only what is not ok |
+
+Every answer has a status: `ok`, `unknown` ("Not known: …", the system being honest, never a
+guess), `refused` (one line saying what is allowed), or `closed` (the board is not open, with the
+address).
+
+### The config allowlist (day one, 9 Dec)
+
+`dsh.version`, `dsh.profile`, `model.provider`, `model.id`, `model.voice_id`, `JARVIS_MEMORY`
+(on when MemPalace's address and token are both set; the values are never read out),
+`JARVIS_ERRORS`, `JARVIS_VIDEO`, `JARVIS_EVIDENCE` (on when not `0` and its token is set),
+`JARVIS_DREAM` (this relay build has no Dream switch, so it answers "not known" and says so), and the
+board's own `SIGHTGLASS`, `SIGHTGLASS_IDLE_SECONDS`, `SIGHTGLASS_GONE_SECONDS`. Never keys,
+tokens, passwords, cookies, device ids or paths. Extend it by review.
+
+### What the board refuses
+
+Free text, paths, globs, commands; `logs` without a pattern from the list; whole-log dumps; config
+keys off the allowlist ("all config" is the allowlist); a text search in `errors`; anything while
+the board is closed.
+
+### No secrets
+
+1. Config is allowlist-first: unlisted values are never fetched.
+2. Every answer (refusals too, which never echo the caller's input), Dan's "why", rejection reasons and each proposal pass the error book's redactor (keys, tokens, JWTs,
+   emails, card and phone numbers).
+3. Then a final check: if any configured secret value (a setting whose name says KEY, TOKEN,
+   SECRET, PASSWORD, COOKIE, CREDENTIAL or AUTH) still appears, the whole answer is replaced with
+   "Not known: answer withheld (secret match)"; a "why" or rejection reason becomes "[withheld: secret match]"; a proposal is refused.
+
+## Proposals
+
+`sightglass_propose(title, diff, risk, rationale)` puts a change on the board's side pane. The user
+can **Approve** (records it; changes nothing), **Reject…** (needs a reason), **Copy diff**, or
+**Copy for Alfred** (a request to hand to Alfred through Dan; Alfred's normal plan approval still
+applies). The board has no code path that applies anything. Rung 2, applying one approved
+reversible change, is a separate spec and not built.
+
+## Records
+
+- **Session log** `$DSH_HOME/sightglass/sessions/<id>.jsonl`: one line per event (`open`, `ask`,
+  `answer`, `propose`, `decide`, `heartbeat-gap`, `close`) with the session id, written as it
+  happens. Answers are stored as shown (redacted).
+- **Summary** `$DSH_HOME/sightglass/sessions/<id>.md`, written at close: what was asked and found,
+  the proposals and their status, next steps. The page shows the path and can copy it. A copy in
+  the PC's Dan folder only when the user asks: Dan writes it with his normal `fs_write` (orb
+  approval), e.g. `research/triage/<YYYY-MM-DD-HHMM>.md`. `sightglass_status` hands Dan the last
+  summary for that.
+- **Error book**: exactly one `sightglass.session` line per session (info, at close: id, counts,
+  reason), plus `sightglass.ask.failed` (an answer's source failed) and `sightglass.finding` (e.g.
+  a plugin failed to load), each one line with the session id. Never the transcript.
+- Session files older than 30 days are deleted when the relay starts.
+
+## Settings
+
+| Var | Default | Meaning |
+|---|---|---|
+| `SIGHTGLASS` | `1` | `0` turns the board off: the page says so, and `sightglass_status` gives the reason |
+| `SIGHTGLASS_IDLE_SECONDS` | `900` | close after no interaction (60–7200) |
+| `SIGHTGLASS_GONE_SECONDS` | `90` | close after no heartbeat (20–900) |
+| `SIGHTGLASS_TOKEN` | unset | optional shared token, `?t=` on every page address; unset = the tailnet is the wall, as for the admin screen |
+| `SIGHTGLASS_SERVER_LOG` | `$DSH_HOME/logs/dsh.log` (set by the entrypoint) | a log file for `logs` (and plugin load errors). The entrypoint tees the container's output into it (docker logs keep everything too) and rotates it at 8 MB per start. A directory or missing file is rejected at start, never searched |
+| `SIGHTGLASS_MAX_LINES` | `40` | cap on `logs` lines (1–40) |
+| `SIGHTGLASS_RETENTION_DAYS` | `30` | session file retention |
+| `SIGHTGLASS_LOG_DIR` | `$DSH_HOME/sightglass` | session logs and summaries |
+| `SIGHTGLASS_MAX_DIFF_CHARS` | `20000` | proposal diff cap |
+
+Odd values are clamped and logged once at start; they never stop the relay.
+
+## Security notes
+
+- The page and its JSON are served on the admin web server like the Errors panel: tailnet only.
+  Changes are POSTs of JSON (a cross-site form cannot send one), from the same origin (a foreign
+  `Origin` is refused), carrying the page's own `SameSite=Strict` cookie. Heartbeat, close and
+  decide need the cookie of the page that opened the board.
+- The page renders every platform line with `textContent`; nothing from the server is ever HTML.
+- The board's modules import no writer, no process runner, no network client and no model client
+  (the tests check the imports). The only writes are its own session log, summary and one
+  error-book line.
+
+## Decisions (9 Dec 2026, Manj)
+
+- Name: Sightglass; "the board" in conversation.
+- Timeouts: 90 s grace, 15 min idle.
+- Phone: a browser tab in v1, no native card.
+- Day-one allowlist: as above.
+- Acceptance: T1–T15 as in the spec, plus T16 (a failed Alfred job shows up under `model`).
+
+## Differences from the spec pack
+
+- The page's cookie is kept across reloads of the same browser (the pack set a fresh one per
+  load). A second Open from the browser that holds the open board attaches to it (200) instead of
+  conflicting. There is no close on `pagehide` (DeepSeek review): it made every reload end the
+  board, and a phone switching apps was recorded as "closed by you".
+- With the board off, `GET state.json` answers 200 `{on:false, reason}` so the page can say so;
+  POSTs stay 503. The cookie gets `Secure` when the request came over https (tailscale serve).
+- The capability manifest is a TS module (`sightglass-capabilities.ts`), so it ships in the bundle.
+- POST routes are served by one `prefix` route handler, because the web server's resource routes
+  answer GET and HEAD only.
+- "Hand to Alfred" is "Copy for Alfred" in v1: the board never creates a job.

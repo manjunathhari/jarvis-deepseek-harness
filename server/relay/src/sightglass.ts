@@ -1,0 +1,631 @@
+/**
+ * Sightglass · the board (docs/sightglass.md): a read-only console, open only while the user is
+ * present, in which Dan asks the platform a fixed set of factual questions and the user watches
+ * every line. This file is the session service: one session at a time, the two presence clocks
+ * (heartbeat and idle), the JSONL audit log, the summary at close, and the page's HTTP routes.
+ *
+ * The rules this file enforces (SPEC §5):
+ *  - Only the page's POST /jarvis-sightglass/session creates a session. Nothing here is exposed to
+ *    Dan that opens one (sightglass-tools.ts registers status, ask and propose only).
+ *  - Close is final. A closed session is never reopened; a relay restart starts with none.
+ *  - The only writes are this board's own session log and summary (and one error-book line).
+ *  - Proposals are records. There is no code path that applies one.
+ */
+
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { appendFileSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import { liveAddress } from './browse-live.ts'
+import { KINDS, ask as askQuestion, leaksSecret, scrub, secretValues, type Answer, type AskParams, type QuestionDeps } from './sightglass-questions.ts'
+import { SIGHTGLASS_HTML } from './sightglass-page.ts'
+
+export const BASE = '/jarvis-sightglass'
+export type CloseReason = 'user' | 'no-heartbeat' | 'idle' | 'relay-restart'
+export type Risk = 'low' | 'medium' | 'high'
+export type ProposalStatus = 'pending' | 'approved' | 'rejected'
+
+export interface Exchange {
+  seq: number
+  at: number
+  kind: string
+  question: string
+  why?: string
+  status: Answer['status']
+  text: string
+  facts?: Record<string, unknown>
+  redactions: number
+}
+
+export interface Proposal {
+  id: string
+  at: number
+  title: string
+  risk: Risk
+  rationale: string
+  diff: string
+  status: ProposalStatus
+  decidedAt?: number
+  decisionNote?: string
+}
+
+interface Session {
+  id: string
+  openedAt: number
+  closedAt?: number
+  closeReason?: CloseReason
+  lastHeartbeat: number
+  lastInteraction: number
+  summaryPath?: string
+  summary?: string
+  /** sha256 of the page token that opened it; the token itself is never kept or logged. */
+  pageHash: string
+  device: string
+  seq: number
+  exchanges: Exchange[]
+  proposals: Proposal[]
+  findings: Set<string>
+}
+
+export interface BoardSettings {
+  on: boolean
+  idleSeconds: number
+  graceSeconds: number
+  dir: string
+  retentionDays: number
+  maxDiffChars: number
+  token?: string
+  /** The server log for `logs`, checked once here: a directory or missing file is rejected. */
+  serverLog: { path?: string; rejected?: string }
+  maxLines: number
+  /** Startup notes about clamped values, logged once. */
+  notes: string[]
+}
+
+const clampInt = (raw: string | undefined, def: number, lo: number, hi: number, name: string, notes: string[]): number => {
+  if (raw === undefined || raw.trim() === '') return def
+  const n = Number(raw)
+  if (!Number.isFinite(n)) { notes.push(`${name}=${raw.slice(0, 20)} is not a number, using ${def}`); return def }
+  const v = Math.min(hi, Math.max(lo, Math.round(n)))
+  if (v !== n) notes.push(`${name} clamped to ${v}`)
+  return v
+}
+
+/** The board's settings from the environment (API §5). Odd values are clamped, never fatal. */
+export function readSettings(env: Record<string, string | undefined>, dshHome: string): BoardSettings {
+  const notes: string[] = []
+  let serverLog: BoardSettings['serverLog'] = {}
+  const logPath = (env.SIGHTGLASS_SERVER_LOG ?? '').trim()
+  if (logPath !== '') {
+    try {
+      serverLog = statSync(logPath).isFile() ? { path: logPath } : { rejected: 'not a file' }
+    } catch {
+      serverLog = { rejected: 'no such file' }
+    }
+  }
+  const token = (env.SIGHTGLASS_TOKEN ?? '').trim()
+  return {
+    on: env.SIGHTGLASS !== '0',
+    idleSeconds: clampInt(env.SIGHTGLASS_IDLE_SECONDS, 900, 60, 7200, 'SIGHTGLASS_IDLE_SECONDS', notes),
+    graceSeconds: clampInt(env.SIGHTGLASS_GONE_SECONDS, 90, 20, 900, 'SIGHTGLASS_GONE_SECONDS', notes),
+    dir: (env.SIGHTGLASS_LOG_DIR ?? '').trim() || join(dshHome, 'sightglass'),
+    retentionDays: clampInt(env.SIGHTGLASS_RETENTION_DAYS, 30, 1, 365, 'SIGHTGLASS_RETENTION_DAYS', notes),
+    maxDiffChars: clampInt(env.SIGHTGLASS_MAX_DIFF_CHARS, 20_000, 1_000, 100_000, 'SIGHTGLASS_MAX_DIFF_CHARS', notes),
+    maxLines: clampInt(env.SIGHTGLASS_MAX_LINES, 40, 1, 40, 'SIGHTGLASS_MAX_LINES', notes),
+    serverLog,
+    notes,
+    ...(token !== '' ? { token } : {}),
+  }
+}
+
+export interface BoardOptions {
+  settings: BoardSettings
+  deps: Omit<QuestionDeps, 'serverLog' | 'maxLines' | 'board'>
+  now?: () => number
+  /** Files one line in the error book (sightglass.session / .ask.failed / .finding). */
+  report?(entry: { source: string; device: string; severity: 'info' | 'warn'; kind: string; message: string }): void
+  /** How often the presence clock looks (ms, default 2000); 0 = never (tests tick by hand). */
+  tickMs?: number
+}
+
+export type OpenResult =
+  | { ok: true; created: boolean; session: { id: string; openedAt: number; idleSeconds: number; graceSeconds: number } }
+  | { ok: false; error: 'open_elsewhere'; session: { id: string; openedAt: number; device: string } }
+  | { ok: false; error: 'off' }
+
+export interface AskResult { ok: boolean; status: Answer['status']; kind: string; session?: string; text: string; redactions: number }
+
+const hash = (s: string) => createHash('sha256').update(s).digest('hex')
+const hex = (n: number) => randomBytes(n).toString('hex')
+const stamp = (ms: number) => { const d = new Date(ms).toISOString(); return `${d.slice(0, 4)}${d.slice(5, 7)}${d.slice(8, 10)}-${d.slice(11, 13)}${d.slice(14, 16)}` }
+const RISKS: Risk[] = ['low', 'medium', 'high']
+
+export class Board {
+  readonly settings: BoardSettings
+  private readonly deps: QuestionDeps
+  private readonly now: () => number
+  private readonly report: BoardOptions['report']
+  private readonly sessionsDir: string
+  private current?: Session
+  private asking = 0
+  private timer?: NodeJS.Timeout
+  private readonly secrets: string[]
+  /** Set once at startup: how many old session files retention removed. */
+  readonly removedOnStart: number
+
+  constructor(opts: BoardOptions) {
+    this.settings = opts.settings
+    this.now = opts.now ?? Date.now
+    this.report = opts.report
+    this.deps = {
+      ...opts.deps,
+      serverLog: opts.settings.serverLog,
+      maxLines: opts.settings.maxLines,
+      board: { on: opts.settings.on, idleSeconds: opts.settings.idleSeconds, graceSeconds: opts.settings.graceSeconds },
+    }
+    this.secrets = secretValues(opts.deps.env)
+    this.sessionsDir = join(opts.settings.dir, 'sessions')
+    mkdirSync(this.sessionsDir, { recursive: true })
+    // A relay start has no session: whatever was open before the restart is gone (SPEC §6).
+    rmSync(join(opts.settings.dir, 'state.json'), { force: true })
+    this.removedOnStart = this.retention()
+    const tick = opts.tickMs ?? 2_000
+    if (tick > 0) {
+      this.timer = setInterval(() => this.tick(), tick)
+      this.timer.unref()
+    }
+  }
+
+  /** Delete session logs and summaries older than the retention period. */
+  private retention(): number {
+    const cutoff = this.now() - this.settings.retentionDays * 86_400_000
+    let n = 0
+    for (const name of readdirSync(this.sessionsDir)) {
+      if (!/^sg_[\w-]+\.(jsonl|md)$/.test(name)) continue
+      try {
+        if (statSync(join(this.sessionsDir, name)).mtimeMs < cutoff) { rmSync(join(this.sessionsDir, name), { force: true }); n++ }
+      } catch { /* gone already */ }
+    }
+    return n
+  }
+
+  private log(s: Session, type: string, payload: Record<string, unknown> = {}): void {
+    appendFileSync(join(this.sessionsDir, `${s.id}.jsonl`), `${JSON.stringify({ t: this.now(), session: s.id, seq: s.seq++, type, ...payload })}\n`)
+  }
+
+  private live(): Session | undefined {
+    return this.current !== undefined && this.current.closedAt === undefined ? this.current : undefined
+  }
+
+  /** The user's Open, from the page. Same page token while open → the same session (attach). */
+  open(pageToken: string, device: string): OpenResult {
+    if (!this.settings.on) return { ok: false, error: 'off' }
+    this.tick()
+    const live = this.live()
+    if (live !== undefined) {
+      if (live.pageHash === hash(pageToken)) return { ok: true, created: false, session: this.brief(live) }
+      return { ok: false, error: 'open_elsewhere', session: { id: live.id, openedAt: live.openedAt, device: live.device } }
+    }
+    const at = this.now()
+    const s: Session = {
+      id: `sg_${stamp(at)}_${hex(3)}`, openedAt: at, lastHeartbeat: at, lastInteraction: at,
+      pageHash: hash(pageToken), device, seq: 0, exchanges: [], proposals: [], findings: new Set(),
+    }
+    this.current = s
+    this.log(s, 'open', { device })
+    return { ok: true, created: true, session: this.brief(s) }
+  }
+
+  private brief(s: Session) {
+    return { id: s.id, openedAt: s.openedAt, idleSeconds: this.settings.idleSeconds, graceSeconds: this.settings.graceSeconds }
+  }
+
+  private owns(s: Session, pageToken: string): boolean {
+    const a = Buffer.from(s.pageHash, 'hex')
+    const b = Buffer.from(hash(pageToken), 'hex')
+    return a.length === b.length && timingSafeEqual(a, b)
+  }
+
+  heartbeat(id: string, pageToken: string, interacted: boolean): { ok: true; closesInSec: number } | { ok: false; error: 'closed'; reason?: CloseReason } | { ok: false; error: 'not_this_session' } {
+    this.tick()
+    const s = this.current
+    if (s === undefined || s.id !== id || !this.owns(s, pageToken)) return { ok: false, error: 'not_this_session' }
+    if (s.closedAt !== undefined) return { ok: false, error: 'closed', ...(s.closeReason ? { reason: s.closeReason } : {}) }
+    const at = this.now()
+    // A page that comes back after a long silence (a lost network) is noted, not trusted blindly.
+    if (at - s.lastHeartbeat > 30_000) this.log(s, 'heartbeat-gap', { seconds: Math.round((at - s.lastHeartbeat) / 1000) })
+    s.lastHeartbeat = at
+    if (interacted) s.lastInteraction = at
+    return { ok: true, closesInSec: this.closesIn(s) }
+  }
+
+  private closesIn(s: Session): number {
+    const at = this.now()
+    const idleLeft = this.settings.idleSeconds - (at - s.lastInteraction) / 1000
+    const graceLeft = this.settings.graceSeconds - (at - s.lastHeartbeat) / 1000
+    return Math.max(0, Math.floor(Math.min(idleLeft, graceLeft)))
+  }
+
+  /** The presence clock: closes the session when heartbeats stop or the user goes idle. */
+  tick(): void {
+    const s = this.live()
+    if (s === undefined) return
+    const at = this.now()
+    if (at - s.lastHeartbeat >= this.settings.graceSeconds * 1000) this.close(s.id, 'no-heartbeat')
+    else if (at - s.lastInteraction >= this.settings.idleSeconds * 1000) this.close(s.id, 'idle')
+  }
+
+  /** Close: final. Writes the summary and one error-book line. A user close needs the opener's page. */
+  close(id: string, reason: CloseReason, pageToken?: string): { ok: true; closedAt: number; reason: CloseReason; summary: string; serverPath: string } | { ok: false; error: 'closed'; reason?: CloseReason; serverPath?: string } | { ok: false; error: 'not_this_session' } {
+    const s = this.current
+    if (s === undefined || s.id !== id) return { ok: false, error: 'not_this_session' }
+    if (reason === 'user' && (pageToken === undefined || !this.owns(s, pageToken))) return { ok: false, error: 'not_this_session' }
+    if (s.closedAt !== undefined) return { ok: false, error: 'closed', ...(s.closeReason ? { reason: s.closeReason } : {}), ...(s.summaryPath ? { serverPath: s.summaryPath } : {}) }
+    s.closedAt = this.now()
+    s.closeReason = reason
+    this.log(s, 'close', { reason, questions: s.exchanges.length, proposals: s.proposals.length })
+    const summary = this.summaryOf(s)
+    const path = join(this.sessionsDir, `${s.id}.md`)
+    try {
+      writeFileSync(path, summary)
+      s.summaryPath = path
+    } catch { /* the transcript log stays the record */ }
+    s.summary = summary
+    this.file('info', 'sightglass.session', `${s.id} closed (${reason}): ${s.exchanges.length} question${s.exchanges.length === 1 ? '' : 's'}, ${s.proposals.length} proposal${s.proposals.length === 1 ? '' : 's'}`)
+    return { ok: true, closedAt: s.closedAt, reason, summary, serverPath: s.summaryPath ?? '' }
+  }
+
+  private file(severity: 'info' | 'warn', kind: string, message: string): void {
+    try { this.report?.({ source: 'relay', device: 'server', severity, kind, message }) } catch { /* the error book is best effort */ }
+  }
+
+  /** Dan's question. Closed (or closed while asking) → `closed`; nothing is logged for it. */
+  async ask(rawKind: string, params: AskParams, why?: string): Promise<AskResult> {
+    // Only a known kind name is ever logged or shown; anything else is refused by the router as "other".
+    const kind = (KINDS as readonly string[]).includes(rawKind) ? rawKind : 'other'
+    this.tick()
+    const s = this.live()
+    if (s === undefined) return this.closedAnswer(kind)
+    this.asking++
+    let answer: Awaited<ReturnType<typeof askQuestion>>
+    try {
+      answer = await askQuestion(rawKind, params, { ...this.deps, now: this.now })
+    } finally {
+      this.asking--
+    }
+    this.tick()
+    // The user closed it, or it timed out, while the answer was being read: the answer is dropped.
+    if (this.live() !== s) return this.closedAnswer(kind)
+    const whyLine = why === undefined ? undefined : this.safe(this.clean(why, 200))
+    const ex: Exchange = {
+      seq: s.seq, at: this.now(), kind, question: answer.question, status: answer.status, text: answer.text, redactions: answer.redactions,
+      ...(whyLine ? { why: whyLine } : {}), ...(answer.facts ? { facts: answer.facts } : {}),
+    }
+    s.exchanges.push(ex)
+    this.log(s, 'ask', { kind, question: ex.question, ...(whyLine ? { why: whyLine } : {}) })
+    this.log(s, 'answer', { kind, status: ex.status, text: ex.text, redactions: ex.redactions })
+    if (answer.failed) this.file('warn', 'sightglass.ask.failed', `${s.id}: ${kind} failed (${answer.failed})`)
+    for (const f of answer.findings ?? []) {
+      if (s.findings.has(f)) continue
+      s.findings.add(f)
+      this.file('info', 'sightglass.finding', `${s.id}: ${f}`)
+    }
+    return { ok: answer.status === 'ok', status: answer.status, kind, session: s.id, text: answer.text, redactions: answer.redactions }
+  }
+
+  private closedAnswer(kind: string): AskResult {
+    return { ok: false, status: 'closed', kind, text: `Closed: the board is not open. The user opens it at ${this.address() ?? `${BASE}/`} (tailnet only).`, redactions: 0 }
+  }
+
+  /** Dan's line, or a proposal field: one line or block of plain text, scrubbed and cut. */
+  private clean(text: string, max: number, multiline = false): string {
+    const flat = multiline ? text.replace(/\r\n?/g, '\n') : text.replace(/\s+/g, ' ').trim()
+    const out = scrub(flat).text
+    return out.length > max ? `${out.slice(0, max - 1)}…` : out
+  }
+
+  /** Free text after redaction: replaced whole when a configured secret value still shows. */
+  private safe(text: string): string {
+    return leaksSecret(text, this.secrets) ? '[withheld: secret match]' : text
+  }
+
+  /** Dan's proposal: appended to the session, never applied. */
+  propose(input: { title?: unknown; diff?: unknown; risk?: unknown; rationale?: unknown }): { ok: true; proposalId: string } | { ok: false; status: 'closed' | 'refused'; message: string } {
+    this.tick()
+    const s = this.live()
+    if (s === undefined) return { ok: false, status: 'closed', message: this.closedAnswer('propose').text }
+    const title = typeof input.title === 'string' ? input.title.trim() : ''
+    const rationale = typeof input.rationale === 'string' ? input.rationale.trim() : ''
+    const diff = typeof input.diff === 'string' ? input.diff : ''
+    const risk = input.risk as Risk
+    if (title === '' || title.length > 120) return { ok: false, status: 'refused', message: 'Refused: title must be 1 to 120 characters.' }
+    if (rationale === '' || rationale.length > 400) return { ok: false, status: 'refused', message: 'Refused: rationale must be 1 to 400 characters.' }
+    if (diff === '' || diff.length > this.settings.maxDiffChars) return { ok: false, status: 'refused', message: `Refused: diff must be 1 to ${this.settings.maxDiffChars} characters.` }
+    if (!RISKS.includes(risk)) return { ok: false, status: 'refused', message: 'Refused: risk must be low, medium or high.' }
+    const p: Proposal = {
+      id: `p_${hex(2)}`, at: this.now(), title: this.clean(title, 120), risk, rationale: this.clean(rationale, 400),
+      diff: this.clean(diff, this.settings.maxDiffChars, true), status: 'pending',
+    }
+    if (leaksSecret(`${p.title}\n${p.rationale}\n${p.diff}`, this.secrets)) return { ok: false, status: 'refused', message: 'Refused: the proposal contains a configured secret value, so it was not recorded.' }
+    s.proposals.push(p)
+    this.log(s, 'propose', { id: p.id, title: p.title, risk: p.risk, rationale: p.rationale, diffChars: p.diff.length })
+    return { ok: true, proposalId: p.id }
+  }
+
+  /** The user's decision on a proposal: a record only. Nothing is applied, ever. */
+  decide(id: string, pid: string, pageToken: string, decision: unknown, reason: unknown): { ok: true; status: ProposalStatus } | { ok: false; error: 'not_this_session' | 'closed' | 'already_decided' | 'bad_request'; detail?: string } {
+    this.tick()
+    const s = this.current
+    if (s === undefined || s.id !== id || !this.owns(s, pageToken)) return { ok: false, error: 'not_this_session' }
+    if (s.closedAt !== undefined) return { ok: false, error: 'closed' }
+    const p = s.proposals.find(x => x.id === pid)
+    if (p === undefined) return { ok: false, error: 'bad_request', detail: 'no such proposal' }
+    if (p.status !== 'pending') return { ok: false, error: 'already_decided' }
+    if (decision !== 'approve' && decision !== 'reject') return { ok: false, error: 'bad_request', detail: 'decision must be approve or reject' }
+    const note = typeof reason === 'string' ? this.safe(this.clean(reason, 300)) : ''
+    if (decision === 'reject' && note === '') return { ok: false, error: 'bad_request', detail: 'a rejection needs a reason' }
+    p.status = decision === 'approve' ? 'approved' : 'rejected'
+    p.decidedAt = this.now()
+    if (decision === 'reject') p.decisionNote = note
+    s.lastInteraction = p.decidedAt
+    this.log(s, 'decide', { id: p.id, status: p.status, ...(p.decisionNote ? { note: p.decisionNote } : {}) })
+    return { ok: true, status: p.status }
+  }
+
+  /** The page's polling answer: the current (or last) session, exchanges after `since`. */
+  state(since: number | undefined, pageToken: string | undefined, address: string | undefined): Record<string, unknown> {
+    this.tick()
+    const s = this.current
+    const at = this.now()
+    if (s === undefined) return { now: at, on: this.settings.on, session: null, exchanges: [], proposals: [], nextSeq: 0, asking: false, ...(address ? { address } : {}) }
+    const mine = pageToken !== undefined && this.owns(s, pageToken)
+    const open = s.closedAt === undefined
+    return {
+      now: at,
+      on: this.settings.on,
+      session: {
+        id: s.id, openedAt: s.openedAt, closedAt: s.closedAt ?? null, closeReason: s.closeReason ?? null, device: s.device, mine,
+        lastHeartbeatAgeSec: Math.floor((at - s.lastHeartbeat) / 1000), lastInteractionAgeSec: Math.floor((at - s.lastInteraction) / 1000),
+        idleSeconds: this.settings.idleSeconds, graceSeconds: this.settings.graceSeconds,
+        idleLeftSec: open ? Math.max(0, Math.floor(this.settings.idleSeconds - (at - s.lastInteraction) / 1000)) : 0,
+        closesInSec: open ? this.closesIn(s) : 0,
+        summaryPath: mine ? (s.summaryPath ?? null) : null,
+      },
+      // The transcript is shown only to the page that opened it; another device sees the holder only.
+      exchanges: mine ? s.exchanges.filter(e => since === undefined || e.seq > since).map(({ facts: _f, ...e }) => e) : [],
+      proposals: mine ? s.proposals : [],
+      nextSeq: s.seq,
+      asking: open && this.asking > 0,
+      ...(mine && s.summary ? { summary: s.summary } : {}),
+      ...(address ? { address } : {}),
+    }
+  }
+
+  /** What Dan's sightglass_status says. */
+  status(): { open: boolean; sessionId?: string; openedAt?: number; device?: string; lastHeartbeatAgeSec?: number; closesInSec?: number; pendingProposals: number; lastClosed?: { id: string; reason: string; summary?: string } } {
+    this.tick()
+    const s = this.current
+    if (s === undefined) return { open: false, pendingProposals: 0 }
+    if (s.closedAt !== undefined) {
+      return { open: false, pendingProposals: 0, lastClosed: { id: s.id, reason: s.closeReason ?? 'user', ...(s.summary ? { summary: s.summary } : {}) } }
+    }
+    const at = this.now()
+    return {
+      open: true, sessionId: s.id, openedAt: s.openedAt, device: s.device, lastHeartbeatAgeSec: Math.floor((at - s.lastHeartbeat) / 1000),
+      closesInSec: this.closesIn(s), pendingProposals: s.proposals.filter(p => p.status === 'pending').length,
+    }
+  }
+
+  private summaryOf(s: Session): string {
+    const t = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC'
+    const lines = [
+      `# Sightglass · the board — ${s.id}`, '',
+      `Opened ${t(s.openedAt)} on ${s.device}; closed ${t(s.closedAt!)} (${s.closeReason}).`,
+      `${s.exchanges.length} question${s.exchanges.length === 1 ? '' : 's'}, ${s.proposals.length} proposal${s.proposals.length === 1 ? '' : 's'}.`, '',
+      '## What was asked and found', '',
+    ]
+    if (s.exchanges.length === 0) lines.push('Nothing was asked.')
+    for (const e of s.exchanges) {
+      lines.push(`- ${t(e.at).slice(11)} · ${e.question} → **${e.status}**${e.why ? ` (Dan asked because: ${e.why})` : ''}`)
+      lines.push('', '```', e.text, '```', '')
+    }
+    if (s.findings.size > 0) lines.push('', '## Findings', '', ...[...s.findings].map(f => `- ${f}`))
+    lines.push('', '## Proposals', '')
+    if (s.proposals.length === 0) lines.push('None.')
+    for (const p of s.proposals) {
+      lines.push(`- ${p.id} · ${p.title} · risk ${p.risk} · **${p.status}**${p.decisionNote ? ` (reason: ${p.decisionNote})` : ''}`, `  ${p.rationale}`, '', '```diff', p.diff, '```', '')
+    }
+    const next: string[] = []
+    const pending = s.proposals.filter(p => p.status === 'pending')
+    if (pending.length) next.push(`Decide ${pending.length === 1 ? 'the pending proposal' : `the ${pending.length} pending proposals`} (approve, reject, or hand to Alfred).`)
+    if (s.proposals.some(p => p.status === 'approved')) next.push('Approved proposals were recorded only: nothing was applied. Hand them to Alfred if they should be made.')
+    const unknowns = s.exchanges.filter(e => e.status === 'unknown')
+    if (unknowns.length) next.push(`The board could not see ${unknowns.length === 1 ? 'one thing' : `${unknowns.length} things`}: ${unknowns.map(e => e.kind).join(', ')}. Do not fill the gap with a guess.`)
+    lines.push('', '## Next steps', '', ...(next.length ? next.map(n => `- ${n}`) : ['- None.']), '')
+    return lines.join('\n')
+  }
+
+  address(): string | undefined { return this.addressFn?.() }
+  addressFn?: () => string | undefined
+
+  /** The relay is stopping: close what is open (relay-restart), best effort. */
+  dispose(): void {
+    if (this.timer) clearInterval(this.timer)
+    const s = this.live()
+    if (s !== undefined) this.close(s.id, 'relay-restart')
+  }
+}
+
+// ── HTTP: the page and its JSON (API §1) ─────────────────────────────────
+
+export interface HttpRequest { method: string; url: string; headers: Record<string, string | undefined>; body: string }
+export interface HttpResponse { status: number; headers: Record<string, string>; body: string }
+
+const HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }
+const json = (status: number, body: unknown, extra: Record<string, string> = {}): HttpResponse =>
+  ({ status, headers: { ...HEADERS, 'content-type': 'application/json; charset=utf-8', ...extra }, body: JSON.stringify(body) })
+const err = (status: number, error: string, detail: string, extra: Record<string, unknown> = {}) => json(status, { error, detail, ...extra })
+const COOKIE = 'sg_page'
+export const MAX_BODY = 8 * 1024
+
+function cookieOf(header: string | undefined): string | undefined {
+  for (const part of (header ?? '').split(';')) {
+    const [k, v] = part.trim().split('=')
+    if (k === COOKIE && v !== undefined && /^[0-9a-f]{32}$/.test(v)) return v
+  }
+  return undefined
+}
+
+/** A short device family from the user agent: pc or phone, plus the browser. Never more. */
+export function deviceOf(ua: string | undefined): string {
+  const u = ua ?? ''
+  const phone = /Android|iPhone|iPad|Mobile/i.test(u)
+  const os = /Android/i.test(u) ? 'android' : /iPhone|iPad/i.test(u) ? 'ios' : /Windows/i.test(u) ? 'win' : /Mac OS/i.test(u) ? 'mac' : /Linux/i.test(u) ? 'linux' : 'other'
+  const br = /Edg\//.test(u) ? 'edge' : /Chrome\//.test(u) ? 'chrome' : /Firefox\//.test(u) ? 'firefox' : /Safari\//.test(u) ? 'safari' : 'web'
+  return `${phone ? 'phone' : 'pc'} (${br}-${os})`
+}
+
+function safeEq(a: string, b: string): boolean {
+  const x = Buffer.from(a)
+  const y = Buffer.from(b)
+  return x.length === y.length && timingSafeEqual(x, y)
+}
+
+/** Answer one request under /jarvis-sightglass. Pure apart from the board: the tests call it directly. */
+export function handle(board: Board | undefined, req: HttpRequest, address?: string, allowedHosts: string[] = [], offReason = 'the board could not start'): HttpResponse {
+  const url = new URL(req.url, 'http://localhost')
+  const path = url.pathname.startsWith(BASE) ? url.pathname.slice(BASE.length) : url.pathname
+  const method = req.method.toUpperCase()
+  if (board === undefined || !board.settings.on) {
+    if (path === '' || path === '/') return { status: 200, headers: { ...HEADERS, 'content-type': 'text/html; charset=utf-8' }, body: SIGHTGLASS_HTML }
+    // The page reads this to show "The board is off: …" (POSTs stay 503).
+    if (path === '/state.json' && (method === 'GET' || method === 'HEAD')) return json(200, { on: false, reason: board === undefined ? offReason : 'SIGHTGLASS=0', session: null, exchanges: [], proposals: [] })
+    return err(503, 'off', 'the board is off')
+  }
+  const token = board.settings.token
+  if (token !== undefined && !safeEq(url.searchParams.get('t') ?? '', token)) return err(401, 'bad_token', 'add the board token to the address')
+  const page = cookieOf(req.headers.cookie)
+
+  if (path === '' || path === '/') {
+    if (method !== 'GET' && method !== 'HEAD') return err(405, 'method', 'GET only')
+    // Keep this browser's page token if it has one, so a reload keeps hold of its own board.
+    const secure = /^https$/i.test(req.headers['x-forwarded-proto'] ?? '') ? '; Secure' : ''
+    const extra: Record<string, string> = page === undefined ? { 'set-cookie': `${COOKIE}=${hex(16)}; HttpOnly; SameSite=Strict; Path=${BASE}${secure}` } : {}
+    return { status: 200, headers: { ...HEADERS, 'content-type': 'text/html; charset=utf-8', ...extra }, body: SIGHTGLASS_HTML }
+  }
+  if (path === '/state.json') {
+    if (method !== 'GET' && method !== 'HEAD') return err(405, 'method', 'GET only')
+    const since = url.searchParams.get('since')
+    const n = since === null ? undefined : Number(since)
+    return json(200, board.state(n !== undefined && Number.isInteger(n) ? n : undefined, page, address))
+  }
+
+  // Every change is a POST of JSON from this origin, by the page that holds the cookie.
+  if (method !== 'POST') return err(405, 'method', 'POST only')
+  if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) return err(400, 'bad_request', 'JSON only')
+  const origin = req.headers.origin
+  if (origin !== undefined && origin !== 'null') {
+    let host = ''
+    try { host = new URL(origin).host } catch { /* treated as foreign */ }
+    const ok = [req.headers.host, req.headers['x-forwarded-host'], ...allowedHosts].filter(Boolean).includes(host)
+    if (!ok) return err(403, 'cross_origin', 'open the board from its own address')
+  } else if (origin === 'null') {
+    return err(403, 'cross_origin', 'open the board from its own address')
+  }
+  if (page === undefined) return err(403, 'no_page_token', 'reload the page')
+  if (req.body.length > MAX_BODY) return err(413, 'too_large', 'the request is too large')
+  let body: Record<string, unknown> = {}
+  if (req.body.trim() !== '') {
+    try {
+      const parsed = JSON.parse(req.body) as unknown
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return err(400, 'bad_request', 'the body must be a JSON object')
+      body = parsed as Record<string, unknown>
+    } catch {
+      return err(400, 'bad_request', 'the body is not JSON')
+    }
+  }
+
+  if (path === '/session') {
+    const r = board.open(page, deviceOf(req.headers['user-agent']))
+    if (r.ok) return json(r.created ? 201 : 200, { session: r.session })
+    if (r.error === 'off') return err(503, 'off', 'the board is off')
+    return err(409, 'open_elsewhere', 'a board is already open on another device', { session: r.session })
+  }
+  const m = /^\/session\/(sg_[\w-]{1,40})\/(heartbeat|close|proposals\/(p_[0-9a-f]{4})\/decide)$/.exec(path)
+  if (m === null) return err(404, 'not_found', 'no such address')
+  const [, id, action, pid] = m
+  if (action === 'heartbeat') {
+    const r = board.heartbeat(id!, page, body.interacted === true)
+    if (r.ok) return json(200, r)
+    return r.error === 'closed' ? err(409, 'closed', 'the board is closed', { reason: r.reason }) : err(404, 'not_this_session', 'this page does not hold that board')
+  }
+  if (action === 'close') {
+    if (body.reason !== undefined && body.reason !== 'user') return err(400, 'bad_request', 'only the user closes from the page')
+    const r = board.close(id!, 'user', page)
+    if (r.ok) return json(200, r)
+    return r.error === 'closed' ? err(409, 'closed', 'the board is already closed', { reason: r.reason, ...(r.serverPath ? { serverPath: r.serverPath } : {}) }) : err(404, 'not_this_session', 'this page does not hold that board')
+  }
+  const r = board.decide(id!, pid!, page, body.decision, body.reason)
+  if (r.ok) return json(200, r)
+  if (r.error === 'not_this_session') return err(404, 'not_this_session', 'this page does not hold that board')
+  if (r.error === 'closed') return err(409, 'closed', 'the board is closed')
+  if (r.error === 'already_decided') return err(409, 'already_decided', 'that proposal is already decided')
+  return err(400, 'bad_request', r.detail ?? 'bad request')
+}
+
+/** The node:http side: read a bounded body, answer with handle(). */
+export function nodeHandler(board: () => Board | undefined, address: () => string | undefined, allowedHosts: string[]) {
+  return (req: IncomingMessage, res: ServerResponse): void => {
+    const chunks: Buffer[] = []
+    let size = 0
+    let tooLarge = false
+    const send = (r: HttpResponse) => {
+      if (res.headersSent) return
+      res.writeHead(r.status, r.headers)
+      res.end(req.method === 'HEAD' ? undefined : r.body)
+    }
+    req.on('data', (c: Buffer) => {
+      size += c.length
+      if (size > MAX_BODY) { tooLarge = true; return }
+      chunks.push(c)
+    })
+    req.on('error', () => send(err(400, 'bad_request', 'the request failed')))
+    req.on('end', () => {
+      if (tooLarge) { send(err(413, 'too_large', 'the request is too large')); return }
+      const headers: Record<string, string | undefined> = {}
+      for (const [k, v] of Object.entries(req.headers)) headers[k] = Array.isArray(v) ? v.join(', ') : v
+      try {
+        send(handle(board(), { method: req.method ?? 'GET', url: req.url ?? '/', headers, body: Buffer.concat(chunks).toString('utf8') }, address(), allowedHosts))
+      } catch {
+        send(err(500, 'failed', 'the board could not answer'))
+      }
+    })
+  }
+}
+
+interface WebServerLike {
+  register(route: { kind: 'prefix'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => void }): () => void
+  getOrigin?(): string
+}
+
+/** Serve the page on the admin web server (tailnet only), like the Errors panel. */
+export function registerSightglassPage(ctx: Context, board: Board | undefined, env: { adminHost?: string; webUrl?: string }): { address(): string | undefined; served(): boolean } {
+  let web: WebServerLike | undefined
+  let served = false
+  const address = () => (served && web !== undefined ? liveAddress(`${BASE}/`, env, () => web?.getOrigin?.() ?? '') : undefined)
+  const allowed = [env.adminHost ?? '', (() => { try { return env.webUrl ? new URL(env.webUrl).host : '' } catch { return '' } })()].filter(Boolean)
+  ctx.inject(['webServer'], (webCtx) => {
+    web = (webCtx as unknown as { webServer: WebServerLike }).webServer
+    try {
+      webCtx.effect(() => web!.register({ kind: 'prefix', path: BASE, handler: nodeHandler(() => board, address, allowed) }))
+      served = true
+      ctx.logger.info(`jarvis-relay: sightglass at ${BASE}/`)
+    } catch (error) {
+      ctx.logger.warn(`jarvis-relay: sightglass not served (${error instanceof Error ? error.message : String(error)})`)
+    }
+    webCtx.effect(() => () => { served = false; web = undefined })
+  })
+  if (board !== undefined) board.addressFn = address
+  return { address, served: () => served }
+}

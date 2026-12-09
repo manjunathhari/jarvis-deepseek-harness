@@ -150,6 +150,20 @@ curl -sf http://127.0.0.1:8791/health >/dev/null || { cat "$WORK/dsh.log"; exit 
 ln -sfn ../relay/node_modules "$ROOT/server/test/node_modules"
 EXPECT_GATE=1 JARVIS_TOKEN=test-token-0123456789abcdefghij JARVIS_PHONE_TOKEN=phone-token-0123456789abcdefgh node "$ROOT/server/test/fake-pc.mjs"
 
+# Sightglass, the board (docs/sightglass.md): the real admin web server serves the page and takes
+# the page's POSTs (a prefix route); open, state, a second device refused, close with a summary.
+SG=http://127.0.0.1:3080/jarvis-sightglass
+SG_COOKIE="$(curl -sf -D - -o /dev/null "$SG/" | tr -d '\r' | sed -n 's/^set-cookie: \(sg_page=[0-9a-f]*\).*/\1/Ip')"
+SG_ID="$(curl -sf -X POST -H 'content-type: application/json' -H "cookie: $SG_COOKIE" -d '{}' "$SG/session" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).session.id')"
+SG_OTHER="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -H "cookie: sg_page=$(printf 'b%.0s' $(seq 32))" -d '{}' "$SG/session")"
+SG_MINE="$(curl -sf -H "cookie: $SG_COOKIE" "$SG/state.json" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).session.mine')"
+SG_CLOSE="$(curl -sf -X POST -H 'content-type: application/json' -H "cookie: $SG_COOKIE" -d '{"reason":"user"}' "$SG/session/$SG_ID/close" | node -p 'const r = JSON.parse(require("fs").readFileSync(0,"utf8")); r.reason + " " + require("fs").existsSync(r.serverPath)')"
+if [[ "$SG_ID" == sg_* ]] && [ "$SG_OTHER" = 409 ] && [ "$SG_MINE" = true ] && [ "$SG_CLOSE" = "user true" ]; then
+  echo "PASS sightglass: the board opens from the page, refuses a second device, and closes with a summary"
+else
+  echo "FAIL sightglass: id=$SG_ID second=$SG_OTHER mine=$SG_MINE close=$SG_CLOSE"; grep -i sightglass "$WORK/dsh.log" | tail -5; exit 1
+fi
+
 # The YouTube key stays inside the Morning Room service: never in the brain's, the gate's or its own log.
 if [ "${MORNING_E2E:-1}" = 1 ]; then
   if grep -l "$MORNING_TEST_YOUTUBE_KEY" "$WORK"/*.log; then
