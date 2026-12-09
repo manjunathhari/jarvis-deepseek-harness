@@ -84,6 +84,27 @@ cat > "$PROFILE_DIR/cordis.yml" <<'YML'
 # dsh profile root. Edit cordis.patch.yml, not this file.
 []
 YML
+# Before any `dsh plugin add`: drop bundles added at runtime (the admin screen, `dsh plugin add`).
+# DSH re-checks every listed bundle on each add and refuses to start if one's files are gone,
+# so a stale runtime plugin would stop Dan here. A runtime plugin whose package is missing
+# also loses its dependency line; one still on disk keeps it (harmless, not loaded).
+node -e '
+  const fs = require("fs"), path = require("path");
+  const dir = process.argv[1], f = path.join(dir, "package.json");
+  if (!fs.existsSync(f)) process.exit(0);
+  const p = JSON.parse(fs.readFileSync(f, "utf8"));
+  const pinned = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "jarvis-dsh-relay", "@tt-a1i/archify-dsh", "dsh-video-storyboard"];
+  const bundles = p.dsh?.profile?.bundles ?? [];
+  const dropped = bundles.filter(b => !pinned.includes(b));
+  if (!dropped.length) process.exit(0);
+  const missing = dropped.filter(b => !fs.existsSync(path.join(dir, "node_modules", b, "package.json")));
+  for (const b of missing) if (p.dependencies) delete p.dependencies[b];
+  p.dsh.profile.bundles = bundles.filter(b => pinned.includes(b));
+  fs.writeFileSync(f + ".tmp", JSON.stringify(p, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(f + ".tmp", f);
+  console.log("bundles: not loading " + dropped.join(", ") + " (added at runtime, not pinned in the image)" +
+    (missing.length ? "; removed missing " + missing.join(", ") : ""));
+' "$PROFILE_DIR" || echo "bundles: runtime clean-up failed"
 # Install (or upgrade to) the relay shipped in this image, then pin the bundle order.
 dsh plugin --profile jarvis add /opt/jarvis/jarvis-dsh-relay.tgz >/dev/null
 SHIPPED="$(tar -xOzf /opt/jarvis/jarvis-dsh-relay.tgz package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
