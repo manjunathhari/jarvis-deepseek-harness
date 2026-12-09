@@ -834,7 +834,7 @@ export function apply(ctx: Context): void {
             book: () => errorBook,
             turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ status: e.event.status }] : [])),
             health: () => buildChecks(healthDeps(undefined)),
-            profileDir: process.env.DSH_HOME ? join(process.env.DSH_HOME, 'profiles', 'jarvis') : undefined,
+            profileDir: process.env.DSH_PROFILE_DIR || (process.env.DSH_HOME ? join(process.env.DSH_HOME, 'profiles', process.env.DSH_PROFILE || 'jarvis') : undefined),
             dshVersion: () => dshVersion,
             model: () => {
               const text = routeOf(brain.modelFor('text'), fallback.provider)

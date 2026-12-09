@@ -9,6 +9,17 @@ set -euo pipefail
 PROFILE_DIR="$DSH_HOME/profiles/jarvis"
 mkdir -p "$PROFILE_DIR" "$JARVIS_WORKSPACE"
 
+# Keep a copy of the container log in a file as well (docker logs still get everything), so
+# Sightglass's `logs` and `plugins` questions can read it (docs/sightglass.md). Rotated at 8 MB
+# per start; the file exists before the relay starts, which checks it once.
+LOG_DIR="$DSH_HOME/logs"
+SERVER_LOG="$LOG_DIR/dsh.log"
+mkdir -p "$LOG_DIR"
+if [ -f "$SERVER_LOG" ] && [ "$(stat -c%s "$SERVER_LOG")" -gt 8388608 ]; then mv -f "$SERVER_LOG" "$SERVER_LOG.1"; fi
+touch "$SERVER_LOG"
+exec > >(tee -a "$SERVER_LOG") 2>&1
+export SIGHTGLASS_SERVER_LOG="${SIGHTGLASS_SERVER_LOG:-$SERVER_LOG}"
+
 # Admin chats were registered with DSH at ~/DSH, and DSH refuses a workspace whose
 # real path moved, so ~/DSH must be a real folder (a link to /data/DSH broke it).
 # Only /data survives a redeploy; the chats themselves live in $DSH_HOME, so an
@@ -138,4 +149,5 @@ GATE_PID=$!
 trap 'kill -TERM $DSH_PID $GATE_PID 2>/dev/null' TERM INT
 wait -n $DSH_PID $GATE_PID
 kill -TERM $DSH_PID $GATE_PID 2>/dev/null || true
-wait || true
+# Only these two: a bare `wait` would also wait for the log's tee, which waits for this script.
+wait $DSH_PID $GATE_PID || true

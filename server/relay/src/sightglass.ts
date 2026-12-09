@@ -297,7 +297,7 @@ export class Board {
     this.tick()
     // The user closed it, or it timed out, while the answer was being read: the answer is dropped.
     if (this.live() !== s) return this.closedAnswer(kind)
-    const whyLine = why === undefined ? undefined : this.clean(why, 200)
+    const whyLine = why === undefined ? undefined : this.safe(this.clean(why, 200))
     const ex: Exchange = {
       seq: s.seq, at: this.now(), kind, question: answer.question, status: answer.status, text: answer.text, redactions: answer.redactions,
       ...(whyLine ? { why: whyLine } : {}), ...(answer.facts ? { facts: answer.facts } : {}),
@@ -323,6 +323,11 @@ export class Board {
     const flat = multiline ? text.replace(/\r\n?/g, '\n') : text.replace(/\s+/g, ' ').trim()
     const out = scrub(flat).text
     return out.length > max ? `${out.slice(0, max - 1)}…` : out
+  }
+
+  /** Free text after redaction: replaced whole when a configured secret value still shows. */
+  private safe(text: string): string {
+    return leaksSecret(text, this.secrets) ? '[withheld: secret match]' : text
   }
 
   /** Dan's proposal: appended to the session, never applied. */
@@ -358,7 +363,7 @@ export class Board {
     if (p === undefined) return { ok: false, error: 'bad_request', detail: 'no such proposal' }
     if (p.status !== 'pending') return { ok: false, error: 'already_decided' }
     if (decision !== 'approve' && decision !== 'reject') return { ok: false, error: 'bad_request', detail: 'decision must be approve or reject' }
-    const note = typeof reason === 'string' ? this.clean(reason, 300) : ''
+    const note = typeof reason === 'string' ? this.safe(this.clean(reason, 300)) : ''
     if (decision === 'reject' && note === '') return { ok: false, error: 'bad_request', detail: 'a rejection needs a reason' }
     p.status = decision === 'approve' ? 'approved' : 'rejected'
     p.decidedAt = this.now()
@@ -488,12 +493,14 @@ function safeEq(a: string, b: string): boolean {
 }
 
 /** Answer one request under /jarvis-sightglass. Pure apart from the board: the tests call it directly. */
-export function handle(board: Board | undefined, req: HttpRequest, address?: string, allowedHosts: string[] = []): HttpResponse {
+export function handle(board: Board | undefined, req: HttpRequest, address?: string, allowedHosts: string[] = [], offReason = 'the board could not start'): HttpResponse {
   const url = new URL(req.url, 'http://localhost')
   const path = url.pathname.startsWith(BASE) ? url.pathname.slice(BASE.length) : url.pathname
   const method = req.method.toUpperCase()
   if (board === undefined || !board.settings.on) {
     if (path === '' || path === '/') return { status: 200, headers: { ...HEADERS, 'content-type': 'text/html; charset=utf-8' }, body: SIGHTGLASS_HTML }
+    // The page reads this to show "The board is off: …" (POSTs stay 503).
+    if (path === '/state.json' && (method === 'GET' || method === 'HEAD')) return json(200, { on: false, reason: board === undefined ? offReason : 'SIGHTGLASS=0', session: null, exchanges: [], proposals: [] })
     return err(503, 'off', 'the board is off')
   }
   const token = board.settings.token
@@ -503,7 +510,8 @@ export function handle(board: Board | undefined, req: HttpRequest, address?: str
   if (path === '' || path === '/') {
     if (method !== 'GET' && method !== 'HEAD') return err(405, 'method', 'GET only')
     // Keep this browser's page token if it has one, so a reload keeps hold of its own board.
-    const extra: Record<string, string> = page === undefined ? { 'set-cookie': `${COOKIE}=${hex(16)}; HttpOnly; SameSite=Strict; Path=${BASE}` } : {}
+    const secure = /^https$/i.test(req.headers['x-forwarded-proto'] ?? '') ? '; Secure' : ''
+    const extra: Record<string, string> = page === undefined ? { 'set-cookie': `${COOKIE}=${hex(16)}; HttpOnly; SameSite=Strict; Path=${BASE}${secure}` } : {}
     return { status: 200, headers: { ...HEADERS, 'content-type': 'text/html; charset=utf-8', ...extra }, body: SIGHTGLASS_HTML }
   }
   if (path === '/state.json') {

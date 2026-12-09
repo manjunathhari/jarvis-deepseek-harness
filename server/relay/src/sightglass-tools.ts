@@ -48,7 +48,7 @@ export function registerSightglassTools(ctx: Context, host: SightglassHost): voi
       const address = host.address() ?? '/jarvis-sightglass/'
       if (s.open) {
         const mins = Math.floor((s.closesInSec ?? 0) / 60)
-        return { ok: true, status: 'open', message: `Sightglass is open (${s.sessionId}, on ${s.device}, last heartbeat ${s.lastHeartbeatAgeSec} s ago, closes in ${mins} min if idle${s.pendingProposals ? `, ${s.pendingProposals} proposal${s.pendingProposals === 1 ? '' : 's'} waiting` : ''}). Address: ${address}` }
+        return { ok: true, status: 'open', message: `Sightglass is open (${s.sessionId}, on ${s.device}, last heartbeat ${s.lastHeartbeatAgeSec} s ago, closes in ${mins} min unless the user keeps the page open and keeps using it${s.pendingProposals ? `, ${s.pendingProposals} proposal${s.pendingProposals === 1 ? '' : 's'} waiting` : ''}). Address: ${address}` }
       }
       const lines = [`Sightglass is closed. The user opens it at ${address} (tailnet only).`]
       if (s.lastClosed) {

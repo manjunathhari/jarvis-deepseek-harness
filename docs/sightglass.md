@@ -44,7 +44,7 @@ user action on a tailnet device) creates a session.
 - **One at a time.** A second device gets "A board is already open since …. Close it there first."
   It sees the holder, not the transcript, and cannot heartbeat or close it.
 - **A relay restart ends it** (`relay-restart`); afterwards there is no session until the user opens one.
-- Leaving or reloading the page sends a best-effort close; the server's clocks are the real authority.
+- Leaving or reloading the page does not close it: a reload re-attaches (the browser keeps its page cookie), and a page that is really gone is closed by the heartbeat clock as "stepped away".
 
 ## The questions
 
@@ -55,11 +55,11 @@ own wording of the question, plus Dan's one-line "why" labelled as his.
 |---|---|---|
 | `capability` | `name` (1–60 letters, digits, spaces, `._-`) | the capability manifest (`server/relay/src/sightglass-capabilities.ts`): present (with evidence), absent (declared, with the reason), or not known |
 | `tools` | `group` (optional, a manifest group) | the manifest's expected tools against the tool registry: registered and missing. It never claims a complete list |
-| `plugins` | none | the profile's `package.json` (bundles), each module's installed version, and failure lines in the server log if one is configured. "loaded" only with evidence (the relay itself; a tool the bundle registers); otherwise "loaded: unknown" with the reason |
+| `plugins` | none | the profile's `package.json` (`DSH_PROFILE_DIR`, else `$DSH_HOME/profiles/$DSH_PROFILE`), each module's installed version, and load failures from the server log, **only from this start** (lines after the entrypoint's last `relay: shipped …` banner). "loaded" only with evidence (the relay itself; a tool the bundle registers); "failed" only when the newest line about it from this start says so; a failure from an earlier start is "unknown"; the entrypoint's `bundles: not loading X (added at runtime …)` makes X "not loaded", never "failed" |
 | `errors` | `hours` 1–24 (24), `limit` 1–20 (10) | the error book's newest entries and the busiest class today |
 | `config` | `keys` (≤ 12, from the allowlist; default all) | the allowlist below. Anything else is refused and never read |
-| `model` | none | Dan's model, the newest failure in 24 h among `alfred.model.call.failed`, `alfred.job.failed` and `turn.failed`, and 24 h counts (Dan's replies ok/failed from the activity log) |
-| `logs` | `pattern` (required: `startup`, `plugin`, `tool`, `model`), `since` 1–60 min (10) | `SIGHTGLASS_SERVER_LOG` only, the last 512 KB, at most 40 lines, each shown as quoted data behind a `│` gutter. Lines without a leading timestamp are kept and shown as `--:--:--` |
+| `model` | none | Dan's model, the newest failure in 24 h among `alfred.model.call.failed`, `alfred.job.failed` and `turn.failed` (a failed reply carries no provider detail yet, and says so), and 24 h counts (Dan's replies ok/failed from the activity log; Alfred's counts read at most 200 each and say "at least 200" at the cap) |
+| `logs` | `pattern` (required: `startup`, `plugin`, `tool`, `model`), `since` 1–60 min (10) | `SIGHTGLASS_SERVER_LOG` only, the last 512 KB, at most 40 lines, each shown as quoted data behind a `│` gutter. Lines with a leading ISO time get the window; lines without one are counted and shown apart as "with no timestamp (possibly older)" |
 | `health` | `scope` (health_check's scopes, default all) | the same checks `health_check` runs: the summary line and only what is not ok |
 
 Every answer has a status: `ok`, `unknown` ("Not known: …", the system being honest, never a
@@ -84,11 +84,11 @@ the board is closed.
 ### No secrets
 
 1. Config is allowlist-first: unlisted values are never fetched.
-2. Every answer, Dan's "why" and each proposal pass the error book's redactor (keys, tokens, JWTs,
+2. Every answer (refusals too, which never echo the caller's input), Dan's "why", rejection reasons and each proposal pass the error book's redactor (keys, tokens, JWTs,
    emails, card and phone numbers).
 3. Then a final check: if any configured secret value (a setting whose name says KEY, TOKEN,
    SECRET, PASSWORD, COOKIE, CREDENTIAL or AUTH) still appears, the whole answer is replaced with
-   "Not known: answer withheld (secret match)" (a proposal is refused).
+   "Not known: answer withheld (secret match)"; a "why" or rejection reason becomes "[withheld: secret match]"; a proposal is refused.
 
 ## Proposals
 
@@ -121,7 +121,7 @@ reversible change, is a separate spec and not built.
 | `SIGHTGLASS_IDLE_SECONDS` | `900` | close after no interaction (60–7200) |
 | `SIGHTGLASS_GONE_SECONDS` | `90` | close after no heartbeat (20–900) |
 | `SIGHTGLASS_TOKEN` | unset | optional shared token, `?t=` on every page address; unset = the tailnet is the wall, as for the admin screen |
-| `SIGHTGLASS_SERVER_LOG` | unset | a log file for `logs` (and plugin load errors). A directory or missing file is rejected at start, never searched |
+| `SIGHTGLASS_SERVER_LOG` | `$DSH_HOME/logs/dsh.log` (set by the entrypoint) | a log file for `logs` (and plugin load errors). The entrypoint tees the container's output into it (docker logs keep everything too) and rotates it at 8 MB per start. A directory or missing file is rejected at start, never searched |
 | `SIGHTGLASS_MAX_LINES` | `40` | cap on `logs` lines (1–40) |
 | `SIGHTGLASS_RETENTION_DAYS` | `30` | session file retention |
 | `SIGHTGLASS_LOG_DIR` | `$DSH_HOME/sightglass` | session logs and summaries |
@@ -152,7 +152,10 @@ Odd values are clamped and logged once at start; they never stop the relay.
 
 - The page's cookie is kept across reloads of the same browser (the pack set a fresh one per
   load). A second Open from the browser that holds the open board attaches to it (200) instead of
-  conflicting. A reload still sends the best-effort close on `pagehide`.
+  conflicting. There is no close on `pagehide` (DeepSeek review): it made every reload end the
+  board, and a phone switching apps was recorded as "closed by you".
+- With the board off, `GET state.json` answers 200 `{on:false, reason}` so the page can say so;
+  POSTs stay 503. The cookie gets `Secure` when the request came over https (tailscale serve).
 - The capability manifest is a TS module (`sightglass-capabilities.ts`), so it ships in the bundle.
 - POST routes are served by one `prefix` route handler, because the web server's resource routes
   answer GET and HEAD only.

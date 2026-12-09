@@ -253,7 +253,7 @@ export const SIGHTGLASS_HTML = `<!doctype html>
     const s = st.session;
     if (st.on === false) {
       setHeader('', 'unavailable');
-      center([{ text: 'The board is off: SIGHTGLASS=0.' }]);
+      center([{ text: 'The board is off: ' + (st.reason || 'SIGHTGLASS=0') + '.' }]);
       $('actions').replaceChildren(); $('sub').textContent = '';
       return;
     }
@@ -315,6 +315,7 @@ export const SIGHTGLASS_HTML = `<!doctype html>
     try {
       const r = await fetch(url('/state.json' + (seq >= 0 && last && last.session && last.session.id === myId ? '?since=' + seq : '')), { cache: 'no-store', credentials: 'same-origin' });
       if (r.status === 401) { setHeader('', 'unavailable'); center([{ text: 'This board needs its token in the address (?t=…).' }]); return; }
+      if (!r.ok) throw new Error(String(r.status));
       const st = await r.json();
       if (last && last.session && st.session && last.session.id !== st.session.id) { shown.clear(); seq = -1; $('transcript').replaceChildren(); }
       last = st; lost = false;
@@ -344,12 +345,8 @@ export const SIGHTGLASS_HTML = `<!doctype html>
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { interacted = true; heartbeat(); poll(true); } });
   $('chip').addEventListener('click', () => { const a = $('aside'); const on = a.style.display !== 'block'; a.style.display = on ? 'block' : 'none'; a.dataset.shown = on ? '1' : ''; });
-  // Best effort only: the server's clocks are the real authority.
-  window.addEventListener('pagehide', () => {
-    if (myId && last && last.session && last.session.id === myId && !last.session.closedAt) {
-      fetch(url('/session/' + myId + '/close'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"reason":"user"}', keepalive: true, credentials: 'same-origin' }).catch(() => {});
-    }
-  });
+  // No close on pagehide: a reload re-attaches to this browser's board, and a page that is really
+  // gone is closed by the server's heartbeat clock as "stepped away", never as "closed by you".
   // A reload keeps the cookie: if this browser already holds the open board, carry on with it.
   fetch(url('/state.json'), { cache: 'no-store', credentials: 'same-origin' }).then(r => r.json()).then(st => {
     if (st.session && st.session.mine && !st.session.closedAt) myId = st.session.id;

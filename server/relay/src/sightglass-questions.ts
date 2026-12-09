@@ -83,7 +83,8 @@ export function check(kind: string, p: AskParams, manifest: Manifest = MANIFEST)
     model: [], logs: ['since', 'pattern'], health: ['scope'],
   }
   const odd = extra(allowed[kind as AskKind])
-  if (odd.length > 0) return refuse(`"${kind}" takes ${allowed[kind as AskKind].length ? allowed[kind as AskKind].join(', ') : 'no parameters'}, not ${odd.join(', ')}.`)
+  // Never echo the caller's input in a refusal: say what is allowed instead.
+  if (odd.length > 0) return refuse(`"${kind}" takes ${allowed[kind as AskKind].length ? `only ${allowed[kind as AskKind].join(', ')}` : 'no parameters'}.`)
   switch (kind as AskKind) {
     case 'capability': {
       const name = typeof p.name === 'string' ? p.name.trim() : ''
@@ -107,7 +108,7 @@ export function check(kind: string, p: AskParams, manifest: Manifest = MANIFEST)
       if (!given(p.keys)) return { ok: true, params: { keys: CONFIG_KEYS.map(k => k.key) } }
       if (!Array.isArray(p.keys) || p.keys.length === 0 || p.keys.length > 12 || !p.keys.every(k => typeof k === 'string')) return refuse('"config" keys must be a list of 1 to 12 names from the allowlist.')
       const off = (p.keys as string[]).filter(k => !CONFIG_KEYS.some(c => c.key === k))
-      if (off.length > 0) return refuse(`${off.map(k => `"${k.slice(0, 40)}"`).join(', ')} ${off.length === 1 ? 'is' : 'are'} not on the config allowlist. The board can be asked for: ${CONFIG_KEYS.map(c => c.key).join(', ')}.`)
+      if (off.length > 0) return refuse(`${off.length === 1 ? 'one of the keys is' : `${off.length} of the keys are`} not on the config allowlist. The board can be asked for: ${CONFIG_KEYS.map(c => c.key).join(', ')}.`)
       return { ok: true, params: { keys: [...new Set(p.keys as string[])] } }
     }
     case 'logs': {
@@ -255,6 +256,12 @@ const PATTERNS: Record<LogPattern, RegExp> = {
   tool: /\btools?\b|\btool\.[a-z_]+/i,
   model: /\b(model|provider|deepseek|anthropic|ollama|llm)\b/i,
 }
+/** The entrypoint prints this once per container start, before DSH starts (server/entrypoint.sh). */
+const START_BANNER = /\brelay: shipped \S+, installed\b/
+const FAILURE = /\b(fail(?:ed|s|ure)?|error|cannot find|could not load)\b/i
+/** The entrypoint's "bundles: not loading a, b (added at runtime, not pinned in the image)". */
+const DROPPED = /\bbundles: not loading (.+?) \(added at runtime/
+const mentions = (line: string, name: string) => new RegExp(`(^|[^\\w@/.-])${name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}($|[^\\w/.-])`).test(line)
 const STAMP = /^\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\]?\s*/
 
 /** A log line's own timestamp (an ISO time at its start), or undefined. */
@@ -296,6 +303,8 @@ export function leaksSecret(text: string, secrets: string[]): boolean {
 // ── renderers: one per kind, fixed code, plain text, ≤ 60 lines ─────────
 
 const MAX_RENDER_LINES = 60
+/** The model counts read at most this many entries per kind; at the cap the answer says "at least". */
+const COUNT_CAP = 200
 const pad = (s: string, n: number) => (s.length >= n ? s : s + ' '.repeat(n - s.length))
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
 const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16)
@@ -343,15 +352,21 @@ export function renderModel(f: {
   counts: { danOk: number | null; danFailed: number | null; alfredModelFailed: number; alfredJobsFailed: number }
 }): string {
   const lines = [f.current ? `Dan's model: ${f.current.provider}/${f.current.id}` : "Dan's model: not known"]
-  lines.push(f.last ? `last failure: ${hhmm(f.last.at)} UTC  ${f.last.kind}  ${clip(f.last.message, 160)}  [${f.last.source}]` : 'last failure: none in 24 h')
-  lines.push(`24 h: Dan's replies ${f.counts.danOk === null ? 'not known' : `${f.counts.danOk} ok, ${f.counts.danFailed} failed`} · Alfred model calls failed ${f.counts.alfredModelFailed} · Alfred jobs failed ${f.counts.alfredJobsFailed}`)
+  lines.push(f.last ? `last failure: ${hhmm(f.last.at)} UTC  ${f.last.kind}  ${clip(f.last.message, 160)}  [${f.last.source}]${f.last.kind === 'turn.failed' ? '  (no provider detail is recorded for Dan\'s failed replies)' : ''}` : 'last failure: none in 24 h')
+  const n = (v: number) => (v >= COUNT_CAP ? `at least ${COUNT_CAP}` : String(v))
+  lines.push(`24 h: Dan's replies ${f.counts.danOk === null ? 'not known' : `${f.counts.danOk} ok, ${f.counts.danFailed} failed`} · Alfred model calls failed ${n(f.counts.alfredModelFailed)} · Alfred jobs failed ${n(f.counts.alfredJobsFailed)}`)
   return fit(lines)
 }
 
-export function renderLogs(f: { pattern: string; since: number; lines: Array<{ at?: number; text: string }>; matched: number; total: number }): string {
-  const head = `${f.matched} of ${f.total} lines from the last ${f.since} min match "${f.pattern}"${f.matched > f.lines.length ? `; the newest ${f.lines.length} shown` : ''}`
+export function renderLogs(f: { pattern: string; since: number; lines: Array<{ at?: number; text: string }>; matched: number; total: number; undated?: Array<{ text: string }>; undatedMatched?: number }): string {
+  const head = `${f.matched} of ${f.total} timestamped lines from the last ${f.since} min match "${f.pattern}"${f.matched > f.lines.length ? `; the newest ${f.lines.length} shown` : ''}`
   // Each line is quoted data behind a gutter: it is shown, never followed.
-  return fit([head, ...f.lines.map(l => `  ${l.at === undefined ? '--:--:--' : new Date(l.at).toISOString().slice(11, 19)} │ ${clip(l.text, 220)}`)])
+  const out = [head, ...f.lines.map(l => `  ${l.at === undefined ? '--:--:--' : new Date(l.at).toISOString().slice(11, 19)} │ ${clip(l.text, 220)}`)]
+  if (f.undatedMatched) {
+    out.push(`${f.undatedMatched} matching line${f.undatedMatched === 1 ? '' : 's'} with no timestamp (possibly older than ${f.since} min)${f.undatedMatched > (f.undated?.length ?? 0) ? `; the last ${f.undated?.length ?? 0} shown` : ''}`)
+    for (const l of f.undated ?? []) out.push(`  --:--:-- │ ${clip(l.text, 220)}`)
+  }
+  return fit(out)
 }
 
 // ── adapters ─────────────────────────────────────────────────────────────
@@ -389,7 +404,9 @@ async function answer(kind: AskKind, params: Record<string, unknown>, deps: Ques
       }
       const bundles = Array.isArray(pkg.dsh?.profile?.bundles) ? (pkg.dsh!.profile!.bundles as unknown[]).filter((b): b is string => typeof b === 'string') : []
       const deps2 = Object.keys(pkg.dependencies ?? {})
-      // Load errors come only from the configured log, never from a search for one.
+      // Load errors come only from the configured log, never from a search for one, and only from
+      // this start: lines after the entrypoint's last "relay: shipped" banner. Without a banner in the
+      // tail, a failure line cannot be tied to this start, so it is never reported as "failed".
       let logLines: string[] | undefined
       let logState = 'not configured'
       if (deps.serverLog?.path !== undefined) {
@@ -397,19 +414,36 @@ async function answer(kind: AskKind, params: Record<string, unknown>, deps: Ques
       } else if (deps.serverLog?.rejected) {
         logState = 'rejected at startup'
       }
-      const failLine = (name: string) => logLines?.slice().reverse().find(l => l.includes(name) && /\b(fail(?:ed|s)?|error|cannot find|could not load|not loading)\b/i.test(l))
+      let thisStart: string[] | undefined
+      if (logLines !== undefined) {
+        const boot = logLines.map(l => START_BANNER.test(l)).lastIndexOf(true)
+        if (boot >= 0) thisStart = logLines.slice(boot + 1)
+        else logState = 'read, but this start is not in it'
+      }
+      const lastAbout = (name: string) => thisStart?.slice().reverse().find(l => mentions(l, name))
+      const staleFailure = (name: string) => thisStart === undefined && logLines?.some(l => mentions(l, name) && FAILURE.test(l))
+      const dropped = new Set(thisStart?.flatMap(l => DROPPED.exec(l)?.[1]?.split(',').map(x => x.trim()) ?? []) ?? [])
       const rows: PluginRow[] = []
       for (const name of [...bundles, ...deps2.filter(d => !bundles.includes(d))].slice(0, 40)) {
         const version = installedVersion(deps.profileDir, name)
         const pinned = bundles.includes(name)
-        const failed = failLine(name)
+        const last = pinned ? lastAbout(name) : undefined
         const ev = LOAD_EVIDENCE[name]
-        if (!pinned) rows.push({ name, version, state: 'not loaded', why: 'installed but not in the profile\'s bundles (added at runtime, dropped at start)' })
-        else if (failed !== undefined) rows.push({ name, version, state: 'failed', why: clip(scrub(failed.replace(STAMP, '')).text.trim(), 160) })
-        else if (version === null) rows.push({ name, version, state: 'unknown', why: 'pinned, but its module is not installed' })
-        else if (ev?.self || (ev?.tool !== undefined && deps.tool(ev.tool))) rows.push({ name, version, state: 'loaded', why: ev.label })
-        else if (ev?.tool !== undefined) rows.push({ name, version, state: 'unknown', why: `pinned and installed, but ${ev.tool} is not registered` })
-        else rows.push({ name, version, state: 'unknown', why: 'pinned and installed; nothing confirms it loaded' })
+        if (!pinned) {
+          rows.push({ name, version, state: 'not loaded', why: dropped.has(name) ? 'added at runtime; the entrypoint dropped it at this start (not pinned in the image)' : 'installed but not in dsh.profile.bundles, so this profile does not load it' })
+        } else if (last !== undefined && FAILURE.test(last) && !DROPPED.test(last)) {
+          rows.push({ name, version, state: 'failed', why: clip(scrub(last.replace(STAMP, '')).text.trim(), 160) })
+        } else if (version === null) {
+          rows.push({ name, version, state: 'unknown', why: 'pinned, but its module is not installed' })
+        } else if (ev?.self || (ev?.tool !== undefined && deps.tool(ev.tool))) {
+          rows.push({ name, version, state: 'loaded', why: ev.label })
+        } else if (staleFailure(name)) {
+          rows.push({ name, version, state: 'unknown', why: 'a failure line is in the log, but not from this start' })
+        } else if (ev?.tool !== undefined) {
+          rows.push({ name, version, state: 'unknown', why: `pinned and installed, but ${ev.tool} is not registered` })
+        } else {
+          rows.push({ name, version, state: 'unknown', why: 'pinned and installed; nothing confirms it loaded' })
+        }
       }
       const findings = rows.filter(r => r.state === 'failed').map(r => `plugin ${r.name} failed to load`)
       const facts = { profile: deps.profileDir.split('/').pop() ?? 'jarvis', rows, log: logState }
@@ -431,9 +465,9 @@ async function answer(kind: AskKind, params: Record<string, unknown>, deps: Ques
     case 'model': {
       const book = deps.book?.()
       if (book === undefined) return unknown('the error book is off')
-      const modelFails = book.find({ hours: 24, kind: 'alfred.model.call.failed', limit: 200 })
-      const jobFails = book.find({ hours: 24, kind: 'alfred.job.failed', limit: 200 })
-      const turnFails = book.find({ hours: 24, kind: 'turn.failed', limit: 200 })
+      const modelFails = book.find({ hours: 24, kind: 'alfred.model.call.failed', limit: COUNT_CAP })
+      const jobFails = book.find({ hours: 24, kind: 'alfred.job.failed', limit: COUNT_CAP })
+      const turnFails = book.find({ hours: 24, kind: 'turn.failed', limit: COUNT_CAP })
       const last = [...modelFails, ...jobFails, ...turnFails].sort((a, b) => b.at - a.at)[0]
       const turns = deps.turns?.()
       const m = deps.model?.()
@@ -455,12 +489,19 @@ async function answer(kind: AskKind, params: Record<string, unknown>, deps: Ques
       let all: string[]
       try { all = tailLines(deps.serverLog.path) } catch { return unknown('the server log could not be read') }
       const from = deps.now() - Number(params.since) * 60_000
-      const recent = all.map(text => ({ at: lineTime(text), text })).filter(l => l.at === undefined || l.at >= from)
       const re = PATTERNS[params.pattern as LogPattern]
-      const hits = recent.filter(l => re.test(l.text))
+      const timed = all.map(text => ({ at: lineTime(text), text }))
+      // Lines with their own time get the window; lines without one cannot be placed in it, so they
+      // are counted and shown apart as "possibly older", never passed off as recent.
+      const inWindow = timed.filter(l => l.at !== undefined && l.at >= from)
+      const untimed = timed.filter(l => l.at === undefined)
+      const hits = inWindow.filter(l => re.test(l.text))
+      const loose = untimed.filter(l => re.test(l.text))
       const max = Math.max(1, Math.min(40, deps.maxLines ?? 40))
-      const lines = hits.slice(-max).map(l => ({ ...(l.at === undefined ? {} : { at: l.at }), text: l.text.replace(STAMP, '') }))
-      const facts = { pattern: String(params.pattern), since: Number(params.since), lines, matched: hits.length, total: recent.length }
+      const looseMax = Math.min(loose.length, Math.max(0, max - Math.min(hits.length, max)), 15)
+      const lines = hits.slice(-(max - looseMax)).map(l => ({ at: l.at!, text: l.text.replace(STAMP, '') }))
+      const undated = looseMax > 0 ? loose.slice(-looseMax).map(l => ({ text: l.text })) : []
+      const facts = { pattern: String(params.pattern), since: Number(params.since), lines, matched: hits.length, total: inWindow.length, undated, undatedMatched: loose.length }
       return { status: 'ok', text: renderLogs(facts), facts }
     }
     case 'health': {
@@ -492,7 +533,9 @@ export async function ask(kind: string, p: AskParams, deps: QuestionDeps): Promi
   const checked = check(kind, p, deps.manifest ?? MANIFEST)
   if (!checked.ok) {
     const question = (KINDS as readonly string[]).includes(kind) ? `${kind[0]!.toUpperCase()}${kind.slice(1)}: with parameters the board does not take` : `A kind the board does not answer ("${scrub(kind.slice(0, 40)).text}")`
-    return { status: 'refused', kind, question, text: checked.refusal, redactions: 0 }
+    const r = scrub(checked.refusal)
+    if (leaksSecret(r.text, secretValues(deps.env))) return { status: 'refused', kind, question, text: 'Refused: those parameters are not allowed (refusal withheld: secret match).', redactions: r.redactions }
+    return { status: 'refused', kind, question, text: r.text, redactions: r.redactions }
   }
   const question = questionText(kind, checked.params)
   let raw: Raw
