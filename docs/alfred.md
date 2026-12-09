@@ -42,7 +42,9 @@ So Alfred gets his own sealed box, and that box is what "full access" means here
   away (`ALFRED_LLM_UPSTREAM=https://api.anthropic.com`, a `claude-*` `ALFRED_MODEL`).
 - **When the model fails.** Before every job (and every read-only question) the
   relay asks the gate for one tiny model call (`POST /model/probe`, one token out).
-  If it fails, no job is opened and nothing is spent; Dan gets one readable line,
+  If it fails for a reason that will not pass by itself (bad key, no credit, no such
+  model, no key), no job is opened and nothing is spent; a rate limit, an overload
+  or a 5xx is left to the job's own retries. Dan gets one readable line,
   such as `Alfred's model call failed: DeepSeek 401 invalid API key (gate settings):
   Authentication Fails (model deepseek-v4-pro)`. A call that fails during a job ends
   the job with the same kind of line. Every failure is in the gate's audit log

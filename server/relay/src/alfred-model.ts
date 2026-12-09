@@ -60,6 +60,20 @@ export function readProbe(status: number, body: Record<string, unknown>): ProbeR
   return { ok: false, line: str(body.line, 600) || (failure ? lineOf(failure) : 'the model probe failed without a reason'), ...(failure ? { failure } : {}) }
 }
 
+/**
+ * A failure that will not pass by itself (bad key, no credit, no such model, no key at all), so
+ * a job must not open. A rate limit, an overload, a 5xx or a moment unreachable is left to the
+ * job's own retries.
+ */
+export function isLasting(r: ProbeResult): boolean {
+  if (r.ok) return false
+  const f = r.failure
+  if (f === undefined) return false
+  if ([401, 402, 403, 404].includes(f.http_status)) return true
+  if (f.error_code === 'no_key') return true
+  return f.http_status === 400 && /credit|balance|quota|model/i.test(`${f.error_code} ${f.error_message}`)
+}
+
 /** The same line the gate writes, for a failure that came without one. */
 export function lineOf(f: ModelFailure): string {
   const head = f.http_status === 0 ? `${f.provider} unreachable` : `${f.provider} ${f.http_status}`

@@ -1,7 +1,7 @@
 // Unit tests for Alfred's rules: plans, receipts, branches and the tool guard.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { describeError, changesCode, failedRun, checkPlan, isTestRun, classifyShell, shellParts, planTestCommands, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
+import { describeError, planModel, changesCode, failedRun, checkPlan, isTestRun, classifyShell, shellParts, planTestCommands, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
 
 const plan = `# Dark mode for the sketch pad
 
@@ -202,4 +202,13 @@ test('describeError: DSH turn errors are objects, never "[object Object]"', () =
   assert.equal(describeError({ message: `401: ${JSON.stringify({ message: line })}`, code: 'AUTHENTICATION', status: 401 }), line)
   assert.equal(describeError({ message: `400 ${JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: line } })}` }), line)
   assert.equal(describeError({ message: 'Bad {json', status: 502 }), 'Bad {json (502)')
+})
+
+test('planModel: pro and flash; a family with no allowed id does not stop the search', () => {
+  const allowed = ['deepseek-v4-pro', 'deepseek-flash']
+  assert.equal(planModel('# T\n\n## Model\nflash (deepseek-flash)\n', allowed), 'deepseek-flash')
+  assert.equal(planModel('# T\n\n## Model\npro\n', allowed), 'deepseek-v4-pro')
+  assert.equal(planModel('# T\n\n## Model\nflash, not opus\n', allowed), 'deepseek-flash')
+  assert.equal(planModel('# T\n\n## Model\nsonnet\n', allowed), undefined)
+  assert.equal(describeError({ message: 'could not read GitHub: 404 {"message":"Not Found"}' }), 'could not read GitHub: 404 Not Found')
 })

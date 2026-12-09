@@ -34,7 +34,7 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
-  ALFRED_PROMPT, DENIED_TOOLS, describeError, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planModel, planTestCommands, missingSections, refusal, sha256,
+  ALFRED_PROMPT, DEFAULT_MODELS, DENIED_TOOLS, describeError, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planModel, planTestCommands, missingSections, refusal, sha256,
   type Mode,
 } from './rules.js'
 import { warm, type WarmResult } from './warm.js'
@@ -120,7 +120,7 @@ function readSettings(): Settings {
     gitName: process.env.ALFRED_GIT_NAME ?? 'Alfred (Dan\'s developer)',
     gitEmail: process.env.ALFRED_GIT_EMAIL ?? 'alfred@jarvis.invalid',  // .invalid is reserved: no GitHub account can claim it, so commits show plain "Alfred"
     goalRounds: Number(process.env.ALFRED_GOAL_ROUNDS ?? 30),
-    models: (process.env.ALFRED_MODELS ?? 'deepseek-v4-pro,deepseek-flash').split(',').map(m => m.trim()).filter(Boolean),
+    models: (process.env.ALFRED_MODELS ?? DEFAULT_MODELS.join(',')).split(',').map(m => m.trim()).filter(Boolean),
   }
 }
 
@@ -495,7 +495,7 @@ export function apply(ctx: Context): void {
         output: ok,
         async execute(args) {
           if (j.ask) return { ok: false, message: 'This is a read-only question: answer it in words; there is no plan.' }
-          const check = checkPlan(j.id, args.markdown)
+          const check = checkPlan(j.id, args.markdown, s.models)
           if (!check.ok) return { ok: false, message: `Not saved: ${check.problems.join('; ')}.` }
           const version = (j.plans.at(-1)?.version ?? 0) + 1
           j.plans.push({ version, text: args.markdown })
@@ -515,7 +515,7 @@ export function apply(ctx: Context): void {
         },
         output: ok,
         async execute(args) {
-          const check = checkPlan(j.id, args.markdown)
+          const check = checkPlan(j.id, args.markdown, s.models)
           if (!check.ok) return { ok: false, message: `Not saved: ${check.problems.join('; ')}.` }
           if (check.branch !== j.approval?.branch) return { ok: false, message: `Keep the approved branch, ${j.approval?.branch}.` }
           const version = (j.plans.at(-1)?.version ?? 0) + 1
@@ -945,7 +945,7 @@ export function apply(ctx: Context): void {
     } catch (e) {
       return `refused: could not check the approval with the gate (${errorText(e)})`
     }
-    const check = checkPlan(j.id, plan.text)
+    const check = checkPlan(j.id, plan.text, s.models)
     if (check.branch !== a.branch) return `refused: the approval names ${a.branch} but the plan names ${check.branch}`
     const amendment = j.approval !== undefined
     j.approval = a

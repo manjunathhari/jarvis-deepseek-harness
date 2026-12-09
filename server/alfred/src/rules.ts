@@ -49,6 +49,9 @@ export interface PlanCheck { ok: boolean; problems: string[]; branch?: string; b
 /** The most a plan may ask for (the relay and the gate enforce it too). */
 export const MAX_PLAN_BUDGET_USD = 25
 
+/** The models a plan's ## Model may pick when ALFRED_MODELS is not set. */
+export const DEFAULT_MODELS = ['deepseek-v4-pro', 'deepseek-flash'] as const
+
 /** The model the plan asks for in its optional ## Model section, as one of the allowed ids. */
 export function planModel(markdown: string, allowed: readonly string[]): string | undefined {
   const text = section(markdown, 'Model').toLowerCase()
@@ -57,7 +60,9 @@ export function planModel(markdown: string, allowed: readonly string[]): string 
   const full = allowed.find(m => text.includes(m.toLowerCase()))
   if (full) return full
   for (const family of ['opus', 'sonnet', 'haiku', 'pro', 'flash']) {
-    if (new RegExp(`\\b${family}\\b`).test(text)) return allowed.find(m => m.toLowerCase().includes(family))
+    if (!new RegExp(`\\b${family}\\b`).test(text)) continue
+    const id = allowed.find(m => m.toLowerCase().includes(family))
+    if (id !== undefined) return id
   }
   return undefined
 }
@@ -76,7 +81,7 @@ export function planBudgetUsd(markdown: string): number | undefined {
 }
 
 /** A plan is accepted only with every section and a valid branch for this job. */
-export function checkPlan(job: string, markdown: string): PlanCheck {
+export function checkPlan(job: string, markdown: string, models: readonly string[] = DEFAULT_MODELS): PlanCheck {
   const problems: string[] = []
   if (!/^#\s+\S/m.test(markdown)) problems.push('start with a "# Title" line')
   const missing = missingSections(markdown, PLAN_SECTIONS)
@@ -88,7 +93,7 @@ export function checkPlan(job: string, markdown: string): PlanCheck {
   const budgetUsd = planBudgetUsd(markdown)
   if (!missing.includes('Estimate') && budgetUsd === undefined) problems.push('## Estimate must give the cost in US dollars, like "40 minutes, $3": that is the build\'s budget')
   else if (budgetUsd !== undefined && budgetUsd > MAX_PLAN_BUDGET_USD) problems.push(`the estimate ($${budgetUsd}) is over the $${MAX_PLAN_BUDGET_USD} a plan may ask for: split the work into smaller jobs`)
-  if (section(markdown, 'Model') && planModel(markdown, ['deepseek-v4-pro', 'deepseek-flash', 'claude-haiku', 'claude-sonnet', 'claude-opus']) === undefined) problems.push('## Model, when given, must name pro or flash (or, on Claude, haiku, sonnet or opus)')
+  if (section(markdown, 'Model') && planModel(markdown, models) === undefined) problems.push(`## Model, when given, must name one of: ${models.join(', ')}`)
   if (markdown.length > 60_000) problems.push('keep the plan under 60,000 characters')
   return { ok: problems.length === 0, problems, ...(branch !== undefined && validBranch(job, branch) ? { branch } : {}), ...(budgetUsd !== undefined ? { budgetUsd } : {}) }
 }
@@ -366,6 +371,9 @@ function unwrapJson(message: string): string {
     const v = JSON.parse(message.slice(at)) as Record<string, unknown>
     const inner = typeof v.error === 'object' && v.error !== null ? v.error as Record<string, unknown> : undefined
     const text = [v.message, inner?.message].find(x => typeof x === 'string' && x.trim() !== '') as string | undefined
-    return text ?? message
+    if (text === undefined) return message
+    // A bare status ("401: ") adds nothing to the gate's line; any other prefix is kept.
+    const prefix = message.slice(0, at)
+    return /^\s*\d{3}\s*:?\s*$/.test(prefix) || prefix.trim() === '' ? text : `${prefix.trimEnd()} ${text}`
   } catch { return message }
 }

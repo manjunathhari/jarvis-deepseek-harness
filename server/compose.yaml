@@ -245,6 +245,7 @@ services:
       ALFRED_BASE_BRANCH: ${ALFRED_BASE_BRANCH:-main}
       # Alfred's model: DeepSeek's Anthropic-style API (the gate's default upstream) with the server's
       # DeepSeek key. For Claude again: ALFRED_LLM_UPSTREAM=https://api.anthropic.com + ALFRED_MODEL.
+      ALFRED_LLM_UPSTREAM: ${ALFRED_LLM_UPSTREAM:-https://api.deepseek.com/anthropic}
       ALFRED_MODEL: ${ALFRED_MODEL:-deepseek-v4-pro}
       ALFRED_DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       # Dan's key is the Anthropic fallback when the file has no ALFRED_ANTHROPIC_API_KEY.

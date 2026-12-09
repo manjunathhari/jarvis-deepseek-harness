@@ -1,7 +1,7 @@
 // Unit tests for Alfred's model probe and its error book entries (relay/src/alfred-model.ts).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { failureEntry, lineOf, MODEL_FAILED_KIND, readFailure, readProbe } from '../src/alfred-model.ts'
+import { failureEntry, isLasting, lineOf, MODEL_FAILED_KIND, readFailure, readProbe } from '../src/alfred-model.ts'
 import { fingerprint } from '../src/errors.ts'
 
 const credit = { provider: 'Anthropic', model: 'claude-sonnet-5-5', http_status: 400, error_code: 'invalid_request_error', error_message: 'Your credit balance is too low to access the Anthropic API.', request_id: 'req_011' }
@@ -36,4 +36,17 @@ test('the error book entry: one class per provider, status, code and model; no p
   assert.equal(fingerprint(again.kind, again.message), fingerprint(e.kind, e.message))
   const down = failureEntry({ ...credit, http_status: 0, error_code: 'unreachable' }, 'health')
   assert.equal(down.message, 'Anthropic unreachable (model claude-sonnet-5-5)')
+})
+
+test('only a lasting failure keeps a job from opening; a rate limit or overload is left to its retries', () => {
+  const p = (over) => ({ ok: false, line: 'x', failure: { ...credit, ...over } })
+  assert.equal(isLasting(p({})), true, 'out of credit')
+  assert.equal(isLasting(p({ http_status: 401, error_code: 'authentication_error', error_message: 'invalid x-api-key' })), true)
+  assert.equal(isLasting(p({ http_status: 404, error_code: 'not_found_error', error_message: 'model' })), true)
+  assert.equal(isLasting(p({ http_status: 0, error_code: 'no_key', error_message: 'no model key' })), true)
+  assert.equal(isLasting(p({ http_status: 429, error_code: 'rate_limit_error', error_message: 'slow down' })), false)
+  assert.equal(isLasting(p({ http_status: 529, error_code: 'overloaded_error', error_message: 'Overloaded' })), false)
+  assert.equal(isLasting(p({ http_status: 0, error_code: 'unreachable', error_message: 'dns' })), false)
+  assert.equal(isLasting({ ok: false, line: 'cannot reach the gate' }), false)
+  assert.equal(isLasting({ ok: true }), false)
 })

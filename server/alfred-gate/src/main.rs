@@ -564,6 +564,10 @@ async fn llm(State(s): State<S>, Path(rest): Path<String>, RawQuery(query): RawQ
         let f = model_failure(&s.cfg.llm_provider, &model, status.as_u16(), &bytes[..bytes.len().min(64 * 1024)], &request_id);
         return model_failed(&s, &job_id, f, status);
     }
+    // A failure that a retry got past is not why the job ends: only the latest call counts.
+    if job.model_failure.is_some() {
+        s.with_job(&job_id, |j| j.model_failure = None);
+    }
     let content_type = res.headers().get("content-type").cloned().unwrap_or(HeaderValue::from_static("application/json"));
     let guard = UsageGuard { state: s.clone(), job: job_id, model, scanner: Arc::new(Mutex::new(UsageScanner::default())) };
     let stream = res.bytes_stream().map(move |chunk| {

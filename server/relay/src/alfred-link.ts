@@ -18,7 +18,7 @@ import {
 } from './alfred.js'
 import type { ArtifactStore } from './artifacts.js'
 import { BOARD_TITLE, cleanBoard, renderJobsBoard } from './alfred-board.js'
-import { failureEntry, readFailure, readProbe, type ModelFailure, type ProbeResult } from './alfred-model.js'
+import { failureEntry, isLasting, readFailure, readProbe, type ModelFailure, type ProbeResult } from './alfred-model.js'
 import type { ErrorInput } from './errors.js'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -384,7 +384,7 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   async function openJob(request: string, context: string | undefined, trusted: boolean, owner: unknown): Promise<{ ok: boolean; message: string; jobId?: string }> {
     // Fail fast and free: no job number, no budget and no checkout until his model answers.
     const probe = await probeModel('start')
-    if (!probe.ok) return { ok: false, message: `Alfred's model call failed: ${probe.line}. No job was opened and nothing was spent.` }
+    if (isLasting(probe)) return { ok: false, message: `Alfred's model call failed: ${probe.line}. No job was opened and nothing was spent.` }
     const j = store.create(request.slice(0, 20_000), context?.slice(0, 20_000), trusted)
     owners.set(j.id, owner)
     store.audit(j, { event: 'start', request: j.request.slice(0, 300), trusted: j.trusted, by: (owner as { device?: string } | undefined)?.device })
@@ -406,7 +406,7 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   let askCount = (() => { try { return Number((JSON.parse(readFileSync(askFile, 'utf8')) as { count?: number }).count) || 0 } catch { return 0 } })()
   async function askAlfred(question: string, opts: { plugin?: string; context?: string; budgetUsd: number; timeoutMs?: number }): Promise<{ ok: boolean; id: string; answer: string }> {
     const probe = await probeModel('ask')
-    if (!probe.ok) return { ok: false, id: '', answer: `Alfred's model call failed: ${probe.line}` }
+    if (isLasting(probe)) return { ok: false, id: '', answer: `Alfred's model call failed: ${probe.line}` }
     askCount += 1
     const id = `q${askCount}`
     try { mkdirSync(s.dir, { recursive: true }); writeFileSync(askFile, JSON.stringify({ count: askCount })) } catch { /* counted in memory */ }
