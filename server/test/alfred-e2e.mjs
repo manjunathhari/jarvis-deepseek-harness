@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import WebSocket from 'ws'
 
@@ -332,6 +332,55 @@ await check('9. the developer loop: helpers (checked, at most 5), a failing test
   assert.match(page, /over budget/)
   assert.match(page, /today \$\d+\.\d\d on \d+ jobs/)
   return `${helpers.length} helpers, fixed a failing test and a failing check`
+})
+
+// 10 ────────────────────────────────────────────────────────────────────────
+await check("10. a broken model key: the job is refused in a second with a readable 401, health_check and the error book say so; a key that dies mid-job fails readably too", async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const bookRows = () => {
+    const db = new DatabaseSync(join(process.env.DSH_HOME_DAN, 'jarvis-errors', 'errors.db'), { readOnly: true })
+    try { return db.prepare("SELECT message, detail, source FROM book_entries WHERE kind = 'alfred.model.call.failed' ORDER BY at").all() } finally { db.close() }
+  }
+  const jobsBefore = existsSync(jobsDir) ? readdirSync(jobsDir).length : 0
+  writeFileSync(process.env.MOCK_LLM_BROKEN, 'all')
+  try {
+    const started = Date.now()
+    const t = await turn('ask alfred for a key check job')
+    assert.match(t.reply, /Alfred's model call failed: 127\.0\.0\.1 401 invalid API key \(gate settings\): invalid x-api-key \(model [^,]+, request req_mock_401\)\. No job was opened and nothing was spent\./)
+    assert.doesNotMatch(t.reply, /object Object/)
+    assert.ok(Date.now() - started < 5_000, `refused in ${Date.now() - started} ms`)
+    assert.equal(readdirSync(jobsDir).length, jobsBefore, 'no job was opened')
+    const probe = gateAudit().filter(l => l.action === 'model.probe').at(-1)
+    assert.equal(probe.ok, false)
+    assert.equal(probe.detail.failed.http_status, 401)
+    const h = await fetch(`${gateUrl}/model/probe`, { method: 'POST', headers: { authorization: 'Bearer alfred-secret-0123456789abcdef', 'content-type': 'application/json' }, body: '{}' }).then(r => r.json())
+    assert.equal(h.ok, false)
+    assert.match(h.line, /401 invalid API key/)
+    const rows = bookRows()
+    assert.ok(rows.some(r => /^127\.0\.0\.1 401 authentication_error \(model /.test(r.message) && /^start; invalid x-api-key; request req_mock_401/.test(r.detail ?? '')), JSON.stringify(rows))
+    assert.ok(rows.every(r => !/key check job/.test(`${r.message} ${r.detail}`)), 'no user text in the book')
+  } finally {
+    writeFileSync(process.env.MOCK_LLM_BROKEN, '')
+  }
+  // The key works again: the probe passes and the gate says which model answered.
+  const ok = await fetch(`${gateUrl}/model/probe`, { method: 'POST', headers: { authorization: 'Bearer alfred-secret-0123456789abcdef', 'content-type': 'application/json' }, body: '{}' }).then(r => r.json())
+  assert.equal(ok.ok, true)
+  // A key that dies after the job opened: his model call fails with the provider's reason, never "[object Object]".
+  writeFileSync(process.env.MOCK_LLM_BROKEN, 'chat')
+  try {
+    const t = await turn('ask alfred for a key check job')
+    const id = /Opened Alfred job (j\d+)/.exec(t.reply)?.[1]
+    assert.ok(id, t.reply)
+    const said = await heard(new RegExp(`alfred ${id} \\(failed\\)`), 60_000)
+    assert.doesNotMatch(said, /object Object/)
+    const view = await workerJob(id)
+    assert.match(view.note ?? '', /^Alfred's model call failed: 127\.0\.0\.1 401 invalid API key \(gate settings\): Authentication Fails, Your api key is invalid \(model mock-alfred, request req_mock_chat\)/)
+    await new Promise(r => setTimeout(r, 1_500))
+    assert.ok(bookRows().some(r => /^127\.0\.0\.1 401 invalid_api_key \(model mock-alfred\)$/.test(r.message) && r.detail?.startsWith(`job ${id};`)), JSON.stringify(bookRows()))
+    return `refused before opening a job; ${id} stopped with "${(view.note ?? '').slice(0, 90)}"`
+  } finally {
+    writeFileSync(process.env.MOCK_LLM_BROKEN, '')
+  }
 })
 
 ws.close()

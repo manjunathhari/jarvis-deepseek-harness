@@ -18,6 +18,8 @@ import {
 } from './alfred.js'
 import type { ArtifactStore } from './artifacts.js'
 import { BOARD_TITLE, cleanBoard, renderJobsBoard } from './alfred-board.js'
+import { failureEntry, isLasting, readFailure, readProbe, type ModelFailure, type ProbeResult } from './alfred-model.js'
+import type { ErrorInput } from './errors.js'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -35,6 +37,8 @@ export interface AlfredHost {
   show?(artifactId: string, onlyIfOpen: boolean): Promise<{ ok: boolean; error?: string }>
   /** The user's time zone, for the Jobs dashboard's clock and "today". */
   timeZone?(): string
+  /** File an entry in the error book (absent or a no-op when the book is off). */
+  reportError?(entry: ErrorInput): void
 }
 
 export interface AlfredRuntime {
@@ -47,6 +51,8 @@ export interface AlfredRuntime {
    * build. With plugin (github:owner/repo#<commit>), Alfred reads that exact commit's source.
    */
   ask(question: string, opts: { plugin?: string; context?: string; budgetUsd: number; timeoutMs?: number }): Promise<{ ok: boolean; id: string; answer: string }>
+  /** One minimal model call through the gate (health_check's alfred.model). */
+  probeModel(): Promise<ProbeResult>
 }
 
 interface WorkerEvent {
@@ -98,6 +104,36 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   const gate = (path: string, init: RequestInit = {}, timeoutMs?: number) => call(s.gateUrl, path, { ...init, relay: true }, timeoutMs)
 
   const say = (j: AlfredJob, what: string) => host.notify(noticeLine(j, what), owners.get(j.id))
+
+  // ── Alfred's model: probed before any job opens, and every failure filed in the error book ──
+  const book = (f: ModelFailure, where: 'start' | 'job' | 'ask' | 'health', job?: string) => {
+    try { host.reportError?.(failureEntry(f, where, job)) } catch (e) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(e)}`) }
+  }
+  async function probeModel(where: 'start' | 'ask' | 'health'): Promise<ProbeResult> {
+    let r: ProbeResult
+    try {
+      const g = await gate('/model/probe', { method: 'POST', body: '{}' }, 25_000)
+      r = readProbe(g.status, g.body)
+    } catch (e) {
+      r = { ok: false, line: `cannot reach Alfred's gate (${errorText(e)})` }
+    }
+    if (!r.ok) {
+      ctx.logger.warn(`jarvis-relay: Alfred's model probe failed: ${r.line}`)
+      if (r.failure) book(r.failure, where)
+    }
+    return r
+  }
+  /** After a job or ask stops: if the gate saw its model call fail, file that (once per job). */
+  const booked = new Set<string>()
+  async function bookJobFailure(id: string, where: 'job' | 'ask'): Promise<string | undefined> {
+    if (booked.has(id)) return undefined
+    const g = await gate(`/jobs/${id}`, {}, 5_000).catch(() => undefined)
+    const f = g?.status === 200 ? readFailure(g.body.model_failure) : undefined
+    if (f === undefined) return undefined
+    booked.add(id)
+    book(f, where, id)
+    return `${f.provider} ${f.http_status || 'unreachable'}`
+  }
 
   const setState = (j: AlfredJob, state: JobState, note: string) => {
     j.state = state
@@ -184,6 +220,7 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         if (state === 'awaiting_review' || state === 'checking' || (state === 'done' && j.state !== 'done')) { j.note = e.text ?? j.note; store.save(j); break }
         setState(j, state, e.text ?? '')
         store.audit(j, { event: 'state', state, note: e.text })
+        if (state === 'failed') void bookJobFailure(j.id, 'job').catch(() => undefined)
         if (state !== before && (state === 'building' || state === 'failed' || state === 'cancelled')) {
           say(j, state === 'building' ? `Alfred started building (${e.text || 'on the approved branch'}).`
             : state === 'failed' ? `the job stopped: ${e.text}.${j.receiptArtifact ? ` Partial receipt: artifact ${j.receiptArtifact}.` : ''}`
@@ -252,7 +289,10 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         failures = 0
         const v = res.body as WorkerView
         for (const e of v.events ?? []) await take(j, e)
-        if (v.state && ENDED.has(v.state) && j.state !== v.state && v.state !== 'done') setState(j, v.state, v.note ?? '')
+        if (v.state && ENDED.has(v.state) && j.state !== v.state && v.state !== 'done') {
+          setState(j, v.state, v.note ?? '')
+          if (v.state === 'failed') void bookJobFailure(j.id, 'job').catch(() => undefined)
+        }
         if (ENDED.has(j.state)) break
       }
     } finally {
@@ -342,6 +382,9 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   for (const j of store.open()) void watch(j)
 
   async function openJob(request: string, context: string | undefined, trusted: boolean, owner: unknown): Promise<{ ok: boolean; message: string; jobId?: string }> {
+    // Fail fast and free: no job number, no budget and no checkout until his model answers.
+    const probe = await probeModel('start')
+    if (isLasting(probe)) return { ok: false, message: `Alfred's model call failed: ${probe.line}. No job was opened and nothing was spent.` }
     const j = store.create(request.slice(0, 20_000), context?.slice(0, 20_000), trusted)
     owners.set(j.id, owner)
     store.audit(j, { event: 'start', request: j.request.slice(0, 300), trusted: j.trusted, by: (owner as { device?: string } | undefined)?.device })
@@ -362,6 +405,8 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   const askFile = join(s.dir, 'asks.json')
   let askCount = (() => { try { return Number((JSON.parse(readFileSync(askFile, 'utf8')) as { count?: number }).count) || 0 } catch { return 0 } })()
   async function askAlfred(question: string, opts: { plugin?: string; context?: string; budgetUsd: number; timeoutMs?: number }): Promise<{ ok: boolean; id: string; answer: string }> {
+    const probe = await probeModel('ask')
+    if (isLasting(probe)) return { ok: false, id: '', answer: `Alfred's model call failed: ${probe.line}` }
     askCount += 1
     const id = `q${askCount}`
     try { mkdirSync(s.dir, { recursive: true }); writeFileSync(askFile, JSON.stringify({ count: askCount })) } catch { /* counted in memory */ }
@@ -387,6 +432,7 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
       throw new Error('Alfred did not answer in time')
     } catch (e) {
       log({ event: 'failed', error: errorText(e) })
+      await bookJobFailure(id, 'ask').catch(() => undefined)
       return { ok: false, id, answer: errorText(e) }
     }
   }
@@ -713,5 +759,5 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   }))
 
   ctx.logger.info(`jarvis-relay: Alfred is on (worker ${s.workerUrl}, ${store.all().length} jobs on record)`)
-  return { store, settings: s, open: (request, context, owner) => openJob(request, context, false, owner), ask: askAlfred }
+  return { store, settings: s, open: (request, context, owner) => openJob(request, context, false, owner), ask: askAlfred, probeModel: () => probeModel('health') }
 }

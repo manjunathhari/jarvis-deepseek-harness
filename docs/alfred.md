@@ -33,10 +33,25 @@ So Alfred gets his own sealed box, and that box is what "full access" means here
   browser and the server's other sites are out of reach. Alfred has no Docker
   socket, no shared volumes, and caps of 2 CPUs (at low priority), 3 GB of RAM and
   1024 processes.
-- **Model calls.** Alfred's DSH sends its Anthropic requests to
+- **Model calls.** Alfred's DSH sends Anthropic-style requests to
   `http://alfred-gate:8795/llm` with a placeholder key. The gate swaps in the real
   key, reads the usage from every reply (streamed or not) and adds the cost to that
-  job. Over the job's budget, it refuses the call.
+  job. Over the job's budget, it refuses the call. Since 9 Dec 2026 the gate forwards
+  them to DeepSeek's Anthropic-style API (`https://api.deepseek.com/anthropic`,
+  model `deepseek-v4-pro`, the server's `DEEPSEEK_API_KEY`); Claude is one setting
+  away (`ALFRED_LLM_UPSTREAM=https://api.anthropic.com`, a `claude-*` `ALFRED_MODEL`).
+- **When the model fails.** Before every job (and every read-only question) the
+  relay asks the gate for one tiny model call (`POST /model/probe`, one token out).
+  If it fails for a reason that will not pass by itself (bad key, no credit, no such
+  model, no key), no job is opened and nothing is spent; a rate limit, an overload
+  or a 5xx is left to the job's own retries. Dan gets one readable line,
+  such as `Alfred's model call failed: DeepSeek 401 invalid API key (gate settings):
+  Authentication Fails (model deepseek-v4-pro)`. A call that fails during a job ends
+  the job with the same kind of line. Every failure is in the gate's audit log
+  (`llm` or `model.probe`, `ok: false`, with provider, model, HTTP status, error
+  code, the provider's message and its request id) and in Dan's error book as class
+  `alfred.model.call.failed` (provider, status, code and model; never the user's
+  words). `health_check` has a line `alfred.model` that makes the same probe.
 - **Code.** Alfred never holds the GitHub token. He gets the base branch as a git
   bundle from the gate, and his checkout has no remote. After the build, the worker
   hands his branch back as a bundle. The gate checks that bundle, takes it into its
@@ -237,7 +252,7 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   internet, never the server's own services.
 - **Playbook skills.** `test-first`, `systematic-debugging`, `self-review` and
   `ui-screenshots` (in `server/alfred/skills/`) are DSH skills he loads when they fit.
-- **Model per plan.** A plan may add `## Model` (haiku, sonnet or opus). The build runs
+- **Model per plan.** A plan may add `## Model` (pro or flash; on Claude, haiku, sonnet or opus). The build runs
   on it; the approval card shows it, so it is approved with the plan's hash. Without
   it, `ALFRED_MODEL`.
 - **Asking mid-job.** `ask_dan` (build only) sends a question to Dan as an
@@ -341,11 +356,13 @@ redeploys keep it. To renew the token, run the command again and redeploy.
 |---|---|---|
 | `ALFRED_SECRET` | jarvis + alfred-gate | random, 24+ characters; Alfred is off until it is set |
 | `ALFRED_GITHUB_TOKEN` | `/opt/jarvis-secrets/alfred.env` | the fine-grained token above (not the project env) |
-| `ALFRED_ANTHROPIC_API_KEY` | `/opt/jarvis-secrets/alfred.env` | optional: a separate key with its own spend limit; Dan's `ANTHROPIC_API_KEY` is used if absent |
+| `ALFRED_LLM_UPSTREAM` | alfred-gate | `https://api.deepseek.com/anthropic`; `https://api.anthropic.com` for Claude |
+| `ALFRED_DEEPSEEK_API_KEY` | alfred-gate | the server's `DEEPSEEK_API_KEY` (compose passes it); used when the upstream is DeepSeek |
+| `ALFRED_ANTHROPIC_API_KEY` | `/opt/jarvis-secrets/alfred.env` | only when the upstream is Anthropic: a separate key with its own spend limit; Dan's `ANTHROPIC_API_KEY` is used if absent |
 | `ALFRED_REPO` | both | `manjunathhari/jarvis-deepseek-harness` |
 | `ALFRED_BASE_BRANCH` | alfred-gate | `main` |
-| `ALFRED_MODEL` | alfred | `claude-sonnet-5-5` |
-| `ALFRED_MODELS` | alfred | the models a plan's `## Model` may pick: `claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5` |
+| `ALFRED_MODEL` | alfred + alfred-gate | `deepseek-v4-pro` (the gate's probe asks it) |
+| `ALFRED_MODELS` | alfred | the models a plan's `## Model` may pick: `deepseek-v4-pro,deepseek-flash` (Claude ids for Claude) |
 | `ALFRED_JOB_BUDGET_USD` / `ALFRED_JOB_BUDGET_TOKENS` | both / gate | 5 / 4000000 (talking; the build's comes from the plan) |
 | `ALFRED_MAX_JOB_BUDGET_USD` | jarvis | 25: the most a plan's estimate may be |
 | `ALFRED_JOB_BUDGET_CEILING_USD` | alfred-gate | 40: no job's total above this |

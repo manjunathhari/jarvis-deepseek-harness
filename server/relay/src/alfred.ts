@@ -265,7 +265,7 @@ export function planModelName(text: string): string | undefined {
   if (start < 0) return undefined
   const end = lines.findIndex((l, i) => i > start && /^##\s+/.test(l))
   const body = lines.slice(start + 1, end < 0 ? undefined : end).join(' ').toLowerCase()
-  return ['opus', 'sonnet', 'haiku'].find(f => new RegExp(`\\b${f}\\b`).test(body))
+  return ['opus', 'sonnet', 'haiku', 'pro', 'flash'].find(f => new RegExp(`\\b${f}\\b`).test(body))
 }
 
 export function planBranch(job: string, text: string): string | undefined {

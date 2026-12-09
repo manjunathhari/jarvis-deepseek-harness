@@ -517,6 +517,8 @@ export function apply(ctx: Context): void {
       return r ? showArtifact(bridge, artifacts, r, onlyIfOpen) : { ok: false, error: 'no such artifact' }
     },
     timeZone: () => jeeves?.settings.zone() ?? process.env.JARVIS_TIMEZONE?.trim() ?? 'Asia/Kolkata',
+    // errorBook is set up further down; Alfred only files entries later, once jobs run.
+    reportError: (entry) => { errorBook?.add([entry]) },
   })
   // ── PubMed Ai: the user's own clinical evidence researcher (docs/evidence.md) ─
   // On when JARVIS_EVIDENCE_TOKEN is set (PubMed Ai's DAN_LINK_TOKEN); off with JARVIS_EVIDENCE=0.
@@ -749,6 +751,7 @@ export function apply(ctx: Context): void {
       ...(alfred === undefined ? {} : {
         alfred: {
           ping: alfredPing,
+          probeModel: () => alfred.probeModel(),
           jobs: () => ({ open: alfred.store.open().length, recent: alfred.store.all().slice(0, 3).map(j => ({ id: j.id, state: j.state })) }),
         },
       }),

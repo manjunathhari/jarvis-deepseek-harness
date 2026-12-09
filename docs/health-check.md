@@ -23,6 +23,7 @@ The reply starts with a summary (`Health: 1 fail, 2 warn, 14 ok, 3 skipped.`), t
 | `room.channels` | channels from the service's cache (no quota): how many, which are live; warn if YouTube is off in the service |
 | `room.open`, `room.player` | is the room open; the player's last state with muted, volume and live (the relay sets muted and volume itself when it plays or controls), *reported by the device, unverified* (warn if buffering or unstarted for over 15 s) |
 | `alfred.worker`, `alfred.gate`, `alfred.jobs` | Alfred's `/health` endpoints and job counts; skipped when Alfred is off |
+| `alfred.model` | one tiny model call through alfred-gate (`POST /model/probe`): ok names provider, model and time; a failure gives the provider's status and reason, e.g. `DeepSeek 401 invalid API key (gate settings): ...` |
 | `jeeves.state`, `jeeves.next` | paused = warn; a failed last run = warn; skipped when Jeeves is off or his schedule is off |
 | `memory.recall` | one read-only memory search; skipped when memory is off |
 | `helpers.pool` | running and queued against the limits (warn only when both are full) |

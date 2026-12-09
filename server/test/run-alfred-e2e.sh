@@ -69,6 +69,7 @@ export MOCK_PLUGIN_SHA="$(git --git-dir "$WORK/plugins/acme/voice-plugin.git" re
 node "$ROOT/server/test/browse-site.mjs" > "$WORK/site.log" 2>&1 &
 
 FAKE_GITHUB_ORIGIN="$WORK/origin.git" node "$ROOT/server/test/fake-github.mjs" > "$WORK/github.log" 2>&1 &
+export MOCK_LLM_BROKEN="$WORK/llm-broken"
 node "$ROOT/server/test/mock-llm.mjs" > "$WORK/mock.log" 2>&1 &
 node "$ROOT/server/test/fake-mempalace.mjs" > "$WORK/mempalace.log" 2>&1 &
 

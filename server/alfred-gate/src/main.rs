@@ -39,7 +39,7 @@ use tracing::{info, warn};
 
 use crate::git::Mirror;
 use crate::github::GitHub;
-use crate::rules::{is_question, model_of, parse_prices, price_for, valid_branch, valid_job, Approval, Job, Price, UsageScanner, DEFAULT_PRICES};
+use crate::rules::{is_question, model_failure, model_of, parse_prices, price_for, provider_name, valid_branch, valid_job, Approval, Job, ModelFailure, Price, UsageScanner, DEFAULT_PRICES};
 
 struct Config {
     listen: SocketAddr,
@@ -48,6 +48,10 @@ struct Config {
     llm_upstream: String,
     llm_key: Option<String>,
     llm_bearer: bool,
+    /// "Anthropic", "DeepSeek"...: named in every failure line.
+    llm_provider: String,
+    /// Alfred's usual model (the worker's ALFRED_MODEL): what the probe asks.
+    llm_model: String,
     prices: Vec<Price>,
     budget_usd: f64,
     budget_tokens: u64,
@@ -186,6 +190,7 @@ async fn get_job(State(s): State<S>, Path(id): Path<String>) -> Response {
             "ok": true, "id": j.id, "spent_usd": j.spent_usd, "tokens": j.tokens, "budget_usd": j.budget_usd,
             "budget_tokens": j.budget_tokens, "cancelled": j.cancelled, "approved": j.approval.as_ref().map(|a| a.version),
             "branch": j.approval.as_ref().map(|a| a.branch.clone()), "pr": j.pr, "merged": j.merged,
+            "model_failure": j.model_failure,
         })).into_response(),
         None => err(StatusCode::NOT_FOUND, "no such job"),
     }
@@ -525,7 +530,11 @@ async fn llm(State(s): State<S>, Path(rest): Path<String>, RawQuery(query): RawQ
         // An Anthropic-shaped error, so DSH ends the turn with a readable reason.
         return (StatusCode::PAYMENT_REQUIRED, Json(json!({ "type": "error", "error": { "type": "budget_exceeded", "message": why } }))).into_response();
     }
-    let Some(key) = &s.cfg.llm_key else { return err(StatusCode::SERVICE_UNAVAILABLE, "no model key is set for Alfred on the server") };
+    let model = model_of(&body);
+    let Some(key) = &s.cfg.llm_key else {
+        let f = ModelFailure { error_code: "no_key".into(), error_message: "no model key is set for Alfred (gate settings)".into(), ..model_failure(&s.cfg.llm_provider, &model, 0, b"", "") };
+        return model_failed(&s, &job_id, f, StatusCode::SERVICE_UNAVAILABLE);
+    };
     let mut url = format!("{}/{}", s.cfg.llm_upstream.trim_end_matches('/'), rest.trim_start_matches('/'));
     if let Some(q) = query {
         url.push('?');
@@ -540,12 +549,25 @@ async fn llm(State(s): State<S>, Path(rest): Path<String>, RawQuery(query): RawQ
         rb = rb.header(name, value);
     }
     rb = if s.cfg.llm_bearer { rb.bearer_auth(key) } else { rb.header("x-api-key", key) };
-    let model = model_of(&body);
     let res = match rb.body(body).send().await {
         Ok(r) => r,
-        Err(e) => return err(StatusCode::BAD_GATEWAY, format!("model provider: {}", e.without_url())),
+        Err(e) => {
+            let f = ModelFailure { error_code: "unreachable".into(), error_message: e.without_url().to_string(), ..model_failure(&s.cfg.llm_provider, &model, 0, b"", "") };
+            return model_failed(&s, &job_id, f, StatusCode::BAD_GATEWAY);
+        }
     };
     let status = StatusCode::from_u16(res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if !res.status().is_success() {
+        // An error reply is small and never streamed: read it whole, so its reason is logged and readable.
+        let request_id = request_id_of(res.headers());
+        let bytes = res.bytes().await.unwrap_or_default();
+        let f = model_failure(&s.cfg.llm_provider, &model, status.as_u16(), &bytes[..bytes.len().min(64 * 1024)], &request_id);
+        return model_failed(&s, &job_id, f, status);
+    }
+    // A failure that a retry got past is not why the job ends: only the latest call counts.
+    if job.model_failure.is_some() {
+        s.with_job(&job_id, |j| j.model_failure = None);
+    }
     let content_type = res.headers().get("content-type").cloned().unwrap_or(HeaderValue::from_static("application/json"));
     let guard = UsageGuard { state: s.clone(), job: job_id, model, scanner: Arc::new(Mutex::new(UsageScanner::default())) };
     let stream = res.bytes_stream().map(move |chunk| {
@@ -560,6 +582,72 @@ async fn llm(State(s): State<S>, Path(rest): Path<String>, RawQuery(query): RawQ
     out
 }
 
+fn request_id_of(headers: &reqwest::header::HeaderMap) -> String {
+    ["request-id", "x-request-id", "cf-ray"].iter().find_map(|h| headers.get(*h).and_then(|v| v.to_str().ok()).map(str::to_string)).unwrap_or_default()
+}
+
+/// A model call that failed: the full detail goes to the audit log; Alfred's DSH gets an
+/// Anthropic-shaped error whose message is the one readable line (provider, status, reason, model),
+/// with the fields also under `alfred` so the worker can pass them on without parsing text.
+fn model_failed(s: &AppState, job: &str, f: ModelFailure, status: StatusCode) -> Response {
+    s.audit(job, "llm", false, json!({ "failed": f, "line": f.line() }));
+    warn!("alfred-gate: model call failed for {job}: {}", f.line());
+    s.with_job(job, |j| j.model_failure = Some(f.clone()));
+    let code = if f.error_code.is_empty() { "api_error".to_string() } else { f.error_code.clone() };
+    (status, Json(json!({ "type": "error", "error": { "type": code, "message": f.line() }, "alfred": f }))).into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct ProbeReq {
+    model: Option<String>,
+}
+
+/// One minimal model call (a word in, one token out, a fraction of a cent), so a job is never
+/// opened, and no budget spent, on a key or model that does not work. Asked before every job and
+/// by health_check; relay only; not counted against any job.
+async fn model_probe(State(s): State<S>, headers: HeaderMap, body: Option<Json<ProbeReq>>) -> Response {
+    relay_only!(s, headers);
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let model = b.model.filter(|m| !m.trim().is_empty() && m.len() <= 120).unwrap_or_else(|| s.cfg.llm_model.clone());
+    let started = std::time::Instant::now();
+    let fail = |f: ModelFailure| {
+        s.audit("-", "model.probe", false, json!({ "failed": f, "line": f.line() }));
+        Json(json!({ "ok": false, "line": f.line(), "failure": f, "ms": started.elapsed().as_millis() as u64 })).into_response()
+    };
+    let Some(key) = &s.cfg.llm_key else {
+        return fail(ModelFailure { error_code: "no_key".into(), error_message: "no model key is set for Alfred (gate settings)".into(), ..model_failure(&s.cfg.llm_provider, &model, 0, b"", "") });
+    };
+    let url = format!("{}/v1/messages", s.cfg.llm_upstream.trim_end_matches('/'));
+    let rb = s.http.post(url).timeout(std::time::Duration::from_secs(20)).header("anthropic-version", "2023-06-01")
+        .json(&json!({ "model": model, "max_tokens": 1, "messages": [{ "role": "user", "content": "ping" }] }));
+    let rb = if s.cfg.llm_bearer { rb.bearer_auth(key) } else { rb.header("x-api-key", key) };
+    match rb.send().await {
+        Err(e) => fail(ModelFailure { error_code: "unreachable".into(), error_message: e.without_url().to_string(), ..model_failure(&s.cfg.llm_provider, &model, 0, b"", "") }),
+        Ok(res) if !res.status().is_success() => {
+            let status = res.status().as_u16();
+            let request_id = request_id_of(res.headers());
+            let bytes = res.bytes().await.unwrap_or_default();
+            fail(model_failure(&s.cfg.llm_provider, &model, status, &bytes[..bytes.len().min(64 * 1024)], &request_id))
+        }
+        Ok(_) => {
+            let ms = started.elapsed().as_millis() as u64;
+            s.audit("-", "model.probe", true, json!({ "provider": s.cfg.llm_provider, "model": model, "ms": ms }));
+            Json(json!({ "ok": true, "provider": s.cfg.llm_provider, "model": model, "ms": ms })).into_response()
+        }
+    }
+}
+
+/// The key for the provider the gate forwards to. For Anthropic a separate key for Alfred (from the
+/// secrets file) wins over Dan's; DeepSeek uses the server's DeepSeek key, so an Anthropic key left in
+/// the secrets file is never sent to DeepSeek; any other upstream takes ALFRED_LLM_KEY.
+fn model_key(provider: &str) -> Option<String> {
+    match provider {
+        "Anthropic" => env("ALFRED_ANTHROPIC_API_KEY").or_else(|| env("ALFRED_LLM_KEY")),
+        "DeepSeek" => env("ALFRED_DEEPSEEK_API_KEY"),
+        _ => env("ALFRED_LLM_KEY"),
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
@@ -572,14 +660,17 @@ async fn main() -> anyhow::Result<()> {
     let token = env("ALFRED_GITHUB_TOKEN");
     let data = PathBuf::from(env("ALFRED_GATE_DATA").unwrap_or_else(|| "/data".into()));
     std::fs::create_dir_all(&data)?;
+    let upstream = env("ALFRED_LLM_UPSTREAM").unwrap_or_else(|| "https://api.deepseek.com/anthropic".into());
+    let provider = provider_name(&upstream);
     let cfg = Config {
         listen: env("ALFRED_GATE_LISTEN").unwrap_or_else(|| "0.0.0.0:8795".into()).parse()?,
         data: data.clone(),
         secret,
-        llm_upstream: env("ALFRED_LLM_UPSTREAM").unwrap_or_else(|| "https://api.anthropic.com".into()),
-        // A separate key for Alfred (from the secrets file) wins over Dan's.
-        llm_key: env("ALFRED_ANTHROPIC_API_KEY").or_else(|| env("ALFRED_LLM_KEY")),
+        llm_upstream: upstream.clone(),
+        llm_key: model_key(&provider),
         llm_bearer: env("ALFRED_LLM_AUTH").as_deref() == Some("bearer"),
+        llm_provider: provider,
+        llm_model: env("ALFRED_MODEL").unwrap_or_else(|| "deepseek-v4-pro".into()),
         prices: parse_prices(&env("ALFRED_PRICES").unwrap_or_else(|| DEFAULT_PRICES.into())),
         budget_usd: env("ALFRED_JOB_BUDGET_USD").and_then(|v| v.parse().ok()).unwrap_or(5.0),
         budget_tokens: env("ALFRED_JOB_BUDGET_TOKENS").and_then(|v| v.parse().ok()).unwrap_or(4_000_000),
@@ -590,6 +681,7 @@ async fn main() -> anyhow::Result<()> {
     let jobs: HashMap<String, Job> = std::fs::read(data.join("jobs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     info!("alfred-gate: repo {repo} (base {base}), github token {}, model key {}, {} jobs on record",
         if token.is_some() { "set" } else { "NOT set" }, if cfg.llm_key.is_some() { "set" } else { "NOT set" }, jobs.len());
+    info!("alfred-gate: model {} at {} ({})", cfg.llm_model, cfg.llm_upstream, cfg.llm_provider);
     let palace = match (env("ALFRED_MEMORY_URL"), env("ALFRED_MEMORY_TOKEN")) {
         (Some(url), Some(token)) => Some(memory::Palace { url, token }),
         _ => None,
@@ -616,6 +708,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/git/push", post(push))
         .route("/pr", post(pr).patch(pr))
         .route("/llm/{*rest}", any(llm))
+        .route("/model/probe", post(model_probe))
         .route("/github", get(github_read))
         .route("/memory/recall", get(memory_recall))
         .route("/memory/save", post(memory_save))

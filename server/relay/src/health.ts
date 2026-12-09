@@ -143,6 +143,8 @@ export interface HealthDeps {
   alfred?: {
     ping(which: 'worker' | 'gate', signal: AbortSignal): Promise<{ ok: boolean; error?: string }>
     jobs(): { open: number; recent: Array<{ id: string; state: string }> }
+    /** One minimal model call through alfred-gate (absent on an older relay setup). */
+    probeModel?(signal: AbortSignal): Promise<{ ok: boolean; line?: string; provider?: string; model?: string; ms?: number; unsupported?: boolean }>
   }
   jeeves?: { paused: boolean; next?: string; last?: { outcome: string; at: number } }
   memory?: { probe(signal: AbortSignal): Promise<{ ok: boolean; count?: number; error?: string }> }
@@ -308,6 +310,13 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
       return r.ok ? ok('answered /health') : fail(r.error ?? 'did not answer')
     })
   }
+  add('alfred.model', "Alfred's model answers", async (ctx) => {
+    if (alfred === undefined) return skipped('Alfred is off')
+    if (alfred.probeModel === undefined) return skipped('no model probe here')
+    const r = await alfred.probeModel(ctx.signal)
+    if (r.unsupported) return warn('the gate is too old to probe the model; redeploy it')
+    return r.ok ? ok(`${r.provider || 'the provider'} ${r.model || ''} answered${r.ms === undefined ? '' : ` in ${r.ms} ms`}`.replace(/  +/g, ' ')) : fail(r.line ?? 'failed')
+  }, 25_000)
   add('alfred.jobs', 'Alfred jobs', () => {
     if (alfred === undefined) return skipped('Alfred is off')
     const j = alfred.jobs()

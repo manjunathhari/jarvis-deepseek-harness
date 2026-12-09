@@ -52,7 +52,7 @@
 //                            "list my reminders", "cancel reminder N" (confirmed) call reminder; the reply repeats the result;
 //                            "[reminder] ..." lines make Dan say "Reminder: <the lines>", or run health_check first when one has that task
 //   anything else         -> "Hello, sir. You said: ..."
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { alfredReply } from './mock-alfred.mjs'
 
@@ -260,8 +260,26 @@ createServer((req, res) => {
   let body = ''
   req.on('data', c => { body += c })
   req.on('end', async () => {
+    // A broken model key, for Alfred's checks: MOCK_LLM_BROKEN names a file; "all" breaks the
+    // probe (/v1/messages) and the chat, "chat" only the chat (a key that dies mid-job).
+    const broken = process.env.MOCK_LLM_BROKEN && existsSync(process.env.MOCK_LLM_BROKEN) ? readFileSync(process.env.MOCK_LLM_BROKEN, 'utf8').trim() : ''
+    if (req.url.endsWith('/v1/messages')) {
+      if (broken === 'all') {
+        res.writeHead(401, { 'content-type': 'application/json', 'request-id': 'req_mock_401' })
+        res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }))
+      } else {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ id: 'msg_probe', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'p' }], usage: { input_tokens: 1, output_tokens: 1 } }))
+      }
+      return
+    }
     if (!req.url.endsWith('/chat/completions')) {
       res.writeHead(404).end()
+      return
+    }
+    if (broken !== '' && /"model":\s*"mock-alfred"/.test(body)) {
+      res.writeHead(401, { 'content-type': 'application/json', 'x-request-id': 'req_mock_chat' })
+      res.end(JSON.stringify({ error: { code: 'invalid_api_key', message: 'Authentication Fails, Your api key is invalid' } }))
       return
     }
     const request = JSON.parse(body)
@@ -377,6 +395,7 @@ createServer((req, res) => {
         [/ask alfred for an expensive job/, 'alfred_start', { request: 'an expensive job' }],
         [/ask alfred for a slow job/, 'alfred_start', { request: 'a slow job' }],
         [/ask alfred for a developer loop job/, 'alfred_start', { request: 'a developer loop job' }],
+        [/ask alfred for a key check job/, 'alfred_start', { request: 'a key check job' }],
         [/^tell alfred (.+)/, 'alfred_say', m => ({ jobId, message: m[1] })],
         [/^show the alfred plan/, 'alfred_plan', { jobId }],
         [/^ask alfred to change the plan: (.+)/, 'alfred_revise', m => ({ jobId, comments: m[1] })],

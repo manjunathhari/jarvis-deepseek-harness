@@ -49,15 +49,20 @@ export interface PlanCheck { ok: boolean; problems: string[]; branch?: string; b
 /** The most a plan may ask for (the relay and the gate enforce it too). */
 export const MAX_PLAN_BUDGET_USD = 25
 
+/** The models a plan's ## Model may pick when ALFRED_MODELS is not set. */
+export const DEFAULT_MODELS = ['deepseek-v4-pro', 'deepseek-flash'] as const
+
 /** The model the plan asks for in its optional ## Model section, as one of the allowed ids. */
 export function planModel(markdown: string, allowed: readonly string[]): string | undefined {
   const text = section(markdown, 'Model').toLowerCase()
   if (!text) return undefined
-  // Full ids first, then the family name (haiku, sonnet, opus) of an allowed id.
+  // Full ids first, then the family name (pro, flash; or haiku, sonnet, opus) of an allowed id.
   const full = allowed.find(m => text.includes(m.toLowerCase()))
   if (full) return full
-  for (const family of ['opus', 'sonnet', 'haiku']) {
-    if (new RegExp(`\\b${family}\\b`).test(text)) return allowed.find(m => m.toLowerCase().includes(family))
+  for (const family of ['opus', 'sonnet', 'haiku', 'pro', 'flash']) {
+    if (!new RegExp(`\\b${family}\\b`).test(text)) continue
+    const id = allowed.find(m => m.toLowerCase().includes(family))
+    if (id !== undefined) return id
   }
   return undefined
 }
@@ -76,7 +81,7 @@ export function planBudgetUsd(markdown: string): number | undefined {
 }
 
 /** A plan is accepted only with every section and a valid branch for this job. */
-export function checkPlan(job: string, markdown: string): PlanCheck {
+export function checkPlan(job: string, markdown: string, models: readonly string[] = DEFAULT_MODELS): PlanCheck {
   const problems: string[] = []
   if (!/^#\s+\S/m.test(markdown)) problems.push('start with a "# Title" line')
   const missing = missingSections(markdown, PLAN_SECTIONS)
@@ -88,7 +93,7 @@ export function checkPlan(job: string, markdown: string): PlanCheck {
   const budgetUsd = planBudgetUsd(markdown)
   if (!missing.includes('Estimate') && budgetUsd === undefined) problems.push('## Estimate must give the cost in US dollars, like "40 minutes, $3": that is the build\'s budget')
   else if (budgetUsd !== undefined && budgetUsd > MAX_PLAN_BUDGET_USD) problems.push(`the estimate ($${budgetUsd}) is over the $${MAX_PLAN_BUDGET_USD} a plan may ask for: split the work into smaller jobs`)
-  if (section(markdown, 'Model') && planModel(markdown, ['claude-haiku', 'claude-sonnet', 'claude-opus']) === undefined) problems.push('## Model, when given, must name haiku, sonnet or opus')
+  if (section(markdown, 'Model') && planModel(markdown, models) === undefined) problems.push(`## Model, when given, must name one of: ${models.join(', ')}`)
   if (markdown.length > 60_000) problems.push('keep the plan under 60,000 characters')
   return { ok: problems.length === 0, problems, ...(branch !== undefined && validBranch(job, branch) ? { branch } : {}), ...(budgetUsd !== undefined ? { budgetUsd } : {}) }
 }
@@ -312,7 +317,7 @@ export const ALFRED_PROMPT = `You are Alfred, a senior software developer. You w
 
 How a job goes:
 1. Discuss. Investigate as you would on your own machine: read the code, run commands, run the tests, search the web for documentation. The file tools that write wait until the plan is approved, and anything you change with the shell meanwhile is set aside (git stash) when the build starts, so nothing is built on before the user says yes. Ask Dan short, specific questions only when the answer changes the plan. Propose an approach.
-2. Plan. When you and Dan agree, call write_plan with the whole plan in Markdown: a "# Title" line, then these sections, each as "## Heading": Goal; Files to change; Approach (numbered steps); Risks; Tests (the exact commands that check the work, each in \`backticks\`: the test suites that cover it, or for a change no suite covers, such as docs, a check like a grep); Rollback; Estimate (time and cost, in minutes and US dollars, such as "40 minutes, $3": the dollar figure becomes the build's money budget, approved with the plan; at most $25, so split bigger work into several jobs); Branch (exactly one branch, alfred/<job id>-<short-name>); and, when the job calls for it, Model (opus for hard, subtle work; haiku for small, mechanical changes; sonnet otherwise, which is also the default). Nothing is built before the user approves the plan. If the user asks for changes, Dan tells you, and you write the next version with write_plan.
+2. Plan. When you and Dan agree, call write_plan with the whole plan in Markdown: a "# Title" line, then these sections, each as "## Heading": Goal; Files to change; Approach (numbered steps); Risks; Tests (the exact commands that check the work, each in \`backticks\`: the test suites that cover it, or for a change no suite covers, such as docs, a check like a grep); Rollback; Estimate (time and cost, in minutes and US dollars, such as "40 minutes, $3": the dollar figure becomes the build's money budget, approved with the plan; at most $25, so split bigger work into several jobs); Branch (exactly one branch, alfred/<job id>-<short-name>); and, when the job calls for it, Model (pro, deepseek-v4-pro, for real coding work, which is also the default; flash, deepseek-flash, for small, mechanical changes). Nothing is built before the user approves the plan. If the user asks for changes, Dan tells you, and you write the next version with write_plan.
 3. Build (only after approval; you will be told). You are on the approved branch with your whole toolset, and the worker sets a DSH goal for the build, so you keep getting rounds until you mark it complete. How you build, test and review is your judgment, as a senior developer's would be. What works well: break the plan into tasks; hand independent pieces to helpers (the subagent tool) when that is faster, with complete, self-contained tasks, and check their work yourself; run the tests after changes and fix the cause of a failure rather than the symptom; review the whole diff against the plan before you finish (a reviewer helper for anything sizeable); commit as you go with clear messages. Small fixes beyond the plan are fine; if the plan itself must change, call request_amendment with the amended plan and stop.
    Keep your task list (todo_write) current the whole time: the user watches it live on the Jobs board, so mark each task in progress when you start it and done when it is done, and add tasks as you discover them.
 4. Receipt. When the work is done, tested and reviewed, call write_receipt with: ## Steps (each plan step: done, changed or skipped, and why), ## Tests (the commands you ran and their results), ## Review (who reviewed, what was found and fixed), ## Agents used. Be truthful: the worker records every test run it sees and shows them beside your receipt. Then mark the goal complete (get_goal, then update_goal with action complete). The worker adds commits, files, time, cost, the branch and the pull request, and pushes for you: never push yourself.
@@ -331,3 +336,44 @@ Rules:
 - Never read, write or print .env files, keys, passwords or tokens. There are no secrets in your box; if something needs one, say so in the receipt.
 - Never push, change git remotes or credentials, or try to reach anything but the public internet for packages and documentation.
 - Stay within your budget of time and money; if you run out, you will be stopped.`
+
+/**
+ * Any error as one readable line. DSH ends a failed turn with a plain object (an LlmError's
+ * failure: { message, code, status?, requestId? }), not an Error, so String() of it was
+ * "[object Object]". The gate already puts provider, status, reason and model in the message.
+ */
+export function describeError(e: unknown): string {
+  if (e instanceof Error) return unwrapJson(e.message) || e.name
+  if (typeof e === 'string') return unwrapJson(e)
+  if (typeof e !== 'object' || e === null) return String(e)
+  const o = e as Record<string, unknown>
+  const inner = typeof o.error === 'object' && o.error !== null ? o.error as Record<string, unknown> : undefined
+  const message = [o.message, inner?.message, o.error].find(v => typeof v === 'string' && v.trim() !== '') as string | undefined
+  const status = typeof o.status === 'number' ? o.status : undefined
+  const code = typeof o.code === 'string' && o.code !== 'UNKNOWN' ? o.code : undefined
+  const extra = [status !== undefined && !(message ?? '').includes(String(status)) ? String(status) : '', code && !(message ?? '').includes(code) ? code : '']
+    .filter(Boolean).join(' ')
+  if (message) {
+    const clean = unwrapJson(message)
+    return extra && clean === message ? `${message} (${extra})` : clean
+  }
+  try { return JSON.stringify(e).slice(0, 500) } catch { return 'an error without a description' }
+}
+
+/**
+ * Model SDKs often put the provider's whole error body in the message ("401: {"message":...}").
+ * The gate's body already says it all in one line, so that line is used instead of the JSON.
+ */
+function unwrapJson(message: string): string {
+  const at = message.indexOf('{')
+  if (at < 0) return message
+  try {
+    const v = JSON.parse(message.slice(at)) as Record<string, unknown>
+    const inner = typeof v.error === 'object' && v.error !== null ? v.error as Record<string, unknown> : undefined
+    const text = [v.message, inner?.message].find(x => typeof x === 'string' && x.trim() !== '') as string | undefined
+    if (text === undefined) return message
+    // A bare status ("401: ") adds nothing to the gate's line; any other prefix is kept.
+    const prefix = message.slice(0, at)
+    return /^\s*\d{3}\s*:?\s*$/.test(prefix) || prefix.trim() === '' ? text : `${prefix.trimEnd()} ${text}`
+  } catch { return message }
+}
