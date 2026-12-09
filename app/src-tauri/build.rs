@@ -13,6 +13,7 @@ fn main() {
             "say",
             "cancel",
             "answer_approval",
+            "notify_ack",
             "link_status",
             "link_kick",
             "save_settings",

@@ -40,12 +40,20 @@ the phone, and the card waited on a screen nobody was looking at until it expire
   on the screen, and the gate's `history` check allows only replies and Alfred items there.
 - The buzz is posted while the card is open. When the card is answered or expires, a buzz still
   waiting (held by quiet hours, or no phone connected) is withdrawn, so it never arrives later
-  pointing at a card that is gone.
+  pointing at a card that is gone; one already in the shade is cleared (every phone gets
+  `approval.closed`, and the app cancels the notification tagged `approval:<id>`).
+- A card that **expires** unanswered (not one the user answered, and not a stopped turn) is
+  reported once: **"Dan was stopped: nobody said yes"**, with the card's reason. Held by quiet
+  hours like everything else, so a card that ran out at 23:31 is one line in the morning.
+- If the asking device's link has just dropped (the phone's does every minute or so), the relay
+  waits up to 3 s for it to come back, then shows the card on any connected device instead.
 - **Approvals are no longer asked at all in some setups** (the harness's approval policy can be
-  set to never ask). When that happens with no device there to show a card, the relay files
-  **"Dan was stopped: nobody was asked"** instead, so a silently declined action is not mistaken
-  for one that never came up. It is held by quiet hours like everything else, so it arrives in the
-  morning, one line, rather than at 3am.
+  set to never ask). When no Jarvis device is connected at all and the answerer behind the relay
+  does not allow the action, the relay files **"Dan was stopped: nobody was asked"** ("not
+  approved: no Jarvis device was connected"), so a silently declined action is not mistaken for
+  one that never came up. A turn the user stopped is not reported.
+- Mirrored cards are tracked by device name, not by link, so an answer from a phone that has just
+  reconnected still counts.
 
 ## Quiet hours
 
@@ -55,8 +63,8 @@ afterwards.
 
 Nothing is urgent by design. An approval is the awkward case: it expires after
 `JARVIS_APPROVAL_TIMEOUT_MS` (60 s by default), so a notification held until 07:00 would be
-pointing at a card long gone; so a held approval buzz is withdrawn when its card closes, and #1 is
-paired with "nobody was asked" for the case where no device was there at all. `urgent: true` exists in the frame
+pointing at a card long gone; so a held approval buzz is withdrawn when its card closes and the
+expiry is reported instead ("nobody said yes"). `urgent: true` exists in the frame
 and the store for a future thing that genuinely cannot wait; nothing sets it today.
 
 ## Never the same thing twice
@@ -65,7 +73,7 @@ Every notification carries a key that repeats exactly:
 
 | kind | key |
 |---|---|
-| approval | `approval:<approvalId>` (and `approval:nobody:<callId>` for the auto-declined line) |
+| approval | `approval:<approvalId>`, `approval:expired:<approvalId>` (ran out), `approval:nobody:<callId>` (no device) |
 | alfred | `alfred:<job>:<question\|plan\|failed\|pr>:<seq\|v<n>\|failed\|<pr number>>` |
 | jeeves | `jeeves:<date>` |
 | helper | `helper:<h1>` |
@@ -79,9 +87,10 @@ in one file, so both survive a restart of the server.
 
 1. Something happens; the relay posts it (`NotificationCenter.post`), and the store decides:
    already told (dropped), quiet hours (queued), or due.
-2. `flush` sends a `notify` frame to **every connected phone**. The record stays queued until a
-   phone answers `notify.ack` (the app's Rust side sends it as the frame arrives): a send into a
-   link that died unnoticed, as on a phone in deep sleep, is not a delivery. With no phone
+2. `flush` sends a `notify` frame (with `tag` = the key) to **every connected phone**. The record
+   stays queued until a phone answers `notify.ack`, which the page sends only once Android has the
+   notification (or the card is already on the screen): a send into a link that died unnoticed, a
+   page still loading, notifications not allowed or an older app is not a delivery. With no phone
    connected it simply waits.
 3. The queue is tried again after every post and on a 60-second clock (so the end of quiet hours
    is noticed). A record sent but not acknowledged goes again at the next phone connection, or
@@ -89,8 +98,10 @@ in one file, so both survive a restart of the server.
 4. The app (`app/ui/notify.js`) hands the frame to `DanAndroid.showNotification` and
    `DanNotifications.kt` posts it: two channels, "Dan needs you" (an approval or Alfred: sound,
    vibration) and "Dan" (the rest). Tapping opens Dan; the card, the job or the brief is there.
-   The app remembers the last hundred ids, so a frame that is sent twice still buzzes once (the
-   bridge is not called `notify`, which would sit beside Java's own `Object.notify`).
+   Each is posted under its tag with an id worked out from it (2000-2999, apart from reminders'
+   100-1000) and alerts only once, so a repeat replaces itself silently. The last hundred ids
+   shown are kept on disk, so a resend after the app restarts still buzzes once. (The bridge is
+   not called `notify`, which would sit beside Java's own `Object.notify`.)
 
 The phone must be running: the app's foreground service keeps the link with the screen off, which
 is how reminders already work. With the app killed (swiped away, battery kill, reboot) nothing
@@ -114,7 +125,7 @@ not taken yet.
   of a card to a phone, the "nobody was asked" line, and the 60-second flush.
 - `server/relay/src/alfred-link.ts` — the four Alfred moments (`host.phone`).
 - `server/relay/src/jeeves-agent.ts` — the brief once a day (`host.briefReady`, scheduled runs only).
-- `server/relay/src/errors.ts` — `onNewClass`, fired when the error book sees a class for the first time.
+- `server/relay/src/errors.ts` — `onNewClass`, fired after COMMIT when the error book sees a class for the first time.
 - `server/gate/src/frames.rs` — `check_notify`: known kinds, 1–10 plain lines of at most 300
   characters, no newlines, nothing else.
 - `app/src-tauri/src/lib.rs` — `notify` is an orb frame; `app/ui/notify.js` sends it to Android;

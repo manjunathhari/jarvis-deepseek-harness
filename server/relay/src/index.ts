@@ -151,7 +151,7 @@ interface PendingApproval {
    * Cards mirrored to a phone when the PC asked (or the other way round): their answer counts too,
    * since both devices belong to the same user and the card is one decision.
    */
-  others: Set<WebSocket>
+  others: Set<string>
   resolve: (outcome: 'allowed-once' | 'rejected' | 'cancelled') => void
 }
 
@@ -226,7 +226,7 @@ export function apply(ctx: Context): void {
     for (const client of clients.values()) {
       if (!client.phone || !isOpen(client)) continue
       if (sendTo(client, {
-        v: 1, type: 'notify', id: record.id, kind: record.kind, title: record.title,
+        v: 1, type: 'notify', id: record.id, tag: record.key, kind: record.kind, title: record.title,
         lines: record.lines, at: record.at, urgent: record.urgent,
       })) sent = true
     }
@@ -1381,20 +1381,31 @@ export function apply(ctx: Context): void {
     const ours = ownsAgent(req.agent) || helper !== undefined
     if (helper !== undefined && fileAction === undefined) return 'rejected'
     if (fileAction !== undefined && ours && fileDevice(fileTarget) === undefined) return 'cancelled'
-    const asker = fileAction !== undefined ? fileDevice(fileTarget) : turn?.client
+    let asker = fileAction !== undefined ? fileDevice(fileTarget) : turn?.client
     if (!ours) return next()
+    if (!isOpen(asker) && fileAction === undefined) {
+      // The phone's link drops every minute or so: give the asking device a moment to come back,
+      // then show the card on any device that is connected rather than nobody.
+      const wanted = (asker as Client | undefined)?.device
+      for (let waited = 0; wanted !== undefined && waited < 3_000 && !req.signal?.aborted; waited += 250) {
+        const back = [...clients.values()].find(c => isOpen(c) && c.device === wanted)
+        if (back !== undefined) { asker = back; break }
+        await new Promise(resolve => setTimeout(resolve, 250))
+      }
+      if (!isOpen(asker)) asker = pcClient() ?? phoneClient()
+    }
     if (!isOpen(asker)) {
-      // Nobody to show a card to. The answerer behind us decides — and with approvals set to
-      // never ask, that is a quiet no. The user should hear that an action was turned down
-      // rather than find the work simply missing (docs/notifications.md).
+      // No Jarvis device at all. The answerer behind us decides; with approvals set to never ask
+      // that is a quiet no. The user should hear that an action was not approved rather than
+      // find the work simply missing (docs/notifications.md). A stopped turn is not reported.
       const outcome = await next()
-      if (outcome !== 'allowed-once' && fileAction === undefined) {
+      if (outcome !== 'allowed-once' && fileAction === undefined && !req.signal?.aborted) {
         const what = helper === undefined ? req.toolName : `${helpers.label(helper)} (${req.toolName})`
         notifications.post({
           kind: 'approval',
           key: `approval:nobody:${String(req.callId ?? randomUUID())}`,
           title: 'Dan was stopped: nobody was asked',
-          lines: [`${what} was turned down because no device was there to show you a card.`],
+          lines: [`${what} was not approved: no Jarvis device was connected to show you a card.`],
         })
         flushNotifications()
       }
@@ -1415,6 +1426,8 @@ export function apply(ctx: Context): void {
     let shownTo: Client = asker
     /** The card, from the moment it exists until it is answered. */
     let pending: PendingApproval | undefined
+    /** Closed by its clock, not by an answer or a stopped turn. */
+    let expired = false
     const outcome = await new Promise<'allowed-once' | 'rejected' | 'cancelled'>((resolve) => {
       const frame: ServerFrame = {
         v: 1, type: 'approval.request', approvalId, toolName: req.toolName,
@@ -1425,7 +1438,7 @@ export function apply(ctx: Context): void {
       }
       pending = { approvalId, client: asker, frame, others: new Set(), resolve }
       approval = pending
-      const timer = setTimeout(() => resolve('cancelled'), settings.approvalTimeoutMs)
+      const timer = setTimeout(() => { expired = true; resolve('cancelled') }, settings.approvalTimeoutMs)
       timer.unref()
       req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
       sendTo(asker, frame)
@@ -1434,8 +1447,8 @@ export function apply(ctx: Context): void {
       // walked away with their phone. A file change stays on the device that holds the folder.
       if (fileAction === undefined) {
         for (const phone of phoneClients()) {
-          if (phone.ws === asker.ws || !sendTo(phone, frame)) continue
-          pending.others.add(phone.ws)
+          if (phone.device === asker.device || !sendTo(phone, frame)) continue
+          pending.others.add(phone.device)
         }
       }
       // The phone is told once per card, while it is open (the app skips the buzz when the card
@@ -1453,15 +1466,28 @@ export function apply(ctx: Context): void {
     // Answered or expired: a buzz still waiting (quiet hours, no phone) would point at a card
     // that is gone, so it is not sent late.
     notifications.withdraw(`approval:${approvalId}`)
+    // A card nobody answered in time is reported once, held by quiet hours like everything else:
+    // the user should not find the work simply missing in the morning (docs/notifications.md).
+    if (expired && !req.signal?.aborted) {
+      notifications.post({
+        kind: 'approval',
+        key: `approval:expired:${approvalId}`,
+        title: 'Dan was stopped: nobody said yes',
+        lines: [`${shownReason} The card ran out after ${Math.round(settings.approvalTimeoutMs / 1000)} s without an answer, so it was not done.`],
+      })
+      flushNotifications()
+    }
     // The device may have come back on a new link while the card was open.
     shownTo = pending?.client ?? shownTo
     approval = undefined
     for (const resolve of approvalFreed.splice(0)) resolve()
     const closed: ServerFrame = { v: 1, type: 'approval.closed', approvalId, outcome }
     sendTo(shownTo, closed)
-    for (const ws of pending?.others ?? []) {
-      const other = clients.get(ws)
-      if (other !== undefined && other.ws !== shownTo.ws) sendTo(other, closed)
+    // The devices the card was mirrored to, and every phone: a phone that only got the buzz
+    // (a file card on the PC) clears it from its notification shade on this frame.
+    for (const other of clients.values()) {
+      if (other.ws === shownTo.ws || !isOpen(other)) continue
+      if (other.phone || pending?.others.has(other.device)) sendTo(other, closed)
     }
     // A no on a helper's card stops that helper only; Dan and the other helpers carry on.
     if (helper !== undefined && outcome === 'rejected') helpers.manager.cancel(helper.id, 'the user said no to its file change')
@@ -1715,7 +1741,8 @@ export function apply(ctx: Context): void {
       if (approval !== undefined) {
         const fileCard = approval.frame.type === 'approval.request' && approval.frame.action !== undefined
         if (approval.client === client) send(approval.frame)
-        else if (client.phone && !fileCard && !approval.others.has(ws) && send(approval.frame)) approval.others.add(ws)
+        else if (approval.others.has(device)) send(approval.frame)
+        else if (client.phone && !fileCard && send(approval.frame)) approval.others.add(device)
       }
       // Notifications held by quiet hours, or waiting for a phone: they go out with the link up.
       flushNotifications(client.phone)
@@ -1824,7 +1851,7 @@ export function apply(ctx: Context): void {
           return
         case 'approval.answer':
           // The device that asked, or a phone the card was mirrored to: both are the user's.
-          if (approval?.approvalId === frame.approvalId && (approval.client === client || approval.others.has(client.ws))) approval.resolve(frame.outcome)
+          if (approval?.approvalId === frame.approvalId && (approval.client === client || approval.others.has(client.device))) approval.resolve(frame.outcome)
           return
         case 'window.ack': {
           windowAcks.answer(frame.windowId, { ok: frame.ok, ...(frame.error === undefined ? {} : { error: frame.error }) })

@@ -101,7 +101,8 @@ const errorText = (error: unknown): string => error instanceof Error ? error.mes
  */
 export function cleanLine(value: unknown, max: number): string {
   if (typeof value !== 'string') return ''
-  const flat = value.replace(/\s+/g, ' ').trim()
+  // A lone surrogate can arrive from upstream (a text cut by UTF-16 unit elsewhere): drop it.
+  const flat = value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '').replace(/\s+/g, ' ').trim()
   return Array.from(flat).slice(0, max).join('').trim()
 }
 

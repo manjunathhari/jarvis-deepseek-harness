@@ -607,8 +607,14 @@ fn check_reminder(obj: &Map<String, Value>) -> Result<(), String> {
 /// A phone notification (`notify`, docs/notifications.md): a short title and up to ten plain
 /// lines, so nothing but plain text can reach the phone's notification shade.
 fn check_notify(obj: &Map<String, Value>) -> Result<(), String> {
-    only_keys(obj, &["v", "type", "id", "kind", "title", "lines", "at", "urgent"])?;
+    only_keys(obj, &["v", "type", "id", "tag", "kind", "title", "lines", "at", "urgent"])?;
     id(obj, "id")?;
+    // The relay's key for it (e.g. "approval:<id>"), so the app can replace or clear it.
+    if let Some(tag) = obj.get("tag") {
+        if !tag.as_str().is_some_and(|t| !t.trim().is_empty() && t.chars().count() <= 200 && !t.contains('\n')) {
+            return Err("a notify tag is one line of 1 to 200 characters".into());
+        }
+    }
     let kind = obj.get("kind").and_then(Value::as_str).ok_or("notify needs a kind")?;
     if !["approval", "alfred", "jeeves", "helper", "error"].contains(&kind) {
         return Err("notify kind is not allowed".into());
@@ -1304,6 +1310,9 @@ mod tests {
         // A phone notification (docs/notifications.md): plain short lines, known kinds only.
         let notify = r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"Dan is waiting for your yes","lines":["Dan wants to run fs_write."],"at":1765281600000,"urgent":false}"#;
         assert_eq!(check_server(notify), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"notify","id":"n-1","tag":"approval:a1","kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","tag":"","kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","tag":5,"kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"alarm","title":"x","lines":["y"],"at":1,"urgent":false}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":[],"at":1,"urgent":false}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":["a\nb"],"at":1,"urgent":false}"#).is_err());

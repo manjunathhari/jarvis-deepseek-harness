@@ -448,6 +448,18 @@ fn answer_approval(app: AppHandle, approval_id: String, approve: bool) {
     send_frame(&app, json!({ "v": 1, "type": "approval.answer", "approvalId": approval_id, "outcome": outcome }));
 }
 
+/// The page showed a phone notification (or its card is already on screen): the relay stops
+/// holding it for a resend (docs/notifications.md). Acked by the page, not on receipt, so a
+/// frame that arrives before the page listens, or that Android refuses, is sent again.
+#[tauri::command]
+fn notify_ack(app: AppHandle, id: String) -> Result<(), String> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("not a notification id".into());
+    }
+    send_frame(&app, json!({ "v": 1, "type": "notify.ack", "id": id }));
+    Ok(())
+}
+
 #[tauri::command]
 fn link_status(app: AppHandle) -> String {
     shared(&app).status.lock().unwrap().clone()
@@ -766,13 +778,6 @@ fn handle_frame(app: &AppHandle, raw: &str) {
         }
         #[cfg(desktop)]
         "approval.closed" => files::server_card(app, None),
-        // A phone notification (docs/notifications.md): tell the relay it arrived, so it stops
-        // holding it for a resend. The page turns it into the Android notification.
-        "notify" => {
-            if let Some(id) = frame["id"].as_str() {
-                send_frame(app, json!({ "v": 1, "type": "notify.ack", "id": id }));
-            }
-        }
         // A quiet moment on a live link: send any errors still waiting (a panic in a task, say).
         "pong" => { errlog::flush(app); return }
         "ready" => {
@@ -997,6 +1002,7 @@ fn run_phone() {
             cancel,
             cancel_helper,
             answer_approval,
+            notify_ack,
             link_status,
             link_kick,
             errlog::net_changed,
@@ -1143,6 +1149,7 @@ fn run_desktop() {
             cancel,
             cancel_helper,
             answer_approval,
+            notify_ack,
             link_status,
             link_kick,
             errlog::net_changed,

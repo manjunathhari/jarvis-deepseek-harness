@@ -252,6 +252,7 @@ export class ErrorBook {
         last_at = MAX(last_at, excluded.last_at)`)
     const putDay = this.db.prepare(`INSERT INTO book_days (key, day, source, count) VALUES (?, ?, ?, 1)
       ON CONFLICT(key, day, source) DO UPDATE SET count = count + 1`)
+    const fresh: Array<Parameters<NonNullable<BookOptions['onNewClass']>>[0]> = []
     this.db.exec('BEGIN')
     try {
       for (const input of inputs) {
@@ -275,19 +276,22 @@ export class ErrorBook {
         const worst = old !== undefined && rank(String(old.severity)) > rank(severity) ? String(old.severity) : severity
         putClass.run(key, kind, worst, message, at, at, JSON.stringify([...sources].sort()))
         putDay.run(key, utcDate(at), source)
-        // A class never seen before: the relay may tell the phone when it is fatal.
-        if (old === undefined) {
-          try {
-            this.onNewClass?.({ key, kind, severity: worst as Severity, sample: message, at })
-          } catch {
-            // A listener that fails must not lose the entry.
-          }
-        }
+        // A class never seen before: the relay may tell the phone when it is fatal (after COMMIT).
+        if (old === undefined) fresh.push({ key, kind, severity: worst as Severity, sample: message, at })
       }
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
       throw error
+    }
+    // Only once the entries are kept: a listener that is slow or fails must not hold the write
+    // open, and a crash before COMMIT must not spend the class's one notification.
+    for (const cls of fresh) {
+      try {
+        this.onNewClass?.(cls)
+      } catch {
+        // A listener that fails must not lose the entry.
+      }
     }
     if (inputs.length > 0) this.trim()
     return kept

@@ -144,3 +144,10 @@ test('a long line is cut by character, never inside an emoji', () => {
   assert.doesNotMatch(line, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
   assert.equal(cleanLine('ab\u{1F600}', 3), 'ab\u{1F600}')
 })
+
+test('a lone surrogate from upstream is dropped, so the gate never sees invalid JSON', () => {
+  const cut = '\u{1F600}'.slice(0, 1) // half an emoji, as a UTF-16 cut elsewhere leaves it
+  assert.equal(cleanLine(`ok ${cut}`, 300), 'ok')
+  assert.equal(cleanLine(`\uDE00x`, 300), 'x')
+  assert.equal(cleanLine('fine \u{1F600}', 300), 'fine \u{1F600}')
+})

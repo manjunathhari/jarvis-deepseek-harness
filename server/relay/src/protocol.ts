@@ -283,9 +283,10 @@ export type ServerFrame =
    * A buzz for the phone (docs/notifications.md): an approval card waiting, Alfred needing the
    * user, Jeeves's brief, a helper with a result, a new fatal error class. Plain short lines;
    * the gate checks them again. `id` repeats when the record is sent again after a reconnect,
-   * so the app shows it once.
+   * so the app shows it once. `tag` is the record's key: the app posts under it, so a card's
+   * buzz ("approval:<id>") can be cleared from the shade on approval.closed.
    */
-  | { v: 1; type: 'notify'; id: string; kind: NotifyKind; title: string; lines: string[]; at: number; urgent: boolean }
+  | { v: 1; type: 'notify'; id: string; tag: string; kind: NotifyKind; title: string; lines: string[]; at: number; urgent: boolean }
 
   /** The morning review's schedule, and when it runs next (local time). */
   | {

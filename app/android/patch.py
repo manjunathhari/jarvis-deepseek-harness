@@ -40,7 +40,8 @@ print(xml)
 # - Morning Room: window.DanAndroid.openYouTube(videoId) opens a video in the YouTube app.
 # - Reminders: window.DanAndroid.notifyReminder(json) raises a notification on the Reminders channel.
 # - Notifications: window.DanAndroid.showNotification(json) raises one for a waiting card, Alfred, Jeeves,
-#   a helper or a fatal error (DanNotifications.kt, docs/notifications.md).
+#   a helper or a fatal error (DanNotifications.kt, docs/notifications.md); returns true once
+#   Android has it. DanAndroid.cancelNotification(tag) clears a closed card's buzz.
 import re
 
 here = pathlib.Path(__file__).resolve().parent
@@ -136,7 +137,11 @@ members = """
 
         /** Something needs the user: {id, kind, title, lines}. A real notification (DanNotifications.kt). */
         @android.webkit.JavascriptInterface
-        fun showNotification(json: String) { DanNotifications.show(this@MainActivity, json) }
+        fun showNotification(json: String): Boolean = DanNotifications.show(this@MainActivity, json)
+
+        /** A card answered or expired: its notification (tag "approval:<id>") leaves the shade. */
+        @android.webkit.JavascriptInterface
+        fun cancelNotification(tag: String) { DanNotifications.cancel(this@MainActivity, tag) }
 
         /** Something happened that counts as use (a reply arrived, the user spoke). */
         @android.webkit.JavascriptInterface
