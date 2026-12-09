@@ -14,6 +14,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ErrorBook, Severity } from './errors.js'
 import { liveAddress } from './browse-live.ts'
+import type { DeviceDay, LinkLog } from './links.ts'
 
 export const PANEL_PATH = '/jarvis-errors/panel'
 const SEVERITIES: Severity[] = ['debug', 'info', 'warn', 'error', 'fatal']
@@ -51,6 +52,16 @@ export const PANEL_HTML = `<!doctype html>
   .src { color: #8aa0bd; white-space: nowrap; }
   .none { color: #6f7f96; padding: 18px 0; }
   tr.row:hover { background: #101826; }
+  .dev { margin: 0 0 14px; }
+  .dev-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .dev-name { color: #e8eef7; font-weight: 650; }
+  .on { color: #34d399; } .off { color: #fda4af; }
+  .strip { position: relative; height: 14px; margin: 6px 0 3px; border-radius: 4px; background: #3a1620; overflow: hidden; }
+  .strip span { position: absolute; top: 0; bottom: 0; background: #1f7a55; }
+  .strip b { position: absolute; top: 0; bottom: 0; width: 1px; background: #fb7185; }
+  .strip i { position: absolute; top: 0; bottom: 0; width: 2px; background: #fbbf24; }
+  .ticks { display: flex; justify-content: space-between; color: #6f7f96; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .stats { color: #a9b8cc; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -73,6 +84,8 @@ export const PANEL_HTML = `<!doctype html>
   <span id="count"></span>
 </header>
 <main>
+  <h2>Connections</h2>
+  <div id="links"></div>
   <h2>Busiest classes</h2>
   <table><thead><tr><th>Class</th><th>Count</th><th>Sev</th><th>Sample</th><th>Last seen</th></tr></thead><tbody id="classes"></tbody></table>
   <h2>Newest entries</h2>
@@ -115,6 +128,68 @@ export const PANEL_HTML = `<!doctype html>
     cell(tr, text, 'none').colSpan = 5;
     body.append(tr);
   }
+  function span(ms) {
+    const m = Math.round(ms / 60000);
+    if (m < 1) return Math.round(ms / 1000) + ' s';
+    if (m < 90) return m + ' min';
+    return Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+  }
+  function clock(ms) { return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }); }
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  // One device: name and state, a strip of its day (green online, red gone, amber marks a
+  // drop during a reply), and the numbers.
+  function showLinks(data) {
+    const box = $('links');
+    box.replaceChildren();
+    const links = data.links;
+    if (!links) { box.append(el('div', 'none', 'The link log is off.')); return; }
+    if (links.devices.length === 0) { box.append(el('div', 'none', 'No device has connected in this period.')); return; }
+    const width = links.to - links.from;
+    for (const d of links.devices) {
+      const dev = el('div', 'dev');
+      const head = el('div', 'dev-head');
+      head.append(el('span', 'dev-name', d.device));
+      head.append(el('span', d.online ? 'on' : 'off', d.online ? 'online since ' + when(d.since) : (d.since ? 'offline since ' + when(d.since) : 'offline')));
+      dev.append(head);
+      const strip = el('div', 'strip');
+      strip.title = 'green: connected · red: not connected · pink line: a link ended · amber: dropped during a reply';
+      for (const [a, b] of d.segments) {
+        const s = el('span');
+        s.style.left = (100 * (a - links.from) / width) + '%';
+        s.style.width = Math.max(0.2, 100 * (b - a) / width) + '%';
+        strip.append(s);
+      }
+      // A thin line where each link ended, so short drops show even on a long strip.
+      d.segments.forEach(([, b], k) => {
+        if (d.online && k === d.segments.length - 1) return;
+        const m = el('b');
+        m.style.left = (100 * (b - links.from) / width) + '%';
+        strip.append(m);
+      });
+      for (const at of d.replyDrops || []) {
+        const i = el('i');
+        i.style.left = (100 * (at - links.from) / width) + '%';
+        i.title = 'dropped during a reply, ' + when(at);
+        strip.append(i);
+      }
+      dev.append(strip);
+      const ticks = el('div', 'ticks');
+      for (let k = 0; k <= 4; k++) ticks.append(el('span', '', (links.hours > 48 ? when : clock)(links.from + width * k / 4)));
+      dev.append(ticks);
+      const parts = ['online ' + Math.round(100 * d.onlineMs / width) + '%'];
+      parts.push(d.drops + ' drop' + (d.drops === 1 ? '' : 's') + (d.ends.length ? ' (' + d.ends.map(e => e.count + ' ' + e.short).join(', ') + ')' : ''));
+      if (d.midReply) parts.push(d.midReply + ' during a reply');
+      if (d.longestGapMs > 0) parts.push('longest gap ' + span(d.longestGapMs));
+      if (d.switches) parts.push(d.switches + ' network switch' + (d.switches === 1 ? '' : 'es'));
+      dev.append(el('div', 'stats', parts.join(' · ')));
+      box.append(dev);
+    }
+  }
   let timer;
   let next;
   async function load() {
@@ -134,6 +209,7 @@ export const PANEL_HTML = `<!doctype html>
       next = setTimeout(load, 4000);
       return;
     }
+    showLinks(data);
     const chosen = $('source').value;
     const sources = data.sources || [];
     if (chosen && !sources.includes(chosen)) sources.push(chosen);
@@ -188,10 +264,52 @@ export interface PanelData {
   sources: string[]
   summary: { total: number; classes: Array<{ kind: string; severity: Severity; sample: string; inPeriod: number; isNew: boolean; lastAt: number }> }
   entries: Array<{ at: number; severity: Severity; kind: string; message: string; source: string }>
+  /** Each device's links in the period; absent when the link log is off. */
+  links?: { from: number; to: number; hours: number; devices: PanelDevice[] }
+}
+
+export interface PanelDevice {
+  device: string
+  online: boolean
+  since: number
+  drops: number
+  midReply: number
+  onlineMs: number
+  longestGapMs: number
+  ends: Array<{ end: string; short: string; count: number }>
+  segments: Array<[number, number]>
+  /** When a drop cut off a reply (from the book), for the strip's marks. */
+  replyDrops: number[]
+  /** Network switches the device reported (net.switch entries). */
+  switches: number
+}
+
+/** A few words for each ending, for the panel's counts. */
+const END_SHORT: Record<string, string> = {
+  reset: 'cut off by the network', silent: 'went silent', replaced: 'went quiet and came back', lost: 'lost',
+}
+
+/** The Connections section: the link log's days, plus the reply drops and switches the book has. */
+export function panelLinks(links: LinkLog, book: ErrorBook, hours: number, now = links.time()): NonNullable<PanelData['links']> {
+  const days: DeviceDay[] = links.days(hours)
+  const from = now - hours * 3_600_000
+  const replyDrops = book.find({ hours, kind: 'link.dropped.reply', limit: 200 })
+  const switches = book.find({ hours, kind: 'net.switch', limit: 200 })
+  return {
+    from, to: now, hours,
+    devices: days.slice(0, 12).map(d => ({
+      device: d.device, online: d.online, since: d.since, drops: d.drops, midReply: d.midReply,
+      onlineMs: d.onlineMs, longestGapMs: d.longestGapMs,
+      ends: d.ends.map(e => ({ end: e.end, short: END_SHORT[e.end] ?? e.end, count: e.count })),
+      segments: d.segments,
+      replyDrops: replyDrops.filter(e => e.device === d.device).map(e => e.at),
+      switches: switches.filter(e => e.device === d.device).length,
+    })),
+  }
 }
 
 /** The panel's data: the summary and the newest entries for the filters. Only cleaned text (no detail). */
-export function panelData(book: ErrorBook, params: URLSearchParams): PanelData {
+export function panelData(book: ErrorBook, params: URLSearchParams, links?: LinkLog): PanelData {
   const hours = Math.max(1, Math.min(336, Math.round(Number(params.get('hours') ?? 24)) || 24))
   const days = Math.max(1, Math.ceil(hours / 24))
   const severity = params.get('severity')
@@ -214,13 +332,14 @@ export function panelData(book: ErrorBook, params: URLSearchParams): PanelData {
       classes: summary.classes.slice(0, 25).map(c => ({ kind: c.kind, severity: c.severity, sample: c.sample, inPeriod: c.inPeriod, isNew: c.isNew, lastAt: c.lastAt })),
     },
     entries: entries.map(e => ({ at: e.at, severity: e.severity, kind: e.kind, message: e.message, source: e.source })),
+    ...(links === undefined ? {} : { links: panelLinks(links, book, hours) }),
   }
 }
 
 const HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }
 
 /** Serve the panel; address() is undefined until the web server is there. */
-export function registerErrorsPanel(ctx: Context, book: () => ErrorBook | undefined): { address(): string | undefined } {
+export function registerErrorsPanel(ctx: Context, book: () => ErrorBook | undefined, links: () => LinkLog | undefined = () => undefined): { address(): string | undefined } {
   let web: WebServerLike | undefined
   let served = false
   ctx.inject(['webServer'], (webCtx) => {
@@ -241,7 +360,7 @@ export function registerErrorsPanel(ctx: Context, book: () => ErrorBook | undefi
         return new Response(JSON.stringify({ error: 'the error book is off' }), { status: 503, headers: { ...HEADERS, 'content-type': 'application/json' } })
       }
       const url = new URL(request.url, 'http://localhost')
-      return new Response(JSON.stringify(panelData(current, url.searchParams)), { headers: { ...HEADERS, 'content-type': 'application/json' } })
+      return new Response(JSON.stringify(panelData(current, url.searchParams, links())), { headers: { ...HEADERS, 'content-type': 'application/json' } })
     })
     served = page && data
     if (served) ctx.logger.info(`jarvis-relay: errors panel at ${PANEL_PATH}`)
@@ -259,7 +378,7 @@ export function registerErrorsPanel(ctx: Context, book: () => ErrorBook | undefi
 export function registerErrorsPanelTool(ctx: Context, host: { isDan(agent: unknown): boolean; address(): string | undefined }): void {
   ctx.tools.register(defineTool({
     name: 'errors_panel',
-    description: 'Give the user the Errors panel: a page in the admin screen (tailnet only) showing the busiest error classes, which are new, and the newest entries, with filters for source and severity. Read-only.',
+    description: 'Give the user the Errors panel: a page in the admin screen (tailnet only) showing each device\'s connection over the day (online time, drops and why, gaps), the busiest error classes, which are new, and the newest entries, with filters for source and severity. Read-only.',
     parameters: {},
     output: {
       schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true } } },

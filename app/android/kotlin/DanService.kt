@@ -14,6 +14,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -107,11 +108,35 @@ class DanService : Service() {
             }
         }
 
+        @Volatile private var lastNet: String? = null
+
+        private fun kindOf(caps: NetworkCapabilities?): String = when {
+            caps == null -> "other"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            else -> "other"
+        }
+
         private fun watchNetwork(ctx: Context) {
             if (networkWatch != null || Build.VERSION.SDK_INT < 24) return
             val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return
+            // The page hears "network:<kind>" (wifi, mobile, ethernet, other): a new default
+            // network reconnects the link, and a change of kind is kept in the error book. With
+            // a VPN (Tailscale) up, the default network stays the VPN while Wi-Fi and mobile data
+            // swap beneath it, so a change of its transports counts too.
             val cb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) { tellPage("network") }
+                override fun onAvailable(network: Network) {
+                    val kind = kindOf(cm.getNetworkCapabilities(network))
+                    lastNet = kind
+                    tellPage("network:$kind")
+                }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val kind = kindOf(caps)
+                    if (kind == lastNet) return
+                    lastNet = kind
+                    tellPage("network:$kind")
+                }
             }
             try {
                 cm.registerDefaultNetworkCallback(cb)

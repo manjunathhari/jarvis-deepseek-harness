@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-net-changed"
+description = "Enables the net_changed command without any pre-configured scope."
+commands.allow = ["net_changed"]
+
+[[permission]]
+identifier = "deny-net-changed"
+description = "Denies the net_changed command without any pre-configured scope."
+commands.deny = ["net_changed"]

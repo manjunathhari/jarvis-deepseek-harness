@@ -61,7 +61,13 @@
       case 'rest': voice?.rest?.(true); break;
       case 'wake': voice?.rest?.(false); kick(); break;
       case 'network': kick(); break;
-      default: return;
+      default:
+        // "network:wifi" and so on (newer service): reconnect, and tell the app which network
+        // it is now on, for the error book (net.switch) and the reason of a later drop.
+        if (!action.startsWith('network:')) return;
+        invoke('net_changed', { kind: action.slice(8) }).catch(() => {});
+        kick();
+        break;
     }
     console.info(`dan: native ${action}`);
     setTimeout(() => report(), 0);

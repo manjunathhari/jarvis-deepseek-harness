@@ -77,3 +77,29 @@ It shows the busiest classes (and which are new), the newest entries, and filter
 - The page writes everything as text (no HTML from the book), with `nosniff` and `no-store`.
 - Like the live browser view, anyone who can open the admin screen's address can open it.
 - The class table counts whole days (the book keeps day counts); entries use the exact hours.
+
+## Connections (9 Dec 2026)
+
+Manj's biggest faults were the link dropping and switching networks, and the book only noted a
+link that was down for over 2 minutes. Now every link is logged (`server/relay/src/links.ts`,
+table `book_links` in the same `errors.db`, 14 days):
+
+- **Server side.** Each time a device connects and each time its link ends, with how it ended:
+  `reset` (the gate saw the device's side break, "connection reset without closing handshake":
+  the network dropped or changed), `silent` (nothing for 45 s, the relay ended it), `replaced`
+  (the device came back on a new link before the old one was seen to die), `closed` (the app
+  closed it), `lost` (no reason: an older gate), `restart` (the server restarted). The gate tells
+  the relay: close code 4002 with the error, or 1000 "closed by the device".
+- **Book entries.** Every drop is `link.dropped.<how>` (info). A drop while Dan was writing that
+  device a reply is `link.dropped.reply` (warn). 4 drops of one device in 10 minutes is
+  `link.flapping` (warn, at most every 30 minutes). Closes and restarts are not drops.
+- **The apps** (new builds) add their side: `link.gave_up.silent` (no answer for 40 s),
+  `link.gave_up.probe` (no answer 5 s after the network changed or the app came back on screen),
+  `link.gave_up.socket` (the socket's own error), each with how long the link lasted and the
+  network; and on the phone `net.switch` when it moves between Wi-Fi, mobile data and Ethernet
+  (the Android service watches the default network's transports, so a switch under a VPN
+  counts). Kept on disk and sent after the reconnect, like every device entry.
+- **Panel.** A Connections section above the classes: one strip per device over the period
+  (green connected, red not, amber marks a drop during a reply), online share, drops by how
+  they ended, the longest gap, network switches.
+- **Dan.** `connections` (hours, default 24) gives the same per device in words.
