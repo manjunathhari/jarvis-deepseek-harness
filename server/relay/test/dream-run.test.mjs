@@ -90,11 +90,12 @@ test('a night reports refiles, exact duplicates, promotions, digests and archive
 
   assert.equal(report.dryRun, true)
   assert.equal(report.truncated, false)
-  assert.deepEqual(report.counts, { scanned: 9, refiled: 2, merged: 1, promoted: 1, digests: 2, archived: 1, skipped: 1 })
-  assert.equal(report.note, 'Would have: 2 refiled, 1 duplicate merged, 1 promoted, 2 folder digests, 1 archived.')
+  assert.deepEqual(report.counts, { scanned: 9, refiled: 1, merged: 1, promoted: 1, digests: 1, archived: 1, skipped: 1 })
+  assert.equal(report.note, 'Would have: 1 refiled, 1 duplicate merged, 1 promoted, 1 folder digest, 1 archived.')
 
-  assert.deepEqual(report.refile.map(item => item.to), ['preferences', 'preferences'])
-  assert.deepEqual(report.refile.map(item => item.from), ['facts', 'facts'])
+  // Only the copy the merge keeps is refiled; the copy it sets aside is not.
+  assert.deepEqual(report.refile.map(item => item.id), ['drawer_dan_facts_1'])
+  assert.deepEqual(report.refile.map(item => item.to), ['preferences'])
   assert.equal(report.merge.length, 1)
   assert.equal(report.merge[0].canonical.id, 'drawer_dan_facts_1')
   assert.deepEqual(report.merge[0].duplicates.map(item => item.id), ['drawer_dan_facts_2'])
@@ -103,7 +104,8 @@ test('a night reports refiles, exact duplicates, promotions, digests and archive
   assert.equal(report.promote[0].to, 'health')
   assert.equal(report.promote[0].from, 'drawer_dan_conversations_1')
   assert.equal(report.promote[0].quote, "I'm allergic to penicillin.")
-  assert.deepEqual(report.digest.map(item => item.room).sort(), ['facts', 'health'])
+  // facts holds one memory once its copy is set aside, so only health gets a digest.
+  assert.deepEqual(report.digest.map(item => item.room).sort(), ['health'])
   assert.equal(report.archive.count, 1)
   assert.equal(report.archive.drawers[0].id, 'drawer_dan_conversations_old')
   assert.equal(report.skipped.find(item => item.reason === 'not a typed message')?.count, 1)
@@ -120,7 +122,7 @@ test('a night reports refiles, exact duplicates, promotions, digests and archive
   assert.equal(state.promotionSince, new Date(NOW).toISOString())
   assert.deepEqual(state.reported, ["i'm allergic to penicillin"])
   assert.ok(state.digestHashes.health !== undefined)
-  assert.ok(state.digestHashes.facts !== undefined)
+  assert.equal(state.digestHashes.facts, undefined)
 })
 
 test('a second night does not repeat promotions or unchanged digests', async (t) => {
@@ -133,11 +135,11 @@ test('a second night does not repeat promotions or unchanged digests', async (t)
 
   assert.equal(report.promote.length, 0)
   assert.equal(report.digest.length, 0)
-  assert.equal(report.refile.length, 2)
+  assert.equal(report.refile.length, 1)
   assert.equal(report.merge.length, 1)
   assert.equal(report.archive.count, 1)
   assert.equal(report.counts.scanned, 5)
-  assert.equal(report.note, 'Would have: 2 refiled, 1 duplicate merged, 1 archived.')
+  assert.equal(report.note, 'Would have: 1 refiled, 1 duplicate merged, 1 archived.')
   // The first night's report is kept, not overwritten.
   assert.equal(existsSync(join(dir, 'reports', '2026-12-10-0300.json')), true)
   assert.equal(existsSync(join(dir, 'reports', '2026-12-10-0301.json')), true)
@@ -152,4 +154,20 @@ test('a report throws when a read fails, so the scheduler records a failure and 
   }
   await assert.rejects(runDreamReport(host, { now: NOW }), /memory server answered 500/)
   assert.equal(existsSync(join(dir, 'report-state.json')), false)
+})
+
+test('words the user asked Dan to remember are not promoted again from the same turn', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dream-run-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const turn = NOW - 2 * 3_600_000
+  const host = fakeHost(dir, [
+    // remember saved it in Dan's words a few seconds before the exchange was filed.
+    drawer('drawer_dan_home_1', 'home', 'The gardener comes on Wednesdays.', turn - 5_000),
+    drawer('drawer_dan_conversations_1', 'conversations', exchange(turn, 'typed', 'Remember that the gardener comes on Wednesdays.'), turn),
+    // A separate turn with no save is still promoted.
+    drawer('drawer_dan_conversations_2', 'conversations', exchange(NOW - 3_600_000, 'typed', 'I prefer green tea after lunch.'), NOW - 3_600_000),
+  ])
+  const report = (await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })).report
+  assert.deepEqual(report.promote.map(item => item.quote), ['I prefer green tea after lunch.'])
+  assert.equal(report.skipped.find(item => item.reason === 'saved by remember in the same turn')?.count, 1)
 })

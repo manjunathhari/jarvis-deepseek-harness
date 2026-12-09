@@ -133,6 +133,11 @@ async function readDrawers(host: DreamHost, listed: ListedDrawer[], room: string
   return { drawers, failed }
 }
 
+/** A fact saved up to this long before a conversation was filed counts as the same turn. */
+const SAME_TURN_BEFORE_MS = 5 * 60 * 1000
+/** The exchange is filed after the reply, so a save is never much later than it. */
+const SAME_TURN_AFTER_MS = 30 * 1000
+
 /** A digest hash: same folder, same quotes, same hash. */
 function digestHash(room: string, quotes: Array<{ id: string; quote: string }>): string {
   return createHash('sha256')
@@ -227,20 +232,6 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
     skip('could not read the conversation archive')
   }
 
-  // ── refile: a memory in the wrong folder ───────────────────────────────────
-  const refile: RefileProposal[] = []
-  for (const drawer of knowledge) {
-    if (drawer.room !== 'facts' && !legacy.includes(drawer.room)) continue
-    const match = classifyTopic(drawer.content)
-    if (match.folder === null) {
-      if (match.ambiguous) skip('ambiguous topic')
-      continue
-    }
-    if (match.folder === drawer.room) continue
-    if (refile.length >= MAX_REFILE) { truncated = true; break }
-    refile.push({ id: drawer.id, from: drawer.room, to: match.folder, quote: preview(drawer.content), matched: match.matched.join(', ') })
-  }
-
   // ── merge: word-for-word copies, never near-duplicates ─────────────────────
   const groups = new Map<string, Drawer[]>()
   for (const drawer of knowledge) {
@@ -251,6 +242,8 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
     else group.push(drawer)
   }
   const merge: MergeProposal[] = []
+  /** Copies the merge would set aside: never refiled, never quoted in a digest. */
+  const setAside = new Set<string>()
   let merged = 0
   for (const group of groups.values()) {
     if (group.length < 2) continue
@@ -259,6 +252,7 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
     const duplicates = ordered.slice(1)
     merged += duplicates.length
     if (merge.length >= MAX_MERGE) { truncated = true; continue }
+      for (const item of duplicates) setAside.add(item.id)
     merge.push({
       canonical: { id: canonical.id, room: canonical.room },
       duplicates: duplicates.map(item => ({ id: item.id, room: item.room })),
@@ -266,8 +260,30 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
     })
   }
 
+  // ── refile: a memory in the wrong folder ───────────────────────────────────
+  const refile: RefileProposal[] = []
+  for (const drawer of knowledge) {
+    if (drawer.room !== 'facts' && !legacy.includes(drawer.room)) continue
+    if (setAside.has(drawer.id)) continue
+    const match = classifyTopic(drawer.content)
+    if (match.folder === null) {
+      if (match.ambiguous) skip('ambiguous topic')
+      continue
+    }
+    if (match.folder === drawer.room) continue
+    if (refile.length >= MAX_REFILE) { truncated = true; break }
+    refile.push({ id: drawer.id, from: drawer.room, to: match.folder, quote: preview(drawer.content), matched: match.matched.join(', ') })
+  }
+
   // ── promote: the user's exact words, only when they look lasting ───────────
   const known = new Set(knowledge.map(drawer => normalizeText(drawer.content)))
+  // When Dan already saved a fact in the same turn (remember), the user's words are
+  // a second copy in other wording: do not promote them again.
+  const savedTimes = knowledge.map(drawer => at(drawer.filedAt)).filter((t): t is number => Number.isFinite(t))
+  const savedInTurn = (filedAt: string | undefined): boolean => {
+    const t = at(filedAt)
+    return Number.isFinite(t) && savedTimes.some(saved => saved <= (t as number) + SAME_TURN_AFTER_MS && saved >= (t as number) - SAME_TURN_BEFORE_MS)
+  }
   const alreadyReported = new Set(state.reported)
   const promote: PromoteProposal[] = []
   const proposed = new Set<string>()
@@ -276,6 +292,7 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
     if (Date.now() > deadline) { truncated = true; break }
     const typed = parseUserTyped(drawer.content)
     if (typed === null) { notTyped++; continue }
+    if (savedInTurn(drawer.filedAt)) { skip('saved by remember in the same turn'); continue }
     for (const candidate of promotionCandidates(typed)) {
       const key = promotionKey(candidate.quote)
       if (key === '' || proposed.has(key)) continue
@@ -302,7 +319,7 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
   const foldersWithContent = knowledgeRooms.filter(room => knowledge.some(drawer => drawer.room === room))
   for (const room of foldersWithContent) {
     const items = knowledge
-      .filter(drawer => drawer.room === room)
+      .filter(drawer => drawer.room === room && !setAside.has(drawer.id))
       .sort(byNewest)
       .slice(0, QUOTES_PER_DIGEST)
     if (items.length < 2) continue

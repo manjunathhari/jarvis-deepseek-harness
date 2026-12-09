@@ -25,6 +25,13 @@ have been read.
 The rules live in `server/relay/src/dream-policy.ts` and are unit-tested. There
 is no model call.
 
+Merge runs first: a copy it would set aside is never also refiled or quoted in a
+digest. A typed sentence is not promoted when `remember` already saved something
+in the same turn (a fact filed from 5 minutes before to 30 seconds after the
+exchange), because that fact is the same thing in Dan's wording. Spoken messages
+are never promoted (speech recognition can mishear), so most promotions will come
+from typed chat.
+
 ## What it never does
 
 - No write of any kind to MemPalace (asserted in the integration test: only
@@ -111,6 +118,12 @@ node --test test/dream-policy.test.mjs test/dream-report.test.mjs test/dream-run
 - `dream-run.test.mjs`: one full night against a fake palace (refiles, one exact
   duplicate, one promotion, two digests, one archive), a second night that does
   not repeat itself, and no write call of any kind.
+
+## Note for Stage 2
+
+The cursor (`promotionSince`) and the reported quote keys stop a quote from being
+reported twice. Stage 2 must apply from the saved report files, or reset that
+state, or promotions reported during Stage 1 will never be applied.
 
 ## Not in Stage 1
 
