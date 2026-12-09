@@ -98,6 +98,35 @@ if [ "${JARVIS_VIDEO:-1}" != 0 ] && [ -f /opt/jarvis/video-storyboard.tgz ]; the
 else
   echo "video tools: off"
 fi
+# YouTube refuses the server's IP without a signed-in session: JARVIS_YT_COOKIES holds a
+# cookies.txt (Netscape format, base64) from a spare account (docs/video-tools.md). It is
+# written once per new value to a 0600 file on /data, so the cookies yt-dlp refreshes are
+# kept across restarts, and it is removed from the environment before DSH starts.
+# Logs counts only, never a cookie.
+if [ -n "${JARVIS_YT_COOKIES:-}" ]; then
+  cookies_dir=${JARVIS_SECRETS_DIR:-/data/secrets}
+  cookies_file="$cookies_dir/youtube-cookies.txt"
+  cookies_sum=$(printf '%s' "$JARVIS_YT_COOKIES" | sha256sum | cut -c1-16)
+  mkdir -p "$cookies_dir" && chmod 700 "$cookies_dir"
+  if [ "$(cat "$cookies_dir/youtube-cookies.sum" 2>/dev/null)" != "$cookies_sum" ] || [ ! -s "$cookies_file" ]; then
+    cookies_tmp=$(mktemp "$cookies_dir/.cookies.XXXXXX")
+    if printf '%s' "$JARVIS_YT_COOKIES" | tr -d ' \r\n' | base64 -d > "$cookies_tmp" 2>/dev/null \
+      && head -1 "$cookies_tmp" | grep -qE '^# (Netscape )?HTTP Cookie File' \
+      && grep -q 'youtube\.com' "$cookies_tmp"; then
+      chmod 600 "$cookies_tmp" && mv "$cookies_tmp" "$cookies_file"
+      printf '%s' "$cookies_sum" > "$cookies_dir/youtube-cookies.sum"
+      echo "video cookies: new cookies.txt saved"
+    else
+      rm -f "$cookies_tmp"
+      echo "video cookies: JARVIS_YT_COOKIES is not a base64 cookies.txt with youtube.com cookies; ignored"
+    fi
+  fi
+  if [ -s "$cookies_file" ]; then
+    export DSH_VIDEO_COOKIES="$cookies_file"
+    echo "video cookies: $(grep -c 'youtube\.com' "$cookies_file") youtube.com cookies in use"
+  fi
+fi
+unset JARVIS_YT_COOKIES
 # Scholar helpers' research playbooks (docs/scholar.md): read by the relay, not a DSH plugin.
 if [ "${JARVIS_SCHOLAR:-1}" != 0 ] && [ -f /opt/jarvis/ars/COMMIT ]; then
   echo "scholar playbooks: ARS commit $(cut -c1-7 /opt/jarvis/ars/COMMIT), $(find /opt/jarvis/ars/skills -name SKILL.md | wc -l) playbooks"

@@ -6,7 +6,7 @@
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ToolVersion } from './health.ts'
+import type { CookiesInfo, ToolVersion } from './health.ts'
 
 /** Where the video plugin looks first: DSH_YTDLP_PATH for yt-dlp, FFMPEG_PATH for ffmpeg; else the name on PATH. */
 export function programPath(tool: 'yt-dlp' | 'ffmpeg', env: NodeJS.ProcessEnv = process.env): string {
@@ -34,6 +34,36 @@ export function programVersion(tool: 'yt-dlp' | 'ffmpeg', signal?: AbortSignal, 
       resolve({ ok: false, path, error: error instanceof Error ? error.message : String(error) })
     }
   })
+}
+
+/** YouTube's login cookies: while one of these is valid, the session is signed in. */
+const LOGIN_COOKIES = new Set(['SID', '__Secure-1PSID', '__Secure-3PSID', 'LOGIN_INFO', 'SAPISID'])
+
+/**
+ * What the cookies.txt in DSH_VIDEO_COOKIES holds, by count and expiry only: never a value.
+ * Lines are Netscape format: domain, subdomains, path, secure, expiry (unix s), name, value.
+ */
+export function cookiesInfo(env: NodeJS.ProcessEnv = process.env): CookiesInfo {
+  const path = env.DSH_VIDEO_COOKIES?.trim()
+  if (!path) return { set: false }
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (error) {
+    return { set: true, error: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'the file is missing' : 'the file cannot be read' }
+  }
+  let youtube = 0
+  let loginExpires: number | undefined
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/^#HttpOnly_/, '').trim()
+    if (line === '' || line.startsWith('#')) continue
+    const f = line.split('\t')
+    if (f.length < 7 || !/(^|\.)youtube\.com$/.test(f[0]!)) continue
+    youtube++
+    const expires = Number(f[4])
+    if (LOGIN_COOKIES.has(f[5]!) && Number.isFinite(expires) && expires > 0) loginExpires = Math.max(loginExpires ?? 0, expires * 1000)
+  }
+  return { set: true, youtube, ...(loginExpires === undefined ? {} : { loginExpiresMs: loginExpires }) }
 }
 
 /** The video plugin's version in Dan's profile ($DSH_HOME/profiles/jarvis), if it is installed. */
