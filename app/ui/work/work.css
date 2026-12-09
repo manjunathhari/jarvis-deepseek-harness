@@ -16,7 +16,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .wk-lay { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px 1fr 280px; }
 .wk-lay.full { grid-template-columns: 0 1fr 0; }
 .wk-lay.full .wk-col { visibility: hidden; padding: 0; }
-.wk-col { padding: 6px 14px; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: rgba(165, 180, 252, .25) transparent; }
+.wk-col { padding: 6px 14px; overflow-y: auto; overflow-x: hidden; }
 .wk-left { border-right: 1px solid rgba(165, 180, 252, .14); }
 .wk-right { border-left: 1px solid rgba(165, 180, 252, .14); }
 
