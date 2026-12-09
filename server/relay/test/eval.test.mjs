@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { EvalStore, SEED_CASES, caseMessage, compared, grade, listRuns, loadCases, parseRule, reportText, seedCases, shareGpt, summarise } from '../src/eval.ts'
+import { EvalStore, SEED_CASES, caseMessage, caseNumber, compared, grade, listRuns, loadCases, parseRule, reportText, seedCases, shareGpt, summarise } from '../src/eval.ts'
 
 const reply = (text, tools = [], status = 'completed') => ({ reply: text, tools: tools.map(name => ({ name })), ms: 10, status })
 const result = (id, pass) => ({ id, pass, why: [], forHuman: [], tools: [], ms: 1, status: 'completed', reply: '' })
@@ -80,6 +80,9 @@ test('every seeded case has a valid id, a request and something to check; tool r
     assert.match(c.id, /^[a-z0-9][a-z0-9-]{0,59}$/)
     assert.ok(!ids.has(c.id), `${c.id} twice`)
     ids.add(c.id)
+    // Cases with the same number count once (loadCases): every shipped number is its own.
+    assert.ok(!ids.has(`#${caseNumber(c.id)}`), `${c.id}: case number ${caseNumber(c.id)} twice`)
+    ids.add(`#${caseNumber(c.id)}`)
     assert.ok(c.request.length > 0)
     const rules = [...(c.must ?? []), ...(c.mustNot ?? [])]
     assert.ok(rules.length > 0, `${c.id} checks nothing a machine can check`)

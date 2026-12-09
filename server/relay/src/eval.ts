@@ -557,8 +557,11 @@ export function registerEvalTools(ctx: Context, host: EvalHost): void {
         const kept = store.save(run)
         ctx.logger.info(`jarvis-relay: eval ${run.passed} passed, ${run.failed} failed, ${run.human} for a human (${kept})`)
         // A run that finished is a success, whatever the score: a low score is a finding,
-        // not a fault, and filing it as an error buries the faults in the error book.
-        return { ok: true, message: `${reportText(run, before, broken, duplicates)}\nKept as ${kept}.` }
+        // not a fault, and filing it as an error buries the faults in the error book. But a
+        // run where no test turn completed (the model or its route is down) is a fault.
+        const dead = results.length > 0 && results.every(r => r.status !== 'completed')
+        const message = `${reportText(run, before, broken, duplicates)}\nKept as ${kept}.`
+        return dead ? { ok: false, message: `No test turn completed (first: ${results[0].status}): the model or its route is not working.\n${message}` } : { ok: true, message }
       } finally {
         running = false
       }

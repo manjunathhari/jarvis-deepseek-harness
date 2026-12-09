@@ -500,7 +500,7 @@ pub fn on_menu(app: &AppHandle, event: MenuEvent) {
     match id {
         "tray:show" => show(app),
         "tray:hide" => hide(app),
-        "tray:quit" => app.exit(0),
+        "tray:quit" => { crate::link_goodbye(app); app.exit(0) }
         "orb:fs-pause" => crate::files::set_paused(app, !crate::files::paused(app)),
         "orb:ontop" => {
             let on = !orb(app).prefs.lock().unwrap().always_on_top;
@@ -615,6 +615,7 @@ pub fn orb_close(app: AppHandle, action: String, remember: bool) -> Result<(), S
     }
     if action == "quit" {
         save(&app);
+        crate::link_goodbye(&app);
         app.exit(0);
     } else {
         hide(&app);

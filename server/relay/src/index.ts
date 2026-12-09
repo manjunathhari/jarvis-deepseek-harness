@@ -116,8 +116,6 @@ interface Client {
   linkId?: number
   /** Set when the relay itself ends the link, so the log says why. */
   ownEnd?: 'silent' | 'replaced' | 'restart'
-  /** Whether a reply was being written for it when it was replaced. */
-  midReply?: boolean
 }
 
 interface ActiveTurn {
@@ -1545,8 +1543,9 @@ export function apply(ctx: Context): void {
     // A device that reconnects replaces its own older link; other devices stay connected.
     for (const other of clients.values()) {
       if (other.device === device) {
+        // The reply being written (if any) follows the device to this link below, so the
+        // old link's end is not a reply cut off.
         other.ownEnd = 'replaced'
-        other.midReply = turn !== undefined && turn.client === other
         clients.delete(other.ws)
         other.ws.close(4000, 'replaced by a newer connection')
       }
@@ -1796,7 +1795,7 @@ export function apply(ctx: Context): void {
       if (client.linkId !== undefined && linkLog !== undefined) {
         try {
           const how = endOf(code, reason.toString('utf8'), client.ownEnd)
-          const midReply = client.midReply ?? (turn !== undefined && turn.client === client)
+          const midReply = turn !== undefined && turn.client === client
           const entries = linkLog.down(client.linkId, { ...how, midReply })
           if (entries.length > 0) errorBook?.add(entries)
         } catch (error) {

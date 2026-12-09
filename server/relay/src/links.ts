@@ -35,7 +35,9 @@ export function endOf(code: number, reason: string, own?: 'silent' | 'replaced' 
   if (own !== undefined) return { end: own }
   const why = reason.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 160)
   if (code === 4002) return why === '' ? { end: 'reset' } : { end: 'reset', detail: why }
-  if (code === 1000 || code === 1001) return { end: 'closed' }
+  // Only 1000 is a clean close; a 1001 ("going away") from anyone but the relay itself (that
+  // one is ownEnd 'restart') would hide a drop.
+  if (code === 1000) return { end: 'closed' }
   return why === '' ? { end: 'lost', detail: `close code ${code}` } : { end: 'lost', detail: `close code ${code}: ${why}` }
 }
 
@@ -76,6 +78,7 @@ export class LinkLog {
   private readonly now: () => number
   private readonly keepDays: number
   private lastFlap = new Map<string, number>()
+  private lastTrim = 0
 
   /** `path` is the error book's file. Links left open by a previous run are closed as "restart". */
   constructor(path: string, opts: { now?: () => number; keepDays?: number } = {}) {
@@ -84,11 +87,12 @@ export class LinkLog {
     this.db = new DatabaseSync(path)
     this.db.exec(`
       PRAGMA journal_mode = WAL;
-      PRAGMA busy_timeout = 2000;
+      PRAGMA busy_timeout = 200;
       CREATE TABLE IF NOT EXISTS book_links (
         id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, phone INTEGER NOT NULL,
         up_at INTEGER NOT NULL, down_at INTEGER, ended TEXT, detail TEXT, mid_reply INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS book_links_up ON book_links(up_at);
+      CREATE INDEX IF NOT EXISTS book_links_down ON book_links(device, down_at);
     `)
     // The previous run's open links ended when it stopped; its last word is all we know.
     this.db.prepare("UPDATE book_links SET down_at = MAX(up_at, ?), ended = 'restart' WHERE down_at IS NULL").run(this.now())
@@ -117,6 +121,8 @@ export class LinkLog {
     if (row === undefined) return []
     this.db.prepare('UPDATE book_links SET down_at = ?, ended = ?, detail = ?, mid_reply = ? WHERE id = ?')
       .run(at, how.end, how.detail ?? null, how.midReply ? 1 : 0, id)
+    // Keep 14 days while the relay runs for months (not only at start).
+    if (at - this.lastTrim > 3_600_000) this.trim()
     if (how.end === 'closed' || how.end === 'restart') return []
     const device = String(row.device)
     const source = Number(row.phone) === 1 ? 'phone' : 'pc'
@@ -129,7 +135,8 @@ export class LinkLog {
     if (how.midReply) {
       out.push({ source, device, at, severity: 'warn', kind: 'link.dropped.reply', message: `the ${device}'s link dropped while Dan was answering it: ${END_TEXT[how.end]}` })
     }
-    const recent = this.db.prepare(`SELECT COUNT(*) AS n FROM book_links WHERE device = ? AND down_at >= ? AND ended NOT IN ('closed', 'restart')`)
+    // A replaced link is the device coming straight back: not counted towards flapping.
+    const recent = this.db.prepare(`SELECT COUNT(*) AS n FROM book_links WHERE device = ? AND down_at >= ? AND ended NOT IN ('closed', 'restart', 'replaced')`)
       .get(device, at - FLAP_WINDOW_MS) as Row
     const n = Number(recent.n)
     if (n >= FLAP_DROPS && at - (this.lastFlap.get(device) ?? 0) >= FLAP_QUIET_MS) {
@@ -162,6 +169,7 @@ export class LinkLog {
   }
 
   trim(): void {
+    this.lastTrim = this.now()
     this.db.prepare('DELETE FROM book_links WHERE down_at IS NOT NULL AND down_at < ?').run(this.now() - this.keepDays * DAY_MS)
   }
 }
@@ -174,13 +182,13 @@ function dayOf(device: string, list: Row[], from: number, now: number): DeviceDa
   let onlineMs = 0
   let longestGapMs = 0
   let lastEnd = from
-  let first = true
   for (const r of list) {
-    const up = Math.max(from, Number(r.up_at))
     const down = r.down_at === null ? now : Math.min(now, Number(r.down_at))
-    // A gap between two links (before its first link in the window, nobody knows).
-    if (!first) longestGapMs = Math.max(longestGapMs, up - lastEnd)
-    first = false
+    // Clipped to the window, and never past its own end (a clock that stepped back).
+    const up = Math.min(down, Math.max(from, Number(r.up_at)))
+    // A gap before this link: from the last link's end, or from the window's start (no link
+    // covered it, so the device was not connected).
+    longestGapMs = Math.max(longestGapMs, up - lastEnd)
     // Two links of the same device can overlap for a moment (a new one before the old one closed).
     const prev = segments[segments.length - 1]
     if (prev !== undefined && up <= prev[1]) prev[1] = Math.max(prev[1], down)

@@ -812,6 +812,33 @@ fn handle_frame(app: &AppHandle, raw: &str) {
     }
 }
 
+/// Put in the outbox to end the link with a goodbye (the app is quitting).
+const GOODBYE: &str = "\u{0}goodbye";
+
+/// The app is quitting: end the link with a clean close first (waits at most 400 ms).
+pub(crate) fn link_goodbye(app: &AppHandle) {
+    let sent = shared(app).outbox.lock().unwrap().as_ref().map(|tx| tx.send(GOODBYE.to_string()).is_ok()).unwrap_or(false);
+    if sent {
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+/// A link this app ends on purpose (new settings) says so, so the gate passes a clean close
+/// (1000) to the brain and its link log does not count a network drop (links.ts). At most 1 s.
+async fn goodbye<S>(tx: &mut S)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    let frame = tokio_tungstenite::tungstenite::protocol::CloseFrame {
+        code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+        reason: "app closing".into(),
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        let _ = tx.send(Message::Close(Some(frame))).await;
+        let _ = tx.flush().await;
+    }).await;
+}
+
 async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()> {
     let mut request = settings.server_url.as_str().into_client_request()?;
     request.headers_mut().insert("authorization", format!("Bearer {}", settings.device_token).parse()?);
@@ -829,8 +856,9 @@ async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()>
     let result = loop {
         tokio::select! {
             out = out_rx.recv() => match out {
+                Some(text) if text == GOODBYE => { goodbye(&mut tx).await; break Ok(()) }
                 Some(text) => if let Err(e) = tx.send(Message::Text(text.into())).await { break Err(e.into()) },
-                None => break Ok(()),
+                None => { goodbye(&mut tx).await; break Ok(()) }
             },
             incoming = rx.next() => {
                 last_rx = now_ms();
@@ -860,7 +888,7 @@ async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()>
                 let frame = json!({ "v": 1, "type": "ping", "at": now_ms() }).to_string();
                 if let Err(e) = tx.send(Message::Text(frame.into())).await { break Err(e.into()) }
             },
-            _ = state.settings_changed.notified() => break Ok(()),
+            _ = state.settings_changed.notified() => { goodbye(&mut tx).await; break Ok(()) }
         }
     };
     *shared(app).outbox.lock().unwrap() = None;

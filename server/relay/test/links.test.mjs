@@ -23,6 +23,7 @@ test('how a link ended is read from the close the relay saw', () => {
   assert.deepEqual(endOf(4002, 'WebSocket protocol error: Connection reset without closing handshake'), { end: 'reset', detail: 'WebSocket protocol error: Connection reset without closing handshake' })
   assert.deepEqual(endOf(4002, ''), { end: 'reset' })
   assert.deepEqual(endOf(1000, 'closed by the device'), { end: 'closed' })
+  assert.deepEqual(endOf(1001, 'going away'), { end: 'lost', detail: 'close code 1001: going away' })
   assert.deepEqual(endOf(1006, ''), { end: 'lost', detail: 'close code 1006' })
   assert.deepEqual(endOf(1006, '', 'silent'), { end: 'silent' })
   assert.deepEqual(endOf(4000, 'replaced by a newer connection', 'replaced'), { end: 'replaced' })
@@ -98,10 +99,10 @@ test("a device's day: online time, drops by ending, gaps, the strip", () => {
   assert.equal(second.midReply, 1)
   assert.equal(second.onlineMs, 180 * MIN)
   assert.deepEqual(second.ends.map(e => [e.end, e.count]), [['reset', 1], ['silent', 1]])
-  // Gone since its last link ended (T0 - 89 min) until now (T0 + 10 min).
-  assert.equal(second.longestGapMs, 99 * MIN)
+  // Not connected from the window's start (T0 - 24 h) until its first link (T0 - 5 h); now is T0 + 10 min.
+  assert.equal(second.longestGapMs, (18 * 60 + 50) * MIN)
   assert.equal(second.segments.length, 3)
-  assert.match(linksText(log.days(24), 24, clock.now()), /phone: offline since .*2 drops \(1 cut off.*; 1 nothing heard.*\), 1 while you were answering it, longest gap 1 h 39 min/)
+  assert.match(linksText(log.days(24), 24, clock.now()), /phone: offline since .*2 drops \(1 cut off.*; 1 nothing heard.*\), 1 while you were answering it, longest gap 18 h 50 min/)
   void pc
 })
 
@@ -156,4 +157,34 @@ test('durations read well', () => {
   assert.equal(duration(40_000), '40 s')
   assert.equal(duration(140_000), '2 min')
   assert.equal(duration(125 * MIN), '2 h 5 min')
+})
+
+test('a replaced link does not count towards flapping; a clock step back gives no negative time', () => {
+  const { clock, log } = setup()
+  const kinds = []
+  for (let i = 0; i < 10; i++) {
+    const id = log.up('phone', true)
+    clock.add(MIN)
+    kinds.push(...log.down(id, { end: 'replaced' }).map(e => e.kind))
+  }
+  assert.ok(!kinds.includes('link.flapping'))
+  const open = log.up('mypc', false)
+  clock.add(-20 * MIN)
+  const pc = log.days(24).find(d => d.device === 'mypc')
+  assert.ok(pc.onlineMs >= 0)
+  for (const [a, b] of pc.segments) assert.ok(a <= b)
+  void open
+})
+
+test('old links are trimmed while the relay runs, not only at start', () => {
+  const { clock, log, book } = setup()
+  const id = log.up('phone', true)
+  clock.add(MIN)
+  log.down(id, { end: 'reset' })
+  clock.add(15 * 24 * 60 * MIN)
+  const id2 = log.up('phone', true)
+  clock.add(MIN)
+  log.down(id2, { end: 'reset' })
+  assert.equal(log.days(336)[0].links, 1)
+  void book
 })

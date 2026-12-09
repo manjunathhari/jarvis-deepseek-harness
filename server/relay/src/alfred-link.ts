@@ -144,10 +144,11 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
     if (booked.has(j.id)) return
     const model = await bookJobFailure(j.id, 'job').catch(() => undefined)
     if (model !== undefined || booked.has(j.id)) return
-    booked.add(j.id)
-    const what = j.request.replace(/\s+/g, ' ').slice(0, 60)
+    // The request stays in the detail (the panel shows only the message).
+    const what = j.request.replace(/\s+/g, ' ').slice(0, 200)
     try {
-      host.reportError?.({ source: 'alfred', device: 'server', severity: 'error', kind: 'alfred.job.failed', message: `${j.id} (${what}) stopped: ${j.note || 'no reason given'}` })
+      host.reportError?.({ source: 'alfred', device: 'server', severity: 'error', kind: 'alfred.job.failed', message: `${j.id} stopped: ${j.note || 'no reason given'}`, detail: `request: ${what}` })
+      booked.add(j.id) // only once it is kept: a failed write does not count as booked
     } catch (e) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(e)}`) }
   }
 
