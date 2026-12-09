@@ -568,16 +568,67 @@ if (process.env.EXPECT_BROWSER === '1') {
     return t.reply.slice(0, 120)
   })
 
+  await check('browser: filling a name and an "I agree" box asks once on the orb; no means nothing is filled', async () => {
+    assert.match((await turn(c, 'open the form page')).reply, /Page: Booking form/)
+    c.drain()
+    c.setApprovalAnswer('rejected')
+    const t = await turn(c, 'fill my name in the form')
+    const card = await c.next(f => f.type === 'approval.request', 2_000)
+    assert.match(card.reason, /fill 2 fields on site\.test/)
+    assert.match(card.reason, /"Dan Butler"/)
+    assert.match(card.reason, /I agree/)
+    assert.match(t.reply, /left it alone/)
+    c.setApprovalAnswer('allowed-once')
+    const yes = await turn(c, 'fill my name in the form')
+    assert.match(yes.reply, /Filled 2 fields: Full name, Terms/)
+    assert.match(yes.reply, /textbox "Full name"[^\n]*: Dan Butler|"Full name" \[ref=\w+\]: Dan Butler/)
+    assert.match(yes.reply, /checkbox "I agree to the terms" \[checked\]/)
+  })
+
+  await check('browser: scrolls, looks at the page itself, and serves a live view', async () => {
+    assert.match((await turn(c, 'scroll to the bottom')).reply, /Scrolled\. Position: \{"x":0,"y":[1-9]\d+/)
+    const look = await turn(c, 'look at the page yourself')
+    assert.match(look.reply, /A picture of Booking form/)
+    const live = await turn(c, 'give me the live view')
+    const path = /Live view: (\S*\/jarvis-browser\/watch)/.exec(live.reply)?.[1]
+    assert.ok(path, live.reply)
+    const html = await fetch('http://127.0.0.1:3080/jarvis-browser/watch')
+    assert.equal(html.status, 200)
+    assert.match(await html.text(), /Dan's browser/)
+    const shot = await fetch('http://127.0.0.1:3080/jarvis-browser/watch/shot.jpg')
+    assert.equal(shot.status, 200)
+    assert.equal(shot.headers.get('content-type'), 'image/jpeg')
+    assert.equal(decodeURIComponent(shot.headers.get('x-page-url')), 'http://site.test/form')
+    const bytes = Buffer.from(await shot.arrayBuffer())
+    assert.equal(bytes[0], 0xff)
+    return `${Math.round(bytes.length / 1024)} KB live picture`
+  })
+
   await check('browser: show me the page opens a web window with a screenshot', async () => {
     const t = await turn(c, 'show me the page')
     assert.match(t.reply, /On your screen now/)
     const web = [...c.windows.values()].find(w => w.kind === 'web')
     assert.ok(web, 'no web window')
-    assert.equal(web.url, 'http://site.test/two')
+    assert.equal(web.url, 'http://site.test/form')
     assert.match(web.image, /^data:image\/jpeg;base64,\/9j\//)
     return `${Math.round(web.image.length / 1024)} KB screenshot`
   })
 }
+
+await check('documents: indexes the library, finds a bill, and never indexes the rest of the server', async () => {
+  assert.match((await turn(c, 'index my document library')).reply, /Indexed .*jarvis-documents\/library: 2 files, 2 new/)
+  const found = await turn(c, 'find my electricity bill')
+  assert.match(found.reply, /Found 1:.*electricity-march\.txt/s)
+  assert.match((await turn(c, 'index the server root')).reply, /outside the folders the library may read/)
+})
+
+await check('performance: answers "am I slower" from the activity log', async () => {
+  const t = await turn(c, 'am i slower than last week')
+  assert.match(t.reply, /Performance, last 7 days/)
+  assert.match(t.reply, /Turns: [1-9]\d* /)
+  assert.match(t.reply, /First word: p50 /)
+  return t.reply.split('\n')[1]
+})
 
 await check('cancel stops a reply mid-sentence', async () => {
   const t = await turn(c, 'talk slowly', { cancelAfterMs: 1_000 })

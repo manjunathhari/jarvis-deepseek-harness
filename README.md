@@ -51,6 +51,7 @@ The spike proves the go/no-go points of the design:
 - [x] Dan's folder on the PC: read freely, every change approved on the orb and checked by the PC ([docs/pc-folder.md](docs/pc-folder.md))
 - [x] Dan can check the whole setup at once with `health_check`: one read-only checklist ([docs/health-check.md](docs/health-check.md))
 - [x] Dan keeps the user's to-do list by voice or text, the same on the PC and the phone, with the `todo` tool ([docs/todo.md](docs/todo.md))
+- [x] Dan finds the user's files by asking (PDF, Office, text, pictures) in his document library ([docs/documents.md](docs/documents.md)), and answers "am I slower?" with `performance` ([docs/performance.md](docs/performance.md))
 - [ ] Run against the real server with Claude and Tailscale (needs the deploy below)
 
 ## Run the tests
