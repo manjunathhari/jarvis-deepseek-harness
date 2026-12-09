@@ -128,9 +128,16 @@ pub fn build_feed(sources: &Sources, states: &HashMap<String, FeedState>, scope:
     feed
 }
 
-/// The newest stories across every scope, one row each.
-pub fn ticker(states: &HashMap<String, FeedState>, max: usize) -> Vec<Headline> {
-    let all: Vec<Headline> = states.values().flat_map(|s| s.items.iter().map(|i| i.headline.clone())).filter(|h| !h.via_google).collect();
+/// The newest stories across every scope but sport, one row each.
+/// Sport is read through news_digest only for now; it gets a tile later.
+pub fn ticker(sources: &Sources, states: &HashMap<String, FeedState>, max: usize) -> Vec<Headline> {
+    let sport: HashSet<&str> = sources.feeds.iter().filter(|f| f.scope == "sport").map(|f| f.url.as_str()).collect();
+    let all: Vec<Headline> = states
+        .iter()
+        .filter(|(url, _)| !sport.contains(url.as_str()))
+        .flat_map(|(_, s)| s.items.iter().map(|i| i.headline.clone()))
+        .filter(|h| !h.via_google)
+        .collect();
     cluster::dedupe(&all, max)
 }
 
@@ -327,6 +334,19 @@ mod tests {
         assert_eq!(feed.note, "The Hindu feed is down");
         assert!(!feed.items.is_empty(), "last good items are served");
         assert!(feed.as_of > 0);
+    }
+
+    #[test]
+    fn ticker_leaves_sport_out() {
+        let sources = Sources::load().unwrap();
+        let sport_url = feeds_for(&sources, "sport")[0].url.clone();
+        let world_url = feeds_for(&sources, "world")[0].url.clone();
+        let mut states = HashMap::new();
+        states.insert(sport_url, FeedState { items: vec![item("Gukesh retains the title", "The Hindu", 100)], ok_at: now_s(), error: None });
+        states.insert(world_url, FeedState { items: vec![item("Leaders meet for talks", "BBC", 99)], ok_at: now_s(), error: None });
+        let t = ticker(&sources, &states, 10);
+        assert!(t.iter().any(|h| h.source == "BBC"));
+        assert!(!t.iter().any(|h| h.title == "Gukesh retains the title"));
     }
 
     #[test]
