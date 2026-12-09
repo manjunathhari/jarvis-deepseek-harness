@@ -11,7 +11,7 @@
   /** The Android side, when this is the phone app (an older app may not have it). */
   function bridge() {
     const android = window.DanAndroid;
-    return android && typeof android.notify === 'function' ? android : undefined;
+    return android && typeof android.showNotification === 'function' ? android : undefined;
   }
   listen('jarvis-frame', ({ payload: frame }) => {
     if (frame === null || typeof frame !== 'object' || frame.type !== 'notify') return;
@@ -22,7 +22,7 @@
     const lines = Array.isArray(frame.lines) ? frame.lines.filter((line) => typeof line === 'string' && line !== '') : [];
     if (typeof frame.title !== 'string' || frame.title === '' || lines.length === 0) return;
     try {
-      android.notify(JSON.stringify({
+      android.showNotification(JSON.stringify({
         id: String(frame.id ?? ''),
         kind: String(frame.kind ?? 'helper'),
         title: frame.title,

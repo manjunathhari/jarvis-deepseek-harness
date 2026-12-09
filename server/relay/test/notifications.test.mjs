@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { NotificationCenter, clean } from '../src/notifications.ts'
+import { MAX_TRIES, NotificationCenter, RESEND_MS, clean, cleanLine } from '../src/notifications.ts'
 
 const ZONE = 'Asia/Kolkata'
 /** 11:30 in Bengaluru: not quiet hours. */
@@ -64,7 +64,9 @@ test('quiet hours hold a notification until they end, and nothing is lost', () =
   assert.equal(n.due().length, 1, 'quiet hours over')
   assert.equal(n.flush(r => { sent.push(r); return true }), 1)
   assert.equal(sent[0].lines[0], 'Dan wants to run fs_write.')
-  assert.equal(n.pending().length, 0, 'delivered records leave the queue')
+  assert.equal(n.pending().length, 1, 'sent, but kept until the phone acknowledges it')
+  assert.ok(n.ack(sent[0].id))
+  assert.equal(n.pending().length, 0, 'acknowledged records leave the queue')
 })
 
 test('an urgent one goes through quiet hours', () => {
@@ -103,7 +105,42 @@ test('a key older than a week may be told again', () => {
   const { center, state } = make()
   const n = center()
   n.post(card('approval:a4'))
-  n.flush(() => true)
+  n.flush(r => { n.ack(r.id); return true })
   state.now = DAY + 8 * 86_400_000
   assert.ok(n.post(card('approval:a4')), 'the key aged out')
+})
+
+test('a send without an acknowledgement goes again at the next connection or after a while', () => {
+  const { center, state } = make()
+  const n = center()
+  n.post(card('alfred:j2:plan:v1'))
+  const sent = []
+  const phone = r => { sent.push(r.id); return true }
+  assert.equal(n.flush(phone), 1)
+  assert.equal(n.flush(phone), 0, 'not again on the next tick')
+  assert.equal(n.flush(phone, { resend: true }), 1, 'a phone connected: the unacknowledged goes again')
+  state.now += RESEND_MS
+  assert.equal(n.flush(phone), 1, 'and again after a while')
+  assert.equal(new Set(sent).size, 1, 'always the same id, so the app shows it once')
+  // An app that never acknowledges (an old build) is given up after a few tries.
+  for (let i = 0; i < MAX_TRIES; i += 1) n.flush(phone, { resend: true })
+  assert.equal(n.pending().length, 0)
+})
+
+test('a card answered before the phone heard of it is not sent late', () => {
+  const { center } = make({ now: NIGHT })
+  const n = center()
+  n.post(card('approval:a5'))
+  assert.equal(n.flush(() => true), 0, 'held by quiet hours')
+  assert.ok(n.withdraw('approval:a5'))
+  assert.equal(n.pending().length, 0)
+  assert.equal(n.post(card('approval:a5')), undefined, 'the key stays told')
+  assert.equal(n.withdraw('approval:a5'), false)
+})
+
+test('a long line is cut by character, never inside an emoji', () => {
+  const line = cleanLine('\u{1F600}'.repeat(400), 300)
+  assert.equal(Array.from(line).length, 300)
+  assert.doesNotMatch(line, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+  assert.equal(cleanLine('ab\u{1F600}', 3), 'ab\u{1F600}')
 })

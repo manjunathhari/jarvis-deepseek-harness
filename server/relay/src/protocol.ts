@@ -14,6 +14,8 @@ export type ClientFrame =
   | { v: 1; type: 'approval.answer'; approvalId: string; outcome: ApprovalAnswer }
   | { v: 1; type: 'window.ack'; windowId: string; ok: boolean; error?: string }
   | { v: 1; type: 'window.closed'; windowId: string }
+  /** The phone app received a `notify` frame; the relay stops sending it (docs/notifications.md). */
+  | { v: 1; type: 'notify.ack'; id: string }
   | { v: 1; type: 'desk.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'fs.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'ping'; at?: number }
@@ -157,8 +159,6 @@ export interface HistoryLine {
 export type PendingItem =
   | { kind: 'reply'; requestId: string; text: string }
   | { kind: 'alfred'; id: string; text: string }
-  /** An approval card still open for this device (its own, or mirrored from the PC). */
-  | { kind: 'approval'; id: string; text: string }
 
 /** note = plain text; web = a page from Dan's browser (screenshot, address, text); artifact = the artifact panel. */
 export type WindowKind = 'note' | 'web' | 'artifact' | 'morning' | 'work'
@@ -357,6 +357,9 @@ export function parseClientFrame(raw: string): ClientFrame {
         v: 1, type: 'window.ack', windowId: f.windowId, ok: f.ok,
         ...(typeof f.error === 'string' ? { error: f.error.slice(0, 500) } : {}),
       }
+    case 'notify.ack':
+      if (!str(f.id)) throw new Error('invalid notify.ack')
+      return { v: 1, type: 'notify.ack', id: f.id }
     case 'window.closed':
       if (!str(f.windowId)) throw new Error('invalid window.closed')
       return { v: 1, type: 'window.closed', windowId: f.windowId }

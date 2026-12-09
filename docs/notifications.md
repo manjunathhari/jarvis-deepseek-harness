@@ -35,8 +35,12 @@ the phone, and the card waited on a screen nobody was looking at until it expire
   card approved on the wrong screen would be a lie. It stays on the PC (or on the phone, for the
   phone's own folder). The phone is still told that a card is waiting, with its reason and, when
   it is on the PC, "(on the PC)": knowing a card is up is useful even from the wrong device.
-- A phone that connects while a card is open gets it at once, and the "Waiting for you" strip
-  lists it (`history` → `pending`, kind `approval`).
+- A phone that connects while a card is open gets the card itself at once (the
+  `approval.request` again). It is not listed in the "Waiting for you" strip: the card is already
+  on the screen, and the gate's `history` check allows only replies and Alfred items there.
+- The buzz is posted while the card is open. When the card is answered or expires, a buzz still
+  waiting (held by quiet hours, or no phone connected) is withdrawn, so it never arrives later
+  pointing at a card that is gone.
 - **Approvals are no longer asked at all in some setups** (the harness's approval policy can be
   set to never ask). When that happens with no device there to show a card, the relay files
   **"Dan was stopped: nobody was asked"** instead, so a silently declined action is not mistaken
@@ -51,8 +55,8 @@ afterwards.
 
 Nothing is urgent by design. An approval is the awkward case: it expires after
 `JARVIS_APPROVAL_TIMEOUT_MS` (60 s by default), so a notification held until 07:00 would be
-pointing at a card long gone. That is why #1 is paired with "nobody was asked": the card is lost
-either way, and the morning line is the honest report of it. `urgent: true` exists in the frame
+pointing at a card long gone; so a held approval buzz is withdrawn when its card closes, and #1 is
+paired with "nobody was asked" for the case where no device was there at all. `urgent: true` exists in the frame
 and the store for a future thing that genuinely cannot wait; nothing sets it today.
 
 ## Never the same thing twice
@@ -75,14 +79,18 @@ in one file, so both survive a restart of the server.
 
 1. Something happens; the relay posts it (`NotificationCenter.post`), and the store decides:
    already told (dropped), quiet hours (queued), or due.
-2. `flush` sends a `notify` frame to **every connected phone**. A phone that takes it removes the
-   record; if none is connected the record stays queued.
-3. The queue is tried again when a phone connects, after every post, and on a 60-second clock (so
-   the end of quiet hours is noticed).
-4. The app (`app/ui/notify.js`) hands the frame to `DanAndroid.notify` and
+2. `flush` sends a `notify` frame to **every connected phone**. The record stays queued until a
+   phone answers `notify.ack` (the app's Rust side sends it as the frame arrives): a send into a
+   link that died unnoticed, as on a phone in deep sleep, is not a delivery. With no phone
+   connected it simply waits.
+3. The queue is tried again after every post and on a 60-second clock (so the end of quiet hours
+   is noticed). A record sent but not acknowledged goes again at the next phone connection, or
+   after 5 minutes, at most 5 times (an older app that never acks is given up, not spammed).
+4. The app (`app/ui/notify.js`) hands the frame to `DanAndroid.showNotification` and
    `DanNotifications.kt` posts it: two channels, "Dan needs you" (an approval or Alfred: sound,
    vibration) and "Dan" (the rest). Tapping opens Dan; the card, the job or the brief is there.
-   The app remembers the last hundred ids, so a frame that is sent twice still buzzes once.
+   The app remembers the last hundred ids, so a frame that is sent twice still buzzes once (the
+   bridge is not called `notify`, which would sit beside Java's own `Object.notify`).
 
 The phone must be running: the app's foreground service keeps the link with the screen off, which
 is how reminders already work. With the app killed (swiped away, battery kill, reboot) nothing

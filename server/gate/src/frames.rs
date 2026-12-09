@@ -50,6 +50,7 @@ pub enum ClientFrame {
     RoomEvent,
     HistoryGet,
     ErrorsReport,
+    NotifyAck,
 }
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
@@ -360,6 +361,12 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             only_keys(obj, &["v", "type", "windowId"])?;
             id(obj, "windowId")?;
             Ok(ClientFrame::WindowClosed)
+        }
+        // The phone app received a notification (docs/notifications.md).
+        "notify.ack" => {
+            only_keys(obj, &["v", "type", "id"])?;
+            id(obj, "id")?;
+            Ok(ClientFrame::NotifyAck)
         }
         "desk.result" | "fs.result" => {
             only_keys(obj, &["v", "type", "requestId", "ok", "error", "data"])?;
@@ -1302,6 +1309,12 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":["a\nb"],"at":1,"urgent":false}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false,"html":"<b>"}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":["y"],"at":1}"#).is_err());
+        // An emoji counts as one character: a 300-emoji line passes.
+        let emoji = format!(r#"{{"v":1,"type":"notify","id":"n-1","kind":"helper","title":"x","lines":["{}"],"at":1,"urgent":false}}"#, "\u{1F600}".repeat(300));
+        assert_eq!(check_server(&emoji), Ok(ServerFrame::Other));
+        assert_eq!(check_client(r#"{"v":1,"type":"notify.ack","id":"n-1"}"#), Ok(ClientFrame::NotifyAck));
+        assert!(check_client(r#"{"v":1,"type":"notify.ack","id":""}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"notify.ack","id":"n-1","x":1}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"morning.set","removeChannel":"Bad Key"}"#).is_err());
         assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"play","videoId":"LokSabha002"}"#), Ok(ClientFrame::RoomEvent));
         assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"play","channel":"timestest"}"#), Ok(ClientFrame::RoomEvent));

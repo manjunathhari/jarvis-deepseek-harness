@@ -766,6 +766,13 @@ fn handle_frame(app: &AppHandle, raw: &str) {
         }
         #[cfg(desktop)]
         "approval.closed" => files::server_card(app, None),
+        // A phone notification (docs/notifications.md): tell the relay it arrived, so it stops
+        // holding it for a resend. The page turns it into the Android notification.
+        "notify" => {
+            if let Some(id) = frame["id"].as_str() {
+                send_frame(app, json!({ "v": 1, "type": "notify.ack", "id": id }));
+            }
+        }
         // A quiet moment on a live link: send any errors still waiting (a panic in a task, say).
         "pong" => { errlog::flush(app); return }
         "ready" => {

@@ -32,6 +32,13 @@ export const SENT_KEEP_MS = 7 * 86_400_000
 /** Waiting notifications older than this are dropped rather than delivered as a stale burst. */
 export const KEEP_QUEUE_MS = 3 * 86_400_000
 export const MAX_QUEUE = 50
+/**
+ * A record sent but not acknowledged is sent again after this long (the link may have been dead
+ * though the send looked fine, as on a phone in deep sleep), and at every new phone connection.
+ */
+export const RESEND_MS = 5 * 60_000
+/** Sends without an acknowledgement before a record is given up (an older app never acks). */
+export const MAX_TRIES = 5
 
 export interface NotifyInput {
   kind: NotifyKind
@@ -58,6 +65,10 @@ export interface NotifyRecord {
   at: number
   urgent: boolean
   key: string
+  /** The last time it went to a phone; it stays queued until a phone acknowledges it. */
+  sentAt?: number
+  /** How many times it was sent without an acknowledgement. */
+  tries?: number
 }
 
 interface NotifyFile {
@@ -83,10 +94,15 @@ export interface NotifyHost {
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
-/** Plain one-line text: no newlines, no runs of spaces, at most `max` characters. */
+/**
+ * Plain one-line text: no newlines, no runs of spaces, at most `max` characters. Cut by code
+ * point, never inside an emoji: half a surrogate pair is not valid JSON for the gate, which
+ * would drop the whole frame.
+ */
 export function cleanLine(value: unknown, max: number): string {
   if (typeof value !== 'string') return ''
-  return value.replace(/\s+/g, ' ').trim().slice(0, max)
+  const flat = value.replace(/\s+/g, ' ').trim()
+  return Array.from(flat).slice(0, max).join('').trim()
 }
 
 /** A title and its lines as Android will show them, or undefined when there is nothing to say. */
@@ -137,6 +153,8 @@ export class NotificationCenter {
         && Array.isArray(r.lines) && r.lines.every(l => typeof l === 'string')
         && typeof r.at === 'number' && typeof r.urgent === 'boolean'
         && (NOTIFY_KINDS as readonly string[]).includes(r.kind)
+        && (r.sentAt === undefined || typeof r.sentAt === 'number')
+        && (r.tries === undefined || typeof r.tries === 'number')
       ))
       return { version: 1, sent, queue }
     } catch (error) {
@@ -229,12 +247,23 @@ export class NotificationCenter {
   }
 
   /**
-   * Hand every record that may go now to `send` (true when a phone took it). Delivered records
-   * leave the queue; the rest stay for the next phone connection or clock tick.
+   * Hand every record that may go now to `send` (true when it went to at least one phone). A sent
+   * record stays queued until a phone acknowledges it (`ack`): a send into a link that died
+   * unnoticed is not a delivery. It goes again at the next phone connection (`resend`), or after
+   * RESEND_MS, up to MAX_TRIES times; the app shows each id once, so a repeat does not buzz twice.
    */
-  flush(send: (record: NotifyRecord) => boolean, now = this.now()): number {
+  flush(send: (record: NotifyRecord) => boolean, opts: { now?: number; resend?: boolean } = {}): number {
+    const now = opts.now ?? this.now()
     let sent = 0
+    let changed = false
     for (const record of this.due(now)) {
+      if (record.sentAt !== undefined && opts.resend !== true && now - record.sentAt < RESEND_MS) continue
+      if ((record.tries ?? 0) >= MAX_TRIES) {
+        this.data.queue = this.data.queue.filter(r => r.id !== record.id)
+        this.host.log?.(`notifications: ${record.key} was never acknowledged; given up`)
+        changed = true
+        continue
+      }
       let took = false
       try {
         took = send(record)
@@ -243,11 +272,34 @@ export class NotificationCenter {
         took = false
       }
       if (!took) continue
-      this.data.queue = this.data.queue.filter(r => r.id !== record.id)
+      record.sentAt = now
+      record.tries = (record.tries ?? 0) + 1
+      changed = true
       sent += 1
     }
-    if (sent > 0) this.save()
+    if (changed) this.save()
     return sent
+  }
+
+  /** A phone showed it (notify.ack): it leaves the queue. False when it was not waiting. */
+  ack(id: string): boolean {
+    const before = this.data.queue.length
+    this.data.queue = this.data.queue.filter(r => r.id !== id)
+    if (this.data.queue.length === before) return false
+    this.save()
+    return true
+  }
+
+  /**
+   * The thing is over before the phone heard of it (a card answered or expired): drop it from
+   * the queue so it is not delivered late. The key stays told. True when one was waiting.
+   */
+  withdraw(key: string): boolean {
+    const before = this.data.queue.length
+    this.data.queue = this.data.queue.filter(r => r.key !== key)
+    if (this.data.queue.length === before) return false
+    this.save()
+    return true
   }
 
   /** Everything still waiting, oldest first (for tests and the health line). */

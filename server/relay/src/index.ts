@@ -152,8 +152,6 @@ interface PendingApproval {
    * since both devices belong to the same user and the card is one decision.
    */
   others: Set<WebSocket>
-  /** What the card says, for the "waiting for you" line when a device comes back. */
-  reason: string
   resolve: (outcome: 'allowed-once' | 'rejected' | 'cancelled') => void
 }
 
@@ -233,9 +231,10 @@ export function apply(ctx: Context): void {
     }
     return sent
   }
-  const flushNotifications = (): void => { notifications.flush(notifyPhones) }
+  /** What may go now goes; `resend` (a phone just connected) also repeats the unacknowledged. */
+  const flushNotifications = (resend = false): void => { notifications.flush(notifyPhones, { resend }) }
   // Quiet hours end, or a phone comes back: what waited goes out then, not before.
-  const notificationTick = setInterval(flushNotifications, 60_000)
+  const notificationTick = setInterval(() => flushNotifications(), 60_000)
   notificationTick.unref()
   /**
    * Where windows and desk commands go: the device whose request is running (so a note asked
@@ -1423,7 +1422,7 @@ export function apply(ctx: Context): void {
         ...(fileAction === undefined ? {} : { action: fileAction }),
         ...(helper === undefined ? {} : { helperId: helper.id }),
       }
-      pending = { approvalId, client: asker, frame, others: new Set(), reason: shownReason, resolve }
+      pending = { approvalId, client: asker, frame, others: new Set(), resolve }
       approval = pending
       const timer = setTimeout(() => resolve('cancelled'), settings.approvalTimeoutMs)
       timer.unref()
@@ -1438,17 +1437,21 @@ export function apply(ctx: Context): void {
           pending.others.add(phone.ws)
         }
       }
+      // The phone is told once per card, while it is open (the app skips the buzz when the card
+      // is already on its screen). A card that came from a phone that is now locked still
+      // matters, so it is sent, and so is one waiting on the PC: knowing a card is up is useful
+      // even from the wrong device.
+      notifications.post({
+        kind: 'approval',
+        key: `approval:${approvalId}`,
+        title: 'Dan is waiting for your yes',
+        lines: [`${shownReason}${fileAction !== undefined && !asker.phone ? ' (on the PC)' : ''}`],
+      })
+      flushNotifications()
     })
-    // The phone is told once per card (the app skips the buzz when the card is already on its
-    // screen). A card that came from a phone that is now locked still matters, so it is sent,
-    // and so is one waiting on the PC: knowing a card is up is useful even from the wrong device.
-    notifications.post({
-      kind: 'approval',
-      key: `approval:${approvalId}`,
-      title: 'Dan is waiting for your yes',
-      lines: [`${shownReason}${fileAction !== undefined && !asker.phone ? ' (on the PC)' : ''}`],
-    })
-    flushNotifications()
+    // Answered or expired: a buzz still waiting (quiet hours, no phone) would point at a card
+    // that is gone, so it is not sent late.
+    notifications.withdraw(`approval:${approvalId}`)
     // The device may have come back on a new link while the card was open.
     shownTo = pending?.client ?? shownTo
     approval = undefined
@@ -1651,15 +1654,11 @@ export function apply(ctx: Context): void {
     })
   })
 
-  /** What is still waiting when a device (re)connects: its reply being written, a card, an Alfred plan. */
+  /** What is still waiting when a device (re)connects: its reply being written, Alfred needing the user. */
   function pendingFor(client: Client): PendingItem[] {
     const out: PendingItem[] = []
     if (turn !== undefined && turn.client === client) {
       out.push({ kind: 'reply', requestId: turn.requestId, text: turn.reply })
-    }
-    // A card the user has not answered: theirs, or one mirrored to this phone from the PC.
-    if (approval !== undefined && (approval.client === client || approval.others.has(client.ws))) {
-      out.push({ kind: 'approval', id: approval.approvalId, text: approval.reason })
     }
     for (const j of alfred?.store.all() ?? []) {
       if (j.id.startsWith('q') || ENDED.has(j.state)) continue
@@ -1718,7 +1717,7 @@ export function apply(ctx: Context): void {
         else if (client.phone && !fileCard && !approval.others.has(ws) && send(approval.frame)) approval.others.add(ws)
       }
       // Notifications held by quiet hours, or waiting for a phone: they go out with the link up.
-      flushNotifications()
+      flushNotifications(client.phone)
       // Helpers that finished while no device was connected.
       if (notices.length > 0 || alfredNotices.length > 0 || reminderNotices.length > 0) scheduleAnnounce(1_500)
     })().catch((error) => {
@@ -1880,6 +1879,10 @@ export function apply(ctx: Context): void {
           void reminderClock.check()
           return
         }
+        case 'notify.ack':
+          // The phone app has the notification: it leaves the queue (docs/notifications.md).
+          if (client.phone) notifications.ack(frame.id)
+          return
         case 'window.closed':
           if (review.active && review.windowId === frame.windowId) void review.command('stop')
           openWindows.delete(frame.windowId)

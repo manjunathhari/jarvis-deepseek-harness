@@ -39,7 +39,7 @@ print(xml)
 # - Battery: DanAndroid.batteryExempt() / askBatteryExemption() / openAppSettings().
 # - Morning Room: window.DanAndroid.openYouTube(videoId) opens a video in the YouTube app.
 # - Reminders: window.DanAndroid.notifyReminder(json) raises a notification on the Reminders channel.
-# - Notifications: window.DanAndroid.notify(json) raises one for a waiting card, Alfred, Jeeves,
+# - Notifications: window.DanAndroid.showNotification(json) raises one for a waiting card, Alfred, Jeeves,
 #   a helper or a fatal error (DanNotifications.kt, docs/notifications.md).
 import re
 
@@ -136,7 +136,7 @@ members = """
 
         /** Something needs the user: {id, kind, title, lines}. A real notification (DanNotifications.kt). */
         @android.webkit.JavascriptInterface
-        fun notify(json: String) { DanNotifications.show(this@MainActivity, json) }
+        fun showNotification(json: String) { DanNotifications.show(this@MainActivity, json) }
 
         /** Something happened that counts as use (a reply arrived, the user spoke). */
         @android.webkit.JavascriptInterface

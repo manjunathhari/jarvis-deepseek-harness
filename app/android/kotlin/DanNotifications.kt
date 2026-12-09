@@ -13,7 +13,7 @@ import android.util.Log
  * One buzz for something that needs the user (docs/notifications.md): an approval card waiting,
  * Alfred needing a decision, Jeeves's brief, a helper with a result, a new fatal error class.
  * The relay sends the lines (already checked by the gate); the page hands them over through
- * DanAndroid.notify. Tapping it opens Dan, where the card, the job or the brief is waiting.
+ * DanAndroid.showNotification. Tapping it opens Dan, where the card, the job or the brief is waiting.
  *
  * Two channels, so the user can silence the quiet ones without silencing a card:
  * "Dan needs you" (an approval or Alfred: sound, vibration, heads-up) and "Dan" (the rest).
