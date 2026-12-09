@@ -162,3 +162,13 @@ test('exports are not mistaken for runs', () => {
   assert.deepEqual(listRuns(dir), ['2026-12-09T08-00-00-000Z.json'])
   assert.equal(store.last().passed, 1)
 })
+
+test('two cases with the same number are one case, and the other is named', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-dup-'))
+  writeFileSync(join(dir, 'c05-old.json'), JSON.stringify({ id: 'c05-old', request: 'probe the video', must: ['calls video_probe'] }))
+  writeFileSync(join(dir, 'c05-new.json'), JSON.stringify({ id: 'c05-new', request: 'send a fax', rubric: 'says it cannot' }))
+  const { cases, duplicates } = loadCases(dir)
+  assert.equal(cases.length, 1)
+  assert.equal(duplicates.length, 1)
+  assert.equal(duplicates[0], 'c05-old.json')
+})

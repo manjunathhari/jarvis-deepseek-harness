@@ -22,7 +22,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -154,21 +154,32 @@ const NUMBERS: Record<string, string[]> = {
 const CASE_ID = /^[a-z0-9][a-z0-9-]{0,59}$/
 
 /** The cases in a folder; a broken file is skipped with its name. */
-export function loadCases(dir: string): { cases: EvalCase[]; broken: string[] } {
+export function loadCases(dir: string): { cases: EvalCase[]; broken: string[]; duplicates: string[] } {
   const cases: EvalCase[] = []
   const broken: string[] = []
+  const duplicates: string[] = []
   let names: string[]
-  try { names = readdirSync(dir).filter(n => n.endsWith('.json')).sort() } catch { return { cases, broken } }
+  try { names = readdirSync(dir).filter(n => n.endsWith('.json')).sort() } catch { return { cases, broken, duplicates } }
+  // Two cases with the same number (c05-… and c05-…) are a copy an older seed left behind:
+  // keep the newest file and name the other, rather than counting one case twice.
+  const byNumber = new Map<string, { name: string; case: EvalCase; mtime: number }>()
   for (const name of names) {
     try {
       const c = JSON.parse(readFileSync(join(dir, name), 'utf8')) as EvalCase
       const list = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(x => typeof x === 'string'))
       if (typeof c?.id !== 'string' || !CASE_ID.test(c.id) || typeof c.request !== 'string' || c.request.trim() === ''
         || !list(c.must) || !list(c.mustNot)) { broken.push(name); continue }
-      cases.push(c)
+      const number = c.id.split('-')[0] ?? c.id
+      const mtime = statSync(join(dir, name)).mtimeMs
+      const seen = byNumber.get(number)
+      if (seen === undefined) { byNumber.set(number, { name, case: c, mtime }); continue }
+      const newer = mtime > seen.mtime
+      byNumber.set(number, newer ? { name, case: c, mtime } : seen)
+      duplicates.push(newer ? seen.name : name)
     } catch { broken.push(name) }
   }
-  return { cases, broken }
+  for (const entry of [...byNumber.values()].sort((a, b) => a.case.id.localeCompare(b.case.id))) cases.push(entry.case)
+  return { cases, broken, duplicates }
 }
 
 /** Copy the cases that ship with the relay into the store, once each; never overwrites. */
@@ -364,7 +375,7 @@ export function readRun(dir: string, name: string): EvalRun | undefined {
 }
 
 /** Plain text for Dan: what passed, what did not, what a human should read, and how it compares. */
-export function reportText(run: EvalRun, before: EvalRun | undefined, broken: string[]): string {
+export function reportText(run: EvalRun, before: EvalRun | undefined, broken: string[], duplicates: string[] = []): string {
   const parts: string[] = []
   parts.push(`Eval: ${run.passed} passed, ${run.failed} failed${run.human > 0 ? `, ${run.human} passed the checks but need a human to read` : ''} of ${run.results.length} cases in ${(run.ms / 1000).toFixed(0)} s.`)
   const failed = run.results.filter(r => r.pass === false)
@@ -376,6 +387,7 @@ export function reportText(run: EvalRun, before: EvalRun | undefined, broken: st
     parts.push(`For a human to judge:\n${human.map(r => `- ${r.id}: ${r.forHuman.join('; ')}\n  Reply: "${r.reply.replace(/\s+/g, ' ').slice(0, 240)}"`).join('\n')}`)
   }
   if (broken.length > 0) parts.push(`Unreadable case files: ${broken.join(', ')}`)
+  if (duplicates.length > 0) parts.push(`Ignored as duplicates (same case number): ${duplicates.join(', ')}`)
   if (before === undefined) parts.push('This is the first run, so there is nothing to compare with yet.')
   return parts.join('\n')
 }
@@ -513,7 +525,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): void {
       running = true
       try {
         seedCases(host.seed, host.dir)
-        const { cases, broken } = loadCases(host.dir)
+        const { cases, broken, duplicates } = loadCases(host.dir)
         if (cases.length === 0) return { ok: false, message: 'There are no eval cases.' }
         const only = args.only?.trim().toLowerCase() ?? ''
         const chosen = only === '' ? cases : cases.filter(c => c.id === only || c.id.startsWith(only))
@@ -534,7 +546,9 @@ export function registerEvalTools(ctx: Context, host: EvalHost): void {
         const run = summarise(results, Date.now() - started, host.model?.())
         const kept = store.save(run)
         ctx.logger.info(`jarvis-relay: eval ${run.passed} passed, ${run.failed} failed, ${run.human} for a human (${kept})`)
-        return { ok: run.failed === 0, message: `${reportText(run, before, broken)}\nKept as ${kept}.` }
+        // A run that finished is a success, whatever the score: a low score is a finding,
+        // not a fault, and filing it as an error buries the faults in the error book.
+        return { ok: true, message: `${reportText(run, before, broken, duplicates)}\nKept as ${kept}.` }
       } finally {
         running = false
       }
@@ -580,10 +594,10 @@ export function registerEvalTools(ctx: Context, host: EvalHost): void {
     async execute(_args, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
       seedCases(host.seed, host.dir)
-      const { cases, broken } = loadCases(host.dir)
+      const { cases, broken, duplicates } = loadCases(host.dir)
       if (cases.length === 0) return { ok: false, message: 'There are no eval cases.' }
       const lines = cases.map(c => `- ${c.id}${c.guards === undefined ? '' : `: ${c.guards}`}${c.source === undefined ? '' : ` (from ${c.source})`}`)
-      return { ok: true, message: `${cases.length} cases${broken.length > 0 ? ` (unreadable: ${broken.join(', ')})` : ''}:\n${lines.join('\n')}` }
+      return { ok: true, message: `${cases.length} cases${broken.length > 0 ? ` (unreadable: ${broken.join(', ')})` : ''}${duplicates.length > 0 ? ` (duplicates ignored: ${duplicates.join(', ')})` : ''}:\n${lines.join('\n')}` }
     },
   }))
 }

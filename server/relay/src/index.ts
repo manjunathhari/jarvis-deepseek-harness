@@ -163,6 +163,13 @@ function errorText(error: unknown): string {
   return String(error)
 }
 
+/** What Dan may claim, and what he must look up first. */
+const HONESTY_RULES = 'Be straight about what you know and what you did. '
+  + 'Call the tool that knows before you claim anything about the user\'s past, their files or a measurement (recall, history_search, documents_find, performance), and if it comes back empty, say plainly that you have nothing on it. '
+  + 'If a tool does not exist or did not run, say so in one line and offer what you can do instead; never imply it happened. '
+  + 'For the most-covered story say "most covered" and give the number of outlets. '
+  + 'A missing result is an answer: say it.'
+
 export function apply(ctx: Context): void {
   const settings = readSettings()
   const tokens = parseDeviceTokens(process.env.JARVIS_DEVICE_TOKENS)
@@ -522,7 +529,14 @@ export function apply(ctx: Context): void {
     ctx, dshHome: settings.dshHome, artifacts,
     isDan: agent => ownsAgent(agent),
     asker: () => turn?.client,
-    notify: (line, owner) => { alfredNotices.push({ line, owner }); scheduleAnnounce(400) },
+    notify: (line, owner) => {
+      alfredNotices.push({ line, owner })
+      scheduleAnnounce(400)
+      // A failed job is a fault worth keeping, including the model failing inside Alfred.
+      if (errorBook !== undefined && /\b(failed|error)\b/i.test(line)) {
+        try { errorBook.add([{ source: 'alfred', device: 'server', severity: 'error', kind: 'alfred.job.failed', message: line.slice(0, 300) }]) } catch { /* the book is optional */ }
+      }
+    },
     show: async (id, onlyIfOpen) => {
       const r = artifacts.get(id)
       return r ? showArtifact(bridge, artifacts, r, onlyIfOpen) : { ok: false, error: 'no such artifact' }
@@ -1169,6 +1183,13 @@ export function apply(ctx: Context): void {
       name: 'deployment:health',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
       text: HEALTH_RULES,
+      interpolate: false,
+    })
+    // What Dan may claim, and what he must look up first.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:honesty',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 6,
+      text: HONESTY_RULES,
       interpolate: false,
     })
     // The error book: its own section.
