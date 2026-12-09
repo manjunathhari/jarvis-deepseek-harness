@@ -14,6 +14,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -107,17 +109,77 @@ class DanService : Service() {
             }
         }
 
+        /** The physical network the phone uses now (its id and kind), as last told to the page. */
+        @Volatile private var lastNet: String? = null
+        private val physical = HashMap<Network, NetworkCapabilities>()
+        private var physicalWatch: ConnectivityManager.NetworkCallback? = null
+
+        private fun kindOf(caps: NetworkCapabilities): String = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+            else -> "other"
+        }
+
+        /** Which physical network carries the traffic: Wi-Fi before Ethernet before mobile data, working ones first. */
+        private fun pickPhysical(): Pair<Network, String>? = synchronized(physical) {
+            val rank = mapOf("wifi" to 0, "ethernet" to 1, "mobile" to 2, "other" to 3)
+            physical.entries
+                .sortedWith(compareBy({ if (it.value.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 0 else 1 }, { rank[kindOf(it.value)] ?: 3 }))
+                .firstOrNull()?.let { it.key to kindOf(it.value) }
+        }
+
+        private fun physicalChanged() {
+            val now = pickPhysical() ?: return
+            val key = "${now.first}:${now.second}"
+            if (key == lastNet) return
+            lastNet = key
+            // A different network (even Wi-Fi to another Wi-Fi) reconnects the link; a change
+            // of kind is kept in the error book (net.switch) by the app.
+            tellPage("network:${now.second}")
+        }
+
         private fun watchNetwork(ctx: Context) {
             if (networkWatch != null || Build.VERSION.SDK_INT < 24) return
             val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return
+            // 1. A new default network reconnects the link at once. With a VPN (Tailscale) up,
+            //    the default network is the VPN and stays the same while Wi-Fi and mobile data
+            //    swap beneath it, so this alone misses those switches.
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) { tellPage("network") }
+            }
+            // 2. The physical networks (not VPNs): which one carries the traffic, and when it
+            //    changes, whatever the VPN does on top.
+            val phys = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val caps = cm.getNetworkCapabilities(network) ?: return
+                    synchronized(physical) { physical[network] = caps }
+                    physicalChanged()
+                }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    synchronized(physical) { physical[network] = caps }
+                    physicalChanged()
+                }
+                override fun onLost(network: Network) {
+                    synchronized(physical) { physical.remove(network) }
+                    physicalChanged()
+                }
             }
             try {
                 cm.registerDefaultNetworkCallback(cb)
                 networkWatch = cb
             } catch (e: Exception) {
                 Log.w(TAG, "network watch: $e")
+            }
+            try {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+                cm.registerNetworkCallback(request, phys)
+                physicalWatch = phys
+            } catch (e: Exception) {
+                Log.w(TAG, "physical network watch: $e")
             }
         }
     }

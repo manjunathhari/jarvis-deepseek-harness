@@ -25,6 +25,7 @@
     "allow-review-spoken",
     "allow-chat-history",
     "allow-report-error",
+    "allow-net-changed",
     "allow-open-admin",
     "allow-note-closed",
     "allow-phone-notes",

@@ -23,6 +23,7 @@ fn main() {
             "review_spoken",
             "chat_history",
             "report_error",
+            "net_changed",
             "open_admin",
             "open_window_url",
             "window_content",

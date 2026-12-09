@@ -812,6 +812,33 @@ fn handle_frame(app: &AppHandle, raw: &str) {
     }
 }
 
+/// Put in the outbox to end the link with a goodbye (the app is quitting).
+const GOODBYE: &str = "\u{0}goodbye";
+
+/// The app is quitting: end the link with a clean close first (waits at most 400 ms).
+pub(crate) fn link_goodbye(app: &AppHandle) {
+    let sent = shared(app).outbox.lock().unwrap().as_ref().map(|tx| tx.send(GOODBYE.to_string()).is_ok()).unwrap_or(false);
+    if sent {
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+/// A link this app ends on purpose (new settings) says so, so the gate passes a clean close
+/// (1000) to the brain and its link log does not count a network drop (links.ts). At most 1 s.
+async fn goodbye<S>(tx: &mut S)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    let frame = tokio_tungstenite::tungstenite::protocol::CloseFrame {
+        code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+        reason: "app closing".into(),
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        let _ = tx.send(Message::Close(Some(frame))).await;
+        let _ = tx.flush().await;
+    }).await;
+}
+
 async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()> {
     let mut request = settings.server_url.as_str().into_client_request()?;
     request.headers_mut().insert("authorization", format!("Bearer {}", settings.device_token).parse()?);
@@ -829,8 +856,9 @@ async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()>
     let result = loop {
         tokio::select! {
             out = out_rx.recv() => match out {
+                Some(text) if text == GOODBYE => { goodbye(&mut tx).await; break Ok(()) }
                 Some(text) => if let Err(e) = tx.send(Message::Text(text.into())).await { break Err(e.into()) },
-                None => break Ok(()),
+                None => { goodbye(&mut tx).await; break Ok(()) }
             },
             incoming = rx.next() => {
                 last_rx = now_ms();
@@ -848,7 +876,11 @@ async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()>
             },
             _ = check.tick() => {
                 if link_rules::link_dead(now_ms(), last_rx, probe_at) {
-                    break Err(anyhow::anyhow!("no answer from the server for {} ms", now_ms() - last_rx));
+                    // Which rule (the words are matched in errlog::gave_up).
+                    if now_ms().saturating_sub(last_rx) < link_rules::SILENT_DEAD_MS {
+                        break Err(anyhow::anyhow!("no answer {} s after the network changed or the app came back", link_rules::PROBE_DEAD_MS / 1000));
+                    }
+                    break Err(anyhow::anyhow!("no answer from the server for {} s", (now_ms() - last_rx) / 1000));
                 }
                 if probe_at.is_some_and(|p| last_rx >= p) { probe_at = None; }
             },
@@ -856,7 +888,7 @@ async fn run_session(app: &AppHandle, settings: &Settings) -> anyhow::Result<()>
                 let frame = json!({ "v": 1, "type": "ping", "at": now_ms() }).to_string();
                 if let Err(e) = tx.send(Message::Text(frame.into())).await { break Err(e.into()) }
             },
-            _ = state.settings_changed.notified() => break Ok(()),
+            _ = state.settings_changed.notified() => { goodbye(&mut tx).await; break Ok(()) }
         }
     };
     *shared(app).outbox.lock().unwrap() = None;
@@ -877,10 +909,12 @@ async fn link_loop(app: AppHandle) {
         set_status(&app, "connecting");
         let started = now_ms();
         let mut status = "offline";
+        let mut why: Option<String> = None;
         match run_session(&app, &settings).await {
             Ok(()) => log_line(&app, "link closed"),
             Err(error) => {
                 log_line(&app, &format!("link error: {error}"));
+                why = Some(error.to_string());
                 // The gate answers a wrong token with 401/403 before the upgrade.
                 if let Some(tokio_tungstenite::tungstenite::Error::Http(response)) =
                     error.downcast_ref::<tokio_tungstenite::tungstenite::Error>()
@@ -892,7 +926,7 @@ async fn link_loop(app: AppHandle) {
                 }
             }
         }
-        errlog::link_down();
+        errlog::link_down(&app, why.as_deref());
         // Kept once per refusal, not on every retry; sent when a new token gets through.
         if status == "refused" && !was_refused {
             errlog::record(&app, "error", "link.refused", "the server refused this device's token", None);
@@ -958,6 +992,7 @@ fn run_phone() {
             answer_approval,
             link_status,
             link_kick,
+            errlog::net_changed,
             save_settings,
             brain_settings,
             jeeves_settings,
@@ -1103,6 +1138,7 @@ fn run_desktop() {
             answer_approval,
             link_status,
             link_kick,
+            errlog::net_changed,
             save_settings,
             brain_settings,
             jeeves_settings,
