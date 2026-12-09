@@ -5,7 +5,7 @@
 //!
 //! - the path guard ([`guard`]): one root folder, nothing outside it after
 //!   links and junctions are followed, no keys, passwords or system folders;
-//! - approvals: a change (write, append, move, copy, delete, new folder) runs
+//! - approvals: a change (write, append, save, move, copy, delete, new folder) runs
 //!   only with the id of an approval card the user said yes to on this PC's
 //!   orb, for exactly that action (same paths, same content), once, within
 //!   two minutes. The card's details come from the PC's own copy of the action;
@@ -46,7 +46,11 @@ pub const APPROVAL_TTL: Duration = Duration::from_secs(120);
 
 /// The tools Dan has. The first four only read.
 pub const READ_OPS: &[&str] = &["list", "read", "search", "info"];
-pub const CHANGE_OPS: &[&str] = &["write", "append", "move", "copy", "delete", "mkdir"];
+/// `save` puts a whole file in place from bytes (base64), e.g. a PDF: its card names the size,
+/// and the approval is bound to the bytes' SHA-256 and length.
+pub const CHANGE_OPS: &[&str] = &["write", "append", "save", "move", "copy", "delete", "mkdir"];
+/// Largest file one `save` may carry (it travels in one frame from the server).
+pub const MAX_SAVE_BYTES: usize = 1_400_000;
 
 pub fn needs_approval(op: &str) -> bool {
     CHANGE_OPS.contains(&op)
@@ -62,6 +66,39 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 
 fn need_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     str_arg(args, key).ok_or_else(|| format!("{key} is missing"))
+}
+
+/// The bytes of a `save` command (`data`, base64), within the limit.
+fn save_bytes(args: &Value) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    let data = need_str(args, "data")?;
+    if data.len() > MAX_SAVE_BYTES / 3 * 4 + 4 {
+        return Err("the file is larger than the 1.4 MB save limit".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "data is not base64".to_string())?;
+    if bytes.len() > MAX_SAVE_BYTES {
+        return Err("the file is larger than the 1.4 MB save limit".into());
+    }
+    Ok(bytes)
+}
+
+/// What a `save` approval is bound to: "<sha256 hex>:<length>". From the command's bytes
+/// (`data`), or from the card's action (`sha256` and `bytes`, no data).
+fn save_fingerprint(args: &Value) -> Result<String, String> {
+    if args.get("data").is_some() {
+        let bytes = save_bytes(args)?;
+        let hex: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        return Ok(format!("{hex}:{}", bytes.len()));
+    }
+    let sha = need_str(args, "sha256")?;
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return Err("sha256 must be 64 lower-case hex characters".into());
+    }
+    let len = args.get("bytes").and_then(Value::as_u64).ok_or("bytes is missing")?;
+    if len as usize > MAX_SAVE_BYTES {
+        return Err("the file is larger than the 1.4 MB save limit".into());
+    }
+    Ok(format!("{sha}:{len}"))
 }
 
 /// One change, as the user approved it: normalized paths and a hash of the content.
@@ -87,6 +124,7 @@ impl Action {
         };
         let sha256 = match op {
             "write" | "append" => Some(sha256_hex(need_str(args, "content")?)),
+            "save" => Some(save_fingerprint(args)?),
             _ => None,
         };
         Ok(Some(Action { op: op.to_string(), path, dst, sha256 }))
@@ -127,6 +165,11 @@ pub fn card_for(action: &Action, args: &Value, device: &str) -> Card {
     let title = match action.op.as_str() {
         "write" => format!("Save {} in {folder} ({})", action.path, size_text(content.len())),
         "append" => format!("Add to {} in {folder} ({})", action.path, size_text(content.len())),
+        "save" => {
+            // The size the approval is bound to (from the PC's own copy of the action).
+            let len = action.sha256.as_deref().and_then(|f| f.rsplit(':').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+            format!("Save {} in {folder} ({})", action.path, size_text(len))
+        }
         "move" => format!("Move {} to {}", action.path, dst),
         "copy" => format!("Copy {} to {}", action.path, dst),
         "delete" if device == "phone" => format!("Move {} to Dan's bin on the phone", action.path),
@@ -465,6 +508,7 @@ fn run_op(root: &Root, options: &Options, op: &str, args: &Value) -> Result<Valu
         "info" => info(root, need_str(args, "path")?),
         "write" => write(root, need_str(args, "path")?, need_str(args, "content")?, false),
         "append" => write(root, need_str(args, "path")?, need_str(args, "content")?, true),
+        "save" => save(root, need_str(args, "path")?, &save_bytes(args)?),
         "move" => move_or_copy(root, need_str(args, "path")?, need_str(args, "dst")?, false),
         "copy" => move_or_copy(root, need_str(args, "path")?, need_str(args, "dst")?, true),
         "delete" => delete(root, options, need_str(args, "path")?),
@@ -684,6 +728,30 @@ fn write(root: &Root, path: &str, content: &str, append: bool) -> Result<Value, 
         (false, false) => "created",
     };
     Ok(json!({ "path": file.shown, "bytes": content.len(), "replaced": existed && !append, "summary": format!("{verb} {}", file.shown) }))
+}
+
+/// A whole file from bytes (a PDF, an image): written beside its place, then moved in, so a
+/// half-written file never shows.
+fn save(root: &Root, path: &str, bytes: &[u8]) -> Result<Value, String> {
+    let file = root.target(path)?;
+    refuse_special(&file, "write over")?;
+    if file.path.is_dir() {
+        return Err(format!("{} is a folder", file.shown));
+    }
+    let existed = file.path.exists();
+    let parent = file.path.parent().ok_or("no folder for that file")?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("could not make the folder: {e}"))?;
+    let part = parent.join(format!(".dan-save-{}.part", std::process::id()));
+    let put = || -> Result<(), String> {
+        std::fs::write(&part, bytes).map_err(|e| format!("could not write: {e}"))?;
+        std::fs::rename(&part, &file.path).map_err(|e| format!("could not put the file in place: {e}"))
+    };
+    if let Err(e) = put() {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    let verb = if existed { "replaced" } else { "saved" };
+    Ok(json!({ "path": file.shown, "bytes": bytes.len(), "replaced": existed, "summary": format!("{verb} {}", file.shown) }))
 }
 
 fn move_or_copy(root: &Root, src: &str, dst: &str, copy: bool) -> Result<Value, String> {

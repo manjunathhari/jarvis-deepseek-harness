@@ -341,7 +341,7 @@ export function apply(ctx: Context): void {
       return await answer
     },
   }
-  registerFileTools(ctx, fileBridge, fileApprovals)
+  const fileSaver = registerFileTools(ctx, fileBridge, fileApprovals)
 
   // ── sync between the two folders: only while both devices are connected; each device
   // runs sync steps only with its own Settings switch on (sync.ts, dan-files sync.rs).
@@ -538,6 +538,7 @@ export function apply(ctx: Context): void {
       evidence,
       isDan: agent => ownsAgent(agent),
       asker: () => turn?.client,
+      saveFile: (target, path, bytes, exec) => fileSaver.saveBytes(target, path, bytes, exec),
       async showMarkdown(title, markdown) {
         const refused = refuse(markdown)
         if (refused !== undefined) return refused

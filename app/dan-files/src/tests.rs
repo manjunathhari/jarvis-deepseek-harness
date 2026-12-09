@@ -482,3 +482,65 @@ fn a_helpers_commands_are_named_in_the_audit_log() {
     assert!(lines[2].get("by").is_none());
     assert!(lines[3].get("by").is_none());
 }
+
+// ── save: a whole file from bytes (a PubMed Ai PDF) ──────────────────────
+
+fn sha_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[test]
+fn save_puts_bytes_in_place_only_with_a_yes_for_exactly_those_bytes() {
+    let mut s = setup();
+    let pdf: Vec<u8> = b"%PDF-1.7\n\x00\xff binary \x01\x02 %%EOF".to_vec();
+    let args = json!({ "path": "PubMed Ai/hernia.pdf", "data": b64(&pdf) });
+    let card_action = |sha: &str, len: usize| json!({ "op": "save", "path": "PubMed Ai/hernia.pdf", "sha256": sha, "bytes": len });
+    // No yes: nothing written.
+    assert!(s.files.command("save", &args, None).unwrap_err().contains("yes on the orb"));
+    // The card names the path and the size, and shows no content.
+    let card = s.files.approval_shown("c1", &card_action(&sha_hex(&pdf), pdf.len())).unwrap();
+    assert_eq!(card.title, format!("Save PubMed Ai/hernia.pdf in your Dan folder ({} bytes)", pdf.len()));
+    assert_eq!(card.detail, "");
+    s.files.approval_answered("c1", false);
+    assert!(s.files.command("save", &args, Some("c1")).is_err());
+    // A yes for other bytes (or another length) does not cover these bytes.
+    approve(&mut s, "c2", card_action(&sha_hex(b"other"), pdf.len()), true);
+    assert!(s.files.command("save", &args, Some("c2")).unwrap_err().contains("not the one approved"));
+    approve(&mut s, "c3", card_action(&sha_hex(&pdf), pdf.len() + 1), true);
+    assert!(s.files.command("save", &args, Some("c3")).unwrap_err().contains("not the one approved"));
+    assert!(!s.root_path.join("PubMed Ai").exists());
+    // The real yes: the folder is made, the bytes land exactly, once.
+    approve(&mut s, "c4", card_action(&sha_hex(&pdf), pdf.len()), true);
+    let done = s.files.command("save", &args, Some("c4")).unwrap();
+    assert_eq!(done["bytes"], pdf.len());
+    assert_eq!(std::fs::read(s.root_path.join("PubMed Ai").join("hernia.pdf")).unwrap(), pdf);
+    assert!(s.files.command("save", &args, Some("c4")).unwrap_err().contains("already used"));
+    // No half-written file is left beside it.
+    let names: Vec<_> = std::fs::read_dir(s.root_path.join("PubMed Ai")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    let saved: Vec<_> = audit_lines(&s).into_iter().filter(|l| l["tool"] == "fs_save" && l["approved"] == "yes").collect();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert!(saved[0]["result"].as_str().unwrap().starts_with("saved PubMed Ai/hernia.pdf"), "{saved:?}");
+}
+
+#[test]
+fn save_keeps_the_path_guard_and_the_limits() {
+    let mut s = setup();
+    let pdf = b"%PDF tiny".to_vec();
+    // Outside the root: the card itself is refused.
+    assert!(s.files.approval_shown("o", &json!({ "op": "save", "path": "../evil.pdf", "sha256": sha_hex(&pdf), "bytes": pdf.len() })).is_none());
+    // A bad fingerprint on the card is refused.
+    assert!(s.files.approval_shown("h", &json!({ "op": "save", "path": "a.pdf", "sha256": "XYZ", "bytes": 3 })).is_none());
+    // Too large, or not base64.
+    let big = vec![0u8; MAX_SAVE_BYTES + 1];
+    assert!(s.files.command("save", &json!({ "path": "a.pdf", "data": b64(&big) }), Some("x")).unwrap_err().contains("1.4 MB"));
+    assert!(s.files.command("save", &json!({ "path": "a.pdf", "data": "%%%" }), Some("x")).unwrap_err().contains("base64"));
+    // The audit log cannot be written over.
+    approve(&mut s, "a", json!({ "op": "save", "path": AUDIT_LOG, "sha256": sha_hex(&pdf), "bytes": pdf.len() }), true);
+    assert!(s.files.command("save", &json!({ "path": AUDIT_LOG, "data": b64(&pdf) }), Some("a")).is_err());
+}

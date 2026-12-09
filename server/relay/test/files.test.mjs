@@ -59,3 +59,47 @@ test('the phone folder: its own wording on the card, and the way out when the PC
   assert.equal(a.targetFor('c'), 'phone')
   assert.equal(a.targetFor('other'), undefined)
 })
+
+test('saveBytes: the card gets the fingerprint and size, the device gets the bytes, after a yes', async () => {
+  const { registerFileTools, MAX_SAVE_BYTES } = await import('../src/files.ts')
+  const { createHash } = await import('node:crypto')
+  const approvals = new FileApprovals()
+  const seen = {}
+  const sent = []
+  const ctx = {
+    tools: { register: () => {} },
+    approval: {
+      async request(req) {
+        seen.action = approvals.actionFor(String(req.callId))
+        seen.reason = req.reason
+        approvals.shown(String(req.callId), 'appr-1')
+        return seen.answer ?? 'allowed-once'
+      },
+    },
+  }
+  const bridge = {
+    connected: () => true,
+    async files(target, op, args, approvalId) { sent.push({ target, op, args, approvalId }); return { ok: true, data: { summary: `saved ${args.path}` } } },
+  }
+  const saver = registerFileTools(ctx, bridge, approvals)
+  const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x00, 0xff, 0x10])
+  const exec = { agent: {}, callId: 'call-9' }
+  const r = await saver.saveBytes('pc', 'PubMed Ai/x.pdf', pdf, exec)
+  assert.deepEqual(r, { ok: true, message: 'Saved PubMed Ai/x.pdf.' })
+  const sha = createHash('sha256').update(pdf).digest('hex')
+  assert.deepEqual(seen.action, { op: 'save', path: 'PubMed Ai/x.pdf', sha256: sha, bytes: 8 })
+  assert.equal(seen.reason, 'Dan wants to save PubMed Ai/x.pdf in your Dan folder (8 B).')
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].op, 'save')
+  assert.equal(sent[0].approvalId, 'appr-1')
+  assert.deepEqual(Object.keys(sent[0].args).sort(), ['data', 'path'])
+  assert.deepEqual([...Buffer.from(sent[0].args.data, 'base64')], [...pdf])
+  // A no sends nothing; too large is refused before any card.
+  seen.answer = 'rejected'
+  assert.equal((await saver.saveBytes('pc', 'a.pdf', pdf, { agent: {}, callId: 'c2' })).ok, false)
+  assert.equal(sent.length, 1)
+  seen.action = undefined
+  const big = await saver.saveBytes('pc', 'b.pdf', new Uint8Array(MAX_SAVE_BYTES + 1), { agent: {}, callId: 'c3' })
+  assert.match(big.message, /over the .* save limit/)
+  assert.equal(seen.action, undefined)
+})

@@ -179,7 +179,7 @@ export type DeskOp = typeof DESK_OPS[number]
 
 /** Dan's folder on the PC (docs/pc-folder.md). The PC checks and runs these. */
 export const FS_READ_OPS = ['list', 'read', 'search', 'info'] as const
-export const FS_CHANGE_OPS = ['write', 'append', 'move', 'copy', 'delete', 'mkdir'] as const
+export const FS_CHANGE_OPS = ['write', 'append', 'save', 'move', 'copy', 'delete', 'mkdir'] as const
 /** Sync between the PC's and the phone's folders (relay sync.ts); each device runs them only with its own sync switch on. */
 export const FS_SYNC_OPS = ['sync_manifest', 'sync_get', 'sync_put', 'sync_mkdir', 'sync_delete', 'sync_rename', 'sync_base'] as const
 export type FsOp = typeof FS_READ_OPS[number] | typeof FS_CHANGE_OPS[number] | typeof FS_SYNC_OPS[number]
@@ -188,7 +188,11 @@ export type FsOp = typeof FS_READ_OPS[number] | typeof FS_CHANGE_OPS[number] | t
  * A file change, as put on the approval card. The PC keeps its own copy and
  * carries out a change only if it matches one the user said yes to.
  */
-export interface FileAction { op: typeof FS_CHANGE_OPS[number]; path: string; dst?: string; content?: string }
+export interface FileAction {
+  op: typeof FS_CHANGE_OPS[number]; path: string; dst?: string; content?: string
+  /** `save` (a whole file from bytes): the bytes' SHA-256 and size go on the card, the bytes only in the command. */
+  sha256?: string; bytes?: number
+}
 
 export interface HelperBadge {
   id: string; role: 'researcher' | 'writer' | 'builder' | 'files' | 'scholar'; task: string

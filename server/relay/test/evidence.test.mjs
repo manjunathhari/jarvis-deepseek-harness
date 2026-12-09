@@ -186,3 +186,32 @@ test('evidence tools return only what their output schema allows', async () => {
   assert.deepEqual(Object.keys(r).filter(k => !allowed.includes(k)), [])
 
 })
+
+test('the PDF: fetched through the link, checked, saved under PubMed Ai with a plain name', async () => {
+  const { registerEvidenceTools, pdfPath } = await import('../src/evidence.ts')
+  const pdf = Buffer.from('%PDF-1.7 fake')
+  const routes = {
+    'POST /dan/v1/runs': { status: 202, body: { run_id: RID, status: 'queued', page: `/runs/${RID}` } },
+  }
+  const { impl, sent } = fakeFetch(routes)
+  const withPdf = async (url, init) => new URL(url).pathname === `/dan/v1/runs/${RID}/pdf` ? new Response(pdf, { status: 200 }) : impl(url, init)
+  const evidence = new Evidence({ client: new EvidenceClient(config, withPdf), notify: () => {}, pollMs: 60_000, now: () => Date.UTC(2026, 11, 9, 6) })
+  await evidence.ask('Use the evidence tool: is robotic better than laparoscopic ventral hernia repair?', 'pc')
+  const tools = {}
+  const saved = []
+  registerEvidenceTools({ tools: { register: t => { tools[t.name] = t } } }, {
+    evidence, isDan: () => true, asker: () => 'pc', showMarkdown: async () => undefined,
+    saveFile: async (target, path, bytes) => { saved.push({ target, path, bytes }); return { ok: true, message: `Saved ${path}.` } },
+  })
+  const r = await tools.evidence_save_pdf.execute({}, { agent: {} })
+  assert.deepEqual(r, { ok: true, message: 'Saved PubMed Ai/2026-12-09 is robotic better than laparoscopic ventral hernia repair.pdf.' })
+  assert.equal(saved[0].target, 'pc')
+  assert.deepEqual(Buffer.from(saved[0].bytes), pdf)
+  assert.equal(sent.length, 1) // the ask; the PDF went through the same link (no key sent on GETs)
+  // Not a PDF: refused, nothing saved.
+  const bad = new Evidence({ client: new EvidenceClient(config, async () => new Response('<html>', { status: 200 })), notify: () => {} })
+  assert.match((await bad.pdf(RID)).message, /did not send a PDF/)
+  // Names stay safe on Windows and Android.
+  assert.equal(pdfPath('a/b:c*?"<>| d.', new Date(Date.UTC(2026, 0, 2))), 'PubMed Ai/2026-01-02 a b c d.pdf')
+  assert.equal(pdfPath('   ', new Date(Date.UTC(2026, 0, 2))), 'PubMed Ai/2026-01-02 evidence.pdf')
+})

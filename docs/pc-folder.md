@@ -24,6 +24,7 @@ Dan (server) ── fs_write ──▶ approval card (action: write notes/todo.m
 | `fs_info(path)` | no | size, dates, type |
 | `fs_write(path, content)` | yes | create or replace; the card shows the path and first lines |
 | `fs_append(path, content)` | yes | add to the end |
+| `save` (no Dan tool of its own; `evidence_save_pdf` uses it) | yes | a whole file from bytes (base64, at most 1.4 MB, one frame). The card shows the path and size; the yes is bound to the bytes' SHA-256 and length, so other bytes can't use it. Written beside its place, then moved in. |
 | `fs_move(src, dst)` / `fs_copy(src, dst)` | yes | never replaces an existing file; copy is files only |
 | `fs_delete(path)` | yes | to the Recycle Bin, never a permanent delete |
 | `fs_mkdir(path)` | yes | new folder |
