@@ -23,7 +23,8 @@ object DanNotifications {
     private const val TAG = "dan-notifications"
     private const val LOUD_CHANNEL = "dan-needs-you"
     private const val QUIET_CHANNEL = "dan-notifications"
-    private var nextId = 200
+    /** Apart from DanReminders (100-1000), so a reminder and a notification never replace each other. */
+    private var nextId = 2000
     /** The last ids shown, so a re-sent frame after a reconnect does not buzz twice. */
     private val shown = LinkedHashSet<String>()
 
@@ -84,7 +85,7 @@ object DanNotifications {
             }
             if (open != null) builder.setContentIntent(open)
             nm.notify(nextId++, builder.build())
-            if (nextId > 1200) nextId = 200
+            if (nextId > 3000) nextId = 2000
         } catch (e: Exception) {
             Log.w(TAG, "notification: $e")
         }
