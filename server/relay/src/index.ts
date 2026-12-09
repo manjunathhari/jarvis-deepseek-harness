@@ -217,6 +217,7 @@ export function apply(ctx: Context): void {
     file: join(process.env.JARVIS_NOTIFICATIONS_DIR ?? join(settings.dshHome, 'jarvis-notifications'), 'notifications.json'),
     zone: () => notifyZone(),
     quiet: () => notifyQuiet(),
+    off: process.env.JARVIS_NOTIFICATIONS === '0',
     log: message => ctx.logger.warn(`jarvis-relay: ${message}`),
   })
   /** Every connected phone gets it; true when at least one took it. */
