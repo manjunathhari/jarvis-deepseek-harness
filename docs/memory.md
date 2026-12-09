@@ -50,7 +50,11 @@ server, this moves there unchanged (copy the `memory-data` volume).
   undo Dan can do: re-file lines with `mempalace_add_drawer`. A folder over 5,000
   memories needs one approval per 5,000; each card shows the count left.
 - `dream_status()`: the folders and their counts, plus how many memories are
-  quarantined, conflicted, superseded, derived or due for a re-check.
+  quarantined, conflicted, superseded, derived or due for a re-check, and the last
+  dream report.
+- `dream_report()`: the latest nightly report — what the 03:00 pass would do,
+  with no change to memory.
+- `dream_now()`: run that report immediately. It is still report-only.
 - **Auto-filing**: after each completed turn, the relay files "the user said/typed:
   … / Dan replied: …" with a timestamp, in the background. Turn off with
   `JARVIS_MEMORY_AUTOFILE=0`.
@@ -97,10 +101,11 @@ card with the exact count, then `delete_drawers` in batches. A line is left in
 the `dream_log` room, so "emptied" is not the same as "never knew". Nothing else
 in Phase 1 deletes.
 
-**Not yet (Phase 2 onward):** the nightly refile/dedupe/digest pass, contradiction
-reconciliation through the knowledge graph, and a review surface for confirm /
-reject. The 90-day raw retention decision (archive, never auto-delete) belongs to
-that pass.
+**Dream Stage 1 (report only):** the relay now writes a nightly report at 03:00
+Asia/Kolkata — proposed refiles, exact duplicates, verbatim promotions, folder
+digests and 90-day archive moves — without changing memory. See [dream.md](dream.md).
+Applying a report, contradiction reconciliation through the knowledge graph, and
+a review surface for confirm / reject are still to come.
 
 ## Safety
 
@@ -173,9 +178,10 @@ remove the `memory-data` volume.
 
 ## Not in this PR (next steps)
 
-- **Dream Phase 2**: the 03:00 nightly pass — refile, exact-duplicate merge,
-  verbatim quote promotion, per-folder digest, and the one-line morning note.
-  No model call in v1. 90-day raw conversations, then an archived digest.
+- **Dream Stage 2**: apply a report — refile, exact-duplicate merge, verbatim
+  promotion and per-folder digests — behind a dry-run-first switch. The 90-day
+  conversation move to `archive` is reported now, applied later.
+- **Dream Stage 3**: the one-line morning note in the morning review.
 - **Dream Phase 3**: the review surface (confirm / reject), contradiction
   reconciliation through MemPalace's knowledge graph, and a review-after date
   for facts.
