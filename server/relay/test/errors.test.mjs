@@ -183,3 +183,27 @@ test('health counts a new class only once it repeats or is fatal', () => {
   book.add([{ id: 'f', at: T0, source: 'pc', severity: 'fatal', kind: 'panic', message: 'boom' }])
   assert.equal(book.recent(24).newClasses, 2)
 })
+
+test("Dan's hand-built tables in the same file are imported once, with his activity-log cursors", async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const dir = mkdtempSync(join(tmpdir(), 'legacy-'))
+  const old = new DatabaseSync(join(dir, 'errors.db'))
+  old.exec(`CREATE TABLE entries (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, received INTEGER NOT NULL, device TEXT, service TEXT, version TEXT,
+      severity TEXT NOT NULL, component TEXT, class TEXT NOT NULL, message TEXT NOT NULL, context TEXT, stack TEXT, correlation TEXT, action TEXT, outcome TEXT, local TEXT, fingerprint TEXT NOT NULL);
+    CREATE TABLE cursor (file TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
+    INSERT INTO cursor VALUES ('2026-12-08.jsonl', 1234);`)
+  const ins = old.prepare('INSERT INTO entries (at, received, device, service, severity, component, class, message, action, outcome, local, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  ins.run(T0 - 3_600_000, T0, 'pc', 'app', 'error', 'room', 'room.render.blank', 'The Morning Room went blank after tiles came back', null, 'gave up', 'seeded from what the user reported', 'f1')
+  ins.run(T0 - 1_800_000, T0, null, 'relay', 'error', 'tool', 'tool.video_probe.failed', 'yt-dlp not found', 'calling video_probe', 'gave up', null, 'f2')
+  old.close()
+  const book = new ErrorBook(dir, { now: () => T0 })
+  const rows = book.find({ limit: 10 })
+  assert.equal(rows.length, 2)
+  const blank = rows.find(r => r.kind === 'room.render.blank')
+  assert.equal(blank.source, 'pc')
+  assert.match(blank.detail, /gave up/)
+  assert.equal(rows.find(r => r.kind === 'tool.video_probe.failed').source, 'relay')
+  assert.equal(book.importLegacy(), 0, 'only once')
+  book.close()
+  assert.equal(new ErrorBook(dir, { now: () => T0 }).find({ limit: 10 }).length, 2, 'not again after a restart')
+})

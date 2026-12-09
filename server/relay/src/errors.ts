@@ -188,7 +188,41 @@ export class ErrorBook {
         key TEXT NOT NULL, day TEXT NOT NULL, source TEXT NOT NULL, count INTEGER NOT NULL,
         PRIMARY KEY (key, day, source));
       CREATE TABLE IF NOT EXISTS book_cursors (file TEXT PRIMARY KEY, offset INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS book_meta (key TEXT PRIMARY KEY, value TEXT);
     `)
+    this.importLegacy()
+  }
+
+  /**
+   * Once: bring in what Dan's hand-built plugin kept in the same file (tables `entries` and
+   * `cursor`, 8 Dec), so his entries and seeded faults stay. Its activity-log cursors are taken
+   * over too, so those lines are not read a second time. His tables are left as they are.
+   */
+  importLegacy(): number {
+    if ((this.db.prepare("SELECT value FROM book_meta WHERE key = 'legacy-imported'").get() as Row | undefined) !== undefined) return 0
+    const has = (t: string) => (this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) as Row | undefined) !== undefined
+    let n = 0
+    if (has('entries')) {
+      const rows = this.db.prepare('SELECT * FROM entries ORDER BY at').all() as Row[]
+      const text = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v : undefined)
+      n = this.add(rows.map(r => {
+        const device = text(r.device)
+        const service = text(r.service)
+        const source = device === 'pc' || device === 'phone' ? device : service === 'relay' ? 'relay' : 'server'
+        const detail = [text(r.action) && `while ${String(r.action)}`, text(r.outcome), text(r.component) && `component ${String(r.component)}`, text(r.local)].filter(Boolean).join('; ')
+        return {
+          id: `legacy:${String(r.id)}`, at: Number(r.at), source, device: device ?? service ?? source,
+          severity: (SEVERITIES.includes(r.severity as Severity) ? r.severity : 'error') as Severity,
+          kind: cleanKind(r.class), message: String(r.message ?? ''),
+          ...(detail ? { detail } : {}), ...(text(r.version) ? { version: String(r.version) } : {}),
+        }
+      })).length
+    }
+    if (has('cursor')) {
+      this.db.exec('INSERT OR IGNORE INTO book_cursors (file, offset) SELECT file, bytes FROM cursor')
+    }
+    this.db.prepare("INSERT INTO book_meta (key, value) VALUES ('legacy-imported', ?)").run(String(n))
+    return n
   }
 
   close(): void { this.db.close() }

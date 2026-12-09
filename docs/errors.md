@@ -38,6 +38,11 @@ same store folder, same tools, plus the PC and phone halves.
 SQLite (`node:sqlite`, no dependency) at `$DSH_HOME/jarvis-errors/errors.db`
 (`JARVIS_ERRORS_DIR` moves it; `JARVIS_ERRORS=0` turns the book off). Tables are prefixed `book_`.
 
+On first open it imports, once, what Dan's hand-built plugin kept in the same file (its `entries`
+table: 55 entries and the 7 faults he seeded on 8 Dec) as `legacy:<id>` entries, and takes over its
+activity-log cursors so those lines are not counted twice. His tables are left untouched; the old
+`ingest.token`, `errors.json` and plugin files in that folder are no longer used.
+
 - Entries are kept 14 days, day counts 90 days; at most 50,000 entries and 400 classes, oldest first.
 - Redaction happens before a row exists: keys, tokens, emails, card and phone numbers
   (activity.ts `redact` plus phone numbers). Messages are cut to 400 characters, details to 1,000.
