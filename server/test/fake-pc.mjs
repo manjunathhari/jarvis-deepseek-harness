@@ -482,7 +482,7 @@ if (process.env.EXPECT_MEMORY === '1') {
 
   await check('memory: recall finds the fact, dated, with its id', async () => {
     const t = await turn(c, 'recall when does the gardener come')
-    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \(facts\): The gardener comes on Wednesdays\./)
+    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \(facts, allowed\): The gardener comes on Wednesdays\./)
     return t.timings ? `turn ${t.timings.total} ms` : ''
   })
 
@@ -490,7 +490,7 @@ if (process.env.EXPECT_MEMORY === '1') {
     await turn(c, 'The spare key is under the blue flowerpot.')
     await sleep(1_500) // filing runs in the background after turn.end
     const t = await turn(c, 'recall spare key flowerpot')
-    assert.match(t.reply, /\(conversations\): .*the user typed: The spare key is under the blue flowerpot\./)
+    assert.match(t.reply, /\(conversations, allowed\): .*the user typed: The spare key is under the blue flowerpot\./)
   })
 
   await check('memory: forget asks on the orb; no keeps it, yes deletes it', async () => {
@@ -507,6 +507,20 @@ if (process.env.EXPECT_MEMORY === '1') {
     assert.match((await turn(c, `forget memory ${id}`)).reply, /Forgotten\./)
     // The fact is gone; the conversations that mention it are separate memories, with their own ids.
     assert.doesNotMatch((await turn(c, 'recall when does the gardener come')).reply, new RegExp(`\\[${id}\\]`))
+  })
+
+  await check('memory: a whole folder is emptied with one approval, and only the user can do it', async () => {
+    assert.match((await turn(c, 'remember in projects that the roof was fixed in November.')).reply, /Saved to memory\./)
+    c.drain()
+    c.setApprovalAnswer('rejected')
+    const kept = await turn(c, 'empty the projects folder')
+    const card = await c.next(f => f.type === 'approval.request', 2_000)
+    assert.match(card.reason, /Dan wants to empty the "projects" folder: 1 memory\. This cannot be undone\./)
+    assert.match(kept.reply, /Not emptied/)
+    c.setApprovalAnswer('allowed-once')
+    assert.match((await turn(c, 'empty the projects folder')).reply, /Emptied the "projects" folder: 1 memory gone\./)
+    // The folder is empty now, so a second ask needs no approval.
+    assert.match((await turn(c, 'empty the projects folder')).reply, /already empty/)
   })
 
   await check('memory: ids outside Dan\'s wing are refused', async () => {
