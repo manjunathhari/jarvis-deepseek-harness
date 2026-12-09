@@ -529,14 +529,7 @@ export function apply(ctx: Context): void {
     ctx, dshHome: settings.dshHome, artifacts,
     isDan: agent => ownsAgent(agent),
     asker: () => turn?.client,
-    notify: (line, owner) => {
-      alfredNotices.push({ line, owner })
-      scheduleAnnounce(400)
-      // A failed job is a fault worth keeping, including the model failing inside Alfred.
-      if (errorBook !== undefined && /\b(failed|error)\b/i.test(line)) {
-        try { errorBook.add([{ source: 'alfred', device: 'server', severity: 'error', kind: 'alfred.job.failed', message: line.slice(0, 300) }]) } catch { /* the book is optional */ }
-      }
-    },
+    notify: (line, owner) => { alfredNotices.push({ line, owner }); scheduleAnnounce(400) },
     show: async (id, onlyIfOpen) => {
       const r = artifacts.get(id)
       return r ? showArtifact(bridge, artifacts, r, onlyIfOpen) : { ok: false, error: 'no such artifact' }

@@ -172,3 +172,16 @@ test('two cases with the same number are one case, and the other is named', () =
   assert.equal(duplicates.length, 1)
   assert.equal(duplicates[0], 'c05-old.json')
 })
+
+test('the duplicate rule: only numbered ids share a number, and a shipped case beats a stale copy', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-dup2-'))
+  writeFileSync(join(dir, 'my-weather.json'), JSON.stringify({ id: 'my-weather', request: 'weather?' }))
+  writeFileSync(join(dir, 'my-news.json'), JSON.stringify({ id: 'my-news', request: 'news?' }))
+  assert.equal(loadCases(dir).cases.length, 2, 'unnumbered ids are not duplicates of each other')
+  writeFileSync(join(dir, 'c07-play-live.json'), JSON.stringify({ id: 'c07-play-live', request: 'play' }))
+  // The stale copy is written last (newer), but the shipped id wins.
+  writeFileSync(join(dir, 'c07-play-live-muted.json'), JSON.stringify({ id: 'c07-play-live-muted', request: 'play muted' }))
+  const { cases, duplicates } = loadCases(dir, ['c07-play-live'])
+  assert.deepEqual(cases.map(c => c.id).sort(), ['c07-play-live', 'my-news', 'my-weather'])
+  assert.deepEqual(duplicates, ['c07-play-live-muted.json'])
+})

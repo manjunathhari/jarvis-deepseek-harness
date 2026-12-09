@@ -153,8 +153,17 @@ const NUMBERS: Record<string, string[]> = {
 
 const CASE_ID = /^[a-z0-9][a-z0-9-]{0,59}$/
 
-/** The cases in a folder; a broken file is skipped with its name. */
-export function loadCases(dir: string): { cases: EvalCase[]; broken: string[]; duplicates: string[] } {
+/** The number part of a numbered case id ("c05" of "c05-fax"); other ids stand for themselves. */
+export function caseNumber(id: string): string {
+  return /^c\d+-/.test(id) ? id.slice(0, id.indexOf('-')) : id
+}
+
+/**
+ * The cases in a folder; a broken file is skipped with its name. `prefer` are the ids that
+ * ship with the relay: of two cases with the same number, a shipped one wins over a copy an
+ * older seed left behind, else the newer file.
+ */
+export function loadCases(dir: string, prefer: readonly string[] = []): { cases: EvalCase[]; broken: string[]; duplicates: string[] } {
   const cases: EvalCase[] = []
   const broken: string[] = []
   const duplicates: string[] = []
@@ -169,11 +178,12 @@ export function loadCases(dir: string): { cases: EvalCase[]; broken: string[]; d
       const list = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(x => typeof x === 'string'))
       if (typeof c?.id !== 'string' || !CASE_ID.test(c.id) || typeof c.request !== 'string' || c.request.trim() === ''
         || !list(c.must) || !list(c.mustNot)) { broken.push(name); continue }
-      const number = c.id.split('-')[0] ?? c.id
+      const number = caseNumber(c.id)
       const mtime = statSync(join(dir, name)).mtimeMs
       const seen = byNumber.get(number)
       if (seen === undefined) { byNumber.set(number, { name, case: c, mtime }); continue }
-      const newer = mtime > seen.mtime
+      const shipped = (id: string) => prefer.includes(id)
+      const newer = shipped(c.id) !== shipped(seen.case.id) ? shipped(c.id) : mtime > seen.mtime
       byNumber.set(number, newer ? { name, case: c, mtime } : seen)
       duplicates.push(newer ? seen.name : name)
     } catch { broken.push(name) }
@@ -525,7 +535,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): void {
       running = true
       try {
         seedCases(host.seed, host.dir)
-        const { cases, broken, duplicates } = loadCases(host.dir)
+        const { cases, broken, duplicates } = loadCases(host.dir, host.seed.map(c => c.id))
         if (cases.length === 0) return { ok: false, message: 'There are no eval cases.' }
         const only = args.only?.trim().toLowerCase() ?? ''
         const chosen = only === '' ? cases : cases.filter(c => c.id === only || c.id.startsWith(only))
@@ -568,7 +578,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): void {
       const names = listRuns(host.runsDir).slice(0, Math.max(1, Math.min(50, Math.round(args.runs ?? 1))))
       if (names.length === 0) return { ok: false, message: 'There are no eval runs yet. Run run_eval first.' }
       seedCases(host.seed, host.dir)
-      const byId = new Map(loadCases(host.dir).cases.map(c => [c.id, c]))
+      const byId = new Map(loadCases(host.dir, host.seed.map(c => c.id)).cases.map(c => [c.id, c]))
       const lines: string[] = []
       let failed = 0
       for (const name of names) {
@@ -594,7 +604,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): void {
     async execute(_args, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
       seedCases(host.seed, host.dir)
-      const { cases, broken, duplicates } = loadCases(host.dir)
+      const { cases, broken, duplicates } = loadCases(host.dir, host.seed.map(c => c.id))
       if (cases.length === 0) return { ok: false, message: 'There are no eval cases.' }
       const lines = cases.map(c => `- ${c.id}${c.guards === undefined ? '' : `: ${c.guards}`}${c.source === undefined ? '' : ` (from ${c.source})`}`)
       return { ok: true, message: `${cases.length} cases${broken.length > 0 ? ` (unreadable: ${broken.join(', ')})` : ''}${duplicates.length > 0 ? ` (duplicates ignored: ${duplicates.join(', ')})` : ''}:\n${lines.join('\n')}` }
