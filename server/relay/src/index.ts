@@ -85,6 +85,7 @@ import { FIRST_WORD_BUDGET_MS } from './performance.js'
 import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools, type EvalHandle } from './eval.js'
 import { ADVERSARY_RULES, registerAdversaryTools } from './adversary.js'
+import { APPRENTICE_RULES, registerApprenticeTools } from './apprentice.js'
 import { registerHistoryTools } from './history.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 
@@ -1279,6 +1280,8 @@ export function apply(ctx: Context): void {
   process.stdout.write(`jarvis-relay: verify ${verifyOn ? 'on' : 'off'}\n`)
   // adversary (docs/adversary.md) needs the eval: both on, or neither.
   const adversaryOn = process.env.JARVIS_ADVERSARY !== '0' && process.env.JARVIS_EVAL !== '0'
+  // apprentice (docs/apprentice.md): capture a worked procedure as a skill, after one yes.
+  const apprenticeOn = process.env.JARVIS_APPRENTICE !== '0'
 
   // ── todo: the user's list, one JSON file on the server (docs/todo.md) ──
   registerTodoTool(ctx, {
@@ -1707,6 +1710,14 @@ export function apply(ctx: Context): void {
         interpolate: false,
       })
     }
+    if (apprenticeOn) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:apprentice',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.5,
+        text: APPRENTICE_RULES,
+        interpolate: false,
+      })
+    }
     if (performanceOn) {
       agentCtx.systemPrompt.section({
         name: 'deployment:performance',
@@ -2055,6 +2066,17 @@ export function apply(ctx: Context): void {
     })
   }
   process.stdout.write(`jarvis-relay: adversary ${adversaryOn && evalHandle !== undefined ? 'on' : 'off'}\n`)
+
+  // apprentice (docs/apprentice.md): the skill provider watches this root, so a skill written
+  // here is in the catalog at the next step. Only a person's yes writes one.
+  if (apprenticeOn) {
+    registerApprenticeTools(ctx, {
+      dir: process.env.JARVIS_SKILLS_DIR ?? join(settings.dshHome, 'skills'),
+      isDan: agent => ownsAgent(agent),
+      personSaidYes: callId => cardOutcomes.get(callId) === 'allowed',
+    })
+  }
+  process.stdout.write(`jarvis-relay: apprentice ${apprenticeOn ? 'on' : 'off'}\n`)
 
   // A reply that never ends must not block Dan for good (see turn-guard.ts).
   const guard = guardSettings()
