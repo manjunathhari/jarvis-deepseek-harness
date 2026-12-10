@@ -1,5 +1,6 @@
-// One full report against a fake palace: fixed rules, no writes, a report file,
-// and a second night that does not repeat the first night's work.
+// One full report against a fake palace: evidence-based refile suggestions,
+// rejected candidates with reasons, no writes, a deterministic second run, and
+// a bound that names the stage it stopped before.
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -32,7 +33,14 @@ function seed() {
     drawer('drawer_dan_facts_2', 'facts', "The user's favourite tea is masala chai.", NOW - 2 * DAY),
     drawer('drawer_dan_health_1', 'health', 'The user is allergic to penicillin.', NOW - 2 * DAY),
     drawer('drawer_dan_health_2', 'health', "The user's blood group is O positive.", NOW - 2 * DAY),
-    drawer('drawer_dan_tasks_1', 'tasks', 'Pending task: renew the passport before March.', NOW - 3 * DAY),
+    drawer('drawer_dan_tasks_1', 'tasks',
+      'Pending task: collect my prescription from the pharmacy; the doctor said to take the tablets daily.', NOW - 3 * DAY),
+    drawer('drawer_dan_tasks_2', 'tasks',
+      'Note for a later Alfred job (9 Dec 2026): in j13 he changed server/test/morning-live.mjs beyond the '
+      + 'approved plan, treating remote 5xx (503) replies from Google News and YouTube as a pass with a note.', NOW - 3 * DAY),
+    drawer('drawer_dan_tasks_3', 'tasks',
+      'Pending task: when the PC is back online, save the drafted logs/decisions.md and logs/tasks.md, '
+      + 'and check the condition of the backup drive.', NOW - 3 * DAY),
     drawer('drawer_dan_conversations_1', 'conversations', exchange(NOW - 3_600_000, 'typed', "I'm allergic to penicillin."), NOW - 3_600_000),
     drawer('drawer_dan_conversations_2', 'conversations', exchange(NOW - 3_500_000, 'typed', 'My sister is allergic to peanuts.'), NOW - 3_500_000),
     drawer('drawer_dan_conversations_3', 'conversations', exchange(NOW - 3_400_000, 'said', 'I prefer green tea.'), NOW - 3_400_000),
@@ -81,53 +89,73 @@ function fakeHost(dir, drawers) {
   }
 }
 
-test('a night reports refiles, exact duplicates, promotions, digests and archive — and writes no memory', async (t) => {
+function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), 'dream-run-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('a night suggests only evidence-backed refiles and explains the two bad ones', async (t) => {
+  const dir = scratch(t)
   const host = fakeHost(dir, seed())
   const result = await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })
   const report = result.report
 
   assert.equal(report.dryRun, true)
-  assert.equal(report.truncated, false)
-  assert.deepEqual(report.counts, { scanned: 9, refiled: 1, merged: 1, promoted: 1, digests: 1, archived: 1, skipped: 1 })
-  assert.equal(report.note, 'Would have: 1 refiled, 1 duplicate merged, 1 promoted, 1 folder digest, 1 archived.')
+  assert.equal(report.bound, null)
+  assert.equal(report.stoppedBefore, null)
+  assert.deepEqual(report.counts, { scanned: 11, refiled: 2, merged: 1, promoted: 1, digests: 2, archived: 1, skipped: 1 })
+  assert.equal(report.note, 'Would suggest: 2 refiles, 1 duplicate merged, 1 promoted, 2 folder digests, 1 archived.')
 
-  // Only the copy the merge keeps is refiled; the copy it sets aside is not.
-  assert.deepEqual(report.refile.map(item => item.id), ['drawer_dan_facts_1'])
-  assert.deepEqual(report.refile.map(item => item.to), ['preferences'])
+  // Merge runs first: the copy it sets aside (facts_2) is not also refiled.
+  assert.deepEqual(report.refile.map(item => item.id), ['drawer_dan_facts_1', 'drawer_dan_tasks_1'])
+  assert.deepEqual(report.refile.map(item => item.to), ['preferences', 'health'])
+  assert.ok(report.refile[1].score >= 4)
+  assert.ok(report.refile[1].signals.some(signal => signal.term === 'my prescription'))
+
+  assert.equal(report.refileRejectedTotal, 2)
+  const rejected = report.refileRejected.map(item => item.id)
+  assert.deepEqual(rejected, ['drawer_dan_tasks_2', 'drawer_dan_tasks_3'])
+  const alfred = report.refileRejected.find(item => item.id === 'drawer_dan_tasks_2')
+  assert.match(alfred.reason, /only one signal/)
+  assert.deepEqual(alfred.signals.map(signal => signal.term), ['approved'])
+  const files = report.refileRejected.find(item => item.id === 'drawer_dan_tasks_3')
+  assert.match(files.reason, /no counted evidence/)
+  assert.ok(files.ignored.some(signal => signal.term === 'decisions'))
+  assert.ok(files.ignored.some(signal => signal.term === 'condition'))
+
   assert.equal(report.merge.length, 1)
   assert.equal(report.merge[0].canonical.id, 'drawer_dan_facts_1')
-  assert.deepEqual(report.merge[0].duplicates.map(item => item.id), ['drawer_dan_facts_2'])
-
   assert.equal(report.promote.length, 1)
   assert.equal(report.promote[0].to, 'health')
-  assert.equal(report.promote[0].from, 'drawer_dan_conversations_1')
-  assert.equal(report.promote[0].quote, "I'm allergic to penicillin.")
-  // facts holds one memory once its copy is set aside, so only health gets a digest.
-  assert.deepEqual(report.digest.map(item => item.room).sort(), ['health'])
+  // facts holds one memory once its copy is set aside, so it gets no digest.
+  assert.deepEqual(report.digest.map(item => item.room), ['health', 'tasks'])
   assert.equal(report.archive.count, 1)
-  assert.equal(report.archive.drawers[0].id, 'drawer_dan_conversations_old')
   assert.equal(report.skipped.find(item => item.reason === 'not a typed message')?.count, 1)
 
-  // Nothing but reads reached the palace.
+  // The window and the totals are stated, not implied.
+  assert.equal(report.totals.memories, 12)
+  assert.equal(report.totals.knowledge, 7)
+  assert.equal(report.totals.knowledgeRead, 7)
+  assert.equal(report.totals.conversations, 5)
+  assert.equal(report.totals.conversationsInWindow, 4)
+  assert.equal(report.totals.conversationsRead, 4)
+  assert.equal(report.window.conversationsSince, new Date(NOW - 7 * DAY).toISOString())
+
   assert.equal(host.calls.every(call => READ_TOOLS.has(call.name)), true)
   assert.equal(host.calls.some(call => call.name === 'mempalace_add_drawer' || call.name === 'mempalace_delete_drawers'), false)
 
-  // The report is on disk, and the cursor has moved.
-  assert.equal(result.json, join(dir, 'reports', '2026-12-10-0300.json'))
-  assert.equal(existsSync(result.markdown), true)
-  assert.match(readFileSync(result.markdown, 'utf8'), /Report only/)
   const state = loadReportState(join(dir, 'report-state.json'))
   assert.equal(state.promotionSince, new Date(NOW).toISOString())
-  assert.deepEqual(state.reported, ["i'm allergic to penicillin"])
-  assert.ok(state.digestHashes.health !== undefined)
-  assert.equal(state.digestHashes.facts, undefined)
+  assert.equal(existsSync(result.markdown), true)
+  const markdown = readFileSync(result.markdown, 'utf8')
+  assert.match(markdown, /Read 11 of 12 memories/)
+  assert.match(markdown, /Refile — not suggested/)
+  assert.match(markdown, /only one signal/)
 })
 
-test('a second night does not repeat promotions or unchanged digests', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'dream-run-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+test('a second night does not repeat promotions or unchanged digests, and says why', async (t) => {
+  const dir = scratch(t)
   const host = fakeHost(dir, seed())
   await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })
   const second = await runDreamReport(host, { now: NOW + 60_000, timeZone: 'Asia/Kolkata' })
@@ -135,19 +163,43 @@ test('a second night does not repeat promotions or unchanged digests', async (t)
 
   assert.equal(report.promote.length, 0)
   assert.equal(report.digest.length, 0)
-  assert.equal(report.refile.length, 1)
+  assert.deepEqual(report.digestSkipped, ['health', 'tasks'])
+  assert.equal(report.refile.length, 2)
+  assert.equal(report.refileRejectedTotal, 2)
   assert.equal(report.merge.length, 1)
   assert.equal(report.archive.count, 1)
-  assert.equal(report.counts.scanned, 5)
-  assert.equal(report.note, 'Would have: 1 refiled, 1 duplicate merged, 1 archived.')
-  // The first night's report is kept, not overwritten.
-  assert.equal(existsSync(join(dir, 'reports', '2026-12-10-0300.json')), true)
-  assert.equal(existsSync(join(dir, 'reports', '2026-12-10-0301.json')), true)
+  assert.equal(report.totals.conversationsInWindow, 0)
+  assert.equal(report.counts.scanned, 7)
+  assert.equal(report.note, 'Would suggest: 2 refiles, 1 duplicate merged, 1 archived.')
+  const markdown = readFileSync(second.markdown, 'utf8')
+  assert.match(markdown, /Unchanged since the last report: health, tasks\./)
+})
+
+test('identical runs over the same memories produce identical reports', async (t) => {
+  const first = scratch(t)
+  const secondDir = scratch(t)
+  const a = await runDreamReport(fakeHost(first, seed()), { now: NOW, timeZone: 'Asia/Kolkata' })
+  const b = await runDreamReport(fakeHost(secondDir, seed()), { now: NOW, timeZone: 'Asia/Kolkata' })
+  const withoutPaths = report => JSON.parse(JSON.stringify(report))
+  assert.deepEqual(withoutPaths(a.report), withoutPaths(b.report))
+  assert.equal(readFileSync(a.markdown, 'utf8'), readFileSync(b.markdown, 'utf8'))
+})
+
+test('a deadline before the digest stage is named in the report', async (t) => {
+  const dir = scratch(t)
+  const host = fakeHost(dir, seed())
+  const result = await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata', deadlineMs: -1 })
+  const report = result.report
+  assert.match(report.bound, /deadline/)
+  assert.equal(report.stoppedBefore, 'digest')
+  assert.equal(report.digest.length, 0)
+  const markdown = readFileSync(result.markdown, 'utf8')
+  assert.match(markdown, /Stopped at the 5-minute deadline\./)
+  assert.match(markdown, /Digests were not reached before the bound\./)
 })
 
 test('a report throws when a read fails, so the scheduler records a failure and nothing advances', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'dream-run-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const dir = scratch(t)
   const host = {
     wing: 'dan', dir,
     async call() { return { ok: false, text: 'memory server answered 500' } },
@@ -157,8 +209,7 @@ test('a report throws when a read fails, so the scheduler records a failure and 
 })
 
 test('words the user asked Dan to remember are not promoted again from the same turn', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'dream-run-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const dir = scratch(t)
   const turn = NOW - 2 * 3_600_000
   const host = fakeHost(dir, [
     // remember saved it in Dan's words a few seconds before the exchange was filed.

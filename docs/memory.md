@@ -102,10 +102,11 @@ the `dream_log` room, so "emptied" is not the same as "never knew". Nothing else
 in Phase 1 deletes.
 
 **Dream Stage 1 (report only):** the relay now writes a nightly report at 03:00
-Asia/Kolkata — proposed refiles, exact duplicates, verbatim promotions, folder
-digests and 90-day archive moves — without changing memory. See [dream.md](dream.md).
-Applying a report, contradiction reconciliation through the knowledge graph, and
-a review surface for confirm / reject are still to come.
+Asia/Kolkata — suggested refiles with their score and evidence, exact duplicates,
+verbatim promotions, folder digests and 90-day archive moves — without changing
+memory. A refile is a suggestion, never an action. See [dream.md](dream.md).
+Applying a suggestion, contradiction reconciliation through the knowledge graph,
+and a review surface for confirm / reject are still to come.
 
 ## Safety
 
