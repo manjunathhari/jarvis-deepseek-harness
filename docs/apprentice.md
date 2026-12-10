@@ -152,3 +152,30 @@ body is on the user's screen (Dan shows it with `open_window`) before the card a
 4. **Lint**: check that the tools a skill's Steps name still exist, and flag skills whose
    steps refer to removed tools or old paths.
 5. **A weekly** "what did you learn?" line in the scorecard, once there are enough skills.
+
+## 11. After the review (Claude, 10 Dec 2026)
+
+Three must-fix findings, fixed in the build thread's commit on top of Dan's two patches:
+
+1. **Dan has no `skill` tool.** DSH's web profile switches the generic `skill` and `bash`
+   tools off for Dan's orb session (see docs/archify.md and docs/scholar.md); the probe ran in
+   the admin chat, which has them. So a saved skill was in the *admin chat's* catalog, not
+   Dan's, and the reply "load it with the skill tool" sent Dan to a tool he does not have.
+   Fix: `apprentice_skills` with `name` returns that skill's whole text for Dan to follow, and
+   the `deployment:apprentice` prompt section names the saved skills (newest 20, name and
+   description) at the start of each conversation. The file still lands in the watched root,
+   so the admin chat sees it too.
+2. **The person approved text they never saw.** The card said "It is on your screen", but
+   nothing put it there, and a skill is a standing instruction to Dan. Fix: the tool opens the
+   whole draft as a markdown artifact before the card; if no screen takes it, no card is shown
+   and nothing is written.
+3. **A kept card's yes was not tied to the draft.** With parked cards (PR 112) a later yes re-runs
+   the tool pre-approved; with no binding, a re-run with a *changed* body would be pre-approved
+   too. Fix: the card is bound to a hash of the rendered draft (`draftBinding`), same seam as
+   adversary's `bindCard`.
+
+Also: a name that an installed skill already has (`archify`, the five scholar playbooks) is
+refused so a user skill cannot shadow it; `writeSkill` never writes into an existing folder or
+through a link (the bundle folder is made non-recursively); `listSkills`/`readSkill` do not
+follow links out of the root. Tests: 17 unit (6 new), and an e2e check (shown, no, yes, list,
+read back).

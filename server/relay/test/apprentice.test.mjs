@@ -1,11 +1,11 @@
 // Unit tests for apprentice (docs/apprentice.md): the skill format, writes, dedupe and the card.
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  checkDraft, findCopy, listSkills, readFrontmatter, registerApprenticeTools, renderSkill, writeSkill,
+  apprenticePrompt, checkDraft, draftBinding, findCopy, listSkills, readFrontmatter, readSkill, registerApprenticeTools, renderSkill, writeSkill,
 } from '../src/apprentice.ts'
 
 const GOOD = {
@@ -32,8 +32,13 @@ function fakeCtx(outcome = 'allowed-once') {
   }
 }
 
-function hostOf(skills, { yes = true, dan = true } = {}) {
-  return { dir: skills, isDan: () => dan, personSaidYes: () => yes }
+function hostOf(skills, { yes = true, dan = true, shown = true, seen = [], bound = [] } = {}) {
+  return {
+    dir: skills, isDan: () => dan, personSaidYes: () => yes,
+    show: async (title, markdown) => { seen.push({ title, markdown }); return shown ? undefined : 'no screen' },
+    bindCard: (callId, binding) => bound.push([callId, binding]),
+    reserved: ['archify', 'deep-research'],
+  }
 }
 
 test('a good draft passes and is trimmed', () => {
@@ -132,7 +137,7 @@ test('a denied card writes nothing; a yes from nobody writes nothing; a person y
     registerApprenticeTools(person, hostOf(skills, { yes: true }))
     const yes = await person.tools.get('apprentice_learn').execute({ ...GOOD }, exec)
     assert.equal(yes.ok, true, yes.message)
-    assert.match(yes.message, /skill catalog/)
+    assert.match(yes.message, /apprentice_skills with the name/)
     assert.equal(listSkills(skills).length, 1)
   } finally {
     await rm(skills, { recursive: true, force: true })
@@ -187,6 +192,112 @@ test('only Dan, and only with an agent session', async () => {
       ctx.tools.get('apprentice_learn').execute({ ...GOOD }, { agent: undefined, callId: 'c', signal: new AbortController().signal }),
       /needs an agent session/,
     )
+  } finally {
+    await rm(skills, { recursive: true, force: true })
+  }
+})
+
+test('the draft is shown before the card, and the card is bound to exactly that draft', async () => {
+  const { skills } = await scratch()
+  try {
+    const seen = []
+    const bound = []
+    const ctx = fakeCtx('allowed-once')
+    registerApprenticeTools(ctx, hostOf(skills, { seen, bound }))
+    const got = await ctx.tools.get('apprentice_learn').execute({ ...GOOD }, exec)
+    assert.equal(got.ok, true, got.message)
+    assert.equal(seen.length, 1)
+    assert.match(seen[0].markdown, /## Steps/)
+    const draft = checkDraft(GOOD)
+    assert.ok('draft' in draft)
+    assert.deepEqual(bound, [['call-1', draftBinding(draft.draft)], ['call-1', undefined]])
+    assert.notEqual(draftBinding(draft.draft), draftBinding({ ...draft.draft, body: `${draft.draft.body}\nmore` }))
+  } finally {
+    await rm(skills, { recursive: true, force: true })
+  }
+})
+
+test('no screen to show the draft: no card, nothing written', async () => {
+  const { skills } = await scratch()
+  try {
+    const ctx = fakeCtx('allowed-once')
+    registerApprenticeTools(ctx, hostOf(skills, { shown: false }))
+    const got = await ctx.tools.get('apprentice_learn').execute({ ...GOOD }, exec)
+    assert.equal(got.ok, false)
+    assert.match(got.message, /could not be shown/)
+    assert.equal(ctx.state.asked, 0)
+    assert.deepEqual(listSkills(skills), [])
+  } finally {
+    await rm(skills, { recursive: true, force: true })
+  }
+})
+
+test('a name an installed skill already has is refused', async () => {
+  const { skills } = await scratch()
+  try {
+    const ctx = fakeCtx('allowed-once')
+    registerApprenticeTools(ctx, hostOf(skills))
+    const got = await ctx.tools.get('apprentice_learn').execute({ ...GOOD, name: 'archify' }, exec)
+    assert.equal(got.ok, false)
+    assert.match(got.message, /already installed/)
+    assert.equal(ctx.state.asked, 0)
+  } finally {
+    await rm(skills, { recursive: true, force: true })
+  }
+})
+
+test('writeSkill never writes into an existing folder or through a link', async () => {
+  const { dir, skills } = await scratch()
+  try {
+    const draft = checkDraft(GOOD)
+    assert.ok('draft' in draft)
+    await mkdir(join(skills, 'morning-room-tile'), { recursive: true })
+    assert.match(writeSkill(skills, draft.draft).error, /already exists/)
+    const outside = join(dir, 'outside')
+    await mkdir(outside)
+    await symlink(outside, join(skills, 'linked'))
+    assert.match(writeSkill(skills, { ...draft.draft, name: 'linked' }).error, /already exists/)
+    assert.deepEqual(await readdir(outside), [])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('linked skills are not listed or read; a saved skill is read back whole', async () => {
+  const { dir, skills } = await scratch()
+  try {
+    await mkdir(join(dir, 'elsewhere'), { recursive: true })
+    await writeFile(join(dir, 'elsewhere', 'SKILL.md'), renderSkill({ name: 'elsewhere', description: 'Outside the root.', body: '# x' }))
+    await mkdir(skills, { recursive: true })
+    await symlink(join(dir, 'elsewhere'), join(skills, 'elsewhere'))
+    await mkdir(join(skills, 'inner'))
+    await symlink(join(dir, 'elsewhere', 'SKILL.md'), join(skills, 'inner', 'SKILL.md'))
+    assert.deepEqual(listSkills(skills), [])
+    assert.ok('error' in readSkill(skills, 'elsewhere'))
+
+    writeSkill(skills, { name: 'morning-room-tile', description: 'Make a tile bigger.', body: '# Tile\n\n## Steps\n1. room_tile' })
+    const ctx = fakeCtx()
+    registerApprenticeTools(ctx, hostOf(skills))
+    const got = await ctx.tools.get('apprentice_skills').execute({ name: 'morning-room-tile' }, exec)
+    assert.equal(got.ok, true)
+    assert.match(got.message, /1\. room_tile/)
+    assert.equal((await ctx.tools.get('apprentice_skills').execute({ name: '../etc' }, exec)).ok, false)
+    assert.equal((await ctx.tools.get('apprentice_skills').execute({ name: 'nope' }, exec)).ok, false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('the prompt names the saved skills, newest first, at most 20', async () => {
+  const { skills } = await scratch()
+  try {
+    assert.doesNotMatch(apprenticePrompt(skills), /Your saved skills/)
+    for (let i = 0; i < 22; i += 1) writeSkill(skills, { name: `skill-${i}`, description: `Does thing ${i}.`, body: '# b' })
+    const text = apprenticePrompt(skills)
+    assert.match(text, /no skill tool here/)
+    assert.match(text, /Your saved skills:/)
+    assert.equal((text.match(/^- skill-/gm) ?? []).length, 20)
+    assert.match(text, /and 2 more/)
   } finally {
     await rm(skills, { recursive: true, force: true })
   }

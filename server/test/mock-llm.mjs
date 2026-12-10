@@ -329,6 +329,7 @@ createServer((req, res) => {
       else if (lastCall === 'todo') await streamText(res, `Todo: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'ledger_read') await streamText(res, `Ledger: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('adversary_')) await streamText(res, `Adversary: ${text.replace(/\n/g, ' | ')}`)
+      else if (lastCall.startsWith('apprentice_')) await streamText(res, `Apprentice: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'reminder') await streamText(res, `Reminder tool: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('map_')) await streamText(res, `Map: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('work_')) await streamText(res, `Work: ${text.replace(/\n/g, ' | ')}`)
@@ -603,6 +604,16 @@ createServer((req, res) => {
         streamToolCall(res, 'adversary_propose', { proposals: ['p1'] })
       } else if (lower.includes('what has adversary added')) {
         streamToolCall(res, 'adversary_report', {})
+      } else if (lower.includes('learn the tile trick')) {
+        streamToolCall(res, 'apprentice_learn', {
+          name: 'room-tile-size',
+          description: 'Make one Morning Room tile bigger or smaller.',
+          body: '# Room tile size\n\n## Steps\n1. Call room_tile with the tile and the size.\n\n## Verify\nThe PC confirms the change.',
+        })
+      } else if (lower.includes('what skills have you learned')) {
+        streamToolCall(res, 'apprentice_skills', {})
+      } else if (lower.includes('read the tile skill')) {
+        streamToolCall(res, 'apprentice_skills', { name: 'room-tile-size' })
       } else if (lower.includes('what did you do today')) {
         streamToolCall(res, 'ledger_read', { hours: 24, asked: true })
       } else if (lower.includes('show me the page')) {

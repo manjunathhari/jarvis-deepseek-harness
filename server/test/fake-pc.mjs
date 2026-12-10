@@ -816,6 +816,26 @@ await check('adversary: drafts a case from failures, a no adds nothing, a yes ad
   return id
 })
 
+await check('apprentice: the draft is shown, a no saves nothing, a yes saves the skill and Dan can read it', async () => {
+  const file = join(process.env.DSH_HOME, 'skills', 'room-tile-size', 'SKILL.md')
+  c.setApprovalAnswer('rejected')
+  const no = await turn(c, 'learn the tile trick')
+  assert.match(no.reply, /Apprentice: Not saved \(rejected\)/)
+  assert.equal(existsSync(file), false)
+  c.setApprovalAnswer('allowed-once')
+  const shown = c.next(f => f.type === 'window.open' && f.kind === 'artifact' && /Skill: room-tile-size/.test(JSON.stringify(f)), 10_000)
+  const yes = await turn(c, 'learn the tile trick')
+  assert.ok(await shown, 'the draft opened on the screen')
+  assert.match(yes.reply, /Apprentice: Saved .*room-tile-size\/SKILL\.md/)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.match(readFileSync(file, 'utf8'), /^---\nname: "room-tile-size"/)
+  const list = await turn(c, 'what skills have you learned')
+  assert.match(list.reply, /1 skill: \| - room-tile-size: Make one Morning Room tile bigger/)
+  const read = await turn(c, 'read the tile skill')
+  assert.match(read.reply, /Call room_tile with the tile and the size/)
+  return 'room-tile-size saved and read back'
+})
+
 await check('cancel stops a reply mid-sentence', async () => {
   const t = await turn(c, 'talk slowly', { cancelAfterMs: 1_000 })
   assert.equal(t.status, 'cancelled')

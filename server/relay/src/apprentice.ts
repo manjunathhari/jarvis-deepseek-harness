@@ -8,9 +8,9 @@
  * model call, no overwrite, no delete.
  */
 
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { join, sep } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { ToolContextUnavailableError, defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -19,6 +19,10 @@ export const MAX_NAME = 40
 export const MAX_DESCRIPTION = 200
 export const MAX_WHEN = 200
 export const MAX_BODY = 20_000
+/** A skill read back for Dan: his own drafts are at most MAX_BODY, a hand-written one is cut here. */
+export const MAX_READ = 40_000
+/** The skills named in Dan's prompt at the start of a conversation. */
+export const MAX_LISTED = 20
 
 /** Lower-case words and dashes: the name becomes a directory and a catalog key. */
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/
@@ -43,8 +47,19 @@ export interface SkillInfo {
 
 export const APPRENTICE_RULES = 'When a task took several attempts and ended well, or the user says "learn this" or "save that '
   + 'as a skill", offer to write the procedure as a skill with apprentice_learn: the steps, how to verify it, and the gotcha '
-  + 'that bit you. It is written only after the user approves on the orb, and a new skill never overwrites an old one. Keep '
-  + 'a skill short and concrete; apprentice_skills lists the ones you already have, so you do not save a copy.'
+  + 'that bit you. The draft opens on the user\'s screen and is written only after the user approves on the orb; a new '
+  + 'skill never overwrites an old one. Keep a skill short and concrete. You have no skill tool here: apprentice_skills '
+  + 'lists the skills you have (check it first, so you do not save a copy), and apprentice_skills with a name gives you '
+  + 'that procedure to follow. Before a task one of them covers, read it and follow it.'
+
+/** The prompt section: the rules, then the skills saved so far (names and descriptions only). */
+export function apprenticePrompt(dir: string): string {
+  const skills = listSkills(dir).sort((a, b) => b.at - a.at)
+  if (skills.length === 0) return APPRENTICE_RULES
+  const lines = skills.slice(0, MAX_LISTED).map(s => `- ${s.name}: ${s.description.replace(/\s+/g, ' ').slice(0, MAX_DESCRIPTION)}`)
+  const more = skills.length > MAX_LISTED ? `\n(and ${skills.length - MAX_LISTED} more: apprentice_skills lists them)` : ''
+  return `${APPRENTICE_RULES}\nYour saved skills:\n${lines.join('\n')}${more}`
+}
 
 const trimmed = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 
@@ -115,9 +130,7 @@ export function listSkills(dir: string): SkillInfo[] {
   const out: SkillInfo[] = []
   for (const entry of names) {
     if (entry.startsWith('.')) continue
-    const bundle = join(dir, entry, 'SKILL.md')
-    const flat = entry.endsWith('.md') ? join(dir, entry) : undefined
-    const path = existsSync(bundle) ? bundle : flat !== undefined && existsSync(flat) ? flat : undefined
+    const path = skillFile(dir, entry)
     if (path === undefined) continue
     try {
       const info = readFrontmatter(readFileSync(path, 'utf8'))
@@ -127,6 +140,45 @@ export function listSkills(dir: string): SkillInfo[] {
     } catch { /* an unreadable skill is the provider's problem too; skip it here */ }
   }
   return out
+}
+
+/** A plain file under the root (no link anywhere on the way), or undefined. */
+function plainFile(root: string, path: string): boolean {
+  try {
+    if (!lstatSync(path).isFile()) return false
+    const top = realpathSync(root)
+    return realpathSync(path).startsWith(top + sep)
+  } catch { return false }
+}
+
+/** `<entry>/SKILL.md` (a bundle) or `<entry>` itself when it is a `.md` file; links are not followed. */
+function skillFile(dir: string, entry: string): string | undefined {
+  try {
+    const st = lstatSync(join(dir, entry))
+    if (st.isDirectory()) {
+      const bundle = join(dir, entry, 'SKILL.md')
+      return plainFile(dir, bundle) ? bundle : undefined
+    }
+    if (st.isFile() && entry.endsWith('.md')) return join(dir, entry)
+  } catch { /* gone */ }
+  return undefined
+}
+
+/** One skill's whole text for Dan to follow, by its name (the directory or file name, or its frontmatter name). */
+export function readSkill(dir: string, name: string): { skill: SkillInfo; text: string } | { error: string } {
+  const want = name.trim().toLowerCase()
+  if (!NAME.test(want)) return { error: `"${name}" is not a skill name` }
+  const skill = listSkills(dir).find(s => s.name.toLowerCase() === want)
+  if (skill === undefined) return { error: `No saved skill is called "${want}". apprentice_skills lists them.` }
+  let text: string
+  try { text = readFileSync(skill.path, 'utf8') } catch { return { error: `The skill "${want}" could not be read.` } }
+  if (text.length > MAX_READ) text = `${text.slice(0, MAX_READ)}\n\n[cut at ${MAX_READ} characters]`
+  return { skill, text }
+}
+
+/** What a yes covers: exactly this draft (a kept card answered later cannot stretch to a changed one). */
+export function draftBinding(draft: Draft): string {
+  return `apprentice:${createHash('sha256').update(renderSkill(draft)).digest('hex').slice(0, 32)}`
 }
 
 function words(text: string): Set<string> {
@@ -153,7 +205,14 @@ export function writeSkill(dir: string, draft: Draft): { path: string } | { erro
   const bundle = join(dir, draft.name)
   const target = join(bundle, 'SKILL.md')
   if (existsSync(target)) return { error: `a skill named "${draft.name}" already exists` }
-  mkdirSync(bundle, { recursive: true, mode: 0o700 })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  try {
+    // Not recursive: an existing folder, file or link by that name is refused, never written into.
+    mkdirSync(bundle, { mode: 0o700 })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { error: `a skill named "${draft.name}" already exists` }
+    throw error
+  }
   const tmp = join(bundle, `.SKILL.${randomUUID().slice(0, 8)}.tmp`)
   try {
     writeFileSync(tmp, renderSkill(draft), { mode: 0o600, flag: 'wx' })
@@ -174,6 +233,12 @@ export interface ApprenticeHost {
   isDan(agent: unknown): boolean
   /** A person answered yes on this call's card (not a rule, not "no device"). */
   personSaidYes(callId: string): boolean
+  /** Put the draft on the user's screen before the card; an error text when it could not be shown. */
+  show(title: string, markdown: string): Promise<string | undefined>
+  /** Tie this call's card to one exact draft (see draftBinding); undefined clears it. */
+  bindCard?(callId: string, binding: string | undefined): void
+  /** Skill names in use elsewhere (plugin and pinned skills): a saved skill must not shadow one. */
+  reserved?: readonly string[]
 }
 
 const output = {
@@ -218,15 +283,29 @@ export function registerApprenticeTools(ctx: Context, host: ApprenticeHost): voi
       const checked = checkDraft(args)
       if ('error' in checked) return { ok: false, message: checked.error }
       const draft = checked.draft
+      if ((host.reserved ?? []).some(r => r.toLowerCase() === draft.name)) {
+        return { ok: false, message: `"${draft.name}" is the name of a skill that is already installed; pick another name.` }
+      }
       const copy = findCopy(draft, listSkills(host.dir))
       if (copy !== undefined) {
         return { ok: false, message: `That is already covered by the skill "${copy.name}" (${copy.path}); a new skill would be a copy.` }
       }
       if (exec.agent === undefined) throw new ToolContextUnavailableError('apprentice_learn needs an agent session')
       const callId = String(exec.callId)
-      const outcome = await ctx.approval.request({
-        agent: exec.agent as ApprovalRequest['agent'], toolName: 'apprentice_learn', callId: exec.callId, reason: cardText(draft), signal: exec.signal,
-      })
+      // The person approves what they can read: the whole draft goes on the screen before the card.
+      const unshown = await host.show(`Skill: ${draft.name}`, renderSkill(draft))
+      if (unshown !== undefined) {
+        return { ok: false, message: `The draft could not be shown on a screen (${unshown}), so I did not ask. Nothing was saved.` }
+      }
+      host.bindCard?.(callId, draftBinding(draft))
+      let outcome: Awaited<ReturnType<typeof ctx.approval.request>>
+      try {
+        outcome = await ctx.approval.request({
+          agent: exec.agent as ApprovalRequest['agent'], toolName: 'apprentice_learn', callId: exec.callId, reason: cardText(draft), signal: exec.signal,
+        })
+      } finally {
+        host.bindCard?.(callId, undefined)
+      }
       const yes = outcome === 'allowed-once' && host.personSaidYes(callId)
       if (!yes) {
         return {
@@ -236,20 +315,28 @@ export function registerApprenticeTools(ctx: Context, host: ApprenticeHost): voi
       }
       const written = writeSkill(host.dir, draft)
       if ('error' in written) return { ok: false, message: written.error }
-      return { ok: true, message: `Saved ${written.path}. It is in the skill catalog now: load it with the skill tool when the task comes up.` }
+      return { ok: true, message: `Saved ${written.path}. From now on apprentice_skills with the name "${draft.name}" gives you the procedure.` }
     },
   }))
 
   ctx.tools.register(defineTool({
     name: 'apprentice_skills',
-    description: 'The skills captured for the user so far: name, description and path, newest first. Use it before saving a '
-      + 'new one, so a copy is not written, and when the user asks what you have learned.',
+    description: 'Your saved skills (procedures that worked before). Without a name: the list, newest first; use it before '
+      + 'saving a new one, so a copy is not written, and when the user asks what you have learned. With a name: that '
+      + 'skill\'s whole procedure, to follow now.',
     parameters: {
       query: { type: 'string', description: 'Only skills whose name or description contains these words.' },
+      name: { type: 'string', description: 'One skill to read in full.' },
     },
     output,
     async execute(args, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
+      const one = trimmed(args.name)
+      if (one !== '') {
+        const read = readSkill(host.dir, one)
+        if ('error' in read) return { ok: false, message: read.error }
+        return { ok: true, message: `Skill "${read.skill.name}" (${read.skill.path}). Follow it where it fits the task:\n\n${read.text}` }
+      }
       const query = trimmed(args.query).toLowerCase()
       const skills = listSkills(host.dir)
         .filter(s => query === '' || `${s.name} ${s.description} ${s.whenToUse ?? ''}`.toLowerCase().includes(query))

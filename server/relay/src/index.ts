@@ -44,7 +44,7 @@ import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, refuse, registerArtifactTools, showArtifact } from './artifacts.js'
 import { ARCHIFY_RULES, findArchify, registerArchifyTools } from './archify.js'
 import { SERVIER_RULES, registerServierTools } from './servier.js'
-import { findArs, scholarTools } from './scholar.js'
+import { SCHOLAR_SKILLS, findArs, scholarTools } from './scholar.js'
 import { actorStore, startHelpers } from './helper-agents.js'
 import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
@@ -85,7 +85,7 @@ import { FIRST_WORD_BUDGET_MS } from './performance.js'
 import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools, type EvalHandle } from './eval.js'
 import { ADVERSARY_RULES, registerAdversaryTools } from './adversary.js'
-import { APPRENTICE_RULES, registerApprenticeTools } from './apprentice.js'
+import { apprenticePrompt, registerApprenticeTools } from './apprentice.js'
 import { registerHistoryTools } from './history.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 
@@ -1282,6 +1282,7 @@ export function apply(ctx: Context): void {
   const adversaryOn = process.env.JARVIS_ADVERSARY !== '0' && process.env.JARVIS_EVAL !== '0'
   // apprentice (docs/apprentice.md): capture a worked procedure as a skill, after one yes.
   const apprenticeOn = process.env.JARVIS_APPRENTICE !== '0'
+  const skillsDir = process.env.JARVIS_SKILLS_DIR ?? join(settings.dshHome, 'skills')
 
   // ── todo: the user's list, one JSON file on the server (docs/todo.md) ──
   registerTodoTool(ctx, {
@@ -1714,7 +1715,8 @@ export function apply(ctx: Context): void {
       agentCtx.systemPrompt.section({
         name: 'deployment:apprentice',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.5,
-        text: APPRENTICE_RULES,
+        // The saved skills are named here at the start of each conversation: Dan has no skill tool.
+        text: apprenticePrompt(skillsDir),
         interpolate: false,
       })
     }
@@ -2071,9 +2073,17 @@ export function apply(ctx: Context): void {
   // here is in the catalog at the next step. Only a person's yes writes one.
   if (apprenticeOn) {
     registerApprenticeTools(ctx, {
-      dir: process.env.JARVIS_SKILLS_DIR ?? join(settings.dshHome, 'skills'),
+      dir: skillsDir,
       isDan: agent => ownsAgent(agent),
       personSaidYes: callId => cardOutcomes.get(callId) === 'allowed',
+      async show(title, markdown) {
+        const refused = refuse(markdown)
+        if (refused !== undefined) return refused
+        const shown = await showArtifact(bridge, artifacts, artifacts.create('markdown', title, markdown))
+        return shown.ok ? undefined : (shown.error ?? 'the screen did not open it')
+      },
+      bindCard: (callId, binding) => { if (binding === undefined) cardBindings.delete(callId); else cardBindings.set(callId, binding) },
+      reserved: ['archify', ...Object.keys(SCHOLAR_SKILLS)],
     })
   }
   process.stdout.write(`jarvis-relay: apprentice ${apprenticeOn ? 'on' : 'off'}\n`)
