@@ -1,13 +1,13 @@
 /**
- * The nightly report: what Dream *would* do, written to a file and shown to
- * Dan, without touching the palace. Stage 1 has no apply path at all — nothing
- * in this module calls a write tool.
+ * The nightly report: what Dream *would* suggest, written to a file and shown
+ * to Dan, without touching the palace. Stage 1 has no apply path at all — this
+ * module never calls a write tool.
  */
 
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { localDate, localParts } from './scheduler.ts'
-import type { DreamCounts } from './dream-policy.ts'
+import type { DreamCounts, IgnoredSignal, TopicSignal } from './dream-policy.ts'
 
 export interface ArchiveEntry { id: string; filedAt?: string }
 
@@ -15,8 +15,20 @@ export interface RefileProposal {
   id: string
   from: string
   to: string
+  /** Evidence score: phrases 2, single words 1, at least 3 to pass. */
+  score: number
   quote: string
-  matched: string
+  signals: TopicSignal[]
+}
+
+export interface RefileRejection {
+  id: string
+  from: string
+  score: number
+  reason: string
+  quote: string
+  signals: TopicSignal[]
+  ignored: IgnoredSignal[]
 }
 
 export interface MergeProposal {
@@ -38,24 +50,48 @@ export interface DigestQuote { id: string; quote: string; when: string }
 export interface DigestProposal {
   room: string
   quotes: DigestQuote[]
-  /** Hash of the quotes; a later night with the same folder contents does not repeat the digest. */
+  /** Hash of the full text; a later night with the same folder contents does not repeat the digest. */
   hash: string
 }
+
+export type StoppedBefore = 'refile' | 'merge' | 'promote' | 'digest' | 'archive' | null
 
 export interface DreamReport {
   version: 1
   generatedAt: string
   timeZone: string
   dryRun: true
-  window: { promotionSince: string; archiveBefore: string }
+  window: {
+    /** Knowledge folders are always read in full; conversations only since this instant. */
+    folders: 'all'
+    conversationsSince: string
+    conversationsUntil: string
+    archiveBefore: string
+  }
+  totals: {
+    memories: number
+    knowledge: number
+    knowledgeRead: number
+    conversations: number
+    conversationsInWindow: number
+    conversationsRead: number
+  }
   counts: DreamCounts
   note: string
-  truncated: boolean
+  /** The bound that cut the run, or null. */
+  bound: string | null
+  /** A stage the bound stopped before, or null. */
+  stoppedBefore: StoppedBefore
   archive: { count: number; drawers: ArchiveEntry[] }
   refile: RefileProposal[]
+  refileRejected: RefileRejection[]
+  /** All rejected refile candidates, including those beyond the printed list. */
+  refileRejectedTotal: number
   merge: MergeProposal[]
   promote: PromoteProposal[]
   digest: DigestProposal[]
+  /** Folders whose quotes are unchanged since the last report. */
+  digestSkipped: string[]
   skipped: Array<{ reason: string; count: number }>
 }
 
@@ -182,6 +218,17 @@ export function pruneReports(folder: string, keep = KEEP_REPORTS): number {
   return removed
 }
 
+function localStamp(iso: string, timeZone: string): string {
+  const at = Date.parse(iso)
+  if (!Number.isFinite(at)) return iso
+  const parts = localParts(timeZone, at)
+  return `${localDate(timeZone, at)} ${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`
+}
+
+function signalText(signal: TopicSignal): string {
+  return `"${signal.snippet}" (${signal.term}, ${signal.kind})`
+}
+
 /** The Markdown a person reads (and Dan quotes from, capped by the tool). */
 export function reportMarkdown(report: DreamReport): string {
   const lines: string[] = []
@@ -194,16 +241,42 @@ export function reportMarkdown(report: DreamReport): string {
   lines.push('')
   lines.push(report.note)
   lines.push('')
-  lines.push(`Scanned ${report.counts.scanned} memories. ${report.truncated ? 'The run hit its bound and stopped early.' : 'The run finished within its bound.'}`)
+  const older = report.totals.conversations - report.totals.conversationsInWindow
+  lines.push(
+    `Read ${report.counts.scanned} of ${report.totals.memories} memories: `
+    + `${report.totals.knowledgeRead} of ${report.totals.knowledge} in folders (all folders), `
+    + `${report.totals.conversationsRead} of ${report.totals.conversationsInWindow} conversations in the window `
+    + `(filed since ${localStamp(report.window.conversationsSince, report.timeZone)}). `
+    + `${older} older conversation${older === 1 ? ' was' : 's were'} not read.`,
+  )
+  if (report.bound !== null) {
+    lines.push('')
+    lines.push(`Stopped at the ${report.bound}.`)
+    if (report.stoppedBefore !== null) {
+      lines.push(`The bound came before the ${report.stoppedBefore} stage; that stage does not appear below.`)
+    }
+  }
   if (report.skipped.length > 0) {
     lines.push('')
     lines.push('Skipped: ' + report.skipped.map(item => `${item.reason} (${item.count})`).join(', ') + '.')
   }
 
   if (report.refile.length > 0) {
-    lines.push('', `## Refile (${report.refile.length})`)
+    lines.push('', `## Refile suggestions (${report.refile.length})`)
     for (const item of report.refile) {
-      lines.push(`- \`${item.id}\` (${item.from} → ${item.to}): "${item.quote}" — matched: ${item.matched}`)
+      lines.push(`- \`${item.id}\` (${item.from} → ${item.to}) score ${item.score} — ${item.quote}`)
+      for (const signal of item.signals) lines.push(`  - ${signalText(signal)}`)
+    }
+  }
+  if (report.refileRejected.length > 0) {
+    lines.push('', `## Refile — not suggested (${report.refileRejected.length})`)
+    for (const item of report.refileRejected) {
+      const counted = item.signals.length === 0 ? 'no counted signals' : item.signals.map(signal => `${signal.term} (${signal.weight})`).join(', ')
+      const ignored = item.ignored.length === 0 ? '' : `; ignored: ${item.ignored.map(signal => `${signal.term} (${signal.why})`).join(', ')}`
+      lines.push(`- \`${item.id}\` (${item.from}) score ${item.score}: ${item.reason} — counted: ${counted}${ignored}`)
+    }
+    if (report.refileRejectedTotal > report.refileRejected.length) {
+      lines.push(`- …and ${report.refileRejectedTotal - report.refileRejected.length} more not listed`)
     }
   }
   if (report.merge.length > 0) {
@@ -219,7 +292,9 @@ export function reportMarkdown(report: DreamReport): string {
       lines.push(`- ${item.to} ← \`${item.from}\`${item.when === '' ? '' : ` (${item.when})`}: "${item.quote}" — matched: ${item.matched}`)
     }
   }
-  if (report.digest.length > 0) {
+  if (report.stoppedBefore === 'digest') {
+    lines.push('', 'Digests were not reached before the bound.')
+  } else if (report.digest.length > 0) {
     lines.push('', `## Digests (${report.digest.length})`)
     for (const item of report.digest) {
       lines.push('', `### ${item.room} — ${item.quotes.length} quote${item.quotes.length === 1 ? '' : 's'}`)
@@ -227,6 +302,12 @@ export function reportMarkdown(report: DreamReport): string {
         lines.push(`- ${quote.when || 'undated'} \`${quote.id}\`: "${quote.quote}"`)
       }
     }
+  } else if (report.digestSkipped.length > 0) {
+    lines.push('', '## Digests (0 new)')
+    lines.push(`Unchanged since the last report: ${report.digestSkipped.join(', ')}.`)
+  } else {
+    lines.push('', '## Digests (0 new)')
+    lines.push('No folder had two quotes to digest.')
   }
   if (report.archive.count > 0) {
     lines.push('', `## Archive (${report.archive.count} — would move to archive)`)
@@ -237,7 +318,8 @@ export function reportMarkdown(report: DreamReport): string {
       lines.push(`- …and ${report.archive.count - report.archive.drawers.length} more`)
     }
   }
-  if (report.refile.length + report.merge.length + report.promote.length + report.digest.length + report.archive.count === 0) {
+  if (report.refile.length + report.refileRejected.length + report.merge.length + report.promote.length
+    + report.digest.length + report.archive.count === 0 && report.bound === null) {
     lines.push('', 'Nothing to do tonight.')
   }
   lines.push('')

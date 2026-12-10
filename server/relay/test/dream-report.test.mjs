@@ -1,5 +1,5 @@
-// The report files: atomic cursor, newest-first lookup, Markdown, pruning.
-// No MemPalace needed; every test uses a throwaway directory.
+// The report files: atomic cursor, newest-first lookup, Markdown, pruning,
+// and the explanations for a bound or an unchanged digest.
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -13,26 +13,36 @@ function scratch(t) {
   return dir
 }
 
+function signal(over = {}) {
+  return { folder: 'health', term: 'my prescription', label: 'prescription', weight: 2, kind: 'phrase', snippet: '…my prescription from the pharmacy…', ...over }
+}
+
 function fixture(overrides = {}) {
   return {
     version: 1,
     generatedAt: '2026-12-09T21:30:00.000Z',
     timeZone: 'Asia/Kolkata',
     dryRun: true,
-    window: { promotionSince: '2026-12-02T21:30:00.000Z', archiveBefore: '2026-09-10T21:30:00.000Z' },
-    counts: { scanned: 9, refiled: 1, merged: 1, promoted: 1, digests: 1, archived: 1, skipped: 2 },
-    note: 'Would have: 1 refiled, 1 duplicate merged, 1 promoted, 1 folder digest, 1 archived.',
-    truncated: false,
+    window: {
+      folders: 'all',
+      conversationsSince: '2026-12-02T21:30:00.000Z',
+      conversationsUntil: '2026-12-09T21:30:00.000Z',
+      archiveBefore: '2026-09-10T21:30:00.000Z',
+    },
+    totals: { memories: 700, knowledge: 48, knowledgeRead: 33, conversations: 652, conversationsInWindow: 30, conversationsRead: 30 },
+    counts: { scanned: 63, refiled: 1, merged: 1, promoted: 1, digests: 1, archived: 1, skipped: 2 },
+    note: 'Would suggest: 1 refile, 1 duplicate merged, 1 promoted, 1 folder digest, 1 archived.',
+    bound: null,
+    stoppedBefore: null,
     archive: { count: 1, drawers: [{ id: 'drawer_dan_conversations_old', filedAt: '2026-09-01T10:00:00Z' }] },
-    refile: [{ id: 'drawer_dan_facts_1', from: 'facts', to: 'health', quote: "I'm allergic to penicillin.", matched: 'allergy' }],
-    merge: [{
-      canonical: { id: 'drawer_dan_facts_1', room: 'facts' },
-      duplicates: [{ id: 'drawer_dan_facts_2', room: 'facts' }],
-      text: "I'm allergic to penicillin.",
-    }],
+    refile: [{ id: 'drawer_dan_tasks_1', from: 'tasks', to: 'health', score: 4, quote: 'Pending task: my prescription…', signals: [signal(), signal({ term: 'the pharmacy', label: 'pharmacy', snippet: '…from the pharmacy…' })] }],
+    refileRejected: [{ id: 'drawer_dan_tasks_2', from: 'tasks', score: 1, reason: 'only one signal', quote: '…the approved plan…', signals: [signal({ folder: 'decisions', term: 'approved', label: 'approval', weight: 1, kind: 'word', snippet: '…the approved plan…' })], ignored: [] }],
+    refileRejectedTotal: 2,
+    merge: [{ canonical: { id: 'drawer_dan_facts_1', room: 'facts' }, duplicates: [{ id: 'drawer_dan_facts_2', room: 'facts' }], text: 'The same sentence.' }],
     promote: [{ from: 'drawer_dan_conversations_1', to: 'health', quote: "I'm allergic to penicillin.", when: '2026-12-09', matched: 'allergy' }],
-    digest: [{ room: 'health', quotes: [{ id: 'drawer_dan_health_1', quote: "I'm allergic to penicillin.", when: '2026-12-09' }], hash: 'abc123' }],
-    skipped: [{ reason: 'already saved in a folder', count: 2 }],
+    digest: [{ room: 'health', quotes: [{ id: 'drawer_dan_health_1', quote: 'The user is allergic to penicillin.', when: '2026-12-09' }], hash: 'abc123' }],
+    digestSkipped: [],
+    skipped: [{ reason: 'not a typed message', count: 2 }],
     ...overrides,
   }
 }
@@ -65,7 +75,7 @@ test('the cursor round-trips atomically and never repeats a reported key', (t) =
   assert.deepEqual(readdirSync(dir).filter(name => name.endsWith('.tmp')), [])
 })
 
-test('a report is written as JSON and Markdown, and the newest is found', (t) => {
+test('a report is written as JSON and Markdown, with its window and evidence', (t) => {
   const dir = scratch(t)
   const report = fixture()
   const paths = r.writeReport(dir, report)
@@ -74,14 +84,38 @@ test('a report is written as JSON and Markdown, and the newest is found', (t) =>
   assert.equal(statSync(paths.json).mode & 0o777, 0o600)
   const parsed = JSON.parse(readFileSync(paths.json, 'utf8'))
   assert.equal(parsed.dryRun, true)
-  assert.equal(parsed.note, report.note)
+  assert.deepEqual(parsed.totals, report.totals)
   const latest = r.latestReport(dir)
   assert.equal(latest?.path, paths.json)
-  assert.equal(latest?.report.counts.refiled, 1)
+  assert.equal(latest?.report.refile[0].score, 4)
   const markdown = readFileSync(paths.markdown, 'utf8')
-  for (const needle of ['**Report only.**', '## Refile', '## Exact duplicates', '## Promote', '## Digests', '## Archive', '→ archive']) {
-    assert.ok(markdown.includes(needle), needle)
-  }
+  for (const needle of [
+    '**Report only.**', 'Read 63 of 700 memories', 'conversations in the window',
+    '## Refile suggestions', 'score 4', '## Refile — not suggested', 'only one signal',
+    '## Exact duplicates', '## Promote', '## Digests', '## Archive', '→ archive',
+  ]) assert.ok(markdown.includes(needle), needle)
+  assert.match(markdown, /…and 1 more not listed/)
+})
+
+test('an unchanged digest says so instead of reporting a silent zero', (t) => {
+  const dir = scratch(t)
+  const paths = r.writeReport(dir, fixture({
+    digest: [], counts: { ...fixture().counts, digests: 0 }, digestSkipped: ['health', 'facts'],
+  }))
+  const markdown = readFileSync(paths.markdown, 'utf8')
+  assert.match(markdown, /## Digests \(0 new\)/)
+  assert.match(markdown, /Unchanged since the last report: health, facts\./)
+})
+
+test('a bound before the digest stage is named, not hidden', (t) => {
+  const dir = scratch(t)
+  const paths = r.writeReport(dir, fixture({
+    bound: '5-minute deadline', stoppedBefore: 'digest', digest: [], digestSkipped: [],
+    counts: { ...fixture().counts, digests: 0 },
+  }))
+  const markdown = readFileSync(paths.markdown, 'utf8')
+  assert.match(markdown, /Stopped at the 5-minute deadline\./)
+  assert.match(markdown, /Digests were not reached before the bound\./)
 })
 
 test('older reports are pruned, JSON and Markdown together', (t) => {
@@ -102,9 +136,10 @@ test('older reports are pruned, JSON and Markdown together', (t) => {
 test('the Markdown is readable even when there is nothing to do', (t) => {
   const dir = scratch(t)
   const empty = fixture({
-    refile: [], merge: [], promote: [], digest: [], archive: { count: 0, drawers: [] },
+    refile: [], refileRejected: [], refileRejectedTotal: 0, merge: [], promote: [], digest: [],
+    archive: { count: 0, drawers: [] }, digestSkipped: [],
     counts: { scanned: 0, refiled: 0, merged: 0, promoted: 0, digests: 0, archived: 0, skipped: 0 },
-    note: 'Nothing to do.', skipped: [],
+    note: 'Nothing to suggest.', skipped: [],
   })
   const paths = r.writeReport(dir, empty)
   const markdown = readFileSync(paths.markdown, 'utf8')

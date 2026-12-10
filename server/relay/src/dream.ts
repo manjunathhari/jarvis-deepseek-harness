@@ -48,7 +48,7 @@ export function registerDream(ctx: Context, host: DreamHost): DreamHandle {
 
   ctx.tools.register(defineTool({
     name: 'dream_report',
-    description: 'Show the latest nightly dream report: what the 03:00 tidy-up would do, without changing anything.',
+    description: 'Show the latest nightly dream report: what the 03:00 tidy-up would suggest, without changing anything.',
     parameters: {},
     output: outputSchema,
     async execute() {
