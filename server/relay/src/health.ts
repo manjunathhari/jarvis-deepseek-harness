@@ -170,6 +170,8 @@ export interface HealthDeps {
     version(tool: 'yt-dlp' | 'ffmpeg', signal: AbortSignal): Promise<ToolVersion>
     /** The YouTube cookies (JARVIS_YT_COOKIES, written to DSH_VIDEO_COOKIES at start). */
     cookies?: () => CookiesInfo
+    /** The last daily check that YouTube takes the cookies (cookie-check.ts), if one has run. */
+    cookieCheck?: () => { at: number; state: 'ok' | 'refused' | 'unknown'; why: string } | undefined
   }
   /** The to-do list file (local, no network): readable, counts, backups of unreadable files. */
   todo?: { summary(): Promise<{ ok: boolean; error?: string; total: number; open: number; done: number; overdue: number; backups: string[] }> }
@@ -406,7 +408,11 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
     if (c.loginExpiresMs === undefined) return warn(`${c.youtube} youtube.com cookies, but no sign-in cookie: YouTube may still refuse; ${fix}`)
     const day = new Date(c.loginExpiresMs).toISOString().slice(0, 10)
     if (c.loginExpiresMs <= ctx.now()) return fail(`the YouTube sign-in expired on ${day}; ${fix}`)
-    return ok(`${c.youtube} youtube.com cookies, signed in until ${day} (YouTube can end the session sooner)`)
+    const probe = video.cookieCheck?.()
+    const at = probe === undefined ? '' : new Date(probe.at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
+    if (probe?.state === 'refused') return fail(`YouTube refused the cookies at the last check (${at}): ${probe.why}; ${fix}`)
+    const checked = probe === undefined ? '' : probe.state === 'ok' ? `; YouTube took them at ${at}` : `; last check (${at}) could not tell: ${probe.why}`
+    return ok(`${c.youtube} youtube.com cookies, signed in until ${day} (YouTube can end the session sooner)${checked}`)
   })
 
   // the relay itself

@@ -73,6 +73,13 @@ youtube.com cookies is ignored. The log says `video cookies: N youtube.com cooki
 `health_check video` shows `video.cookies`: none = warn, signed in until a date = ok, expired = fail.
 When YouTube ends the session (it can, any time), make a new file the same way.
 
+A daily check (`cookie-check.ts`, 10 min after start, then every `JARVIS_YT_COOKIE_CHECK_HOURS`, default
+24, 0 = off) asks yt-dlp with the cookies for the id of one long-lived public video (`--simulate`, nothing
+downloaded). YouTube refusing ("Sign in to confirm you're not a bot", "cookies are no longer valid", "token
+rejected") books `video.cookies` as an error, buzzes the phone once per bad spell ("YouTube cookies
+stopped working"), and makes `video.cookies` in health_check fail with the reason. A check that cannot tell
+(no network, timeout) is info only, no buzz.
+
 The file is a login: never in git, the project files or a chat log once deployed.
 
 ## Review of dsh-video-storyboard 0.8.5 (7 Dec)

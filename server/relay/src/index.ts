@@ -60,6 +60,7 @@ import { WindowAcks } from './window-acks.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
 import { cookiesInfo, programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
+import { CookieCheck } from './cookie-check.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { REMINDER_DEFAULTS, REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
 import { NOTIFY_KINDS, NotificationCenter, type NotifyRecord } from './notifications.js'
@@ -867,6 +868,19 @@ export function apply(ctx: Context): void {
   } else {
     process.stdout.write('jarvis-relay: error book off\n')
   }
+  // A daily check that YouTube still takes the server's cookies (cookie-check.ts, docs/video-tools.md).
+  const cookieCheck = new CookieCheck({
+    book: e => { try { errorBook?.add([{ source: 'relay', device: 'server', ...e }]) } catch (error) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(error)}`) } },
+    buzz: why => {
+      notifications.post({
+        kind: 'error', key: `video:cookies:${new Date().toISOString().slice(0, 10)}`, title: 'YouTube cookies stopped working',
+        lines: [`YouTube refused the server's cookies (${why.slice(0, 160)}). Dan cannot fetch YouTube videos until JARVIS_YT_COOKIES has a new cookies.txt from the spare account (docs/video-tools.md).`],
+      })
+      flushNotifications()
+    },
+    log: m => ctx.logger.info(`jarvis-relay: ${m}`),
+  })
+  cookieCheck.start()
   /** Lines for Dan's next request from the user: Jeeves never starts a turn of his own. */
   const jeevesNotices: string[] = []
   const jeeves = process.env.JARVIS_JEEVES === 'disabled' ? undefined : startJeeves({
@@ -992,11 +1006,14 @@ export function apply(ctx: Context): void {
     const failed = result.isError || (typeof value === 'object' && value !== null && value.ok === false)
     const call = shortCall(exec.callId)
     const target = toolTarget(exec.arguments)
+    // Ended because its reply was cancelled or stopped: not a fault of the tool (errors.ts skips it).
+    const aborted = failed && ((exec as { signal?: AbortSignal }).signal?.aborted === true || active?.stopping === true)
     activity.record({
       kind: 'tool', name: exec.name, ok: !failed, ms: Date.now() - t,
       ...(call === undefined ? {} : { call }),
       ...(target === undefined ? {} : { target }),
       ...(failed ? { error: result.isError ? result.error.message : String(value?.message ?? 'failed') } : {}),
+      ...(aborted ? { aborted: true } : {}),
     })
     return result
   }, { global: true })
@@ -1076,6 +1093,7 @@ export function apply(ctx: Context): void {
         ...videoPluginVersion(),
         version: (tool, signal) => programVersion(tool, signal),
         cookies: () => cookiesInfo(),
+        cookieCheck: () => cookieCheck.last(),
       },
       todo: {
         summary: () => todoStore.summary(clockOf(morningZone(), Date.now())),
@@ -1953,6 +1971,10 @@ export function apply(ctx: Context): void {
     })
   }
 
+  /** Why a reply failed, for the activity log and so the error book (errors.ts activityError). */
+  function failureOf(t: ActiveTurn, code: string, message: string): { code: string; error: string; model?: string; tools: number } {
+    return { code: code.slice(0, 60), error: message.replace(/\s+/g, ' ').trim().slice(0, 300), ...(model ? { model } : {}), tools: t.tools ?? 0 }
+  }
   // A reply that never ends must not block Dan for good (see turn-guard.ts).
   const guard = guardSettings()
   const life = (t: ActiveTurn) => ({ lastActivity: t.lastActivity, waitingOnUser: approval !== undefined })
@@ -1981,7 +2003,7 @@ export function apply(ctx: Context): void {
       timings: { received: t.received, firstText: t.firstText === null ? null : t.firstText - t.received, total: now - t.received },
     })
     chat.add({ id: `${t.requestId}:dan`, who: 'dan', text: t.reply, device: t.client.device, status: 'failed' })
-    activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received })
+    activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received, ...failureOf(t, 'TURN_STUCK', `stuck and stopped (${why})`) })
   }
   setInterval(() => {
     if (turn !== undefined && overLimit(life(turn), guard)) void stopTurn(`no sign of life for ${Math.round(guard.limitMs / 60_000)} min`)
@@ -2084,6 +2106,7 @@ export function apply(ctx: Context): void {
     activity.record({
       kind: 'turn', device: client.device, via, status, totalMs: now - active.received,
       firstTextMs: active.firstText === null ? null : active.firstText - active.received, ...(origin === 'user' ? {} : { origin }),
+      ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`) : {}),
     })
     if (origin === 'user' && isCorrection(text)) activity.record({ kind: 'correction', text, device: client.device })
     if (origin === 'user') turnLog.record({ device: client.device, via, status, said: text, reply: active.reply })
@@ -2418,7 +2441,7 @@ export function apply(ctx: Context): void {
           return
         case 'errors.report': {
           // Every entry seen is acknowledged (errors.ts takeReport), so a device never sends the same batch forever.
-          const r = takeReport(errorBook, { device: client.device, phone: client.phone }, frame.entries)
+          const r = takeReport(errorBook, { device: client.device, phone: client.phone }, frame.entries, linkLog === undefined ? undefined : at => linkLog!.restartNear(client.device, at))
           if (r.error !== undefined) ctx.logger.warn(`jarvis-relay: error book: ${r.error}`)
           if (r.bookOff && !errorBookOffLogged) { errorBookOffLogged = true; ctx.logger.warn('jarvis-relay: error reports from devices are acknowledged but not kept: the error book is off') }
           if (r.ids.length > 0) send({ v: 1, type: 'errors.ack', ids: r.ids })

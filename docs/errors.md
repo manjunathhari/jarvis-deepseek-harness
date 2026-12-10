@@ -11,10 +11,25 @@ same store folder, same tools, plus the PC and phone halves.
 
 | Source | How | Kinds |
 |---|---|---|
-| The relay's activity log | Read every minute with a byte cursor per day file (`$DSH_HOME/jarvis-activity/*.jsonl`): nothing read twice, a half-written last line read next time | `tool.<name>` (a failed tool call), `turn.failed` (a failed reply, with its device) |
+| The relay's activity log | Read every minute with a byte cursor per day file (`$DSH_HOME/jarvis-activity/*.jsonl`): nothing read twice, a half-written last line read next time | `tool.<name>` (a failed tool call), `turn.failed` (a failed reply: its device, and since 10 Dec 2026 the cause: code, the model's error, model, tool calls), `tool.<name>.offline` (info: the device the tool needs is not connected, see below) |
 | The PC and the phone | `errors.report` frames (relay-protocol.md) from a queue on disk (`errlog.rs`) | `panic` (fatal, from a Rust panic hook), `page.error` / `page.rejection` (the orb's or phone's page), `link.refused` (the token was refused, once per refusal), `link.offline` (info: the link was down 2 min or more), `errors.dropped` (the queue was full) |
 | Alfred (relay, `alfred-model.ts`) | When alfred-gate's model probe fails before a job, or a job stops after a failed model call (the gate's `model_failure`) | `alfred.model.call.failed`, source `alfred`: message `<provider> <status> <code> (model <id>)`, detail where it happened, the provider's reason and request id; never the user's words |
 | Dan, by hand | `errors_report` | `report` (or a kind he names), for a fault with no log line of its own |
+
+### Causes, not symptoms (10 Dec 2026)
+
+A check of the first 14 days (141 entries) found the book was padded with the right answers filed as
+faults. Since then:
+
+- A tool call that ended because its reply was cancelled or stopped (a new request, Esc, Force stop) is not
+  booked: the activity line carries `aborted: true`, and "tool call aborted" is recognised in older lines.
+- A tool's answer that the device it needs is not connected ("The PC is offline, so ...", "The phone app is
+  not connected, ...") is `tool.<name>.offline`, info.
+- An app's `link.gave_up.*` within 30 s before to 10 min after one of its links was closed by a server
+  restart is filed as `link.gave_up.restart` ("... (the server was restarting)"): every deploy used to
+  show as a network fault on each device.
+- `turn.failed` says why. A dropped link never fails a reply (the reply moves to the device's new link),
+  so a failed reply is the model call failing; the message shows which.
 
 ## The device queue (PC and phone)
 

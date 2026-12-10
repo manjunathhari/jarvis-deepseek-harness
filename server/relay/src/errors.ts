@@ -517,6 +517,19 @@ function toClass(r: Row): ErrorClass {
   }
 }
 
+/**
+ * A tool's refusal because the device it needs is not connected ("The PC is offline, so ...",
+ * "The phone app is not connected, ..."): the right answer, booked as info, not as a fault.
+ */
+export function isOfflineRefusal(message: string): boolean {
+  return /^(?:the )?(?:pc|phone(?: app)?) is (?:offline|not connected)\b/i.test(message.trim())
+}
+
+/** A tool call that ended because its reply was cancelled or stopped (not a fault of the tool). */
+export function isAbortedCall(message: string): boolean {
+  return /^(?:tool call )?abort(?:ed)?\b|\bwas aborted\b|^the operation was aborted/i.test(message.trim())
+}
+
 /** A failed tool call or a failed reply from one activity log line, or undefined. */
 export function activityError(line: string, id: string): ErrorInput | undefined {
   if (!line.trim()) return undefined
@@ -524,13 +537,37 @@ export function activityError(line: string, id: string): ErrorInput | undefined 
   try { e = JSON.parse(line) as Record<string, unknown> } catch { return undefined }
   const at = typeof e.t === 'number' ? e.t : undefined
   if (e.kind === 'tool' && e.ok === false) {
-    return { id, ...(at === undefined ? {} : { at }), source: 'relay', device: typeof e.by === 'string' ? e.by : 'dan', severity: 'error', kind: `tool.${cleanKind(e.name)}`, message: typeof e.error === 'string' && e.error.trim() ? e.error : 'failed' }
+    const message = typeof e.error === 'string' && e.error.trim() ? e.error : 'failed'
+    // A reply that was cancelled (a new request, Esc, Force stop) takes its running tool with it.
+    if (e.aborted === true || isAbortedCall(message)) return undefined
+    const device = typeof e.by === 'string' ? e.by : 'dan'
+    if (isOfflineRefusal(message)) {
+      return { id, ...(at === undefined ? {} : { at }), source: 'relay', device, severity: 'info', kind: `tool.${cleanKind(e.name)}.offline`, message }
+    }
+    return { id, ...(at === undefined ? {} : { at }), source: 'relay', device, severity: 'error', kind: `tool.${cleanKind(e.name)}`, message }
   }
   if (e.kind === 'turn' && e.status === 'failed') {
     const device = typeof e.device === 'string' ? e.device : 'unknown'
-    return { id, ...(at === undefined ? {} : { at }), source: 'relay', device, severity: 'error', kind: 'turn.failed', message: `a reply failed on the ${device}` }
+    // The cause, when the relay knew it (lines before 10 Dec 2026 carry none).
+    const code = typeof e.code === 'string' && e.code.trim() ? e.code.trim() : undefined
+    const error = typeof e.error === 'string' && e.error.trim() ? e.error.trim() : undefined
+    const model = typeof e.model === 'string' && e.model.trim() ? e.model.trim() : undefined
+    const why = [code, error].filter(x => x !== undefined).join(': ')
+    const message = `a reply failed on the ${device}${why ? `: ${why}` : ''}${model ? ` (model ${model})` : ''}`
+    const detail = [code && `code ${code}`, model && `model ${model}`, typeof e.totalMs === 'number' ? `after ${Math.round(e.totalMs / 1000)} s` : undefined, typeof e.tools === 'number' ? `${e.tools} tool call${e.tools === 1 ? '' : 's'}` : undefined]
+      .filter((x): x is string => typeof x === 'string' && x !== '').join(', ')
+    return { id, ...(at === undefined ? {} : { at }), source: 'relay', device, severity: 'error', kind: 'turn.failed', message, ...(detail ? { detail } : {}) }
   }
   return undefined
+}
+
+/** An app's "gave up on the link" while the server was restarting: filed as the restart. */
+function asRestart<E extends { kind: string; message: string; at?: number }>(e: E, restartNear?: (at: number) => boolean): E {
+  if (restartNear === undefined || typeof e.at !== 'number' || !/^link\.gave_up\./.test(e.kind) || e.kind === 'link.gave_up.restart') return e
+  try {
+    if (!restartNear(e.at)) return e
+  } catch { return e }
+  return { ...e, kind: 'link.gave_up.restart', message: `${e.message} (the server was restarting)` }
 }
 
 /**
@@ -540,12 +577,12 @@ export function activityError(line: string, id: string): ErrorInput | undefined 
  * write is not acknowledged (the device sends it again later). Stored as device:id, so two
  * devices that pick the same id never lose each other's entry.
  */
-export function takeReport(book: ErrorBook | undefined, from: { device: string; phone: boolean }, entries: Array<Omit<ErrorInput, 'source' | 'device'> & { id: string }>): { ids: string[]; bookOff?: true; error?: string } {
+export function takeReport(book: ErrorBook | undefined, from: { device: string; phone: boolean }, entries: Array<Omit<ErrorInput, 'source' | 'device'> & { id: string }>, restartNear?: (at: number) => boolean): { ids: string[]; bookOff?: true; error?: string } {
   const ids = entries.map(e => e.id)
   if (book === undefined) return { ids, bookOff: true }
   const device = from.device.replace(/[^\w.-]/g, '_').slice(0, 40)
   try {
-    book.add(entries.map(e => ({ ...e, id: `${device}:${e.id}`.replace(/[^\w.:-]/g, '_').slice(0, 128), source: from.phone ? 'phone' : 'pc', device: from.device })))
+    book.add(entries.map(e => ({ ...asRestart(e, restartNear), id: `${device}:${e.id}`.replace(/[^\w.:-]/g, '_').slice(0, 128), source: from.phone ? 'phone' : 'pc', device: from.device })))
     return { ids }
   } catch (error) {
     return { ids: [], error: error instanceof Error ? error.message : String(error) }
