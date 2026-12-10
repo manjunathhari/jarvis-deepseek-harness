@@ -5,9 +5,13 @@
  *   tool        a tool Dan called: name, ok, milliseconds, the error's first line
  *   turn        a request: device, voice or typed, time to first word, total, status
  *   correction  the user correcting Dan ("no, I meant..."), redacted, at most 200 characters
+ *   approval    a yes/no card for one of Dan's tool calls: the tool, the outcome, which device
+ *               answered (the Ledger, docs/ledger.md)
  *
- * Secrets are redacted before anything is written, and file contents, tool arguments
- * and replies are never logged. Old days are deleted after 60 days.
+ * A tool line also carries a short call id and a short target (a site's host, a path, a window,
+ * an id; see toolTarget), so the Ledger can say what each call touched and join it to its card.
+ * Secrets are redacted before anything is written. File contents, replies, and the text a tool
+ * writes or searches for are never logged: only the few argument fields toolTarget picks. Old days are deleted after 60 days.
  *
  * Written off the live path: appends are queued and flushed in the background.
  * No DSH imports, so it is unit-tested as is.
@@ -17,9 +21,36 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from 'node:path'
 
 export type ActivityEvent =
-  | { t: number; kind: 'tool'; name: string; ok: boolean; ms: number; error?: string; by?: string }
+  | { t: number; kind: 'tool'; name: string; ok: boolean; ms: number; error?: string; by?: string; call?: string; target?: string }
+  | { t: number; kind: 'approval'; tool: string; outcome: ApprovalOutcome; call?: string; on?: string; by?: string }
   | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; totalMs: number; status: string; origin?: string }
   | { t: number; kind: 'correction'; text: string; device: string }
+
+/**
+ * How a card for one of Dan's tool calls ended. Shown to a person: allowed / denied (answered on
+ * the device in `on`), expired (nobody answered in time), stopped (the turn was stopped while it
+ * was open). Never shown: auto-denied (the relay said no without asking: Jeeves, a helper's
+ * non-file card, a second card while one is open), not-shown (a helper's card withdrawn while it
+ * waited its turn), no-device (no Jarvis device connected; the server's own rule said no),
+ * rule-allowed (no Jarvis device connected; the server's own rule allowed it).
+ */
+export type ApprovalOutcome = 'allowed' | 'denied' | 'expired' | 'stopped' | 'auto-denied' | 'not-shown' | 'no-device' | 'rule-allowed'
+
+/** The outcomes where a card was actually in front of a person. */
+export const SHOWN_OUTCOMES: readonly ApprovalOutcome[] = ['allowed', 'denied', 'expired', 'stopped']
+
+/** How the relay's approval handler ended, beyond DSH's bare outcome. */
+export type ApprovalHow = 'auto' | 'not-shown' | 'no-device' | 'expired'
+
+/** DSH's outcome plus how it came about, as one Ledger outcome. */
+export function approvalOutcome(outcome: string, how: ApprovalHow | undefined): ApprovalOutcome {
+  if (how === 'no-device') return outcome === 'allowed-once' ? 'rule-allowed' : 'no-device'
+  if (outcome === 'allowed-once') return 'allowed'
+  if (how === 'auto') return 'auto-denied'
+  if (how === 'not-shown') return 'not-shown'
+  if (outcome === 'rejected') return 'denied'
+  return how === 'expired' ? 'expired' : 'stopped'
+}
 
 /** An event without its time (the log stamps it). */
 export type ActivityInput = ActivityEvent extends infer E ? E extends ActivityEvent ? Omit<E, 't'> & { t?: number } : never : never
@@ -47,6 +78,67 @@ export function redact(text: string): string {
   let out = text
   for (const [re, by] of SECRET_PATTERNS) out = out.replace(re, by)
   return out
+}
+
+// ── tool targets (what a call touched) ────────────────────────────────────
+
+export const TARGET_CHARS = 160
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
+
+/** Argument fields that name a web address (the first one present): only the host is kept. */
+const URL_KEYS = ['url', 'href', 'link']
+/**
+ * Fields that may hold a web address but not always (a Morning Room channel is a link or a bare
+ * name): only the host of a link; anything else is not kept.
+ */
+const MAYBE_URL_KEYS = ['channel']
+/**
+ * Argument fields that name a place on disk, a window, or a thing by id: kept, redacted, cut short.
+ * Fields that can hold the user's own words (a tile's title, a window move's `to`) are not here.
+ */
+const PLACE_KEYS = ['path', 'file', 'filePath', 'folder', 'dir', 'room', 'windowId', 'window', 'id', 'jobId', 'drawerId', 'artifactId', 'reminderId']
+
+const hostOf = (v: string): string | undefined => {
+  try { return new URL(v).host || undefined } catch { return undefined }
+}
+
+/**
+ * A short, redacted line saying what one tool call touched, from a fixed list of argument
+ * fields: `host=example.com`, `path=notes/today.md`, `windowId=w-3`. Text a tool writes,
+ * sends or searches for (text, content, body, message, query, prompt, code...) is never read,
+ * so it cannot reach the log. Undefined when no listed field is present.
+ */
+export function toolTarget(args: unknown): string | undefined {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return undefined
+  const a = args as Record<string, unknown>
+  const parts: string[] = []
+  const scalar = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\s+/g, ' ').trim() : undefined)
+  for (const k of URL_KEYS) {
+    const v = scalar(a[k])
+    if (!v) continue
+    parts.push(`host=${hostOf(v) ?? '(not a web address)'}`)
+    break
+  }
+  for (const k of MAYBE_URL_KEYS) {
+    const v = scalar(a[k])
+    const host = v ? hostOf(v) : undefined
+    if (host) parts.push(`${k}=${host}`)
+  }
+  // Redact each value before it is cut: a cut can break a pattern (an email without its TLD).
+  for (const k of PLACE_KEYS) {
+    const v = scalar(a[k])
+    if (v) parts.push(`${k}=${clip(redact(v), 100)}`)
+  }
+  if (parts.length === 0) return undefined
+  return clip(redact(parts.join(' ')), TARGET_CHARS)
+}
+
+/** The last 12 characters of a tool call id: enough to join a call to its card within a day. */
+export function shortCall(callId: unknown): string | undefined {
+  if (callId === undefined || callId === null) return undefined
+  const s = String(callId).replace(/[^A-Za-z0-9_-]/g, '')
+  return s === '' ? undefined : s.slice(-12)
 }
 
 const CORRECTION = /^(?:no|nope|not that|wrong|that's wrong|that is wrong)\b[\s,.!-]|\bi meant\b|\bthat'?s not what i\b|\bi said\b.*\bnot\b|\byou misunderstood\b/i
@@ -78,7 +170,11 @@ export class ActivityLog {
 
   record(event: ActivityInput): void {
     const e = { ...event, t: event.t ?? this.now() } as ActivityEvent
-    const clean = e.kind === 'tool' && e.error ? { ...e, error: redact(e.error.split('\n')[0]!).slice(0, 200) }
+    const clean = e.kind === 'tool' ? {
+      ...e,
+      ...(e.error ? { error: redact(e.error.split('\n')[0]!).slice(0, 200) } : {}),
+      ...(e.target ? { target: clip(redact(e.target), TARGET_CHARS) } : {}),
+    }
       : e.kind === 'correction' ? { ...e, text: redact(e.text).slice(0, 200) }
         : e
     const date = utcDate(clean.t)
@@ -109,8 +205,12 @@ export class ActivityLog {
     this.flush()
     const since = this.now() - hours * 3_600_000
     const out: LoggedEvent[] = []
+    // Each day's file once (a Set, not a scan of what was read: a 60-day read is ~20k lines).
+    const days = new Set<string>()
     for (let d = since - DAY_MS; d <= this.now() + DAY_MS; d += DAY_MS) {
       const date = utcDate(d)
+      if (days.has(date)) continue
+      days.add(date)
       const file = join(this.dir, `${date}.jsonl`)
       if (!existsSync(file)) continue
       const lines = readFileSync(file, 'utf8').split('\n')
@@ -118,7 +218,7 @@ export class ActivityLog {
         if (!line.trim()) return
         try {
           const event = JSON.parse(line) as ActivityEvent
-          if (event.t >= since && !out.some(o => o.ref === `log:${date}#${i + 1}`)) out.push({ ref: `log:${date}#${i + 1}`, event })
+          if (event.t >= since) out.push({ ref: `log:${date}#${i + 1}`, event })
         } catch { /* a torn line */ }
       })
     }

@@ -50,7 +50,8 @@ import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
 import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
-import { ActivityLog, TurnLog, isCorrection } from './activity.js'
+import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, type ApprovalHow } from './activity.js'
+import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
 import { ChatLog } from './chat-log.js'
 import { guardSettings, onRequestWhileBusy, overLimit } from './turn-guard.js'
 import { WindowAcks } from './window-acks.js'
@@ -158,6 +159,8 @@ interface PendingApproval {
    * since both devices belong to the same user and the card is one decision.
    */
   others: Set<string>
+  /** The device whose answer closed the card, for the Ledger. */
+  answeredOn?: string
   resolve: (outcome: 'allowed-once' | 'rejected' | 'cancelled') => void
 }
 
@@ -817,8 +820,12 @@ export function apply(ctx: Context): void {
     ctx.logger.info(`jarvis-relay: tool ${exec.name} ${result.isError ? 'threw' : 'returned'} in ${Date.now() - t} ms`)
     const value = result.isError ? undefined : result.value as { ok?: unknown; message?: unknown } | null
     const failed = result.isError || (typeof value === 'object' && value !== null && value.ok === false)
+    const call = shortCall(exec.callId)
+    const target = toolTarget(exec.arguments)
     activity.record({
       kind: 'tool', name: exec.name, ok: !failed, ms: Date.now() - t,
+      ...(call === undefined ? {} : { call }),
+      ...(target === undefined ? {} : { target }),
       ...(failed ? { error: result.isError ? result.error.message : String(value?.message ?? 'failed') } : {}),
     })
     return result
@@ -976,6 +983,10 @@ export function apply(ctx: Context): void {
   // Performance numbers from the activity log (docs/performance.md). Off with JARVIS_PERFORMANCE=0.
   const performanceOn = process.env.JARVIS_PERFORMANCE !== '0'
   if (performanceOn) registerPerformanceTool(ctx, hours => activity.read(hours))
+  // The Ledger: what Dan did, per tool call, with its card (docs/ledger.md).
+  const ledgerOn = process.env.JARVIS_LEDGER !== '0'
+  if (ledgerOn) registerLedgerTool(ctx, hours => activity.read(hours), () => notifyZone())
+  process.stdout.write(`jarvis-relay: ledger ${ledgerOn ? 'on' : 'off'}\n`)
   process.stdout.write(`jarvis-relay: performance ${performanceOn ? 'on' : 'off'}\n`)
   // Document library (docs/documents.md): Dan's index of files in his library and workspace. Off with JARVIS_DOCUMENTS=0.
   const documentsOn = process.env.JARVIS_DOCUMENTS !== '0'
@@ -1397,6 +1408,14 @@ export function apply(ctx: Context): void {
         interpolate: false,
       })
     }
+    if (ledgerOn) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:ledger',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7.5,
+        text: LEDGER_RULES,
+        interpolate: false,
+      })
+    }
     // Reminders: their own section.
     agentCtx.systemPrompt.section({
       name: 'deployment:reminders',
@@ -1477,126 +1496,149 @@ export function apply(ctx: Context): void {
   // app), whoever asked: each device carries out only changes approved on its own screen.
   // With that device gone there is no card.
   ctx.on('approval/request', async (req, next) => {
-    const callId = req.callId === undefined ? undefined : String(req.callId)
-    const fileAction = fileApprovals.actionFor(callId)
-    const fileTarget = fileApprovals.targetFor(callId) ?? 'pc'
-    // A helper's request (only its files role ever asks): the folder's device, named after the helper.
-    const helper = helpers.helperOf(req.agent)
-    // Jeeves and his meeting never ask the user for anything.
-    if (jeeves?.owns(req.agent)) return 'rejected'
-    const ours = ownsAgent(req.agent) || helper !== undefined
-    if (helper !== undefined && fileAction === undefined) return 'rejected'
-    if (fileAction !== undefined && ours && fileDevice(fileTarget) === undefined) return 'cancelled'
-    let asker = fileAction !== undefined ? fileDevice(fileTarget) : turn?.client
-    if (!ours) return next()
-    if (!isOpen(asker) && fileAction === undefined) {
-      // The phone's link drops every minute or so: give the asking device a moment to come back,
-      // then show the card on any device that is connected rather than nobody.
-      const wanted = (asker as Client | undefined)?.device
-      for (let waited = 0; wanted !== undefined && waited < 3_000 && !req.signal?.aborted; waited += 250) {
-        const back = [...clients.values()].find(c => isOpen(c) && c.device === wanted)
-        if (back !== undefined) { asker = back; break }
-        await new Promise(resolve => setTimeout(resolve, 250))
+    // For the Ledger (docs/ledger.md): how this card ended, beyond the bare outcome.
+    const note: { skip?: boolean; how?: ApprovalHow; on?: string; by?: string } = {}
+    const outcome = await (async () => {
+      const callId = req.callId === undefined ? undefined : String(req.callId)
+      const fileAction = fileApprovals.actionFor(callId)
+      const fileTarget = fileApprovals.targetFor(callId) ?? 'pc'
+      // A helper's request (only its files role ever asks): the folder's device, named after the helper.
+      const helper = helpers.helperOf(req.agent)
+      if (helper !== undefined) note.by = helpers.label(helper)
+      // Jeeves and his meeting never ask the user for anything.
+      if (jeeves?.owns(req.agent)) { note.by = 'Jeeves'; note.how = 'auto'; return 'rejected' }
+      const ours = ownsAgent(req.agent) || helper !== undefined
+      if (helper !== undefined && fileAction === undefined) { note.how = 'auto'; return 'rejected' }
+      if (fileAction !== undefined && ours && fileDevice(fileTarget) === undefined) { note.how = 'no-device'; return 'cancelled' }
+      let asker = fileAction !== undefined ? fileDevice(fileTarget) : turn?.client
+      if (!ours) { note.skip = true; return next() }
+      if (!isOpen(asker) && fileAction === undefined) {
+        // The phone's link drops every minute or so: give the asking device a moment to come back,
+        // then show the card on any device that is connected rather than nobody.
+        const wanted = (asker as Client | undefined)?.device
+        for (let waited = 0; wanted !== undefined && waited < 3_000 && !req.signal?.aborted; waited += 250) {
+          const back = [...clients.values()].find(c => isOpen(c) && c.device === wanted)
+          if (back !== undefined) { asker = back; break }
+          await new Promise(resolve => setTimeout(resolve, 250))
+        }
+        if (!isOpen(asker)) asker = pcClient() ?? phoneClient()
       }
-      if (!isOpen(asker)) asker = pcClient() ?? phoneClient()
-    }
-    if (!isOpen(asker)) {
-      // No Jarvis device at all. The answerer behind us decides; with approvals set to never ask
-      // that is a quiet no. The user should hear that an action was not approved rather than
-      // find the work simply missing (docs/notifications.md). A stopped turn is not reported.
-      const outcome = await next()
-      if (outcome !== 'allowed-once' && fileAction === undefined && !req.signal?.aborted) {
-        const what = helper === undefined ? req.toolName : `${helpers.label(helper)} (${req.toolName})`
+      if (!isOpen(asker)) {
+        // No Jarvis device at all. The answerer behind us decides; with approvals set to never ask
+        // that is a quiet no. The user should hear that an action was not approved rather than
+        // find the work simply missing (docs/notifications.md). A stopped turn is not reported.
+        const outcome = await next()
+        note.how = 'no-device'
+        if (outcome !== 'allowed-once' && fileAction === undefined && !req.signal?.aborted) {
+          const what = helper === undefined ? req.toolName : `${helpers.label(helper)} (${req.toolName})`
+          notifications.post({
+            kind: 'approval',
+            key: `approval:nobody:${String(req.callId ?? randomUUID())}`,
+            title: 'Dan was stopped: nobody was asked',
+            lines: [`${what} was not approved: no Jarvis device was connected to show you a card.`],
+          })
+          flushNotifications()
+        }
+        return outcome
+      }
+      if (approval !== undefined) {
+        // One card at a time. Dan's own second card is refused as before; a helper's waits its turn.
+        if (helper === undefined) { note.how = 'auto'; return 'rejected' }
+        while (approval !== undefined) {
+          if (req.signal?.aborted || helper.state !== 'running') { note.how = 'not-shown'; return 'cancelled' }
+          await new Promise<void>(resolve => approvalFreed.push(resolve))
+        }
+      }
+      const approvalId = randomUUID()
+      if (fileAction !== undefined) fileApprovals.shown(String(req.callId), approvalId)
+      const reason = req.reason ?? `Dan wants to run ${req.toolName}.`
+      const shownReason = helper === undefined ? reason : reason.replace(/^Dan wants/, `${helpers.label(helper)} wants`)
+      let shownTo: Client = asker
+      /** The card, from the moment it exists until it is answered. */
+      let pending: PendingApproval | undefined
+      /** Closed by its clock, not by an answer or a stopped turn. */
+      let expired = false
+      const outcome = await new Promise<'allowed-once' | 'rejected' | 'cancelled'>((resolve) => {
+        const frame: ServerFrame = {
+          v: 1, type: 'approval.request', approvalId, toolName: req.toolName,
+          reason: shownReason,
+          expiresAt: Date.now() + settings.approvalTimeoutMs,
+          ...(fileAction === undefined ? {} : { action: fileAction }),
+          ...(helper === undefined ? {} : { helperId: helper.id }),
+        }
+        pending = { approvalId, client: asker, frame, others: new Set(), resolve }
+        approval = pending
+        const timer = setTimeout(() => { expired = true; resolve('cancelled') }, settings.approvalTimeoutMs)
+        timer.unref()
+        req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
+        sendTo(asker, frame)
+        // A decision that is not tied to a device (an ordinary tool approval, a Jeeves decision)
+        // is mirrored to a connected phone: a card waiting on the PC has to reach a user who
+        // walked away with their phone. A file change stays on the device that holds the folder.
+        if (fileAction === undefined) {
+          for (const phone of phoneClients()) {
+            if (phone.device === asker.device || !sendTo(phone, frame)) continue
+            pending.others.add(phone.device)
+          }
+        }
+        // The phone is told once per card, while it is open (the app skips the buzz when the card
+        // is already on its screen). A card that came from a phone that is now locked still
+        // matters, so it is sent, and so is one waiting on the PC: knowing a card is up is useful
+        // even from the wrong device.
         notifications.post({
           kind: 'approval',
-          key: `approval:nobody:${String(req.callId ?? randomUUID())}`,
-          title: 'Dan was stopped: nobody was asked',
-          lines: [`${what} was not approved: no Jarvis device was connected to show you a card.`],
+          key: `approval:${approvalId}`,
+          title: 'Dan is waiting for your yes',
+          lines: [`${shownReason}${fileAction !== undefined && !asker.phone ? ' (on the PC)' : ''}`],
+        })
+        flushNotifications()
+      })
+      // Answered or expired: a buzz still waiting (quiet hours, no phone) would point at a card
+      // that is gone, so it is not sent late.
+      notifications.withdraw(`approval:${approvalId}`)
+      if (expired) note.how = 'expired'
+      if (pending?.answeredOn !== undefined) note.on = pending.answeredOn
+      // A card nobody answered in time is reported once, held by quiet hours like everything else:
+      // the user should not find the work simply missing in the morning (docs/notifications.md).
+      if (expired && !req.signal?.aborted) {
+        notifications.post({
+          kind: 'approval',
+          key: `approval:expired:${approvalId}`,
+          title: 'Dan was stopped: nobody said yes',
+          lines: [`${shownReason} The card ran out after ${Math.round(settings.approvalTimeoutMs / 1000)} s without an answer, so it was not done.`],
         })
         flushNotifications()
       }
+      // The device may have come back on a new link while the card was open.
+      shownTo = pending?.client ?? shownTo
+      approval = undefined
+      for (const resolve of approvalFreed.splice(0)) resolve()
+      const closed: ServerFrame = { v: 1, type: 'approval.closed', approvalId, outcome }
+      sendTo(shownTo, closed)
+      // The devices the card was mirrored to, and every phone: a phone that only got the buzz
+      // (a file card on the PC) clears it from its notification shade on this frame.
+      for (const other of clients.values()) {
+        if (other.ws === shownTo.ws || !isOpen(other)) continue
+        if (other.phone || pending?.others.has(other.device)) sendTo(other, closed)
+      }
+      // A no on a helper's card stops that helper only; Dan and the other helpers carry on.
+      if (helper !== undefined && outcome === 'rejected') helpers.manager.cancel(helper.id, 'the user said no to its file change')
       return outcome
-    }
-    if (approval !== undefined) {
-      // One card at a time. Dan's own second card is refused as before; a helper's waits its turn.
-      if (helper === undefined) return 'rejected'
-      while (approval !== undefined) {
-        if (req.signal?.aborted || helper.state !== 'running') return 'cancelled'
-        await new Promise<void>(resolve => approvalFreed.push(resolve))
+    })()
+    if (!note.skip) {
+      // A logging fault must never change the answer.
+      try {
+        const call = shortCall(req.callId)
+        activity.record({
+          kind: 'approval', tool: req.toolName, outcome: approvalOutcome(outcome, note.how),
+          ...(call === undefined ? {} : { call }),
+          ...(note.on === undefined ? {} : { on: note.on }),
+          ...(note.by === undefined ? {} : { by: note.by }),
+        })
+      } catch (error) {
+        ctx.logger.warn(`jarvis-relay: ledger: ${errorText(error)}`)
       }
     }
-    const approvalId = randomUUID()
-    if (fileAction !== undefined) fileApprovals.shown(String(req.callId), approvalId)
-    const reason = req.reason ?? `Dan wants to run ${req.toolName}.`
-    const shownReason = helper === undefined ? reason : reason.replace(/^Dan wants/, `${helpers.label(helper)} wants`)
-    let shownTo: Client = asker
-    /** The card, from the moment it exists until it is answered. */
-    let pending: PendingApproval | undefined
-    /** Closed by its clock, not by an answer or a stopped turn. */
-    let expired = false
-    const outcome = await new Promise<'allowed-once' | 'rejected' | 'cancelled'>((resolve) => {
-      const frame: ServerFrame = {
-        v: 1, type: 'approval.request', approvalId, toolName: req.toolName,
-        reason: shownReason,
-        expiresAt: Date.now() + settings.approvalTimeoutMs,
-        ...(fileAction === undefined ? {} : { action: fileAction }),
-        ...(helper === undefined ? {} : { helperId: helper.id }),
-      }
-      pending = { approvalId, client: asker, frame, others: new Set(), resolve }
-      approval = pending
-      const timer = setTimeout(() => { expired = true; resolve('cancelled') }, settings.approvalTimeoutMs)
-      timer.unref()
-      req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
-      sendTo(asker, frame)
-      // A decision that is not tied to a device (an ordinary tool approval, a Jeeves decision)
-      // is mirrored to a connected phone: a card waiting on the PC has to reach a user who
-      // walked away with their phone. A file change stays on the device that holds the folder.
-      if (fileAction === undefined) {
-        for (const phone of phoneClients()) {
-          if (phone.device === asker.device || !sendTo(phone, frame)) continue
-          pending.others.add(phone.device)
-        }
-      }
-      // The phone is told once per card, while it is open (the app skips the buzz when the card
-      // is already on its screen). A card that came from a phone that is now locked still
-      // matters, so it is sent, and so is one waiting on the PC: knowing a card is up is useful
-      // even from the wrong device.
-      notifications.post({
-        kind: 'approval',
-        key: `approval:${approvalId}`,
-        title: 'Dan is waiting for your yes',
-        lines: [`${shownReason}${fileAction !== undefined && !asker.phone ? ' (on the PC)' : ''}`],
-      })
-      flushNotifications()
-    })
-    // Answered or expired: a buzz still waiting (quiet hours, no phone) would point at a card
-    // that is gone, so it is not sent late.
-    notifications.withdraw(`approval:${approvalId}`)
-    // A card nobody answered in time is reported once, held by quiet hours like everything else:
-    // the user should not find the work simply missing in the morning (docs/notifications.md).
-    if (expired && !req.signal?.aborted) {
-      notifications.post({
-        kind: 'approval',
-        key: `approval:expired:${approvalId}`,
-        title: 'Dan was stopped: nobody said yes',
-        lines: [`${shownReason} The card ran out after ${Math.round(settings.approvalTimeoutMs / 1000)} s without an answer, so it was not done.`],
-      })
-      flushNotifications()
-    }
-    // The device may have come back on a new link while the card was open.
-    shownTo = pending?.client ?? shownTo
-    approval = undefined
-    for (const resolve of approvalFreed.splice(0)) resolve()
-    const closed: ServerFrame = { v: 1, type: 'approval.closed', approvalId, outcome }
-    sendTo(shownTo, closed)
-    // The devices the card was mirrored to, and every phone: a phone that only got the buzz
-    // (a file card on the PC) clears it from its notification shade on this frame.
-    for (const other of clients.values()) {
-      if (other.ws === shownTo.ws || !isOpen(other)) continue
-      if (other.phone || pending?.others.has(other.device)) sendTo(other, closed)
-    }
-    // A no on a helper's card stops that helper only; Dan and the other helpers carry on.
-    if (helper !== undefined && outcome === 'rejected') helpers.manager.cancel(helper.id, 'the user said no to its file change')
     return outcome
     // Ahead of the web UI's answerer, which would otherwise hold the question
     // for a browser tab; non-Jarvis requests still reach it through next().
@@ -1958,7 +2000,10 @@ export function apply(ctx: Context): void {
           return
         case 'approval.answer':
           // The device that asked, or a phone the card was mirrored to: both are the user's.
-          if (approval?.approvalId === frame.approvalId && (approval.client === client || approval.others.has(client.device))) approval.resolve(frame.outcome)
+          if (approval?.approvalId === frame.approvalId && (approval.client === client || approval.others.has(client.device))) {
+            approval.answeredOn ??= client.device
+            approval.resolve(frame.outcome)
+          }
           return
         case 'client.hello':
           surfaces.hello(client.device, client.phone, { platform: frame.platform, build: frame.build, commit: frame.commit, windowKinds: frame.windowKinds, notifyKinds: frame.notifyKinds })

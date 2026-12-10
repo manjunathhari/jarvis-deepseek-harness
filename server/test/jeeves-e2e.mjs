@@ -136,7 +136,9 @@ await check('Dan\'s activity log records a failed tool call (the phone folder, w
   const e = lines.find(x => x.name === 'fs_mkdir')
   assert.match(e.error, /phone/)
   assert.ok(lines.some(x => x.kind === 'turn'), 'the request itself is logged too')
-  assert.doesNotMatch(JSON.stringify(lines), /manjunath/i, 'no request text or arguments in the log')
+  // The Ledger keeps what a call touched (its target, docs/ledger.md), never the request text.
+  assert.match(e.target ?? '', /path=Manjunath/, 'the Ledger target names the folder')
+  assert.doesNotMatch(JSON.stringify(lines.map(({ target: _t, ...x }) => x)), /manjunath/i, 'no request text or other arguments in the log')
 })
 
 await check('Turn excerpts for the reflection: short and redacted (a pasted key never reaches the log)', async () => {
