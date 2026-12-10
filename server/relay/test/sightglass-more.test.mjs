@@ -10,8 +10,8 @@ import { test } from 'node:test'
 import { ErrorBook } from '../src/errors.ts'
 import { Board, BASE, handle, readSettings } from '../src/sightglass.ts'
 import { KINDS, check } from '../src/sightglass-questions.ts'
-import { MORE_KINDS, declaredLimits, readSessions, verdictOf, windowKindOf } from '../src/sightglass-kinds.ts'
-import { githubExpiry, nowLive, readCode, resourceFacts, secretRows } from '../src/sightglass-sources.ts'
+import { MORE_KINDS, declaredLimits, readSessions, renderNow, verdictOf, windowKindOf } from '../src/sightglass-kinds.ts'
+import { githubExpiry, nowLive, prStates, readCode, resourceFacts, secretRows } from '../src/sightglass-sources.ts'
 import { ChangeJournal, diff, keptValue, takeSnapshot } from '../src/changes.ts'
 import { Surfaces } from '../src/surfaces.ts'
 import { cgroupUse } from '../src/cgroup.ts'
@@ -56,6 +56,10 @@ function fakeAlfred(opts = {}) {
         { name: 'Server (gate, relay, image)', status: 'completed', conclusion: 'success', started: '2026-12-10T10:00:00Z', updated: '2026-12-10T10:17:30Z', number: 399, sha: 'b32e421' },
         { name: 'Windows app (Tauri installer)', status: 'completed', conclusion: 'success', started: '2026-12-10T09:00:00Z', updated: '2026-12-10T09:21:05Z', number: 310 },
       ] } }
+    }
+    if (which === 'gate' && url.pathname === '/board/prs') {
+      const merged = { 48: true, 57: true }
+      return { status: 200, body: { ok: true, prs: url.searchParams.get('numbers').split(',').map(Number).map(n => ({ number: n, state: merged[n] ? 'closed' : 'open', merged: !!merged[n], merged_at: merged[n] ? '2026-12-07T01:24:00Z' : null })) } }
     }
     if (which === 'gate' && url.pathname === '/board/secrets') {
       return { status: 200, body: { ok: true, github: { set: true, checked: true, status: 200, expires: '2027-03-01 00:00:00 UTC' }, model: { set: true, provider: 'DeepSeek' }, relay_secret: { set: true }, memory: { set: true } } }
@@ -128,6 +132,7 @@ function fixture(opts = {}) {
       }),
       composeFile: COMPOSE,
       code: q => readCode(alfred.read, q),
+      prs: numbers => prStates(alfred.read, numbers),
       changes: hours => journal.read(hours),
       secrets: () => secretRows({ env, cookies: () => ({ set: true, youtube: 18, loginExpiresMs: Date.parse('2027-06-01T00:00:00Z') }), alfred: alfred.read, now: () => clock.t }),
       trace: {
@@ -190,6 +195,8 @@ test('A1: "now" gives three sections with counts, "nothing" where empty; a card 
   f.state.jobs.push(job('j21', 'building', { board: { todos: [{ content: 'Write the sport tile tests', status: 'in_progress' }], runs: [], action: 'running npm test' } }))
   f.state.jobs.push(job('j20', 'awaiting_review'))
   f.state.jobs.push(job('j19', 'done', { pr: { number: 114, url: 'u' }, createdAt: T0 - 5 * HOUR, updatedAt: T0 - 3 * HOUR }))
+  // Merged on GitHub directly, while Alfred's record still says it waits: not listed as waiting.
+  f.state.jobs.push(job('j8', 'done', { pr: { number: 57, url: 'u' }, createdAt: T0 - 50 * HOUR, updatedAt: T0 - 48 * HOUR }))
   f.state.jobs.push(job('j18', 'checking', { question: 'Should the sport tile show cricket or football first?' }))
   f.state.helpers.push({ id: 'h3', role: 'researcher', state: 'running', createdAt: T0 - 40_000, startedAt: T0 - 40_000 })
   f.state.words = [900, 1100, 3500, 3600]
@@ -202,6 +209,8 @@ test('A1: "now" gives three sections with counts, "nothing" where empty; a card 
   assert.match(busy.text, /card on mypc: Dan wants to save notes\.md in your Dan folder \[fs_write\]/)
   assert.match(busy.text, /Alfred's plan v2 for j20 waits for your OK on the orb/)
   assert.match(busy.text, /Alfred's pull request #114 \(j19\) waits for your yes to merge/)
+  assert.doesNotMatch(busy.text, /#57 \(j8\) waits/)
+  assert.match(busy.text, /\(not waiting: #57 \(j8\) was merged on GitHub directly; Alfred's own record still says it waits\)/)
   assert.match(busy.text, /Alfred asks \(j18\): Should the sport tile show cricket or football first\?/)
   assert.match(busy.text, /newest fatal error: 10 Dec 10:00 UTC relay\.crash: the relay stopped: out of memory \[relay\]/)
   assert.match(busy.text, /slow {2}Dan's first word: p95 3\.6 s over 4 replies this hour, over the 2 s budget/)
@@ -511,4 +520,13 @@ test('A8: every new kind is read-only: no file changes but the board\'s own log,
     assert.ok(!/\bfetch\(/.test(code.replace(/^\s*(\*|\/\/).*$/gm, '')), `${name} makes no network call of its own`)
     assert.ok(!/child_process|\.execute\(|ctx\.agents|dsh-agent|dsh-llm|eval\(|new Function/.test(code), `${name} imports no executor and no model`)
   }
+})
+
+test('now: a pull request GitHub could not be asked about is still listed, and says so', async () => {
+  const off = fakeAlfred({ off: true })
+  const states = await prStates(off.read, [114])
+  assert.match(states.get(114).error, /ECONNREFUSED/)
+  const text = renderNow({ now: T0, live: { jobs: [], helpers: [], cards: [], plans: [], questions: [], merges: [{ id: 'j19', pr: 114, github: states.get(114) }] }, proposals: [], slowChecks: [] })
+  assert.match(text, /Alfred's pull request #114 \(j19\) waits for your yes to merge \(not checked on GitHub: .*ECONNREFUSED/)
+  assert.match(text, /WHAT IS WAITING FOR YOU: 1\n/)
 })

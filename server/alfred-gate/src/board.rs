@@ -43,6 +43,15 @@ pub fn valid_text(t: &str) -> bool {
     (2..=100).contains(&n) && !t.chars().any(|c| c.is_control())
 }
 
+/// "48,57" as pull request numbers: 1 to 10 of them, each a plain positive number.
+pub fn pr_numbers(s: &str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = s.split(',').map(|p| p.trim().parse::<u64>().ok().filter(|n| *n > 0)).collect::<Option<Vec<_>>>()?;
+    if out.is_empty() || out.len() > 10 {
+        return None;
+    }
+    Some(out)
+}
+
 /// The checked request, or a one-line refusal.
 pub enum Code {
     Files { prefix: String },
@@ -96,6 +105,15 @@ mod tests {
         assert!(valid_path("docs/sightglass.md"));
         for bad in ["", "/etc/passwd", "../x", "a/../b", "a//b", "-c", "a/./b", "a\nb", "a;b", "a$(b)"] {
             assert!(!valid_path(bad), "{bad:?} refused");
+        }
+    }
+
+    #[test]
+    fn pr_number_lists() {
+        assert_eq!(pr_numbers("48,57"), Some(vec![48, 57]));
+        assert_eq!(pr_numbers(" 7 "), Some(vec![7]));
+        for bad in ["", "0", "a", "1,,2", "-3", "1;2", "1,2,3,4,5,6,7,8,9,10,11"] {
+            assert_eq!(pr_numbers(bad), None, "{bad:?} refused");
         }
     }
 

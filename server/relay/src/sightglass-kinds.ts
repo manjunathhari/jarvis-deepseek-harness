@@ -31,7 +31,7 @@ export interface NowLive {
   /** Alfred's plans waiting for the user's OK. */
   plans: Array<{ id: string; version: number }>
   /** Alfred's pull requests that wait for the user's yes to merge (ended jobs of the last 7 days). */
-  merges: Array<{ id: string; pr: number }>
+  merges: Array<{ id: string; pr: number; github?: PrState }>
   /** Questions Alfred parked for the user. */
   questions: Array<{ id: string; text: string }>
   /** Dan's first word in the last hour against its budget. */
@@ -87,8 +87,13 @@ export interface TraceSources {
   book?(): { find(q: { hours?: number; limit?: number; text?: string }): Array<{ at: number; severity: string; kind: string; message: string; source: string }> } | undefined
 }
 
+/** Where a pull request stands on GitHub, as the gate read it; or why it could not be read. */
+export type PrState = { state: string; merged: boolean; mergedAt?: string } | { error: string }
+
 export interface MoreDeps {
   now(): number
+  /** GitHub's word on Alfred's pull requests (through the gate), so a PR merged on GitHub is not listed as waiting. */
+  prs?(numbers: number[]): Promise<Map<number, PrState>>
   live?(): NowLive
   health?(): HealthCheck[]
   book?(): { find(q: { hours?: number; days?: number; limit?: number; severity?: 'fatal'; text?: string }): Array<{ at: number; severity: string; kind: string; message: string; source: string }> } | undefined
@@ -246,15 +251,23 @@ export function renderNow(f: NowFacts): string {
   lines.push(...(happening.length ? happening : ['  nothing']))
   // 2. what is waiting for the user
   const waiting: string[] = []
+  const waitNotes: string[] = []
   if (live !== undefined) {
     for (const c of live.cards) waiting.push(`  card on ${c.device}${c.kept ? ' (kept for later)' : ''}: ${clip(c.reason, 120)} [${c.tool}]`)
     for (const p of live.plans) waiting.push(`  Alfred's plan v${p.version} for ${p.id} waits for your OK on the orb`)
-    for (const m of live.merges) waiting.push(`  Alfred's pull request #${m.pr} (${m.id}) waits for your yes to merge`)
+    const gone = live.merges.filter(m => m.github !== undefined && !('error' in m.github) && (m.github.merged || m.github.state === 'closed'))
+    for (const m of live.merges) {
+      if (gone.includes(m)) continue
+      const unchecked = m.github === undefined ? ' (not checked on GitHub)' : 'error' in m.github ? ` (not checked on GitHub: ${clip(m.github.error, 80)})` : ''
+      waiting.push(`  Alfred's pull request #${m.pr} (${m.id}) waits for your yes to merge${unchecked}`)
+    }
+    if (gone.length) waitNotes.push(`not waiting: ${gone.map(m => `#${m.pr} (${m.id}) ${m.github && !('error' in m.github) && m.github.merged ? 'was merged' : 'was closed'} on GitHub directly`).join(', ')}; Alfred's own record still says it waits`)
     for (const q of live.questions) waiting.push(`  Alfred asks (${q.id}): ${clip(q.text, 140)}`)
   }
   for (const p of f.proposals) waiting.push(`  board proposal ${p.id} (risk ${p.risk}): ${clip(p.title, 100)}`)
   lines.push(`WHAT IS WAITING FOR YOU: ${live === undefined ? `not known (board proposals: ${f.proposals.length})` : waiting.length}`)
   lines.push(...(waiting.length ? waiting : ['  nothing']))
+  for (const n of waitNotes) lines.push(`  (${n})`)
   // 3. what is broken
   const broken: string[] = []
   const bad = f.health?.filter(o => o.status === 'fail' || o.status === 'warn') ?? []
@@ -563,6 +576,10 @@ export async function answerMore(kind: MoreKind, params: Record<string, unknown>
   switch (kind) {
     case 'now': {
       const live = deps.live?.()
+      if (live !== undefined && live.merges.length > 0 && deps.prs !== undefined) {
+        const states = await deps.prs(live.merges.map(m => m.pr)).catch((): Map<number, PrState> => new Map())
+        live.merges = live.merges.map(m => (states.has(m.pr) ? { ...m, github: states.get(m.pr)! } : m))
+      }
       const health = deps.health === undefined ? undefined : await runChecks(deps.health(), { scope: 'all', now: deps.now })
       const book = deps.book?.()
       const fatal = book === undefined ? undefined : (book.find({ days: 7, severity: 'fatal', limit: 1 })[0] ?? null)
