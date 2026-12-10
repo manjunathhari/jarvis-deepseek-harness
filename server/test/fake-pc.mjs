@@ -644,6 +644,14 @@ await check('performance: answers "am I slower" from the activity log', async ()
   return t.reply.split('\n')[1]
 })
 
+await check('ledger: lists the cards Dan showed and how they were answered', async () => {
+  const t = await turn(c, 'what did you do today')
+  assert.match(t.reply, /Ledger, last 1 day \(with a card\): [1-9]\d* entr/)
+  assert.match(t.reply, /protected_test_action · .*asked, you said yes \(/)
+  assert.match(t.reply, /protected_test_action · .*asked, you said no \(/)
+  return t.reply.split('\n')[0]
+})
+
 await check('cancel stops a reply mid-sentence', async () => {
   const t = await turn(c, 'talk slowly', { cancelAfterMs: 1_000 })
   assert.equal(t.status, 'cancelled')
