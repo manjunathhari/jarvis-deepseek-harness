@@ -816,6 +816,59 @@ await check('adversary: drafts a case from failures, a no adds nothing, a yes ad
   return id
 })
 
+await check('apprentice: the draft is shown, a no saves nothing, a yes saves the skill and Dan can read it', async () => {
+  const file = join(process.env.DSH_HOME, 'skills', 'room-tile-size', 'SKILL.md')
+  c.setApprovalAnswer('rejected')
+  const no = await turn(c, 'learn the tile trick')
+  assert.match(no.reply, /Apprentice: Not saved \(rejected\)/)
+  assert.equal(existsSync(file), false)
+  c.setApprovalAnswer('allowed-once')
+  const shown = c.next(f => f.type === 'window.open' && f.kind === 'artifact' && /Skill: room-tile-size/.test(JSON.stringify(f)), 10_000)
+  const yes = await turn(c, 'learn the tile trick')
+  assert.ok(await shown, 'the draft opened on the screen')
+  assert.match(yes.reply, /Apprentice: Saved .*room-tile-size\/SKILL\.md/)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.match(readFileSync(file, 'utf8'), /^---\nname: "room-tile-size"/)
+  const list = await turn(c, 'what skills have you learned')
+  assert.match(list.reply, /1 skill: \| - room-tile-size: Make one Morning Room tile bigger/)
+  const read = await turn(c, 'read the tile skill')
+  assert.match(read.reply, /Call room_tile with the tile and the size/)
+  return 'room-tile-size saved and read back'
+})
+
+await check('apprentice: a kept card\'s later yes saves the draft shown, and a changed draft gets a new card', async () => {
+  const skills = join(process.env.DSH_HOME, 'skills')
+  for (const [name, changed] of [['room-tile-parked', false], ['room-tile-shifty', true]]) {
+    c.setApprovalAnswer('none')
+    c.drain()
+    const asked = randomUUID()
+    c.send({ type: 'say', requestId: asked, text: `learn the ${changed ? 'shifty' : 'parked'} trick`, sentAt: Date.now() })
+    const card = await c.next(f => f.type === 'approval.request', 10_000)
+    const over = sayOver(c, asked, 'first question')
+    assert.match((await replyOf(c, asked)).reply, /Card kept for later/)
+    await replyOf(c, over)
+    c.drain()
+    c.send({ type: 'approval.answer', approvalId: card.approvalId, outcome: 'allowed-once' })
+    await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+    const start = await c.next(f => f.type === 'turn.start' && f.origin === 'helper', 10_000)
+    if (!changed) {
+      const done = await replyOf(c, start.requestId)
+      assert.match(done.reply, /Saved .*room-tile-parked/)
+      assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none', 'no second card')
+      assert.match(readFileSync(join(skills, name, 'SKILL.md'), 'utf8'), /1\. Call room_tile\./)
+    } else {
+      // The re-run carries a body the user never approved: a new card, and nothing written before it.
+      const second = await c.next(f => f.type === 'approval.request', 10_000)
+      assert.equal(existsSync(join(skills, name)), false)
+      c.send({ type: 'approval.answer', approvalId: second.approvalId, outcome: 'rejected' })
+      await replyOf(c, start.requestId)
+      assert.equal(existsSync(join(skills, name)), false)
+    }
+  }
+  c.setApprovalAnswer('allowed-once')
+  return 'same draft saved on the kept yes; changed draft asked again'
+})
+
 await check('cancel stops a reply mid-sentence', async () => {
   const t = await turn(c, 'talk slowly', { cancelAfterMs: 1_000 })
   assert.equal(t.status, 'cancelled')
