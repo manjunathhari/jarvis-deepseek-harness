@@ -380,6 +380,7 @@ function jobs() {
       li.append(ul);
     }
     if (j.action) li.append(el('div', 'wk-job-now', `Now: ${j.action}`));
+    if (j.helpers) li.append(el('div', 'wk-job-now', `Helpers: ${j.helpers}`));
     if (j.tests) {
       const last = j.tests.last ? ` · last ${j.tests.lastPass ? 'passed' : 'failed'}: ${j.tests.last}` : '';
       li.append(el('div', `wk-job-tests ${j.tests.lastPass === false ? 'bad' : j.tests.lastPass ? 'ok' : ''}`, `Tests: ${j.tests.passed} passed · ${j.tests.failed} failed${last}`));

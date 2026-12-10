@@ -15,7 +15,7 @@
  * pushes through the gate, opens the pull request and reports.
  */
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -34,11 +34,12 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
-  ALFRED_PROMPT, DEFAULT_MODELS, DENIED_TOOLS, describeError, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planModel, planTestCommands, missingSections, refusal, sha256,
+  ALFRED_PROMPT, DEFAULT_MODELS, DENIED_TOOLS, describeError, holdsSlot, isStale, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planModel, planTestCommands, missingSections, refusal, sha256,
   type Mode,
 } from './rules.js'
 import { warm, type WarmResult } from './warm.js'
-import { addRun, describeCall, emptyBoard, failureOf, tailLines, todosFrom, type Board } from './board.js'
+import { addHelper, addRun, describeCall, emptyBoard, failureOf, helperAction, helperDone, helpersReceipt, renameHelper, tailLines, todosFrom, type Board } from './board.js'
+import { checksToRun, fixBrief, MAX_CHECKS, receiptSection, sameCheck, verdict, type CheckRun } from './verify.js'
 
 export const name = 'jarvis-alfred-worker'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'systemPrompt']
@@ -82,7 +83,7 @@ interface Job {
   seq: number
   maxMinutes: number
   /** The developer loop: code changes and test runs, in order (by any agent of the job). */
-  loop?: { step: number; lastChange: number; lastPass: number; fails: number; runs: Array<{ cmd: string; pass: boolean; by: string }> }
+  loop?: { step: number; lastChange: number; lastPass: number; fails: number; runs: Array<{ cmd: string; pass: boolean; by: string; step?: number }> }
   ciRounds?: number
   /** Time spent waiting for answers to his questions (not counted against the build time). */
   pausedMs?: number
@@ -97,6 +98,16 @@ interface Job {
   plugin?: string
   /** For the Jobs dashboard: checklist, current action, test runs, where it stopped. */
   board?: Board
+  /** The worker's own run of the plan's checks before the push (the latest pass). */
+  verify?: { runs: CheckRun[]; alreadyPassed: Array<{ cmd: string; by: string }> }
+  /** Time the worker has spent running the plan's checks in this job (capped by ALFRED_VERIFY_MINUTES). */
+  verifyMs?: number
+  /** Round trips to Alfred after a failed worker check. */
+  verifyRounds?: number
+  /** Why a failed worker check got no fix round, or how that round ended (for the receipt). */
+  verifyNote?: string
+  /** When anyone last did anything on the job (for closing stale ones). */
+  lastActivity?: number
 }
 
 /** Where plugin sources are fetched from (tests point it at local bare repos). */
@@ -108,7 +119,17 @@ const pluginBase = (process.env.ALFRED_PLUGIN_GIT_BASE ?? 'https://github.com').
 /** github:owner/repo#<40-hex commit>: the only form a plugin to look at may take. */
 const PINNED_PLUGIN = /^github:([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})#([0-9a-f]{40})$/
 
-interface Settings { host: string; port: number; gate: string; work: string; maxMinutes: number; gitName: string; gitEmail: string; goalRounds: number; models: string[] }
+interface Settings {
+  host: string; port: number; gate: string; work: string; maxMinutes: number; gitName: string; gitEmail: string; goalRounds: number; models: string[]
+  /** The worker runs the plan's checks before the push (ALFRED_VERIFY, 1). */
+  verify: boolean; verifyTimeoutS: number; verifyMinutes: number; verifyFixRounds: number
+  /** A job with no activity for this long is closed, unless it is building or waiting on someone (ALFRED_STALE_HOURS, 12). */
+  staleHours: number
+  /** A plan waiting this long for the user's yes stops holding one of the three places (ALFRED_STALE_REVIEW_HOURS, 72); it is not closed. */
+  staleReviewHours: number
+}
+
+const num = (v: string | undefined, fallback: number) => (v !== undefined && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : fallback)
 
 function readSettings(): Settings {
   return {
@@ -121,6 +142,13 @@ function readSettings(): Settings {
     gitEmail: process.env.ALFRED_GIT_EMAIL ?? 'alfred@jarvis.invalid',  // .invalid is reserved: no GitHub account can claim it, so commits show plain "Alfred"
     goalRounds: Number(process.env.ALFRED_GOAL_ROUNDS ?? 30),
     models: (process.env.ALFRED_MODELS ?? DEFAULT_MODELS.join(',')).split(',').map(m => m.trim()).filter(Boolean),
+    verify: (process.env.ALFRED_VERIFY ?? '1') !== '0',
+    verifyTimeoutS: Math.max(10, num(process.env.ALFRED_VERIFY_TIMEOUT_S, 600)),
+    // Firm: the worker's checks never take more than this in one job, however many rounds.
+    verifyMinutes: Math.min(Math.max(1, num(process.env.ALFRED_VERIFY_MINUTES, 15)), 15),
+    verifyFixRounds: Math.min(Math.max(0, num(process.env.ALFRED_VERIFY_FIX_ROUNDS, 1)), 2),
+    staleHours: Math.max(1, num(process.env.ALFRED_STALE_HOURS, 12)),
+    staleReviewHours: Math.max(1, num(process.env.ALFRED_STALE_REVIEW_HOURS, 72)),
   }
 }
 
@@ -304,9 +332,13 @@ export function apply(ctx: Context): void {
     return plan === undefined ? [] : planTestCommands(plan.text)
   }
 
+  /** The description of each subagent call, waiting for the helper it starts (agent/created). */
+  const helperTasks = new Map<string, string[]>()
+
   function guardCall(j: Job, who: string, exec: Exec): string | undefined {
     const args = argsOf(exec)
     const repo = repoOf(j.id)
+    j.lastActivity = Date.now()
     let why = who !== 'alfred' && LEAD_ONLY_TOOLS.has(exec.name)
       ? `${exec.name} is Alfred's own step: report back to him instead`
       : refusal(j.mode, exec.name, args, repo, { ask: j.ask === true })
@@ -319,6 +351,16 @@ export function apply(ctx: Context): void {
     if (why) {
       emit(j, { kind: 'refused', text: `${who === 'alfred' ? '' : `${who}: `}${exec.name}: ${why}` })
       return why
+    }
+    if (exec.name === 'subagent') {
+      const task = String(args.description ?? args.name ?? '').trim() || String(args.prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
+      const q = helperTasks.get(j.id) ?? []
+      q.push(task)
+      helperTasks.set(j.id, q.slice(-10))
+    }
+    if (who.startsWith('helper ') && j.ask !== true) {
+      helperAction(boardOf(j), who.slice('helper '.length), describeCall(exec.name, args, repo), new Date().toISOString())
+      progress(j)
     }
     if (j.mode !== 'build') return undefined
     const b = boardOf(j)
@@ -341,9 +383,12 @@ export function apply(ctx: Context): void {
   function noteResult(j: Job, who: string, exec: Exec, result: { isError: boolean; content: unknown }): void {
     if (j.mode !== 'build') return
     const out = textOf(result.content)
-    if (result.isError) {
+    // A refused create_goal is not a fault: the worker owns the goal (it once showed as the board's last error).
+    if (result.isError && exec.name !== 'create_goal') {
       boardOf(j).lastError = { what: `${who === 'alfred' ? '' : `${who}: `}${describeCall(exec.name, argsOf(exec), repoOf(j.id))}`, at: new Date().toISOString(), lines: tailLines(out, 15) }
     }
+    // A subagent call that failed started no helper: its task must not label the next one.
+    if (exec.name === 'subagent' && result.isError) helperTasks.get(j.id)?.pop()
     if (exec.name !== 'bash') return
     const cmd = String(argsOf(exec).command ?? '')
     if (!isTestRun(cmd, planChecks(j))) return
@@ -354,7 +399,7 @@ export function apply(ctx: Context): void {
     l.step += 1
     if (pass) l.lastPass = l.step
     else l.fails += 1
-    l.runs.push({ cmd: cmd.slice(0, 120), pass, by: who })
+    l.runs.push({ cmd: cmd.slice(0, 300), pass, by: who, step: l.step })
     if (l.runs.length > 50) l.runs.splice(0, l.runs.length - 50)
     audit(j.id, { event: 'tests', by: who, cmd: cmd.slice(0, 120), pass, fails: l.fails })
   }
@@ -376,17 +421,39 @@ export function apply(ctx: Context): void {
       if (named === undefined) {
         try { named = ctx.get('subagents')?.namesOf(agent).self } catch { /* not published yet */ }
         if (named !== undefined && j.helpers) j.helpers = j.helpers.map(h => (h === short ? named! : h))
+        if (named !== undefined) renameHelper(boardOf(j), short, named)
       }
       return `helper ${named ?? short}`
     }
     helperOf.set(String(agent.session.id), j.id)
     ;(j.helpers ??= []).push(short)
+    if (!j.ask) {
+      addHelper(boardOf(j), short, helperTasks.get(j.id)?.shift())
+      helperAgents.set(agent.id, { job: j, who: () => whoOf().slice('helper '.length) })
+      progress(j)
+    }
     audit(j.id, { event: 'helper', who: `helper ${short}` })
     try { agent.ctx.tools.restrict({ deny: [...DENIED_TOOLS] }) }
     catch (error) { ctx.logger.warn(`alfred: helper tool restriction skipped: ${String(error)}`) }
     agent.ctx.tools.guard(exec => guardCall(j, whoOf(), exec))
     agent.ctx.on('tools/result', (exec, result) => { noteResult(j, whoOf(), exec, result); return undefined })
     return undefined
+  })
+
+  // A helper going idle has finished its task (it may be woken again with send_message).
+  const helperAgents = new Map<string, { job: Job; who: () => string }>()
+  ctx.on('agent/status', ({ agent, status }) => {
+    const h = helperAgents.get(agent.id)
+    if (h === undefined) return
+    helperDone(boardOf(h.job), h.who(), status === 'idle')
+    progress(h.job)
+  })
+  ctx.on('agent/disposed', ({ agent }) => {
+    const h = helperAgents.get(agent.id)
+    if (h === undefined) return
+    helperDone(boardOf(h.job), h.who())
+    helperAgents.delete(agent.id)
+    progress(h.job)
   })
 
   // ── Alfred's agent ────────────────────────────────────────────────────────
@@ -635,13 +702,19 @@ export function apply(ctx: Context): void {
    * The build, as a DSH goal: Alfred gets rounds (the goal round driver) until he marks the goal
    * complete (after writing his receipt), or until the round limit, the time or the money runs out.
    */
-  async function build(j: Job, kind: 'plan' | 'amendment' | 'checks' | 'resume', report = ''): Promise<void> {
+  async function build(j: Job, kind: 'plan' | 'amendment' | 'checks' | 'resume' | 'verify', report = ''): Promise<void> {
     const a = j.approval!
     const plan = j.plans.find(p => p.version === a.version)!.text
     j.mode = 'build'
     j.error = undefined
-    j.receiptDraft = undefined
-    if (kind === 'plan') { j.loop = undefined; j.board = emptyBoard() } else if (j.board) delete j.board.failure
+    // A verify round keeps the finished build's receipt: any real change clears it (guardCall).
+    if (kind !== 'verify') j.receiptDraft = undefined
+    if (kind === 'plan') {
+      j.loop = undefined
+      // Helpers from the discussion (a survey) stay on the board.
+      j.board = { ...emptyBoard(), ...(j.board?.helpers?.length ? { helpers: j.board.helpers } : {}) }
+      j.verify = undefined; j.verifyMs = 0; j.verifyRounds = 0; j.verifyNote = undefined
+    } else if (j.board) delete j.board.failure
     if (kind === 'checks') loopOf(j).fails = 0
     // The warm setup (started with the checkout) is usually ready by now; it does not count as build time.
     let setupNote = ''
@@ -653,16 +726,19 @@ export function apply(ctx: Context): void {
       if (stateOf(j) === 'cancelled') return
     }
     j.buildStarted ??= Date.now()
-    setState(j, 'building', kind === 'amendment' ? `continuing with amendment v${a.version}` : kind === 'checks' ? `fixing GitHub's checks (round ${j.ciRounds ?? 1})` : kind === 'resume' ? 'carrying on where he stopped' : 'starting')
+    setState(j, 'building', kind === 'amendment' ? `continuing with amendment v${a.version}` : kind === 'verify' ? 'fixing a check the worker saw fail' : kind === 'checks' ? `fixing GitHub's checks (round ${j.ciRounds ?? 1})` : kind === 'resume' ? 'carrying on where he stopped' : 'starting')
     armTimer(j)
     const done = 'Done means: the plan\'s tests pass after your last change, the change is reviewed, write_receipt is accepted, and you mark the goal complete.'
-    const brief = kind === 'resume'
+    const budget = await budgetLine(j)
+    const brief = budget + (kind === 'verify'
+      ? `${report}\n\n${done}`
+      : kind === 'resume'
       ? `Your build of plan v${a.version} on ${a.branch} stopped (${report}). The user has let you carry on. Your work so far is in this checkout: look at git log and git status, see what is left of the plan, and finish it. Do not redo finished work. ${done}${setupNote}\n\n${plan}`
       : kind === 'amendment'
       ? `The user approved amendment v${a.version} (sha256 ${a.sha256}). Carry on building on ${a.branch} following it. ${done}\n\n${plan}`
       : kind === 'checks'
         ? `GitHub's checks failed on pull request ${j.pr?.number} (branch ${a.branch}). Fix the cause on the same branch, within the approved plan v${a.version}. ${done}\n\nCheck report:\n${report.slice(0, 6000)}`
-        : `The user approved plan v${a.version} (sha256 ${a.sha256}). You are on branch ${a.branch}. Build it now with the developer loop: tasks, implement (helpers if useful), test, fix, review, commit. ${done}${setupNote}\n\n${plan}`
+        : `The user approved plan v${a.version} (sha256 ${a.sha256}). You are on branch ${a.branch}. Build it now with the developer loop: tasks, implement (helpers if useful), test, fix, review, commit. ${done}${setupNote}\n\n${plan}`)
     const handle = await agentFor(j)
     // The plan may choose the build's model (## Model): a hard job on the strongest, a small one on a cheap one.
     const chosen = planModel(plan, s.models)
@@ -682,7 +758,8 @@ export function apply(ctx: Context): void {
         const current = goals.get(handle.agent)
         if (current !== undefined && current.phase !== 'complete') goals.clear(handle.agent, { id: current.id, revision: current.revision })
         goals.create(handle.agent, {
-          objective: kind === 'checks' ? `Make GitHub's checks pass on ${a.branch} (job ${j.id}), within the approved plan.` : `Build the approved plan v${a.version} for job ${j.id} on ${a.branch}. ${done}`,
+          objective: kind === 'checks' ? `Make GitHub's checks pass on ${a.branch} (job ${j.id}), within the approved plan.`
+            : kind === 'verify' ? `Fix the plan's checks the worker saw fail on ${a.branch} (job ${j.id}), within the approved plan, then write_receipt and mark the goal complete.` : `Build the approved plan v${a.version} for job ${j.id} on ${a.branch}. ${done}`,
           maxGoalRounds: s.goalRounds,
         })
       } catch (e) { ctx.logger.warn(`alfred: goal for ${j.id}: ${errorText(e)}`) }
@@ -702,6 +779,14 @@ export function apply(ctx: Context): void {
     if (modeOf(j) === 'waiting') { clearTimeout(timers.get(j.id)); return } // an amendment: wait for approval
     if (out.end === 'error' || j.error) {
       const why = j.error ?? (await overBudget(j)) ?? `Alfred's model call failed: ${out.error ?? 'unknown'}`
+      // A fix round after the worker's checks that stops (time, money, model) with the finished
+      // build untouched: push that build, with the failure named. Only a changed build stops here.
+      if (kind === 'verify' && j.receiptDraft !== undefined) {
+        j.verifyNote = `The fix round stopped (${why}), so the finished build was pushed as it was.`
+        j.error = undefined
+        audit(j.id, { event: 'verify.fix.stopped', why })
+        return push(j, plan)
+      }
       return stopWithPartial(j, why)
     }
     if (j.receiptDraft === undefined) {
@@ -712,6 +797,32 @@ export function apply(ctx: Context): void {
         return stopWithPartial(j, j.error ?? (await overBudget(j)) ?? (j.receiptDraft === undefined ? 'no receipt' : `Alfred's model call failed: ${out.error ?? 'unknown'}`))
       }
     }
+    // The worker runs the plan's checks itself: evidence for the receipt, not a second gate.
+    if (s.verify) {
+      const failed = await verifyChecks(j, plan).catch(e => {
+        const error = errorText(e)
+        audit(j.id, { event: 'verify', ok: false, error })
+        j.verify = { runs: [{ cmd: 'the worker could not run the checks', pass: false, code: null, ms: 0, timedOut: false, tail: [error.slice(0, 300)] }], alreadyPassed: [] }
+        return false
+      })
+      if (stateOf(j) === 'cancelled') return
+      if (failed && (j.verifyRounds ?? 0) < s.verifyFixRounds && verifyLeftMs(j) > 0 && !j.error) {
+        // A round for Alfred only when the build has the time and money for one; otherwise push with the failure named.
+        const room = await roomForRound(j)
+        if (room === undefined) {
+          j.verifyRounds = (j.verifyRounds ?? 0) + 1
+          audit(j.id, { event: 'verify.fix', round: j.verifyRounds })
+          return build(j, 'verify', fixBrief(j.verify?.runs ?? []))
+        }
+        j.verifyNote = `No round to fix it: ${room}.`
+        audit(j.id, { event: 'verify.fix.skipped', why: room })
+      }
+    }
+    return push(j, plan)
+  }
+
+  /** Push the finished build and open the pull request. */
+  async function push(j: Job, plan: string): Promise<void> {
     clearTimeout(timers.get(j.id))
     j.mode = 'closed'
     try {
@@ -719,6 +830,116 @@ export function apply(ctx: Context): void {
     } catch (e) {
       await stopWithPartial(j, `push failed: ${errorText(e)}`)
     }
+  }
+
+  /** "Budget: $2.10 of $5.53 spent; 12 of 50 minutes used." for the top of every build brief (none if the gate does not answer). */
+  async function budgetLine(j: Job): Promise<string> {
+    try {
+      const r = await gate(`/jobs/${j.id}`, { signal: AbortSignal.timeout(5_000) })
+      if (!r.ok) return ''
+      const v = await r.json() as { spent_usd?: number; budget_usd?: number }
+      if (typeof v.spent_usd !== 'number') return ''
+      const used = Math.max(0, Math.round((Date.now() - (j.buildStarted ?? Date.now()) - (j.pausedMs ?? 0)) / 60_000))
+      const money = typeof v.budget_usd === 'number' && v.budget_usd > 0 ? `$${v.spent_usd.toFixed(2)} of $${v.budget_usd.toFixed(2)} spent` : `$${v.spent_usd.toFixed(2)} spent`
+      return `Budget: ${money}; ${used} of ${j.maxMinutes} minutes used.\n\n`
+    } catch { return '' }
+  }
+
+  /** Why the build has no room for another round (under 5 minutes or 10% of the money left), or undefined when it has. */
+  async function roomForRound(j: Job): Promise<string | undefined> {
+    const leftMs = j.maxMinutes * 60_000 - (Date.now() - (j.buildStarted ?? Date.now()) - (j.pausedMs ?? 0))
+    if (leftMs < 5 * 60_000) return `under 5 minutes of the build's time left`
+    try {
+      const r = await gate(`/jobs/${j.id}`, { signal: AbortSignal.timeout(5_000) })
+      const v = await r.json() as { spent_usd?: number; budget_usd?: number }
+      if (typeof v.spent_usd !== 'number' || typeof v.budget_usd !== 'number' || v.budget_usd <= 0) return 'the gate did not say how much money is left'
+      const left = v.budget_usd - v.spent_usd
+      if (left < Math.max(0.25, v.budget_usd * 0.1)) return `only $${left.toFixed(2)} of the build's $${v.budget_usd.toFixed(2)} left`
+      return undefined
+    } catch { return 'the gate did not say how much money is left' }
+  }
+
+  const verifyLeftMs = (j: Job) => s.verifyMinutes * 60_000 - (j.verifyMs ?? 0)
+
+  /** One plan check in the checkout, with the same environment as Alfred's shell; the whole process group is stopped on a timeout. */
+  function runCheck(j: Job, cmd: string, timeoutMs: number): Promise<CheckRun> {
+    return new Promise(resolve => {
+      const started = Date.now()
+      const shell = existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'
+      const child = spawn(shell, ['-c', cmd], {
+        cwd: repoOf(j.id), detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' },
+      })
+      let out = ''
+      const keep = (d: Buffer) => { out += d.toString('utf8'); if (out.length > 400_000) out = out.slice(-200_000) }
+      child.stdout?.on('data', keep)
+      child.stderr?.on('data', keep)
+      let timedOut = false
+      let settled = false
+      let hard: NodeJS.Timeout | undefined
+      // A daemon that left the process group can hold the pipes open: never wait on them for ever.
+      const kill = () => {
+        try { process.kill(-child.pid!, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* gone */ } }
+        hard ??= setTimeout(() => done(null), 2_000)
+      }
+      const t = setTimeout(() => { timedOut = true; kill() }, timeoutMs)
+      const stop = setInterval(() => { if (stateOf(j) === 'cancelled') kill() }, 2_000)
+      function done(code: number | null): void {
+        if (settled) return
+        settled = true
+        clearTimeout(t); clearInterval(stop); clearTimeout(hard)
+        child.stdout?.destroy(); child.stderr?.destroy()
+        resolve({ cmd, pass: verdict(code, timedOut).pass, code, ms: Date.now() - started, timedOut, tail: tailLines(out, 25) })
+      }
+      child.on('error', e => { out += `\n${errorText(e)}`; done(null) })
+      child.on('close', code => done(code))
+      // The shell has exited: a short drain for its output, then done even if a grandchild holds the pipes.
+      child.on('exit', code => { setTimeout(() => done(code), 250).unref?.() })
+    })
+  }
+
+  /**
+   * Run the approved plan's checks (its ## Tests commands) that have not passed since the last
+   * change, one at a time, within the job's time for checks. Every run is recorded beside Alfred's
+   * (by "worker"). Returns whether any check failed.
+   */
+  async function verifyChecks(j: Job, plan: string): Promise<boolean> {
+    const checks = planTestCommands(plan)
+    const l = loopOf(j)
+    const current = l.runs.filter(r => (r.step ?? 0) > l.lastChange)
+    j.verify = undefined
+    const wanted = checksToRun(checks, current, checks.length)
+    const toRun = wanted.slice(0, MAX_CHECKS)
+    const alreadyPassed = checks.filter(c => !toRun.includes(c)).flatMap(c => {
+      const r = [...current].reverse().find(x => x.pass && sameCheck(x.cmd, c))
+      return r === undefined ? [] : [{ cmd: c, by: r.by }]
+    })
+    const runs: CheckRun[] = []
+    if (toRun.length > 0) setState(j, 'testing', `the worker is running the plan's checks (${toRun.length})`)
+    for (const cmd of toRun) {
+      if (stateOf(j) === 'cancelled') break
+      const left = verifyLeftMs(j)
+      if (left < 5_000) { runs.push({ cmd, pass: false, code: null, ms: 0, timedOut: false, skipped: 'time', tail: [] }); continue }
+      const b = boardOf(j)
+      b.action = `worker: running ${cmd.slice(0, 90)}`
+      b.actionAt = new Date().toISOString()
+      progress(j, true)
+      const r = await runCheck(j, cmd, Math.min(s.verifyTimeoutS * 1000, left))
+      j.verifyMs = (j.verifyMs ?? 0) + r.ms
+      runs.push(r)
+      addRun(b, { cmd: cmd.slice(0, 200), pass: r.pass, by: 'worker', at: new Date().toISOString(), tail: r.pass ? r.tail.slice(-5) : r.tail })
+      l.step += 1
+      if (r.pass) l.lastPass = l.step
+      else l.fails += 1
+      l.runs.push({ cmd: cmd.slice(0, 300), pass: r.pass, by: 'worker', step: l.step })
+      if (l.runs.length > 50) l.runs.splice(0, l.runs.length - 50)
+      audit(j.id, { event: 'tests', by: 'worker', cmd: cmd.slice(0, 120), pass: r.pass, ms: r.ms, ...(r.timedOut ? { timedOut: true } : {}) })
+      progress(j, true)
+    }
+    for (const cmd of wanted.slice(MAX_CHECKS)) runs.push({ cmd, pass: false, code: null, ms: 0, timedOut: false, skipped: 'limit', tail: [] })
+    j.verify = { runs, alreadyPassed }
+    if (stateOf(j) === 'testing') setState(j, 'building', '')
+    return runs.some(r => !r.pass && !r.skipped)
   }
 
   function loopText(j: Job): string {
@@ -750,6 +971,8 @@ export function apply(ctx: Context): void {
       `Plan: v${a.version}, sha256 \`${a.sha256}\`, approved by ${a.approver} at ${a.at}.`,
       j.receiptDraft ?? '## Steps\nAlfred did not report his steps.\n\n## Tests\nNot reported.\n\n## Review\nNot reported.\n\n## Agents used\nNot reported.',
       `## Developer loop\n${loopText(j)}`,
+      helpersReceipt(j.board?.helpers),
+      s.verify ? `${receiptSection(j.verify?.runs ?? [], j.verify?.alreadyPassed ?? [])}${j.verifyNote ? `\n\n${j.verifyNote}` : ''}` : '',
       `## Files changed\n\`\`\`\n${f.files || '(none)'}\n\`\`\``,
       `## Commits\n${f.commits ? f.commits.split('\n').map(l => `- ${l}`).join('\n') : '(none)'}`,
       f.dirty ? `Uncommitted changes left in the checkout:\n\`\`\`\n${f.dirty.slice(0, 2000)}\n\`\`\`` : '',
@@ -845,6 +1068,24 @@ export function apply(ctx: Context): void {
     events: j.events.filter(e => e.seq > after),
   })
 
+  /**
+   * Close jobs nobody has touched for ALFRED_STALE_HOURS, so they do not hold one of the three
+   * places. Never one that is working (approved, building, testing, pushing), waiting for the
+   * user (a plan to approve, a question, a pull request and its checks), or a question for Jeeves.
+   * Its files (plans, audit) stay on disk.
+   */
+  function closeStale(now = Date.now()): void {
+    for (const j of jobs.values()) {
+      if (!isStale({ ...j, lastEventAt: j.events.at(-1)?.at }, now, s.staleHours, answers.has(j.id))) continue
+      const note = `closed: no activity for ${s.staleHours} hours`
+      j.mode = 'closed'
+      clearTimeout(timers.get(j.id))
+      try { agents.get(j.id)?.agent.cancel({ kind: 'user' }) } catch { /* idle */ }
+      setState(j, 'cancelled', note)
+      audit(j.id, { event: 'stale', note })
+    }
+  }
+
   async function startJob(body: Record<string, unknown>): Promise<Job> {
     const id = String(body.id ?? '')
     const ask = body.ask === true
@@ -853,7 +1094,8 @@ export function apply(ctx: Context): void {
     if (jobs.has(id)) throw new Error(`job ${id} already exists`)
     const plugin = typeof body.plugin === 'string' && body.plugin ? body.plugin : undefined
     if (plugin !== undefined && (!ask || !PINNED_PLUGIN.test(plugin))) throw new Error('a plugin to look at must be github:owner/repo#<40-character commit>, on a question only')
-    const busy = [...jobs.values()].filter(j => !j.ask && !['done', 'failed', 'cancelled'].includes(j.state))
+    closeStale()
+    const busy = [...jobs.values()].filter(j => holdsSlot({ ...j, lastEventAt: j.events.at(-1)?.at }, Date.now(), s.staleReviewHours))
     if (!ask && busy.length >= 3) throw new Error(`Alfred already has ${busy.length} open jobs (${busy.map(j => j.id).join(', ')}); finish or cancel one first`)
     const asking = [...jobs.values()].filter(j => j.ask && !['done', 'failed', 'cancelled'].includes(j.state))
     if (ask && asking.length >= 2) throw new Error('Alfred is already answering two questions; try again in a minute')
@@ -1056,7 +1298,7 @@ export function apply(ctx: Context): void {
           j.resumes = (j.resumes ?? 0) + 1
           j.buildStarted = Date.now()
           audit(j.id, { event: 'resume', after: why, resumes: j.resumes })
-          void build(j, 'resume', why)
+          void build(j, 'resume', why).catch(e => stopWithPartial(j, `resume stopped: ${errorText(e)}`))
           return send(res, 200, view(j))
         }
         if (req.method === 'POST' && action === 'cancel') {

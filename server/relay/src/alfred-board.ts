@@ -21,6 +21,14 @@ export interface JobBoard {
   runs: Array<{ cmd: string; pass: boolean; by: string; at: string; tail?: string[] }>
   lastError?: { what: string; at: string; lines: string[] }
   failure?: { step: string; error: string; log: string[] }
+  /** Alfred's helpers (subagents): name, task, last action, finished or not. */
+  helpers?: Array<{ name: string; task?: string; action?: string; at?: string; done: boolean }>
+}
+
+/** "2 (survey, reviewer)" for a job's helpers, or undefined when he has none. */
+export function helpersSummary(b: JobBoard | undefined): string | undefined {
+  if (!b?.helpers?.length) return undefined
+  return `${b.helpers.length} (${b.helpers.map(h => h.name).join(', ')})`
 }
 
 export const BOARD_TITLE = "Alfred's jobs"
@@ -48,6 +56,16 @@ export function cleanBoard(raw: unknown): JobBoard | undefined {
     return [{ cmd, pass: x.pass === true, by: str(x.by, 60) ?? 'alfred', at: str(x.at, 40) ?? '', ...(tail.length ? { tail } : {}) }]
   })
   const b: JobBoard = { todos, runs }
+  const helpers = (Array.isArray(o.helpers) ? o.helpers : []).slice(-12).flatMap(h => {
+    const x = h as Record<string, unknown>
+    const name = str(x?.name, 40)
+    if (!name) return []
+    const task = str(x.task, 120)
+    const act = str(x.action, 160)
+    const at = str(x.at, 40)
+    return [{ name, ...(task ? { task } : {}), ...(act ? { action: act } : {}), ...(at ? { at } : {}), done: x.done === true }]
+  })
+  if (helpers.length) b.helpers = helpers
   const action = str(o.action, 200)
   if (action) { b.action = action; b.actionAt = str(o.actionAt, 40) ?? '' }
   const le = o.lastError as Record<string, unknown> | undefined
@@ -91,6 +109,8 @@ export function jobRow(j: BoardJob): JobRow {
     const last = b.runs.at(-1)!
     row.tests = { passed: b.runs.filter(r => r.pass).length, failed: b.runs.filter(r => !r.pass).length, last: last.cmd.slice(0, 120), lastPass: last.pass }
   }
+  const helpers = helpersSummary(b)
+  if (helpers) row.helpers = helpers
   if (b?.failure) row.failure = { step: b.failure.step.slice(0, 160), error: b.failure.error.slice(0, 300), log: b.failure.log.slice(-4).map(l => l.slice(0, 200)).join('\n') }
   else if (j.state === 'failed' && j.error) row.failure = { step: '', error: j.error.slice(0, 300), log: '' }
   if (typeof j.spentUsd === 'number') row.spent = Math.round(j.spentUsd * 100) / 100
@@ -138,6 +158,13 @@ function jobCard(j: BoardJob, open: boolean, tz: string): string {
       + b.todos.map(t => `<li class="t-${t.status}"><span class="mark">${MARK[t.status]}</span>${esc(t.content)}</li>`).join('') + '</ul>')
   } else if (j.approved && !ENDED.has(j.state)) {
     parts.push('<div class="dim">No checklist yet.</div>')
+  }
+  if (b?.helpers?.length) {
+    const running = b.helpers.filter(h => !h.done).length
+    parts.push(`<h4>Helpers <span class="dim">${esc(helpersSummary(b))}${running ? `, ${running} working` : ''}</span></h4><ul class="helpers">`
+      + b.helpers.map(h => `<li class="${h.done ? 'h-done' : 'h-run'}"><span class="mark">${h.done ? '✓' : '●'}</span><b>${esc(h.name)}</b>`
+        + `${h.task ? ` <span class="dim">${esc(h.task)}</span>` : ''}`
+        + `${h.action && !h.done ? `<div class="hact">▶ ${esc(h.action)} <span class="ago" data-at="${esc(h.at ?? '')}"></span></div>` : ''}</li>`).join('') + '</ul>')
   }
   if (b && b.runs.length) {
     const passed = b.runs.filter(r => r.pass).length
@@ -189,6 +216,7 @@ ol.runs{margin:0;padding-left:20px}
 .res{font-size:11px;font-weight:700}
 .pass .res{color:#6fd49a}.failrun .res{color:#ff7d8a}
 code{font:12px ui-monospace,Consolas,monospace;color:#e5d7a8}
+.helpers{list-style:none;margin:0;padding:0}.helpers li{padding:1px 0}.h-run b{color:#9fe0ff}.h-done{color:#8fd6a8}.hact{margin-left:18px;color:#9fe0ff;font-size:12px}
 .lasterr summary{cursor:pointer;color:#ffb3a0;font-size:12px}
 `
 
