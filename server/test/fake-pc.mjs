@@ -851,6 +851,24 @@ await check('Settings: the prompt changes live and resets to Dan', async () => {
   assert.match(after.reply, /You are Dan/)
 })
 
+await check('context budget: a request too long for the model starts a fresh conversation and is asked again', async () => {
+  c.drain()
+  const t = await turn(c, 'please overflow me')
+  assert.equal(t.status, 'completed', JSON.stringify(t.error))
+  assert.match(t.reply, /\(fresh conversation\) You said: please overflow me/)
+  const fresh = await turn(c, 'what did I say first')
+  assert.match(fresh.reply, /You first said: \[fresh conversation\]/, 'the retry opened a new conversation')
+  // A tool already ran: not asked again (nothing happens twice), but the next request works.
+  const w = await turn(c, 'overflow me after a window')
+  assert.equal(w.status, 'failed')
+  assert.match(w.error?.message ?? '', /memory of our conversation was full/)
+  const next = await turn(c, 'hello again')
+  assert.equal(next.status, 'completed', JSON.stringify(next.error))
+  assert.match(next.reply, /\(fresh conversation\) You said: hello again/)
+  c.drain()
+  return t.reply.trim().slice(0, 120)
+})
+
 await check('Dan\'s context never names Jarvis or George (typed and voice)', async () => {
   for (const via of ['text', 'voice']) {
     const t = await turn(c, 'who are you', { via })

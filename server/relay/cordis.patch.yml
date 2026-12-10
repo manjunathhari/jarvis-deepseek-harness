@@ -13,6 +13,31 @@
       with open_window and say what you opened. Close windows when asked
       ("clear the screen" means close all). If the PC is offline, say so plainly.
 
+# Context budget (docs/context-budget.md). DeepSeek's default reply cap is 256,000 tokens,
+# reserved out of the 1M window on every request; nobody needs a reply that long, and the
+# reservation is what pushed Dan's 793k-token conversation over the limit (10 Dec 2026).
+- id: llm-deepseek
+  config:
+    maxTokens: 32768
+
+# Summarise old history much earlier than DSH's default (80% of 1M, ~727k tokens with the
+# reserve): at ~262k tokens, keeping the newest ~48k word for word. A smaller summary request
+# is far more likely to succeed, and every turn stays cheaper and faster. The relay starts a
+# fresh conversation at 400k (JARVIS_CONTEXT_RESET_TOKENS) if this ever does not keep up.
+- id: compaction-basic
+  config:
+    modelPolicies:
+      - provider: deepseek-official
+        model: deepseek-flash
+        thresholdRatio: 0.25
+        retainTokens: 48000
+        maxTokens: 32768
+      - provider: deepseek-official
+        model: deepseek-v4-pro
+        thresholdRatio: 0.25
+        retainTokens: 48000
+        maxTokens: 32768
+
 - insert:
     - id: jarvis-relay
       name: 'jarvis-dsh-relay'
