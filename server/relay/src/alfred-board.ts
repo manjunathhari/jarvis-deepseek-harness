@@ -19,6 +19,9 @@ export interface JobBoard {
   action?: string
   actionAt?: string
   runs: Array<{ cmd: string; pass: boolean; by: string; at: string; tail?: string[]; ms?: number }>
+  /** The latest shell commands with their durations, and the totals over the build. */
+  cmds?: Array<{ cmd: string; ms: number; ok: boolean; by: string; at: string }>
+  cmdTotal?: { count: number; ms: number }
   lastError?: { what: string; at: string; lines: string[] }
   failure?: { step: string; error: string; log: string[] }
   /** Alfred's helpers (subagents): name, task, last action, finished or not. */
@@ -53,10 +56,23 @@ export function cleanBoard(raw: unknown): JobBoard | undefined {
     const cmd = str(x?.cmd, 200)
     if (!cmd) return []
     const tail = lines(x.tail, 30)
-    const ms = typeof x.ms === 'number' && Number.isFinite(x.ms) && x.ms >= 0 ? Math.round(x.ms) : undefined
-    return [{ cmd, pass: x.pass === true, by: str(x.by, 60) ?? 'alfred', at: str(x.at, 40) ?? '', ...(tail.length ? { tail } : {}), ...(ms === undefined ? {} : { ms }) }]
+    const ms = msOf(x.ms)
+    return [{ cmd, pass: x.pass === true, by: str(x.by, 60) ?? 'alfred', at: str(x.at, 40) ?? '', ...(tail.length ? { tail } : {}), ...(ms !== undefined ? { ms } : {}) }]
   })
   const b: JobBoard = { todos, runs }
+  const cmds = (Array.isArray(o.cmds) ? o.cmds : []).slice(-25).flatMap(c => {
+    const x = c as Record<string, unknown>
+    const cmd = str(x?.cmd, 200)
+    const ms = msOf(x?.ms)
+    return cmd && ms !== undefined ? [{ cmd, ms, ok: x.ok === true, by: str(x.by, 60) ?? 'alfred', at: str(x.at, 40) ?? '' }] : []
+  })
+  if (cmds.length) b.cmds = cmds
+  const ct = o.cmdTotal as Record<string, unknown> | undefined
+  if (ct && typeof ct === 'object') {
+    const count = msOf(ct.count)
+    const ms = msOf(ct.ms)
+    if (count !== undefined && ms !== undefined) b.cmdTotal = { count, ms }
+  }
   const helpers = (Array.isArray(o.helpers) ? o.helpers : []).slice(-12).flatMap(h => {
     const x = h as Record<string, unknown>
     const name = str(x?.name, 40)
@@ -75,6 +91,22 @@ export function cleanBoard(raw: unknown): JobBoard | undefined {
   if (f && typeof f === 'object') b.failure = { step: str(f.step, 200) ?? '', error: str(f.error, 500) ?? '', log: lines(f.log, 30) }
   return b
 }
+
+/** A non-negative whole number (milliseconds or a count) from the worker, or undefined. */
+function msOf(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined
+}
+
+/** "850 ms", "42 s", "3 min 05 s" (as alfred/src/board.ts). */
+export function duration(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  const s = Math.round(ms / 1000)
+  if (s < 60) return `${s} s`
+  return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`
+}
+
+/** Commands that took this long are marked slow on the board. */
+const SLOW_MS = 60_000
 
 export type BoardJob = AlfredJob
 
@@ -174,8 +206,19 @@ function jobCard(j: BoardJob, open: boolean, tz: string): string {
         const last = i === b.runs.length - 1
         const tail = r.tail?.length && (!r.pass || last) ? `<pre>${esc(r.tail.join('\n'))}</pre>` : ''
         const by = r.by && r.by !== 'alfred' ? ` <span class="dim">(${esc(r.by)})</span>` : ''
-        return `<li class="${r.pass ? 'pass' : 'failrun'}"><span class="res">${r.pass ? 'PASS' : 'FAIL'}</span> <code>${esc(r.cmd)}</code>${by} <span class="dim">${esc(clock(r.at, tz))}</span>${tail}</li>`
+        const took = typeof r.ms === 'number' ? ` <span class="${r.ms >= SLOW_MS ? 'slow' : 'dim'}">${esc(duration(r.ms))}</span>` : ''
+        return `<li class="${r.pass ? 'pass' : 'failrun'}"><span class="res">${r.pass ? 'PASS' : 'FAIL'}</span> <code>${esc(r.cmd)}</code>${by}${took} <span class="dim">${esc(clock(r.at, tz))}</span>${tail}</li>`
       }).join('') + '</ol>')
+  }
+  if (b?.cmds?.length) {
+    const total = b.cmdTotal ?? { count: b.cmds.length, ms: b.cmds.reduce((n, c) => n + c.ms, 0) }
+    const slowest = [...b.cmds].sort((x, y) => y.ms - x.ms).slice(0, 3).filter(c => c.ms >= SLOW_MS)
+    parts.push(`<details class="cmds"><summary>Commands <span class="dim">${total.count} run, ${esc(duration(total.ms))} in all`
+      + `${slowest.length ? `; slowest ${slowest.map(c => esc(duration(c.ms))).join(', ')}` : ''}</span></summary><ol class="cmdlist">`
+      + b.cmds.map(c => {
+        const by = c.by && c.by !== 'alfred' ? ` <span class="dim">(${esc(c.by)})</span>` : ''
+        return `<li><span class="${c.ms >= SLOW_MS ? 'slow' : 'dim'}">${esc(duration(c.ms))}</span>${c.ok ? '' : ' <span class="res failrun">error</span>'} <code>${esc(c.cmd)}</code>${by}</li>`
+      }).join('') + '</ol></details>')
   }
   if (b?.lastError && !b.failure && !ENDED.has(j.state)) {
     parts.push(`<details class="lasterr"><summary>Last tool error: ${esc(b.lastError.what)} <span class="dim">${esc(clock(b.lastError.at, tz))}</span></summary><pre>${esc(b.lastError.lines.join('\n'))}</pre></details>`)
@@ -219,6 +262,9 @@ ol.runs{margin:0;padding-left:20px}
 code{font:12px ui-monospace,Consolas,monospace;color:#e5d7a8}
 .helpers{list-style:none;margin:0;padding:0}.helpers li{padding:1px 0}.h-run b{color:#9fe0ff}.h-done{color:#8fd6a8}.hact{margin-left:18px;color:#9fe0ff;font-size:12px}
 .lasterr summary{cursor:pointer;color:#ffb3a0;font-size:12px}
+.cmds summary{cursor:pointer;font-size:12px;color:#b9c6dc;margin-top:8px}
+ol.cmdlist{margin:2px 0 0;padding-left:20px;font-size:12px}
+.slow{color:#ffcf7a;font-weight:600}
 `
 
 const TICK = `<script>

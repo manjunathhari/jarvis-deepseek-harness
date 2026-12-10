@@ -7,7 +7,9 @@
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed'
 export interface BoardTodo { content: string; status: TodoStatus }
-export interface BoardRun { cmd: string; pass: boolean; by: string; at: string; tail?: string[]; /** How long it ran, when known. */ ms?: number }
+export interface BoardRun { cmd: string; pass: boolean; by: string; at: string; tail?: string[]; ms?: number }
+/** One shell command anyone ran in the build, with how long it took (to see where the time goes). */
+export interface BoardCmd { cmd: string; ms: number; ok: boolean; by: string; at: string }
 /** One of Alfred's helpers (subagents): who, what it was given, what it did last, and whether it has finished. */
 export interface BoardHelper { name: string; task?: string; action?: string; at?: string; done: boolean }
 export interface Board {
@@ -17,12 +19,16 @@ export interface Board {
   action?: string
   actionAt?: string
   runs: BoardRun[]
+  /** The latest shell commands with their durations (newest last), and the totals over the whole build. */
+  cmds?: BoardCmd[]
+  cmdTotal?: { count: number; ms: number }
   /** The last tool that failed: which, when, and the end of what it said. */
   lastError?: { what: string; at: string; lines: string[] }
   failure?: { step: string; error: string; log: string[] }
 }
 
 export const MAX_RUNS = 30
+export const MAX_CMDS = 25
 const MAX_LINE = 300
 
 export function emptyBoard(): Board { return { todos: [], runs: [] } }
@@ -82,6 +88,24 @@ export function addRun(b: Board, run: BoardRun): void {
   if (b.runs.length > MAX_RUNS) b.runs.splice(0, b.runs.length - MAX_RUNS)
   // Only the failing runs and the latest keep their output.
   for (const r of b.runs.slice(0, -1)) if (r.pass) delete r.tail
+}
+
+/** A finished shell command: kept in the latest list, counted in the totals. */
+export function addCmd(b: Board, c: BoardCmd): void {
+  const list = (b.cmds ??= [])
+  list.push({ ...c, cmd: c.cmd.slice(0, 200), ms: Math.max(0, Math.round(c.ms)) })
+  if (list.length > MAX_CMDS) list.splice(0, list.length - MAX_CMDS)
+  const t = (b.cmdTotal ??= { count: 0, ms: 0 })
+  t.count += 1
+  t.ms += Math.max(0, Math.round(c.ms))
+}
+
+/** "850 ms", "42 s", "3 min 05 s". */
+export function duration(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  const s = Math.round(ms / 1000)
+  if (s < 60) return `${s} s`
+  return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`
 }
 
 /** Where the job stopped: the step in progress (else the last action), the error, and the log lines. */

@@ -223,7 +223,7 @@ test('A2: "resources" reports cores, each service\'s limits and use, and the las
   assert.equal(r.status, 'ok')
   assert.match(r.text, /^Box: \d+ CPU cores?, [\d.]+ (GB|MB) memory/)
   assert.match(r.text, /from the deployment file in this image \(commit b32e421\)/)
-  assert.match(r.text, /alfred +2 of \d+ CPUs, share 256, memory 5g · using 1\.93 CPU, 3\.1 GB \(its cgroup: 2 CPUs, weight 10, memory 5\.0 GB\)/)
+  assert.match(r.text, /alfred +2 of \d+ CPUs, share 768, memory 5g · using 1\.93 CPU, 3\.1 GB \(its cgroup: 2 CPUs, weight 10, memory 5\.0 GB\)/)
   assert.match(r.text, /relay \(Dan: DSH, relay, gate\) +no CPU cap, no memory cap · using 0\.42 CPU, 780 MB/)
   assert.match(r.text, /voice +3 of \d+ CPUs, memory 2g · use not known \(it does not report its use; the relay has no Docker access, by design\)/)
   for (const s of ['browser', 'search', 'memory', 'alfred-gate', 'morning']) assert.match(r.text, new RegExp(`\\n  ${s} +`), s)
@@ -235,7 +235,7 @@ test('A2: "resources" reports cores, each service\'s limits and use, and the las
 
 test('declared limits come from the real deployment file', () => {
   const d = declaredLimits(readFileSync(COMPOSE, 'utf8'))
-  assert.deepEqual(d.alfred, { cpus: 2, shares: 256, mem: '5g' })
+  assert.deepEqual(d.alfred, { cpus: 2, shares: 768, mem: '5g' })
   assert.deepEqual(d.voice, { cpus: 3, mem: '2g' })
   assert.deepEqual(d.morning, { cpus: 0.5, shares: 256, mem: '128m' })
   assert.deepEqual(d.jarvis, {})

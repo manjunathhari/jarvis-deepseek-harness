@@ -218,6 +218,13 @@ export class BrainStore {
   /** Which conversation the persona belongs to (0 = the original one). */
   sessionGeneration(): number { return this.generation }
 
+  /** Start the next conversation (jarvis-main-N+1), e.g. when the current one outgrew the model. */
+  newConversation(): number {
+    this.generation += 1
+    this.save()
+    return this.generation
+  }
+
   get(): Readonly<BrainSettings> { return this.current }
 
   modelFor(via: Via): string {
