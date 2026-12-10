@@ -530,3 +530,31 @@ test('now: a pull request GitHub could not be asked about is still listed, and s
   assert.match(text, /Alfred's pull request #114 \(j19\) waits for your yes to merge \(not checked on GitHub: .*ECONNREFUSED/)
   assert.match(text, /WHAT IS WAITING FOR YOU: 1\n/)
 })
+
+test('the page\'s Now screen: three sections as data, for the page that holds the open board only, read-only', async () => {
+  const f = fixture({ jobs: [job('j21', 'building', { board: { todos: [{ content: 'Write the sport tile tests', status: 'in_progress' }], runs: [] } })] })
+  f.state.cards.push({ tool: 'fs_write', reason: `Dan wants to save notes.md (${PLANTED.DEEPSEEK_API_KEY})`, device: 'mypc', kept: false })
+  const id = openIt(f.board)
+  const before = tree(f.home)
+  const r = await post(f.board, `/session/${id}/now`)
+  assert.equal(r.status, 200)
+  const { view, cached } = JSON.parse(r.body)
+  assert.equal(cached, false)
+  assert.deepEqual(view.sections.map(s => [s.key, s.title]), [['happening', 'WHAT IS HAPPENING'], ['waiting', 'WHAT IS WAITING FOR YOU'], ['broken', 'WHAT IS BROKEN']])
+  assert.equal(view.sections[0].count, 1)
+  assert.match(view.sections[0].items[0], /^Alfred j21: building · step: Write the sport tile tests/)
+  assert.equal(view.sections[1].count, 1)
+  assert.ok(!r.body.includes(PLANTED.DEEPSEEK_API_KEY), 'no secret value on the screen')
+  assert.match(view.footer, /^\(health: \d+ checks run/)
+  // Read once per 15 s; a second look is the same view.
+  assert.equal(JSON.parse((await post(f.board, `/session/${id}/now`)).body).cached, true)
+  // Another page, or a closed board, gets nothing.
+  const other = await handle(f.board, { method: 'POST', url: `${BASE}/session/${id}/now`, body: '{}', headers: { cookie: `sg_page=${'b'.repeat(32)}`, 'content-type': 'application/json', host: 'jarvis-brain.ts.net' } })
+  assert.equal(other.status, 404)
+  // Nothing changed but the board's own log, and nothing shows in the transcript.
+  assert.deepEqual(tree(f.home), before)
+  const state = await handle(f.board, { method: 'GET', url: `${BASE}/state.json`, body: '', headers: { cookie: `sg_page=${PAGE}` } })
+  assert.equal(JSON.parse(state.body).exchanges.length, 0)
+  post(f.board, `/session/${id}/close`, { reason: 'user' })
+  assert.equal((await post(f.board, `/session/${id}/now`)).status, 409)
+})

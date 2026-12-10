@@ -20,10 +20,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import { liveAddress } from './browse-live.ts'
 import { KINDS, ask as askQuestion, leaksSecret, scrub, secretValues, type Answer, type AskParams, type QuestionDeps } from './sightglass-questions.ts'
 import { SIGHTGLASS_HTML } from './sightglass-page.ts'
-import { readSessions } from './sightglass-kinds.ts'
+import { gatherNow, nowSections, readSessions, type MoreDeps, type NowView } from './sightglass-kinds.ts'
 import { surfaces } from './surfaces.ts'
 
 export const BASE = '/jarvis-sightglass'
+/** The page's Now screen reads the live state at most this often. */
+const NOW_CACHE_MS = 15_000
 export type CloseReason = 'user' | 'no-heartbeat' | 'idle' | 'relay-restart'
 export type Risk = 'low' | 'medium' | 'high'
 export type ProposalStatus = 'pending' | 'approved' | 'rejected'
@@ -285,6 +287,30 @@ export class Board {
     try { this.report?.({ source: 'relay', device: 'server', severity, kind, message }) } catch { /* the error book is best effort */ }
   }
 
+  private nowCache: { id: string; at: number; view: NowView } | undefined
+
+  /**
+   * The page's Now screen: the same three sections as the "now" kind, asked by the user's own page
+   * (never by Dan), for the open board only. Read-only; at most one fresh read every 15 s.
+   */
+  async nowView(id: string, pageToken: string): Promise<{ ok: true; view: NowView; cached: boolean } | { ok: false; error: 'closed' | 'not_this_session' }> {
+    this.tick()
+    const s = this.current
+    if (s === undefined || s.id !== id || !this.owns(s, pageToken)) return { ok: false, error: 'not_this_session' }
+    if (s.closedAt !== undefined) return { ok: false, error: 'closed' }
+    const at = this.now()
+    if (this.nowCache !== undefined && this.nowCache.id === id && at - this.nowCache.at < NOW_CACHE_MS) return { ok: true, view: this.nowCache.view, cached: true }
+    const facts = await gatherNow({ ...this.deps, now: this.now } as unknown as MoreDeps)
+    this.tick()
+    if (this.live() !== s) return { ok: false, error: 'closed' }
+    const raw = nowSections(facts)
+    const line = (t: string) => this.safe(this.clean(t, 400))
+    const view: NowView = { at: raw.at, footer: line(raw.footer), sections: raw.sections.map(sec => ({ ...sec, countText: line(sec.countText), items: sec.items.map(line), notes: sec.notes.map(line) })) }
+    this.nowCache = { id, at, view }
+    this.log(s, 'now', { counts: Object.fromEntries(view.sections.map(sec => [sec.key, sec.count])) })
+    return { ok: true, view, cached: false }
+  }
+
   /** Dan's question. Closed (or closed while asking) → `closed`; nothing is logged for it. */
   async ask(rawKind: string, params: AskParams, why?: string): Promise<AskResult> {
     // Only a known kind name is ever logged or shown; anything else is refused by the router as "other".
@@ -498,7 +524,7 @@ function safeEq(a: string, b: string): boolean {
 }
 
 /** Answer one request under /jarvis-sightglass. Pure apart from the board: the tests call it directly. */
-export function handle(board: Board | undefined, req: HttpRequest, address?: string, allowedHosts: string[] = [], offReason = 'the board could not start'): HttpResponse {
+export function handle(board: Board | undefined, req: HttpRequest, address?: string, allowedHosts: string[] = [], offReason = 'the board could not start'): HttpResponse | Promise<HttpResponse> {
   const url = new URL(req.url, 'http://localhost')
   const path = url.pathname.startsWith(BASE) ? url.pathname.slice(BASE.length) : url.pathname
   const method = req.method.toUpperCase()
@@ -557,13 +583,19 @@ export function handle(board: Board | undefined, req: HttpRequest, address?: str
     if (r.error === 'off') return err(503, 'off', 'the board is off')
     return err(409, 'open_elsewhere', 'a board is already open on another device', { session: r.session })
   }
-  const m = /^\/session\/(sg_[\w-]{1,40})\/(heartbeat|close|proposals\/(p_[0-9a-f]{4})\/decide)$/.exec(path)
+  const m = /^\/session\/(sg_[\w-]{1,40})\/(heartbeat|now|close|proposals\/(p_[0-9a-f]{4})\/decide)$/.exec(path)
   if (m === null) return err(404, 'not_found', 'no such address')
   const [, id, action, pid] = m
   if (action === 'heartbeat') {
     const r = board.heartbeat(id!, page, body.interacted === true)
     if (r.ok) return json(200, r)
     return r.error === 'closed' ? err(409, 'closed', 'the board is closed', { reason: r.reason }) : err(404, 'not_this_session', 'this page does not hold that board')
+  }
+  if (action === 'now') {
+    return board.nowView(id!, page).then(
+      r => (r.ok ? json(200, r) : r.error === 'closed' ? err(409, 'closed', 'the board is closed') : err(404, 'not_this_session', 'this page does not hold that board')),
+      () => err(500, 'failed', 'the board could not read the live state'),
+    )
   }
   if (action === 'close') {
     if (body.reason !== undefined && body.reason !== 'user') return err(400, 'bad_request', 'only the user closes from the page')
@@ -601,7 +633,8 @@ export function nodeHandler(board: () => Board | undefined, address: () => strin
       const headers: Record<string, string | undefined> = {}
       for (const [k, v] of Object.entries(req.headers)) headers[k] = Array.isArray(v) ? v.join(', ') : v
       try {
-        send(handle(board(), { method: req.method ?? 'GET', url: req.url ?? '/', headers, body: Buffer.concat(chunks).toString('utf8') }, address(), allowedHosts))
+        Promise.resolve(handle(board(), { method: req.method ?? 'GET', url: req.url ?? '/', headers, body: Buffer.concat(chunks).toString('utf8') }, address(), allowedHosts))
+          .then(send, () => send(err(500, 'failed', 'the board could not answer')))
       } catch {
         send(err(500, 'failed', 'the board could not answer'))
       }
