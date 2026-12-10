@@ -78,7 +78,7 @@ import { Board, readSettings as readSightglassSettings, registerSightglassPage }
 import { SIGHTGLASS_RULES, registerSightglassTools } from './sightglass-tools.js'
 import { clientPlugins, surfaces, type ClientRegistry } from './surfaces.js'
 import { pinnedBundles } from './sightglass-questions.js'
-import { nowLive, readCode, resourceFacts, secretRows } from './sightglass-sources.js'
+import { nowLive, prStates, readCode, resourceFacts, secretRows } from './sightglass-sources.js'
 import { ChangeJournal } from './changes.js'
 import { cgroupUse } from './cgroup.js'
 import { FIRST_WORD_BUDGET_MS } from './performance.js'
@@ -1187,6 +1187,7 @@ export function apply(ctx: Context): void {
               firstWords: () => activity.read(1).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [e.event.firstTextMs] : [])),
               budgetMs: FIRST_WORD_BUDGET_MS,
             }),
+            ...(alfredRead ? { prs: (numbers: number[]) => prStates(alfredRead, numbers) } : {}),
             resources: () => resourceFacts({ own: () => cgroupUse(500), ...(alfredRead ? { alfred: alfredRead } : {}), jobs: () => alfred?.store.all() ?? [], ...(process.env.JARVIS_COMMIT ? { commit: process.env.JARVIS_COMMIT } : {}) }),
             composeFile: process.env.JARVIS_COMPOSE_FILE || '/opt/jarvis/compose.yaml',
             ...(alfredRead ? { code: (q: Parameters<typeof readCode>[1]) => readCode(alfredRead, q) } : {}),
