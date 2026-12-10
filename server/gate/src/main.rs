@@ -259,7 +259,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                     }
                     pending.id = None; // single use
                 }
-                ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::RemindersSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet => {}
+                ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::RemindersSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet | ClientFrame::NotifyAck => {}
                 ClientFrame::ErrorsReport => {
                     let now = Instant::now();
                     while recent_reports.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {

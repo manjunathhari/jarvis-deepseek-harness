@@ -52,6 +52,7 @@ The spike proves the go/no-go points of the design:
 - [x] Dan can check the whole setup at once with `health_check`: one read-only checklist ([docs/health-check.md](docs/health-check.md))
 - [x] Dan keeps the user's to-do list by voice or text, the same on the PC and the phone, with the `todo` tool ([docs/todo.md](docs/todo.md))
 - [x] Dan finds the user's files by asking (PDF, Office, text, pictures) in his document library ([docs/documents.md](docs/documents.md)), and answers "am I slower?" with `performance` ([docs/performance.md](docs/performance.md))
+- [x] Five things reach the phone as a real notification — an approval card waiting, Alfred needing a decision, Jeeves's brief, a helper with a result, a new fatal error class — deduped and quiet in quiet hours ([docs/notifications.md](docs/notifications.md))
 - [ ] Run against the real server with Claude and Tailscale (needs the deploy below)
 
 ## Run the tests

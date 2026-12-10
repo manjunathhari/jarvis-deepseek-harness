@@ -50,6 +50,7 @@ pub enum ClientFrame {
     RoomEvent,
     HistoryGet,
     ErrorsReport,
+    NotifyAck,
 }
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
@@ -361,6 +362,12 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             id(obj, "windowId")?;
             Ok(ClientFrame::WindowClosed)
         }
+        // The phone app received a notification (docs/notifications.md).
+        "notify.ack" => {
+            only_keys(obj, &["v", "type", "id"])?;
+            id(obj, "id")?;
+            Ok(ClientFrame::NotifyAck)
+        }
         "desk.result" | "fs.result" => {
             only_keys(obj, &["v", "type", "requestId", "ok", "error", "data"])?;
             id(obj, "requestId")?;
@@ -597,6 +604,43 @@ fn check_reminder(obj: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// A phone notification (`notify`, docs/notifications.md): a short title and up to ten plain
+/// lines, so nothing but plain text can reach the phone's notification shade.
+fn check_notify(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "id", "tag", "kind", "title", "lines", "at", "urgent"])?;
+    id(obj, "id")?;
+    // The relay's key for it (e.g. "approval:<id>"), so the app can replace or clear it.
+    if let Some(tag) = obj.get("tag") {
+        if !tag.as_str().is_some_and(|t| !t.trim().is_empty() && t.chars().count() <= 200 && !t.contains('\n')) {
+            return Err("a notify tag is one line of 1 to 200 characters".into());
+        }
+    }
+    let kind = obj.get("kind").and_then(Value::as_str).ok_or("notify needs a kind")?;
+    if !["approval", "alfred", "jeeves", "helper", "error"].contains(&kind) {
+        return Err("notify kind is not allowed".into());
+    }
+    if !obj.get("title").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty() && t.chars().count() <= 60) {
+        return Err("a notify title is 1 to 60 characters".into());
+    }
+    let lines = obj.get("lines").and_then(Value::as_array).ok_or("notify lines must be a list")?;
+    if lines.is_empty() || lines.len() > 10 {
+        return Err("notify has 1 to 10 lines".into());
+    }
+    for line in lines {
+        match line.as_str() {
+            Some(l) if !l.trim().is_empty() && l.chars().count() <= 300 && !l.contains('\n') => {}
+            _ => return Err("a notify line is one line of 1 to 300 characters".into()),
+        }
+    }
+    if !obj.get("at").and_then(Value::as_u64).is_some_and(|n| n <= MAX_SAFE_INTEGER) {
+        return Err("notify at must be a whole number".into());
+    }
+    if obj.get("urgent").and_then(Value::as_bool).is_none() {
+        return Err("notify urgent must be true or false".into());
+    }
+    Ok(())
+}
+
 /// The Work window's data (relay work.ts): known sections only, plain field names, short
 /// strings, bounded lists and depth. Paths are shown as text, never opened by the window.
 fn check_work(work: &Value) -> Result<(), String> {
@@ -706,7 +750,7 @@ fn check_error_entries(obj: &Map<String, Value>) -> Result<(), String> {
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
-    "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "errors.ack",
+    "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack",
 ];
 
 const MAX_HISTORY_LINES: u64 = 300;
@@ -885,6 +929,11 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         "reminder" => {
             check_reminder(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        // A buzz for the phone (docs/notifications.md).
+        "notify" => {
+            check_notify(obj)?;
             Ok(ServerFrame::Other)
         }
         // Reminder settings, for the Settings panel.
@@ -1258,6 +1307,23 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"reminder","items":[{"id":1,"kind":"alarm","time":"19:00","text":"x"}]}"#).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"reminders","quietStart":"23:00","quietEnd":"07:00","device":"auto","mode":"speak","zone":"Asia/Kolkata"}"#), Ok(ServerFrame::Other));
         assert!(check_server(r#"{"v":1,"type":"reminders","html":"<b>"}"#).is_err());
+        // A phone notification (docs/notifications.md): plain short lines, known kinds only.
+        let notify = r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"Dan is waiting for your yes","lines":["Dan wants to run fs_write."],"at":1765281600000,"urgent":false}"#;
+        assert_eq!(check_server(notify), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"notify","id":"n-1","tag":"approval:a1","kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","tag":"","kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","tag":5,"kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"alarm","title":"x","lines":["y"],"at":1,"urgent":false}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":[],"at":1,"urgent":false}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":["a\nb"],"at":1,"urgent":false}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false,"html":"<b>"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":["y"],"at":1}"#).is_err());
+        // An emoji counts as one character: a 300-emoji line passes.
+        let emoji = format!(r#"{{"v":1,"type":"notify","id":"n-1","kind":"helper","title":"x","lines":["{}"],"at":1,"urgent":false}}"#, "\u{1F600}".repeat(300));
+        assert_eq!(check_server(&emoji), Ok(ServerFrame::Other));
+        assert_eq!(check_client(r#"{"v":1,"type":"notify.ack","id":"n-1"}"#), Ok(ClientFrame::NotifyAck));
+        assert!(check_client(r#"{"v":1,"type":"notify.ack","id":""}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"notify.ack","id":"n-1","x":1}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"morning.set","removeChannel":"Bad Key"}"#).is_err());
         assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"play","videoId":"LokSabha002"}"#), Ok(ClientFrame::RoomEvent));
         assert_eq!(check_client(r#"{"v":1,"type":"room.event","windowId":"w-1","event":"play","channel":"timestest"}"#), Ok(ClientFrame::RoomEvent));

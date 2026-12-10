@@ -53,6 +53,8 @@ export interface JeevesHost {
   helperAudit: string
   /** A line for Dan's next request from the user (never a turn of its own). */
   notify(line: string): void
+  /** The brief is ready (docs/notifications.md): one plain line for the phone, at most once a day. */
+  briefReady?(line: string, date: string): void
   /** The settings changed: tell the devices. */
   changed(): void
 }
@@ -656,6 +658,13 @@ Then call submit_brief: FIX (at most ${MAX_FIXES} ideas with evidence, or nothin
     // Every day with a horizon idea is announced (in one line); a stopped run says so.
     if (run.stopped) host.notify(`jeeves ${date}: Jeeves's preparation stopped (${run.stopped})${horizonLine}; brief: artifact ${artifactId}.`)
     else if (picks.length > 0 || horizon) host.notify(`jeeves ${date}: ${fixLine}${horizonLine}${reflectionLine}; brief: artifact ${artifactId}.`)
+    // The phone hears once a day that the brief is ready, on his schedule only: a meeting the
+    // user asked for by hand is one they are already sitting in (docs/notifications.md).
+    if (trigger === 'schedule') {
+      const waiting = picks.length > 0 || horizon !== undefined
+      const line = `${fixLine}${horizonLine}${reflectionLine}${waiting ? ' Your yes is needed on the picks.' : ' Nothing needs your yes.'}`
+      host.briefReady?.(line, date)
+    }
     return `Brief ${date}: ${doc.ideas.length === 0 ? 'nothing to fix today' : `${doc.ideas.length} fix ideas, ${picks.length} picked${picks.length ? ` (${picks.map(p => p.id).join(', ')})` : ''}`}${horizon ? `; horizon ${horizon.id}` : ''}${reflection ? `; reflection ${reflection.id}` : ''}${run.stopped ? ` (stopped: ${run.stopped})` : ''}. Artifact ${artifactId}.`
   }
 
