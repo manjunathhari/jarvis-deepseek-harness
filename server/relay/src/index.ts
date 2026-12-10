@@ -80,6 +80,7 @@ import { pinnedBundles } from './sightglass-questions.js'
 import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools } from './eval.js'
 import { registerHistoryTools } from './history.js'
+import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -144,6 +145,10 @@ interface ActiveTurn {
   reply: string
   endReason: string | undefined
   endError: { code: string; message: string } | undefined
+  /** DSH's failure code when the turn ended in an error (e.g. CONTEXT_WINDOW_EXCEEDED). */
+  endCode?: string
+  /** Tool calls started in this reply (a reply that ran tools is not retried by itself). */
+  tools?: number
   /** Dan used the to-do list in this turn: the exchange is not filed in long-term memory. */
   usedTodo?: boolean
   /** Last sign of life (text, a model step, a tool call), for the stuck-reply guard. */
@@ -968,7 +973,7 @@ export function apply(ctx: Context): void {
     const t = Date.now()
     // Each tool call in the log, so a reply that hangs shows where it stopped.
     const active = turn
-    if (active !== undefined) { active.lastActivity = t; active.tool = exec.name }
+    if (active !== undefined) { active.lastActivity = t; active.tool = exec.name; active.tools = (active.tools ?? 0) + 1 }
     ctx.logger.info(`jarvis-relay: tool ${exec.name} started${active ? ` (turn ${active.requestId})` : ''}`)
     const result = await next()
     if (active !== undefined) { active.lastActivity = Date.now(); if (active.tool === exec.name) active.tool = undefined }
@@ -1412,6 +1417,44 @@ export function apply(ctx: Context): void {
   }
   const ownsAgent = (agent: unknown) => handle !== undefined && agent === handle.agent
 
+  // Dan's context budget (context-budget.ts, docs/context-budget.md): the safety net under
+  // DSH's own compaction, so one long conversation can never lock Dan out of the model.
+  const budget = contextBudget(process.env)
+  let pendingHandover = ''
+  /** Tokens Dan's conversation would send now, by DSH's token meter; undefined when unknown. */
+  function conversationTokens(agent: AgentHandle['agent']): number | undefined {
+    try {
+      const meter = ctx.get('tokenMeter') as { measure?: (session: unknown) => { totalTokens: number } } | undefined
+      return meter?.measure?.(agent.session).totalTokens
+    } catch (error) {
+      ctx.logger.warn(`jarvis-relay: could not measure Dan's conversation: ${errorText(error)}`)
+      return undefined
+    }
+  }
+  /**
+   * Set the current conversation aside and open the next one (jarvis-main-N+1). Only while
+   * Dan is idle. Returns the note that tells Dan why, with the last few exchanges.
+   */
+  async function freshConversation(why: 'size' | 'overflow', detail: string): Promise<string> {
+    const old = handle
+    handle = undefined
+    brain.newConversation()
+    sessionName = currentSessionName()
+    ctx.logger.warn(`jarvis-relay: ${detail}; starting a fresh conversation (${sessionName})`)
+    // Announcements and other rotations wait while this runs (they check `rotating`).
+    const switching = (async () => {
+      // The old session stays on disk (and in the admin screen); dispose only unloads it.
+      await (old?.dispose() ?? Promise.resolve()).catch((error: unknown) => {
+        ctx.logger.warn(`jarvis-relay: could not unload the old conversation: ${errorText(error)}`)
+      })
+      handle = await openSession()
+    })()
+    rotating = switching.catch(() => undefined).finally(() => { if (rotating === guarded) rotating = undefined })
+    const guarded = rotating
+    await switching
+    return handoverNote(chat.since(undefined, undefined, HANDOVER_LINES * 2).lines, why)
+  }
+
   // Dan's prompt sections: his session, and the eval's test sessions (eval.ts), get the same ones.
   function danPrompt(agentCtx: Context): void {
     // The user's persona (Settings) for this session only, read fresh on every step,
@@ -1641,7 +1684,10 @@ export function apply(ctx: Context): void {
     const reason = (event as SessionEvent<'turn/end'>).data.reason
     turn.endReason = reason?.kind
     if (reason?.kind === 'error') {
-      turn.endError = { code: 'TURN_FAILED', message: errorText((reason as { error?: unknown }).error) }
+      const error = (reason as { error?: unknown }).error
+      turn.endError = { code: 'TURN_FAILED', message: errorText(error) }
+      const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code: unknown }).code : undefined
+      turn.endCode = typeof code === 'string' ? code : undefined
     }
   })
 
@@ -1892,7 +1938,7 @@ export function apply(ctx: Context): void {
     if (context.clock !== undefined) jeeves?.settings.sawZone(context.clock.tz)
     if (rotating !== undefined) await rotating
     if (handle === undefined) handle = await openSession()
-    const agent = handle.agent
+    let agent = handle.agent
     const idle = await Promise.race([
       agent.whenIdle().then(() => true),
       new Promise<boolean>(resolve => { setTimeout(() => resolve(false), Math.max(guard.graceMs, 60_000)).unref() }),
@@ -1901,6 +1947,15 @@ export function apply(ctx: Context): void {
       ctx.logger.warn(`jarvis-relay: turn ${requestId} (${client.device}) refused: the agent is still busy with a reply that would not stop`)
       throw new Error("Dan's last reply is stuck and could not be stopped. The server needs a restart.")
     }
+    // A conversation DSH's compaction did not keep small enough: start afresh before it fails.
+    // The note for a fresh conversation started after the last reply failed (see below).
+    let handover = pendingHandover
+    pendingHandover = ''
+    const size = conversationTokens(agent)
+    if (overBudget(size, budget)) {
+      handover = await freshConversation('size', `conversation ${sessionName} is ~${size} tokens (limit ${budget.resetTokens})`)
+      agent = handle!.agent
+    }
     // The model the user picked for this kind of request, applied from this step on.
     const chosen = brain.modelFor(via)
     const route = routeOf(chosen, fallback.provider)
@@ -1908,7 +1963,7 @@ export function apply(ctx: Context): void {
     model = `${route.provider}/${route.model}`
     turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now() }
     const active = turn
-    ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
+    ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started${size === undefined ? '' : ` (~${size} tokens before)`}: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
     if (origin === 'user') { lastUserTurn = Date.now(); lastUserDevice = client.device; review.interrupt() }
     sendTo(client, { v: 1, type: 'turn.start', requestId, ...(origin === 'user' ? {} : { origin: 'helper' as const }) })
@@ -1926,10 +1981,31 @@ export function apply(ctx: Context): void {
       // and hears about helpers that finished since his last turn.
       const update = origin === 'user' ? takeNotices() : ''
       const cardsNote = waiting.length > 0 ? `${parkedNote(waiting)}\n` : ''
-      const said = `${deviceLine(client.phone, context.screen, context.clock, context.where)}\n${update ? `${update}\n` : ''}${cardsNote}${text}`
-      agent.followup(createUserMessage({ content: [{ type: 'text', text: said }], source: { kind: 'user' } }))
-      await agent.whenIdle()
-      await ctx.sessions.flush(agent.session)
+      const head = deviceLine(client.phone, context.screen, context.clock, context.where)
+      const rest = `${update ? `${update}\n` : ''}${cardsNote}${text}`
+      // A fresh conversation's note goes after the device line, which always opens a request.
+      const ask = async (note: string) => {
+        const said = `${head}\n${note === '' ? '' : `${note}\n\n`}${rest}`
+        agent.followup(createUserMessage({ content: [{ type: 'text', text: said }], source: { kind: 'user' } }))
+        await agent.whenIdle()
+        await ctx.sessions.flush(agent.session)
+      }
+      await ask(handover)
+      // The model refused the request as too long: Dan starts afresh so the next request works,
+      // and asks again at once when nothing was done yet (no tool ran, so nothing happens twice).
+      if (active.endReason === 'error' && isContextOverflow(active.endCode, active.endError?.message) && turn === active && active.stopping !== true) {
+        const note = await freshConversation('overflow', `turn ${requestId} failed: the conversation no longer fits the model (${active.endError?.message ?? active.endCode})`)
+        agent = handle!.agent
+        if ((active.tools ?? 0) === 0) {
+          active.endReason = undefined
+          active.endError = undefined
+          active.endCode = undefined
+          await ask(note)
+        } else {
+          pendingHandover = note
+          active.endError = { code: 'TURN_FAILED', message: 'My memory of our conversation was full, so I have started a fresh one. Please ask me that again.' }
+        }
+      }
     } catch (error) {
       active.endReason ??= 'error'
       active.endError ??= { code: 'TURN_FAILED', message: errorText(error) }
