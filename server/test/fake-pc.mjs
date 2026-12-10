@@ -321,6 +321,127 @@ await check('approval: no on the orb blocks it', async () => {
   assert.match(t.reply, /left it alone/)
 })
 
+// ── a card outlives what is said while it waits (docs/approval-cards.md) ──
+/** Send a message the way an older app did: stop the running reply first, then say it. */
+function sayOver(c, running, text) {
+  const requestId = randomUUID()
+  if (running) c.send({ type: 'cancel', requestId: running })
+  c.send({ type: 'say', requestId, text, sentAt: Date.now() })
+  return requestId
+}
+/** Everything one request's reply said, up to its end. */
+async function replyOf(c, requestId, timeoutMs = 20_000) {
+  let reply = ''
+  for (;;) {
+    const f = await c.next(x => x.requestId === requestId, timeoutMs)
+    if (f.type === 'text') reply += f.delta
+    if (f.type === 'turn.end') return { status: f.status, reply }
+    if (f.type === 'busy' || f.type === 'error') throw new Error(`${f.type}: ${f.message ?? ''}`)
+  }
+}
+/** Raise a card nobody taps: the reply waiting on it, and the card. */
+async function raiseCard(c) {
+  c.setApprovalAnswer('none')
+  c.drain()
+  const asked = randomUUID()
+  c.send({ type: 'say', requestId: asked, text: 'test approval please', sentAt: Date.now() })
+  const card = await c.next(f => f.type === 'approval.request', 10_000)
+  return { asked, card }
+}
+
+await check('cards: three unrelated sentences are answered at once; the card is kept and stays answerable', async () => {
+  const { asked, card } = await raiseCard(c)
+  const first = sayOver(c, asked, 'first question')
+  // The reply the card came up in ends (completed, not stopped), saying the card is kept.
+  const parkedReply = await replyOf(c, asked)
+  assert.equal(parkedReply.status, 'completed')
+  assert.match(parkedReply.reply, /Card kept for later: Test: pretend to tidy the desktop\. Say yes or no/)
+  const answers = [await replyOf(c, first)]
+  for (const t of ['second question', 'third question']) answers.push(await replyOf(c, sayOver(c, undefined, t)))
+  answers.forEach((a, i) => {
+    assert.match(a.reply, /^\(Still waiting for your yes: Test: pretend to tidy the desktop\.\)/, 'Dan names the waiting card')
+    assert.match(a.reply, new RegExp(`You said: ${['first', 'second', 'third'][i]} question`))
+  })
+  assert.equal(await c.next(f => f.type === 'approval.closed', 200).catch(() => 'none'), 'none', 'nothing closed the card')
+  // A tap on the kept card, later: Dan carries it out now, without a second card.
+  c.drain()
+  c.send({ type: 'approval.answer', approvalId: card.approvalId, outcome: 'allowed-once' })
+  const closed = await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+  assert.equal(closed.outcome, 'allowed-once')
+  const start = await c.next(f => f.type === 'turn.start' && f.origin === 'helper', 10_000)
+  const done = await replyOf(c, start.requestId)
+  assert.match(done.reply, /Approved and done/)
+  assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none', 'no second card')
+  return answers[2].reply.slice(-30)
+})
+
+await check('cards: "yes" said aloud answers the card, and the action runs', async () => {
+  const { asked, card } = await raiseCard(c)
+  const yes = sayOver(c, asked, 'Yes, go ahead.')
+  assert.equal((await replyOf(c, yes)).reply, 'Approved.')
+  const closed = await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+  assert.equal(closed.outcome, 'allowed-once')
+  assert.match((await replyOf(c, asked)).reply, /Approved and done/)
+})
+
+await check('cards: "no" said aloud refuses it, and nothing runs', async () => {
+  const { asked, card } = await raiseCard(c)
+  const no = sayOver(c, asked, 'no thanks')
+  assert.match((await replyOf(c, no)).reply, /^Declined/)
+  const closed = await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+  assert.equal(closed.outcome, 'rejected')
+  assert.match((await replyOf(c, asked)).reply, /left it alone/)
+})
+
+await check('cards: "yes" and a question in the same breath: both work', async () => {
+  const { asked, card } = await raiseCard(c)
+  const both = sayOver(c, asked, "yes, and what's on the telly")
+  const closed = await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+  assert.equal(closed.outcome, 'allowed-once')
+  assert.match((await replyOf(c, asked)).reply, /Approved and done/)
+  assert.match((await replyOf(c, both)).reply, /You said: what's on the telly/)
+})
+
+await check('cards: two cards waiting are both listed, and each is answered by its number', async () => {
+  const one = await raiseCard(c)
+  // Another request while the first card waits: that card is kept, and the new one shows a second.
+  const two = { asked: sayOver(c, undefined, 'test approval once more') }
+  assert.match((await replyOf(c, one.asked)).reply, /Card kept for later/)
+  two.card = await c.next(f => f.type === 'approval.request', 10_000)
+  const which = await replyOf(c, sayOver(c, two.asked, 'yes'))
+  assert.match(which.reply, /^Which card\? 1\) Test: pretend to tidy the desktop; 2\) Test: pretend to tidy the desktop\./)
+  const no = await replyOf(c, sayOver(c, undefined, 'the first one, no'))
+  assert.equal(no.reply, 'Declined: it was not done.')
+  assert.equal((await c.next(f => f.type === 'approval.closed' && f.approvalId === one.card.approvalId, 5_000)).outcome, 'rejected')
+  // One card left: a plain yes is for it.
+  const yes = await replyOf(c, sayOver(c, undefined, 'yes'))
+  assert.equal(yes.reply, 'Approved.')
+  assert.equal((await c.next(f => f.type === 'approval.closed' && f.approvalId === two.card.approvalId, 5_000)).outcome, 'allowed-once')
+  assert.match((await replyOf(c, two.asked)).reply, /Approved and done/)
+})
+
+await check('cards: a card nobody answers runs out as a no, says so, and the Ledger says expired', async () => {
+  const { asked, card } = await raiseCard(c)
+  const r = await replyOf(c, asked, 30_000)
+  assert.match(r.reply, /left it alone/)
+  assert.match(r.reply, /The card ran out after \d+ s without an answer, so it was not done/)
+  const closed = await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+  assert.equal(closed.outcome, 'cancelled')
+  // A kept card runs out too, with a line of its own.
+  const kept = await raiseCard(c)
+  const other = sayOver(c, kept.asked, 'something else entirely')
+  await replyOf(c, kept.asked)
+  await replyOf(c, other)
+  const late = await c.next(f => f.type === 'text' && /The card ran out after/.test(f.delta), 15_000)
+  assert.match(late.delta, /so it was not done: Test: pretend to tidy the desktop/)
+  assert.equal((await c.next(f => f.type === 'approval.closed' && f.approvalId === kept.card.approvalId, 5_000)).outcome, 'cancelled')
+  c.setApprovalAnswer('allowed-once')
+  const t = await turn(c, 'what did you do today')
+  assert.match(t.reply, /protected_test_action · .*asked, nobody answered in time/)
+  assert.match(t.reply, /protected_test_action · .*asked, you said yes \(testpc \(said\)\)/)
+  assert.match(t.reply, /protected_test_action · .*asked, you said no \(testpc \(said\)\)/)
+})
+
 await check('Dan\'s folder: listing runs on the PC with no card', async () => {
   c.drain()
   const t = await turn(c, 'list my dan folder')

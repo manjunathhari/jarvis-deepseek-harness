@@ -53,7 +53,9 @@ import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
 import { ChatLog } from './chat-log.js'
-import { guardSettings, onRequestWhileBusy, overLimit } from './turn-guard.js'
+import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
+import { cardsFor, expiredLine, parkedLine, parkedNote, readNamedReply, rerunText, waitingLine, whichLine } from './card-voice.js'
+
 import { WindowAcks } from './window-acks.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
@@ -126,10 +128,14 @@ interface Client {
   ownEnd?: 'silent' | 'replaced' | 'restart'
 }
 
+/** How long a stop waits for a new message from the same device while a card is up. */
+const CANCEL_GRACE_MS = 1_500
+
 interface ActiveTurn {
   requestId: string
   /** user: the device asked; helper: Dan speaks up because a helper finished. */
-  origin: 'user' | 'helper'
+  /** 'card': Dan carrying out a card the user said yes to after it was kept for later. */
+  origin: 'user' | 'helper' | 'card'
   /** The device that asked: the reply, approvals and windows go to it. */
   client: Client
   received: number
@@ -146,6 +152,10 @@ interface ActiveTurn {
   stopping?: boolean
   /** The tool call running now, if any (named when a stuck reply is stopped). */
   tool?: string
+  /** A card was raised in this reply: a message right after its answer waits for the action. */
+  hadCard?: boolean
+  /** Its card was kept for later when the user moved on: the reply ends as completed. */
+  parked?: boolean
 }
 
 interface PendingApproval {
@@ -161,6 +171,14 @@ interface PendingApproval {
   others: Set<string>
   /** The device whose answer closed the card, for the Ledger. */
   answeredOn?: string
+  /** What the card asks, for the line Dan's reply gets while a message waits for it. */
+  reason: string
+  /** A file change: only a tap (or a yes the app read) on the device that holds the folder counts. */
+  fileCard: boolean
+  toolName: string
+  fileAction?: unknown
+  /** Kept for later: the user moved on, the reply ended, the card stays on screen. */
+  parked?: boolean
   resolve: (outcome: 'allowed-once' | 'rejected' | 'cancelled') => void
 }
 
@@ -197,6 +215,143 @@ export function apply(ctx: Context): void {
   let turn: ActiveTurn | undefined
   let approval: PendingApproval | undefined
   const approvalFreed: Array<() => void> = []
+  // ── a card outlives what is said while it waits (docs/approval-cards.md) ──
+  /** Messages that arrived while a card waited: asked, in order, once the reply it belongs to ends. */
+  const held: Array<{ device: string; requestId: string; run: () => Promise<void> }> = []
+  let draining = false
+  /** A stop pressed (or sent by an older app just before a new message) while a card waits. */
+  const cancelGrace = new Map<string, NodeJS.Timeout>()
+  async function drainHeld(): Promise<void> {
+    if (draining) return
+    draining = true
+    try {
+      while (held.length > 0) {
+        await (turnDone ?? Promise.resolve())
+        // Another card came first: its close calls this again.
+        if (approval !== undefined) return
+        if (turn !== undefined) { await new Promise(r => setTimeout(r, 50)); continue }
+        const next = held.shift()!
+        await next.run().catch(() => undefined)
+      }
+    } finally {
+      draining = false
+    }
+  }
+  /** Cards kept for later (docs/approval-cards.md): oldest first; answered by tap or by voice. */
+  interface ParkedCard {
+    approvalId: string
+    frame: ServerFrame
+    reason: string
+    toolName: string
+    fileAction?: unknown
+    device: string
+    others: Set<string>
+    timer: NodeJS.Timeout
+  }
+  const parked: ParkedCard[] = []
+  /** A yes to a kept card: the one call Dan makes to carry it out runs without a new card. */
+  let preApproved: { toolName: string; fileAction?: unknown; approvalId: string } | undefined
+  const clientOf = (device: string): Client | undefined => [...clients.values()].find(c => isOpen(c) && c.device === device)
+  function closeCard(card: { approvalId: string; device: string; others: Set<string> }, outcome: 'allowed-once' | 'rejected' | 'cancelled'): void {
+    const closed: ServerFrame = { v: 1, type: 'approval.closed', approvalId: card.approvalId, outcome }
+    for (const other of clients.values()) {
+      if (!isOpen(other)) continue
+      if (other.device === card.device || other.phone || card.others.has(other.device)) sendTo(other, closed)
+    }
+    notifications.withdraw(`approval:${card.approvalId}`)
+  }
+  /** A line on a device's screen (and in the chat) without a model turn. */
+  function lineTo(device: string, line: string): void {
+    const t = turn
+    if (t !== undefined && t.client.device === device) {
+      if (t.reply.length < 20_000) t.reply += `\n\n${line}`
+      sendTo(t.client, { v: 1, type: 'text', requestId: t.requestId, delta: `\n\n${line}` })
+      return
+    }
+    const id = randomUUID()
+    const c = clientOf(device)
+    if (c !== undefined) {
+      sendTo(c, { v: 1, type: 'turn.start', requestId: id, origin: 'helper' })
+      sendTo(c, { v: 1, type: 'text', requestId: id, delta: line })
+      sendTo(c, { v: 1, type: 'turn.end', requestId: id, status: 'completed', timings: { received: Date.now(), firstText: 0, total: 0 } })
+    }
+    chat.add({ id: `${id}:dan`, who: 'dan', text: line, device, origin: 'helper' })
+  }
+  function recordCard(toolName: string, outcome: 'allowed' | 'denied' | 'expired', on?: string): void {
+    try {
+      activity.record({ kind: 'approval', tool: toolName, outcome, ...(on === undefined ? {} : { on }) })
+    } catch (error) {
+      ctx.logger.warn(`jarvis-relay: ledger: ${errorText(error)}`)
+    }
+  }
+  /** The user moved on while a card waited: keep the card, end the reply it belongs to. */
+  function parkLive(card: PendingApproval): Promise<void> {
+    card.parked = true
+    approval = undefined
+    for (const resolve of approvalFreed.splice(0)) resolve()
+    const expiresAt = (card.frame as { expiresAt?: number }).expiresAt ?? Date.now() + settings.approvalTimeoutMs
+    const kept: ParkedCard = {
+      approvalId: card.approvalId, frame: card.frame, reason: card.reason, toolName: card.toolName, fileAction: card.fileAction,
+      device: card.client.device, others: card.others,
+      timer: setTimeout(() => expireParked(card.approvalId), Math.max(0, expiresAt - Date.now())),
+    }
+    kept.timer.unref()
+    parked.push(kept)
+    ctx.logger.info(`jarvis-relay: card ${card.approvalId} kept for later (${card.toolName}); ${parked.length} waiting`)
+    const t = turn
+    let stopping: Promise<void> = Promise.resolve()
+    if (t !== undefined) {
+      t.parked = true
+      const line = parkedLine(card.reason)
+      if (t.reply.length < 20_000) t.reply += line
+      sendTo(t.client, { v: 1, type: 'text', requestId: t.requestId, delta: line })
+      stopping = stopTurn('the user moved on; the card is kept for later')
+    }
+    card.resolve('cancelled')
+    return stopping
+  }
+  function takeParked(approvalId: string): ParkedCard | undefined {
+    const i = parked.findIndex(p => p.approvalId === approvalId)
+    if (i < 0) return undefined
+    const [p] = parked.splice(i, 1)
+    clearTimeout(p.timer)
+    return p
+  }
+  function expireParked(approvalId: string): void {
+    const p = takeParked(approvalId)
+    if (p === undefined) return
+    closeCard(p, 'cancelled')
+    recordCard(p.toolName, 'expired')
+    const seconds = Math.round(settings.approvalTimeoutMs / 1000)
+    lineTo(p.device, expiredLine(p.reason, seconds))
+    notifications.post({
+      kind: 'approval', key: `approval:expired:${p.approvalId}`, title: 'Dan was stopped: nobody said yes',
+      lines: [`${p.reason} The card ran out after ${seconds} s without an answer, so it was not done.`],
+    })
+    flushNotifications()
+  }
+  /** A kept card answered (a tap, or a yes or a no said): a yes has Dan carry it out now. */
+  function answerParked(p: ParkedCard, yes: boolean, on: string, device: string): void {
+    if (takeParked(p.approvalId) === undefined) return
+    closeCard(p, yes ? 'allowed-once' : 'rejected')
+    recordCard(p.toolName, yes ? 'allowed' : 'denied', on)
+    ctx.logger.info(`jarvis-relay: kept card ${p.approvalId} answered ${yes ? 'yes' : 'no'} on ${on}`)
+    if (!yes) return
+    const requestId = randomUUID()
+    held.push({
+      device, requestId, run: async () => {
+        const c = clientOf(device) ?? clientOf(p.device)
+        if (c === undefined) { ctx.logger.warn(`jarvis-relay: kept card ${p.approvalId}: no device to carry it out for`); return }
+        preApproved = { toolName: p.toolName, fileAction: p.fileAction, approvalId: p.approvalId }
+        try {
+          await runTurn(c, requestId, rerunText(p.toolName, p.reason, p.fileAction), 'text', {}, 'card')
+        } finally {
+          preApproved = undefined
+        }
+      },
+    })
+    void drainHeld()
+  }
   // What the devices show as the chat, so a device that was closed can show it again.
   const chat = new ChatLog(
     process.env.JARVIS_CHAT_LOG ?? join(settings.dshHome, 'jarvis-chat', 'chat.jsonl'),
@@ -1512,6 +1667,14 @@ export function apply(ctx: Context): void {
       if (fileAction !== undefined && ours && fileDevice(fileTarget) === undefined) { note.how = 'no-device'; return 'cancelled' }
       let asker = fileAction !== undefined ? fileDevice(fileTarget) : turn?.client
       if (!ours) { note.skip = true; return next() }
+      // Carrying out a card the user said yes to after it was kept for later (its yes is in the Ledger).
+      const pre = preApproved
+      if (pre !== undefined && helper === undefined && req.toolName === pre.toolName && JSON.stringify(fileAction) === JSON.stringify(pre.fileAction)) {
+        preApproved = undefined
+        if (fileAction !== undefined) fileApprovals.shown(String(req.callId), pre.approvalId)
+        note.skip = true
+        return 'allowed-once'
+      }
       if (!isOpen(asker) && fileAction === undefined) {
         // The phone's link drops every minute or so: give the asking device a moment to come back,
         // then show the card on any device that is connected rather than nobody.
@@ -1566,7 +1729,8 @@ export function apply(ctx: Context): void {
           ...(fileAction === undefined ? {} : { action: fileAction }),
           ...(helper === undefined ? {} : { helperId: helper.id }),
         }
-        pending = { approvalId, client: asker, frame, others: new Set(), resolve }
+        pending = { approvalId, client: asker, frame, others: new Set(), reason: shownReason, fileCard: fileAction !== undefined, toolName: req.toolName, ...(fileAction === undefined ? {} : { fileAction }), resolve }
+        if (turn !== undefined && helper === undefined) turn.hadCard = true
         approval = pending
         const timer = setTimeout(() => { expired = true; resolve('cancelled') }, settings.approvalTimeoutMs)
         timer.unref()
@@ -1593,10 +1757,21 @@ export function apply(ctx: Context): void {
         })
         flushNotifications()
       })
+      // Kept for later: the card lives on in `parked`, and its answer is recorded there.
+      if (pending?.parked === true) { note.skip = true; return 'cancelled' }
       // Answered or expired: a buzz still waiting (quiet hours, no phone) would point at a card
       // that is gone, so it is not sent late.
       notifications.withdraw(`approval:${approvalId}`)
-      if (expired) note.how = 'expired'
+      if (expired) {
+        note.how = 'expired'
+        // Seen, not silent: the reply the card belongs to says that it ran out (and so the chat does).
+        const t = turn
+        if (t !== undefined && helper === undefined) {
+          const line = `\n\n${expiredLine(shownReason, Math.round(settings.approvalTimeoutMs / 1000))}`
+          if (t.reply.length < 20_000) t.reply += line
+          sendTo(t.client, { v: 1, type: 'text', requestId: t.requestId, delta: line })
+        }
+      }
       if (pending?.answeredOn !== undefined) note.on = pending.answeredOn
       // A card nobody answered in time is reported once, held by quiet hours like everything else:
       // the user should not find the work simply missing in the morning (docs/notifications.md).
@@ -1613,6 +1788,8 @@ export function apply(ctx: Context): void {
       shownTo = pending?.client ?? shownTo
       approval = undefined
       for (const resolve of approvalFreed.splice(0)) resolve()
+      // What was said while the card waited is asked now, once the reply ends.
+      if (held.length > 0) void drainHeld()
       const closed: ServerFrame = { v: 1, type: 'approval.closed', approvalId, outcome }
       sendTo(shownTo, closed)
       // The devices the card was mirrored to, and every phone: a phone that only got the buzz
@@ -1646,7 +1823,7 @@ export function apply(ctx: Context): void {
 
   let turnDone: Promise<void> | undefined
   let userWaiting = false
-  function runTurn(client: Client, requestId: string, text: string, via: Via, context: TurnContext = {}, origin: 'user' | 'helper' = 'user'): Promise<void> {
+  function runTurn(client: Client, requestId: string, text: string, via: Via, context: TurnContext = {}, origin: 'user' | 'helper' | 'card' = 'user'): Promise<void> {
     const done = runTurnInner(client, requestId, text, via, context, origin)
     const settled = done.catch(() => undefined)
     turnDone = settled
@@ -1710,7 +1887,7 @@ export function apply(ctx: Context): void {
     if (turn !== undefined && overLimit(life(turn), guard)) void stopTurn(`no sign of life for ${Math.round(guard.limitMs / 60_000)} min`)
   }, Math.min(30_000, guard.limitMs)).unref()
 
-  async function runTurnInner(client: Client, requestId: string, text: string, via: Via, context: TurnContext, origin: 'user' | 'helper'): Promise<void> {
+  async function runTurnInner(client: Client, requestId: string, text: string, via: Via, context: TurnContext, origin: 'user' | 'helper' | 'card'): Promise<void> {
     rotateIfNeeded()
     if (context.clock !== undefined) jeeves?.settings.sawZone(context.clock.tz)
     if (rotating !== undefined) await rotating
@@ -1734,13 +1911,22 @@ export function apply(ctx: Context): void {
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
     if (origin === 'user') { lastUserTurn = Date.now(); lastUserDevice = client.device; review.interrupt() }
-    sendTo(client, { v: 1, type: 'turn.start', requestId, ...(origin === 'helper' ? { origin } : {}) })
+    sendTo(client, { v: 1, type: 'turn.start', requestId, ...(origin === 'user' ? {} : { origin: 'helper' as const }) })
+    if (origin === 'card') active.hadCard = true
+    // Cards kept for later: Dan names them at the top of each reply (shown and spoken), and is told.
+    const waiting = origin === 'user' ? parked.map(p => p.reason) : []
+    if (waiting.length > 0) {
+      const line = waitingLine(waiting)
+      active.reply += line
+      sendTo(client, { v: 1, type: 'text', requestId, delta: line })
+    }
     if (origin === 'user') chat.add({ id: `${requestId}:me`, who: 'me', text, device: client.device })
     try {
       // Dan sees which device each request comes from, so he can fit replies and windows to it,
       // and hears about helpers that finished since his last turn.
       const update = origin === 'user' ? takeNotices() : ''
-      const said = `${deviceLine(client.phone, context.screen, context.clock, context.where)}\n${update ? `${update}\n` : ''}${text}`
+      const cardsNote = waiting.length > 0 ? `${parkedNote(waiting)}\n` : ''
+      const said = `${deviceLine(client.phone, context.screen, context.clock, context.where)}\n${update ? `${update}\n` : ''}${cardsNote}${text}`
       agent.followup(createUserMessage({ content: [{ type: 'text', text: said }], source: { kind: 'user' } }))
       await agent.whenIdle()
       await ctx.sessions.flush(agent.session)
@@ -1748,7 +1934,9 @@ export function apply(ctx: Context): void {
       active.endReason ??= 'error'
       active.endError ??= { code: 'TURN_FAILED', message: errorText(error) }
     }
-    const status = statusOf(active.endReason)
+    const ended = statusOf(active.endReason)
+    // A reply whose card was kept for later was stopped on purpose: it ended normally.
+    const status = active.parked === true && ended === 'cancelled' ? 'completed' : ended
     const now = Date.now()
     // active.client, not client: the device may have come back on a new link mid-reply.
     sendTo(active.client, {
@@ -1773,7 +1961,7 @@ export function apply(ctx: Context): void {
     if (active.reply.trim() !== '' || status !== 'completed') {
       chat.add({
         id: `${requestId}:dan`, who: 'dan', text: active.reply, device: active.client.device,
-        ...(status === 'completed' ? {} : { status }), ...(origin === 'helper' ? { origin } : {}),
+        ...(status === 'completed' ? {} : { status }), ...(origin === 'user' ? {} : { origin: 'helper' as const }),
       })
     }
     if (turn === active) turn = undefined
@@ -1893,6 +2081,11 @@ export function apply(ctx: Context): void {
         else if (approval.others.has(device)) send(approval.frame)
         else if (client.phone && !fileCard && send(approval.frame)) approval.others.add(device)
       }
+      // Cards kept for later, for this device (or mirrored to it).
+      for (const p of parked) {
+        if (p.device === device || p.others.has(device)) send(p.frame)
+        else if (client.phone && p.fileAction === undefined && send(p.frame)) p.others.add(device)
+      }
       // Notifications held by quiet hours, or waiting for a phone: they go out with the link up.
       flushNotifications(client.phone)
       // Helpers that finished while no device was connected.
@@ -1927,9 +2120,66 @@ export function apply(ctx: Context): void {
             void review.command(reviewCmd).then(m => ctx.logger.info(`jarvis-relay: morning review ${reviewCmd}: ${m}`))
             return
           }
-          const start = () => runTurn(client, requestId, frame.text, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where }).catch((error) => {
+          /** What is asked: the message, or what follows a yes or a no to a card. */
+          let asked = frame.text
+          const start = () => runTurn(client, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where }).catch((error) => {
             send({ v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
           })
+          const quick = (line: string) => {
+            send({ v: 1, type: 'turn.start', requestId })
+            send({ v: 1, type: 'text', requestId, delta: line })
+            send({ v: 1, type: 'turn.end', requestId, status: 'completed', timings: { received: Date.now(), firstText: 0, total: 0 } })
+            chat.add({ id: `${requestId}:me`, who: 'me', text: frame.text, device: client.device })
+            chat.add({ id: `${requestId}:dan`, who: 'dan', text: line, device: client.device })
+          }
+          // Cards waiting (docs/approval-cards.md): what is said never cancels one. A yes or a no
+          // answers it ("the second one, no", "yes to both"); anything else is answered at once,
+          // and a card still waiting on the running reply is kept for later.
+          const grace = cancelGrace.get(client.device)
+          if (grace !== undefined) { clearTimeout(grace); cancelGrace.delete(client.device) }
+          const live = approval !== undefined && !(approval.frame.type === 'approval.request' && approval.frame.helperId !== undefined) ? approval : undefined
+          const cards = [
+            ...parked.map(p => ({ id: p.approvalId, reason: p.reason, fileCard: p.fileAction !== undefined, device: p.device, kept: p as ParkedCard | undefined })),
+            ...(live === undefined ? [] : [{ id: live.approvalId, reason: live.reason, fileCard: live.fileCard, device: live.client.device, kept: undefined }]),
+          ]
+          if (cards.length > 0) {
+            const heard = readNamedReply(frame.text, cards.length)
+            if (heard.answer !== undefined) {
+              const which = cardsFor(heard, cards.length)
+              if (which === undefined) { quick(whichLine(cards.map(c => c.reason))); return }
+              const yes = heard.answer === 'yes'
+              const lines: string[] = []
+              for (const i of which) {
+                const card = cards[i]
+                const what = card.reason.trim().replace(/\.$/, '')
+                if (yes && card.fileCard) {
+                  // A file change only counts with a yes on the folder's own screen (the apps read a
+                  // spoken yes there themselves); a no from anywhere stops it.
+                  const where = card.device === client.device ? 'on this screen' : `on the ${clientOf(card.device)?.phone === true ? 'phone' : 'PC'}`
+                  lines.push(`${what}: a file change needs a tap on Approve ${where}.`)
+                  continue
+                }
+                const on = `${client.device} (said)`
+                if (card.kept !== undefined) answerParked(card.kept, yes, on, client.device)
+                else if (live !== undefined) { live.answeredOn ??= on; live.resolve(yes ? 'allowed-once' : 'rejected') }
+                lines.push(which.length === 1 ? (yes ? 'Approved.' : 'Declined: it was not done.') : `${yes ? 'Approved' : 'Declined'}: ${what}.`)
+              }
+              ctx.logger.info(`jarvis-relay: ${client.device} said ${heard.answer} to ${which.length} card(s) (${frame.via ?? 'text'})`)
+              if (heard.rest === '') { quick(lines.join(' ')); return }
+              send({ v: 1, type: 'text', requestId, delta: `${lines.join(' ')} ` })
+              asked = heard.rest
+            } else if (live !== undefined && turn !== undefined) {
+              // Something else while the running reply waits on its card: keep the card, answer now.
+              void parkLive(live).then(() => turnDone ?? Promise.resolve()).then(() => start())
+              return
+            }
+          }
+          if (turn !== undefined && turn.hadCard === true && turn.origin !== 'helper' && !isStopRequest(asked)) {
+            // The card was just answered and its reply is finishing: this is asked right after.
+            held.push({ device: client.device, requestId, run: start })
+            void drainHeld()
+            return
+          }
           if (turn?.origin === 'helper' && !userWaiting) {
             // The user speaks while Dan is announcing a helper: the user wins. Stop the
             // announcement (it is already in the conversation) and answer them.
@@ -1993,16 +2243,36 @@ export function apply(ctx: Context): void {
           sendJeeves()
           return
         }
-        case 'cancel':
+        case 'cancel': {
           // Any device may stop the running reply, whoever asked it (the force stop on the orb
           // and the phone): asked to stop, and dropped if it will not.
-          if (turn?.requestId === frame.requestId) void stopTurn(`${client.device} pressed stop`)
+          if (turn?.requestId !== frame.requestId) return
+          if (approval !== undefined || turn.hadCard === true) {
+            // A card is waiting (or was just answered). The apps send this stop just before every
+            // new message: if a message follows at once, the stop was only that and the card stays
+            // (docs/approval-cards.md). A real Force stop still stops, a moment later.
+            const id = frame.requestId
+            const old = cancelGrace.get(client.device)
+            if (old !== undefined) clearTimeout(old)
+            cancelGrace.set(client.device, setTimeout(() => {
+              cancelGrace.delete(client.device)
+              if (turn?.requestId === id) void stopTurn(`${client.device} pressed stop`)
+            }, CANCEL_GRACE_MS))
+            return
+          }
+          void stopTurn(`${client.device} pressed stop`)
           return
+        }
         case 'approval.answer':
           // The device that asked, or a phone the card was mirrored to: both are the user's.
           if (approval?.approvalId === frame.approvalId && (approval.client === client || approval.others.has(client.device))) {
             approval.answeredOn ??= client.device
             approval.resolve(frame.outcome)
+            return
+          }
+          {
+            const p = parked.find(k => k.approvalId === frame.approvalId)
+            if (p !== undefined && (p.device === client.device || p.others.has(client.device))) answerParked(p, frame.outcome === 'allowed-once', client.device, client.device)
           }
           return
         case 'client.hello':

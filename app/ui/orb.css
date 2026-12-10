@@ -362,3 +362,9 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 /* Alfred questions closed with the X, still unanswered: tap to show them again. */
 .waiting-btn { margin-right: 6px; padding: 2px 8px; border: 1px solid rgba(251,191,36,.45); border-radius: 999px; background: rgba(251,191,36,.12); color: #fbbf24; font-size: 11.5px; cursor: pointer; }
 .waiting-btn span { font-weight: 600; }
+
+/* Cards kept for later (docs/approval-cards.md): listed above the newest, each with its own answer. */
+.card-more-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px; max-height: 120px; overflow-y: auto; }
+.card-more { display: flex; align-items: center; gap: 6px; font-size: 12px; opacity: 0.85; }
+.card-more span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-more button.yes, .card-more button.no { flex: 0 0 auto; padding: 2px 8px; font-size: 12px; }

@@ -22,6 +22,8 @@ let currentRequest = null;
 // The reply Dan is busy with when it is not this phone's own (the PC, a helper, a reload).
 let blockedBy = null;
 let pendingApproval = null;
+/** A card came up during the running reply: a new message never stops that reply (docs/approval-cards.md). */
+let turnHasCard = false;
 let linkStatus = 'connecting';
 let voiceState = null;          // set by voice.js: listening / speaking / null
 let textStreaming = false;
@@ -245,7 +247,7 @@ function onHistory(f) {
     textStreaming = reply.text !== '';
   } else if (currentRequest && currentRequest === syncingWith) {
     // The reply this page was waiting for finished while the link was down.
-    currentRequest = null;
+    currentRequest = null; turnHasCard = false;
     textStreaming = false;
     redraw = true;
   }
@@ -277,9 +279,30 @@ function screenNow() {
 }
 async function send(text, { via = 'text' } = {}) {
   if (!text.trim()) return null;
-  if (currentRequest) await invoke('cancel', { requestId: currentRequest });
+  // Cards waiting: a yes or a no answers them here ("the second one, no", "yes to both"; a file
+  // change needs this device's own yes), and nothing said stops the reply a card came up in
+  // (docs/approval-cards.md). A yes that does not say which of several cards goes to the
+  // server, which asks.
+  const keepTurn = turnHasCard;
+  if (cardList.count() > 0) {
+    const said = window.DanCardVoice.readNamedReply(text, cardList.count());
+    const which = said.answer ? window.DanCardVoice.cardsFor(said, cardList.count()) : undefined;
+    if (which) {
+      const ids = cardList.ids();
+      for (const i of which) cardList.answer(ids[i], said.answer === 'yes');
+      refreshActivity();
+      if (!said.rest) {
+        finishMessage(addMessage('me', text.trim()), null);
+        finishMessage(addMessage('jarvis', said.answer === 'yes' ? 'Approved.' : 'Declined: it will not be done.'), null);
+        return currentRequest;
+      }
+      text = said.rest;
+    }
+  }
+  if (currentRequest && !keepTurn) await invoke('cancel', { requestId: currentRequest });
   const mine = addMessage('me', text.trim());
   try {
+    turnHasCard = false;
     currentRequest = await invoke('say', { text, via, screen: screenNow(), ...(await contextNow()) });
     mine.id = `${currentRequest}:me`; mine.keep = true; remember(mine);
     textStreaming = false;
@@ -340,11 +363,10 @@ function stop() {
 
 function answer(approve) {
   if (!pendingApproval) return;
-  invoke('answer_approval', { approvalId: pendingApproval, approve });
-  pendingApproval = null;
-  $('approval').hidden = true;
+  cardList.answer(pendingApproval, approve);
   refreshActivity();
 }
+const cardList = window.DanCardVoice.makeCardList({ $, invoke, onChange: (top) => { pendingApproval = top; } });
 $('approve').addEventListener('click', () => answer(true));
 $('reject').addEventListener('click', () => answer(false));
 
@@ -416,33 +438,19 @@ listen('jarvis-frame', ({ payload: f }) => {
         byRequest.delete(f.requestId);
       }
       if (f.requestId !== currentRequest) break;
-      currentRequest = null;
+      currentRequest = null; turnHasCard = false;
       textStreaming = false;
       refreshActivity();
       break;
     case 'approval.request':
-      pendingApproval = f.approvalId;
-      $('approval-reason').textContent = f.reason;
-      // A change in the phone's Dan folder: what the phone itself read from the action it will carry out.
-      $('approval-action').hidden = !f.card;
-      $('approval-action-title').textContent = f.card?.title ?? '';
-      $('approval-action-detail').textContent = f.card?.detail ?? '';
-      $('approval-action-detail').hidden = !f.card?.detail;
-      $('approval').hidden = false;
-      // Shown again after a reconnect while it is still open; gone when it expires.
-      clearTimeout(answer.expiry);
-      answer.expiry = setTimeout(() => {
-        if (pendingApproval === f.approvalId) { pendingApproval = null; $('approval').hidden = true; refreshActivity(); }
-      }, Math.min(Math.max((f.expiresAt ?? 0) - Date.now(), 5_000), 10 * 60_000));
+      if (currentRequest) turnHasCard = true;
+      cardList.add(f);
       navigator.vibrate?.(60);
       refreshActivity();
       break;
     case 'approval.closed':
-      if (pendingApproval === f.approvalId) {
-        pendingApproval = null;
-        $('approval').hidden = true;
-        refreshActivity();
-      }
+      cardList.remove(f.approvalId);
+      refreshActivity();
       break;
     case 'busy': {
       blockedBy = f.activeRequestId ?? null;
@@ -463,7 +471,7 @@ listen('jarvis-frame', ({ payload: f }) => {
       if (f.code === 'BAD_SETTINGS') { note(`Not saved: ${f.message}`, true); break; }
       if (m) { finishMessage(m, f.message, true); byRequest.delete(f.requestId); }
       else addMessage('jarvis', f.message).el.classList.add('error');
-      if (f.requestId && f.requestId === currentRequest) { currentRequest = null; textStreaming = false; refreshActivity(); }
+      if (f.requestId && f.requestId === currentRequest) { currentRequest = null; turnHasCard = false; textStreaming = false; refreshActivity(); }
       break;
   }
 });
