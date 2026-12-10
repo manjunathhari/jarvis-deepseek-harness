@@ -35,8 +35,10 @@ user action on a tailnet device) creates a session.
 
 ## Dan's access (policy, 10 Dec 2026)
 
-Dan may call `sightglass_ask` freely: start with `now`, then ask whichever kinds answer the
-question — `capability`, `tools`, `plugins`, `errors`, `config`, `model`, `logs`, `health`, `ui`,
+Dan may call `sightglass_ask` freely. For status questions ("what's going on?", "anything wrong?")
+he starts with `now`; for a narrow question he goes straight to the kind that answers it (Manj's
+choice, 10 Dec: `now` runs every health check, so it is not a preamble to every ask). He asks whichever
+kinds answer the question — `capability`, `tools`, `plugins`, `errors`, `config`, `model`, `logs`, `health`, `ui`,
 `resources`, `code`, `changes`, `secrets`, `sessions`, `trace` — several in one turn. He quotes each
 answer as given.
 
