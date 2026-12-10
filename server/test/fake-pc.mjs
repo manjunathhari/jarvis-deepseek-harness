@@ -3,7 +3,7 @@
 // The go/no-go checks of the spike: send, stream, cancel, approvals, windows, auth.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import WebSocket from 'ws'
 
@@ -783,6 +783,37 @@ await check('ledger: lists the cards Dan showed and how they were answered', asy
   assert.match(t.reply, /protected_test_action · .*asked, you said yes \(/)
   assert.match(t.reply, /protected_test_action · .*asked, you said no \(/)
   return t.reply.split('\n')[0]
+})
+
+await check('adversary: drafts a case from failures, a no adds nothing, a yes adds it and the eval loads it', async () => {
+  // Two failed room_tile calls in today's activity log (the relay reads the files as they are).
+  const home = process.env.DSH_HOME
+  const day = new Date().toISOString().slice(0, 10)
+  const t0 = Date.now()
+  mkdirSync(join(home, 'jarvis-activity'), { recursive: true })
+  appendFileSync(join(home, 'jarvis-activity', `${day}.jsonl`),
+    `${JSON.stringify({ t: t0 - 2000, kind: 'tool', name: 'room_tile', ok: false, ms: 15000, error: 'the PC did not confirm' })}\n`
+    + `${JSON.stringify({ t: t0 - 1000, kind: 'tool', name: 'room_tile', ok: false, ms: 15000, error: 'the PC did not confirm' })}\n`)
+  const cases = join(home, 'jarvis-eval', 'cases')
+  const list = await turn(c, 'what did i get wrong this week')
+  assert.match(list.reply, /p1 \(h1, medium\): "make the weather tile twice as big"/)
+  // The list writes no case.
+  const count = () => (existsSync(cases) ? readdirSync(cases).filter(n => n.endsWith('.json')).length : 0)
+  const before = count()
+  c.setApprovalAnswer('rejected')
+  const no = await turn(c, 'add candidate p1 to the eval')
+  assert.match(no.reply, /Not approved \(rejected\): nothing was added/)
+  assert.equal(count(), before)
+  c.setApprovalAnswer('allowed-once')
+  const yes = await turn(c, 'add candidate p1 to the eval')
+  const id = /Added (c\d+-make-the-weather-tile-twice-as)\./.exec(yes.reply)?.[1]
+  assert.ok(id, yes.reply)
+  const added = JSON.parse(readFileSync(join(cases, `${id}.json`), 'utf8'))
+  assert.deepEqual(added.must, ['calls room_tile'])
+  assert.equal(statSync(join(cases, `${id}.json`)).mode & 0o777, 0o600)
+  const report = await turn(c, 'what has adversary added')
+  assert.match(report.reply, new RegExp(`1 case added \\(${id}\\)`))
+  return id
 })
 
 await check('cancel stops a reply mid-sentence', async () => {
