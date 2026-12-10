@@ -1,8 +1,8 @@
 # Morning Room
 
 Dan's news dashboard: a room of tiles that shows the weather, the story most outlets are
-covering, headlines for the world, India and Bengaluru & Karnataka, a ticker, and a YouTube
-player for live news channels. It opens as a big window on the PC and as a card on the phone.
+covering, headlines for the world, India, Bengaluru & Karnataka and sport, a ticker, and a
+YouTube player for live news channels. It opens as a big window on the PC and as a card on the phone.
 
 There are no fixed slots. The user can move, resize, expand, fold, remove and add tiles by
 hand, and Dan can do the same with `room_tile`. The layout is saved on the server, one for the
@@ -284,6 +284,26 @@ the monitor's work area. Its spot, size and pin are remembered by title on the P
 monitor that is gone comes back on the primary one. `close_window` on it brings the tile
 home. The room window and its band are placed the same way (they were always in the list).
 A tile inside the room cannot be placed alone: only the whole room window moves.
+
+## The sport tile
+
+The sport headlines (the sport scope in `sources.json`, The Hindu Sport) get a tile of their
+own: a **headlines** tile with `scope: "sport"`, exactly like world, India and Bengaluru, so it
+inherits every tile action, a tap opens the article, and a feed that fails keeps its last items
+and shows the note ("The Hindu feed is down"). Only this tile shows the feed's own category
+(Cricket, Football, Tennis, Badminton, Sport) between the source and the age; the world, India
+and Bengaluru rows keep exactly the source-and-age line they had, though their feeds carry
+categories too.
+
+- **Default:** added at the end of both the PC board (`t-sport`, 4×4) and the phone's one-column
+  stack, below everything that was already there, so nothing existing moves.
+- **Saved layouts are not migrated.** A room that already has a saved layout keeps exactly what
+  the user arranged; the tile is added with `room_tile add type sport`, or `reset` brings the
+  default back. `type sport` is a shorthand the relay turns into `{type: "headlines", scope: "sport"}`.
+  The sport feed is always in the room's snapshot, even with no sport tile, so a tile added to a
+  room that is already open fills at once (a tile change sends only the new layout).
+- **Not in the review.** The spoken review still reads weather, most covered, world, India,
+  Bengaluru and the live-channel offer; sport is not mentioned unless the user asks for it later.
 
 ## Not yet
 

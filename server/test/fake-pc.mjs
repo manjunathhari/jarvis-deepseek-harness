@@ -758,11 +758,13 @@ if (process.env.EXPECT_MORNING) {
     assert.equal(t.status, 'completed')
     room = [...c.windows.values()].find(w => w.kind === 'morning')
     assert.ok(room, 'a morning window opened')
-    assert.equal(room.room.layout.tiles.length, 8)
+    assert.equal(room.room.layout.tiles.length, 9)
     assert.deepEqual(room.room.layout.tiles.filter(x => x.type === 'player').map(x => x.id), ['t-player', 't-player-2'])
+    const sport = room.room.layout.tiles.at(-1)
+    assert.deepEqual([sport.id, sport.type, sport.scope, sport.title], ['t-sport', 'headlines', 'sport', 'Sport'], 'a sport tile at the end')
     assert.equal(room.room.weather.place, 'Bengaluru')
     assert.ok(room.room.quota && typeof room.room.quota.cap === 'number', 'a current app gets the quota field')
-    assert.match(t.reply, /Opened the Morning Room on the PC \(8 tiles\)\. Weather in Bengaluru: 24°C/)
+    assert.match(t.reply, /Opened the Morning Room on the PC \(9 tiles\)\. Weather in Bengaluru: 24°C/)
     assert.match(t.reply, /Most covered: Magnitude 7\.1 earthquake strikes off Japan coast \(5 outlets\)/)
     assert.match(t.reply, /NDTV feed is down/)
     return `${room.windowId}, first word ${t.firstWordMs} ms`
@@ -818,6 +820,64 @@ if (process.env.EXPECT_MORNING) {
     assert.match(t.reply, /Cricket/)
     assert.match(t.reply, /Football/)
     assert.match(t.reply, /Tennis/)
+  })
+
+  await check('morning: the sport tile shows the sport feed and is added, moved, resized, folded, restored and removed', async () => {
+    c.drain()
+    const sportOf = (layout) => layout.tiles.filter(t => t.type === 'headlines' && t.scope === 'sport')
+    const savedLayout = () => get('/v1/layout?device=pc')
+    /** Wait until the saved layout says so (the service applies the change inside the turn). */
+    const until = async (what, ok) => {
+      let layout = await savedLayout()
+      for (let i = 0; i < 40 && !ok(layout); i++) {
+        await new Promise(r => setTimeout(r, 100))
+        layout = await savedLayout()
+      }
+      if (!ok(layout)) throw new Error(`${what}: the saved layout never changed (sport tiles: ${JSON.stringify(sportOf(layout).map(t => [t.id, t.scope, t.state]))})`)
+      return layout
+    }
+    const say = async (what, text) => { try { return await turn(c, text) } catch (e) { throw new Error(`${what}: ${e.message}`) } }
+    const redrawn = async (what, pred) => {
+      try { return await c.next(x => x.type === 'window.update' && x.windowId === room.windowId && x.room?.layout && pred(x.room.layout), 5_000) }
+      catch (e) { throw new Error(`the room was not redrawn after ${what}: ${e.message}`) }
+    }
+    // The room that opened already ends with the sport tile, and the snapshot carries its feed.
+    const initial = await savedLayout()
+    assert.deepEqual([initial.tiles.at(-1).id, initial.tiles.at(-1).title], ['t-sport', 'Sport'], 'the default board ends with the sport tile')
+    assert.deepEqual([sportOf(initial)[0].type, sportOf(initial)[0].scope, sportOf(initial)[0].w, sportOf(initial)[0].h], ['headlines', 'sport', 4, 4])
+    const feed = (await get('/v1/snapshot?device=pc')).feeds.find(f => f.scope === 'sport')
+    assert.ok(feed, 'the snapshot carries the sport feed')
+    assert.ok(feed.items.length >= 5, `expected at least five sport items, got ${feed.items.length}`)
+    assert.ok(feed.items.every(i => i.source && i.category && i.published > 0), 'every sport row has a source, a category and a time')
+    assert.match((await say('list', 'which tiles are out')).reply, /t-sport Sport at column/)
+    // Remove the default one, then add one through room_tile: type sport becomes a headlines tile.
+    await say('remove', 'remove the sports tile')
+    await until('removed', l => sportOf(l).length === 0)
+    // The feed is still in the snapshot with no sport tile: a room that is already open gets only
+    // the new layout when a tile is added, so the tile must fill in without being reopened.
+    const kept = (await get('/v1/snapshot?device=pc')).feeds.find(f => f.scope === 'sport')
+    assert.ok(kept && kept.items.length >= 5, 'the sport feed stays in the snapshot without its tile')
+    await say('add', 'add a sports tile')
+    const added = sportOf(await until('added', l => sportOf(l).length === 1))[0]
+    assert.equal(added.title, 'Sport')
+    await redrawn('add', l => sportOf(l).length === 1)
+    assert.match((await say('list again', 'which tiles are out')).reply, new RegExp(`${added.id} Sport at column`))
+    // Resize, fold, show again and move all act on it like any other tile.
+    await say('resize', 'make the sports tile wider')
+    assert.equal(sportOf(await until('resized', l => sportOf(l)[0]?.w === 6))[0].w, 6)
+    await say('fold', 'fold the sports tile')
+    assert.equal(sportOf(await until('folded', l => sportOf(l)[0]?.state === 'collapsed'))[0].state, 'collapsed')
+    await say('show again', 'show the sports tile again')
+    assert.equal(sportOf(await until('shown', l => sportOf(l)[0]?.state === 'normal'))[0].state, 'normal')
+    await say('move', 'move the sports tile to the top left')
+    const moved = sportOf(await until('moved', l => sportOf(l)[0]?.x === 0 && sportOf(l)[0]?.y === 0))[0]
+    assert.deepEqual([moved.x, moved.y], [0, 0])
+    // Removed for good, then added back so the room still ends with one.
+    await say('remove again', 'remove the sports tile')
+    await until('removed again', l => sportOf(l).length === 0)
+    await say('add back', 'add a sports tile')
+    await until('added back', l => sportOf(l).length === 1)
+    await redrawn('add back', l => sportOf(l).length === 1)
   })
 
   await check('morning: the most-covered story, with its outlets', async () => {

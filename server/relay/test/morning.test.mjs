@@ -2,7 +2,7 @@
 // tile lookup and the room.event frame.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { MorningClient, MorningError, PlayerDefaultsStore, choosePlayer, makeRoomOps, findChannel, matchPlayers, playersText, channelChangeText, channelListText, clock, digestText, findTile, handleRoomEvent, openText, tilesOutText, waitTiles, plain, playerText, resetText, scopeOf, searchText, subscribers, topText } from '../src/morning.ts'
+import { MorningClient, MorningError, PlayerDefaultsStore, addTileOp, choosePlayer, makeRoomOps, findChannel, matchPlayers, playersText, channelChangeText, channelListText, clock, digestText, findTile, handleRoomEvent, openText, tilesOutText, waitTiles, plain, playerText, resetText, scopeOf, searchText, subscribers, topText } from '../src/morning.ts'
 import { parseClientFrame } from '../src/protocol.ts'
 
 const now = Date.UTC(2026, 11, 6, 6, 0) // ms
@@ -29,6 +29,17 @@ test('tiles are found by id, type, scope or title', () => {
   assert.equal(findTile(layout, 'weather').id, 't-weather')
   assert.equal(findTile(layout, 'stocks'), undefined)
   assert.equal(findTile(layout, ''), undefined)
+})
+
+test('a sport tile is a headlines tile with the sport scope', () => {
+  const withSport = { tiles: [...layout.tiles, { id: 't-sport', type: 'headlines', title: 'Sport', scope: 'sport', x: 0, y: 15, w: 4, h: 4, state: 'normal' }] }
+  assert.equal(findTile(withSport, 'sport').id, 't-sport')
+  assert.equal(findTile(withSport, 'the sports tile').id, 't-sport')
+  // room_tile add with type sport becomes the headlines tile the service knows, scope sport.
+  assert.deepEqual(addTileOp('sport', undefined), { type: 'headlines', scope: 'sport' })
+  assert.deepEqual(addTileOp('sport', 'india'), { type: 'headlines', scope: 'sport' })
+  assert.deepEqual(addTileOp('headlines', 'sports'), { type: 'headlines', scope: 'sport' })
+  assert.deepEqual(addTileOp('weather', undefined), { type: 'weather' })
 })
 
 test('scopes are read loosely', () => {
