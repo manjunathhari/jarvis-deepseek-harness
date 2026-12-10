@@ -77,6 +77,10 @@ import { Board, readSettings as readSightglassSettings, registerSightglassPage }
 import { SIGHTGLASS_RULES, registerSightglassTools } from './sightglass-tools.js'
 import { clientPlugins, surfaces, type ClientRegistry } from './surfaces.js'
 import { pinnedBundles } from './sightglass-questions.js'
+import { nowLive, readCode, resourceFacts, secretRows } from './sightglass-sources.js'
+import { ChangeJournal } from './changes.js'
+import { cgroupUse } from './cgroup.js'
+import { FIRST_WORD_BUDGET_MS } from './performance.js'
 import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools } from './eval.js'
 import { registerHistoryTools } from './history.js'
@@ -431,6 +435,12 @@ export function apply(ctx: Context): void {
       }
       const result = await ack.done
       if (result.ok && frame.type === 'window.open') openWindows.set(windowId, { kind: frame.kind, title: frame.title, owner: target?.ws })
+      // Sightglass's "trace" reads what happened to each window (surfaces.ts).
+      if (frame.type === 'window.open') surfaces.window({ kind: frame.kind, windowId, device: target?.device ?? 'unknown', event: result.ok ? 'opened' : 'refused', ...(result.ok || result.error === undefined ? {} : { detail: result.error }) })
+      if (result.ok && frame.type === 'window.close') {
+        const w = openWindows.get(windowId)
+        if (w !== undefined) surfaces.window({ kind: w.kind, windowId, device: target?.device ?? 'unknown', event: 'closed-dan' })
+      }
       if (result.ok && frame.type === 'window.update' && frame.title !== undefined) {
         const w = openWindows.get(windowId)
         if (w) w.title = frame.title
@@ -1086,6 +1096,28 @@ export function apply(ctx: Context): void {
       c.effect(() => () => { clientRegistry = undefined })
     })
     let board: Board | undefined
+    // The change journal ("changes"): a look at each start and every 5 min, only while the board is on.
+    let journal: ChangeJournal | undefined
+    const brainModel = () => {
+      const text = routeOf(brain.modelFor('text'), fallback.provider)
+      return { provider: text.provider, id: text.model, voiceId: routeOf(brain.modelFor('voice'), fallback.provider).model }
+    }
+    if (sgSettings.on) {
+      try {
+        journal = new ChangeJournal(settings.dshHome, { env: process.env, model: brainModel, profileDir, dshVersion: () => dshVersion, now: Date.now })
+        // DSH's version is read once the loader is done; the first look waits a moment for it.
+        setTimeout(() => {
+          try {
+            const n = journal?.start() ?? 0
+            if (n > 0) process.stdout.write(`jarvis-relay: sightglass: ${n} change${n === 1 ? '' : 's'} since the last start, in the change journal\n`)
+          } catch (error) { process.stdout.write(`jarvis-relay: sightglass: change journal off (${errorText(error)})\n`) }
+        }, 20_000).unref()
+      } catch (error) {
+        journal = undefined
+        process.stdout.write(`jarvis-relay: sightglass: change journal off (${errorText(error)})\n`)
+      }
+    }
+    const alfredRead = alfred === undefined ? undefined : alfred.read
     if (sgSettings.on) {
       try {
         board = new Board({
@@ -1108,9 +1140,31 @@ export function apply(ctx: Context): void {
                 ...(clientRegistry === undefined ? {} : { clientPlugins: clientPlugins(clientRegistry, { profileDir, pinned: pinnedBundles(profileDir) }) }),
               }
             },
-            model: () => {
-              const text = routeOf(brain.modelFor('text'), fallback.provider)
-              return { provider: text.provider, id: text.model, voiceId: routeOf(brain.modelFor('voice'), fallback.provider).model }
+            model: brainModel,
+            // The later kinds (sightglass-kinds.ts): live state, read-only.
+            live: () => nowLive({
+              now: Date.now,
+              jobs: () => alfred?.store.all() ?? [],
+              helpers: () => helpers.manager.all().map(h => ({ id: h.id, role: h.role, state: h.state, createdAt: h.createdAt, ...(h.startedAt ? { startedAt: h.startedAt } : {}), ...(h.endedAt ? { endedAt: h.endedAt } : {}) })),
+              cards: () => [
+                ...(approval === undefined ? [] : [{ tool: approval.toolName, reason: approval.reason, device: approval.client.device, kept: false }]),
+                ...parked.map(p => ({ tool: p.toolName, reason: p.reason, device: p.device, kept: true })),
+              ],
+              firstWords: () => activity.read(1).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [e.event.firstTextMs] : [])),
+              budgetMs: FIRST_WORD_BUDGET_MS,
+            }),
+            resources: () => resourceFacts({ own: () => cgroupUse(500), ...(alfredRead ? { alfred: alfredRead } : {}), jobs: () => alfred?.store.all() ?? [], ...(process.env.JARVIS_COMMIT ? { commit: process.env.JARVIS_COMMIT } : {}) }),
+            composeFile: process.env.JARVIS_COMPOSE_FILE || '/opt/jarvis/compose.yaml',
+            ...(alfredRead ? { code: (q: Parameters<typeof readCode>[1]) => readCode(alfredRead, q) } : {}),
+            ...(journal ? { changes: (hours: number) => journal!.read(hours) } : {}),
+            secrets: () => secretRows({ env: process.env, cookies: () => cookiesInfo(), ...(alfredRead ? { alfred: alfredRead } : {}), now: Date.now }),
+            trace: {
+              health: () => buildChecks(healthDeps(undefined)),
+              windows: () => surfaces.windows(),
+              clients: () => surfaces.clients(),
+              refusals: () => surfaces.refusals(),
+              windowKinds: WINDOW_KINDS,
+              book: () => errorBook,
             },
           },
           report: entry => { errorBook?.add([entry]) },
@@ -1132,7 +1186,7 @@ export function apply(ctx: Context): void {
       offReason: () => (!sgSettings.on ? 'board off (SIGHTGLASS=0)' : board === undefined ? 'the board could not start' : !page.served() ? 'no admin web server' : undefined),
       address: () => page.address(),
     })
-    ctx.effect(() => () => board?.dispose())
+    ctx.effect(() => () => { board?.dispose(); journal?.dispose() })
     return { on: board !== undefined }
   })()
   // Performance numbers from the activity log (docs/performance.md). Off with JARVIS_PERFORMANCE=0.
@@ -2337,11 +2391,14 @@ export function apply(ctx: Context): void {
           // The phone app has the notification: it leaves the queue (docs/notifications.md).
           if (client.phone) notifications.ack(frame.id)
           return
-        case 'window.closed':
+        case 'window.closed': {
           if (review.active && review.windowId === frame.windowId) void review.command('stop')
+          const closing = openWindows.get(frame.windowId)
+          if (closing !== undefined) surfaces.window({ kind: closing.kind, windowId: frame.windowId, device: client.device, event: 'closed-app' })
           openWindows.delete(frame.windowId)
           for (const [d, w] of room.windows) if (w === frame.windowId) room.windows.delete(d)
           return
+        }
         case 'room.event': {
           // Only from the device that has that room open.
           const w = openWindows.get(frame.windowId)
@@ -2402,7 +2459,11 @@ export function apply(ctx: Context): void {
         clients.delete(ws)
         // A dropped link keeps its open approval card until it expires: the device may be back
         // in a moment (the phone's link drops often) and is shown the card again.
-        for (const [windowId, w] of openWindows) if (w.owner === ws) openWindows.delete(windowId)
+        for (const [windowId, w] of openWindows) {
+          if (w.owner !== ws) continue
+          surfaces.window({ kind: w.kind, windowId, device, event: 'lost', detail: `link ${endOf(code, reason.toString('utf8'), client.ownEnd).end}` })
+          openWindows.delete(windowId)
+        }
         ctx.logger.info(`jarvis-relay: ${device} disconnected`)
       }
     })

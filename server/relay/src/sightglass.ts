@@ -20,6 +20,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { liveAddress } from './browse-live.ts'
 import { KINDS, ask as askQuestion, leaksSecret, scrub, secretValues, type Answer, type AskParams, type QuestionDeps } from './sightglass-questions.ts'
 import { SIGHTGLASS_HTML } from './sightglass-page.ts'
+import { readSessions } from './sightglass-kinds.ts'
 import { surfaces } from './surfaces.ts'
 
 export const BASE = '/jarvis-sightglass'
@@ -164,6 +165,9 @@ export class Board {
       serverLog: opts.settings.serverLog,
       maxLines: opts.settings.maxLines,
       board: { on: opts.settings.on, idleSeconds: opts.settings.idleSeconds, graceSeconds: opts.settings.graceSeconds },
+      // "now" lists the open board's pending proposals; "sessions" reads the board's own logs.
+      proposals: () => (this.live()?.proposals ?? []).filter(p => p.status === 'pending').map(p => ({ id: p.id, title: p.title, risk: p.risk })),
+      sessions: () => readSessions(this.sessionsDir),
     }
     this.secrets = secretValues(opts.deps.env)
     this.sessionsDir = join(opts.settings.dir, 'sessions')

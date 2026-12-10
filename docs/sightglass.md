@@ -62,10 +62,22 @@ own wording of the question, plus Dan's one-line "why" labelled as his.
 | `logs` | `pattern` (required: `startup`, `plugin`, `tool`, `model`), `since` 1–60 min (10) | `SIGHTGLASS_SERVER_LOG` only, the last 512 KB, at most 40 lines, each shown as quoted data behind a `│` gutter. Lines with a leading ISO time get the window; lines without one are counted and shown apart as "with no timestamp (possibly older)" |
 | `health` | `scope` (health_check's scopes, default all) | the same checks `health_check` runs: the summary line and only what is not ok |
 | `ui` | none | the surfaces each part registers ([below](#ui-the-surfaces)): the relay's web routes, the admin screen's client plugins (DSH's client module table) and settings pages, the window kinds the harness sends, each app's build and the windows (PC) or cards and notifications (phone) it shows, windows an app refused, and anything registered but never reachable |
+| `now` | none | **Ask this one for "what's going on?" or "anything wrong?"** Three sections, each with a count and "nothing" when empty: WHAT IS HAPPENING (open Alfred jobs and their current step, running helpers, jobs that ended in the last hour), WHAT IS WAITING FOR YOU (pending and parked approval cards, Alfred plans and receipts awaiting a yes, Alfred's open questions, this board's pending proposals), WHAT IS BROKEN (failing health checks, the newest fatal error in 7 days, Dan's first word over its 2 s budget this hour, checks that hit their own time limit). No request or message text, only ids, states and steps |
+| `resources` | none | the box's cores and memory; each service's declared limits from the deployment file shipped in the image (`/opt/jarvis/compose.yaml`, with the image's commit); use from the relay's own cgroup and Alfred's worker (`GET /resources`). The relay has no Docker socket by design, so every other service's use is "not known". The last finished run of each GitHub workflow on main (through the gate, `/board/ci`) and Alfred's newest 4 test runs with their durations |
+| `code` | `op` (`files`, `grep`, `read`), `path`, `text` (2–100), `from`/`to` | the repository's main branch in the gate's mirror, by `git ls-tree`, `git grep -F -i` and `git cat-file` only (gate `/board/code`, the mirror refreshed at most every 10 min). At most 80 files, 40 hits, 50 lines per read; no binary or files over 400 KB. Any other op is refused in one line: "the board only reads code …; it never writes or runs anything". Answers pass the redactor |
+| `changes` | `hours` 1–168 (24) | the change journal (`$DSH_HOME/jarvis-changes.jsonl`, 30 days, 2000 lines): config (`JARVIS_*`, `SIGHTGLASS_*`, `DSH_*`, `ALFRED_*` and any key or token, which is kept only as an 8-hex fingerprint and shown as "changed (value not kept: a secret)"), Dan's model, plugins and their versions, the images (DSH, image commit, relay), and profile files rewritten. Looked at each start and every 5 min; a change found at a start says so, with "changed after" the last look |
+| `secrets` | none | presence only, never a value: each key's set/not set, provider, where it lives (relay or Alfred's gate) and expiry: the GitHub token's from GitHub's own expiry header (or "refused (401)"), the YouTube cookies' from the cookie file, "does not expire" or "expiry not known (the provider does not say)" otherwise |
+| `sessions` | `session` (an id), or `limit` 1–10 (5) and `text` 2–60 | the board's own session logs: the last sessions with their questions, answers' first lines and proposals; one session in full; or the sessions that mention a word |
+| `trace` | `item` (a check id, window kind or `room.*`) | the chain behind it from records only: the window journal (opened, refused, closed from the app, closed by Dan, lost with the link; newest 60, in `jarvis-surfaces.json`), each app's hello, the health checks and the error book's text. A cause when the records give one, "Fine" for a working item, otherwise "Not known" |
 
 Every answer has a status: `ok`, `unknown` ("Not known: …", the system being honest, never a
 guess), `refused` (one line saying what is allowed), or `closed` (the board is not open, with the
 address).
+
+The seven kinds after `ui` were added 10 Dec (Manj's "now view and six more kinds"). They are
+read-only like the rest; a test (`server/relay/test/sightglass-more.test.mjs`, A8) asks each one and
+checks that no file but the board's session log changed and that Alfred only got GETs. The gate's
+`/board/code`, `/board/ci` and `/board/secrets` and the worker's `/resources` are relay-only reads.
 
 ### ui: the surfaces
 
@@ -111,7 +123,7 @@ tokens, passwords, cookies, device ids or paths. Extend it by review.
 
 ### What the board refuses
 
-Free text, paths, globs, commands; `logs` without a pattern from the list; whole-log dumps; config
+Free text, globs, commands, and paths outside `code`; a `code` op other than files, grep or read; `logs` without a pattern from the list; whole-log dumps; config
 keys off the allowlist ("all config" is the allowlist); a text search in `errors`; anything while
 the board is closed.
 

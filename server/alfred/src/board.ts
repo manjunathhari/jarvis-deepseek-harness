@@ -7,7 +7,7 @@
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed'
 export interface BoardTodo { content: string; status: TodoStatus }
-export interface BoardRun { cmd: string; pass: boolean; by: string; at: string; tail?: string[] }
+export interface BoardRun { cmd: string; pass: boolean; by: string; at: string; tail?: string[]; /** How long it ran, when known. */ ms?: number }
 /** One of Alfred's helpers (subagents): who, what it was given, what it did last, and whether it has finished. */
 export interface BoardHelper { name: string; task?: string; action?: string; at?: string; done: boolean }
 export interface Board {

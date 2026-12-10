@@ -18,7 +18,7 @@ export interface JobBoard {
   todos: Array<{ content: string; status: TodoStatus }>
   action?: string
   actionAt?: string
-  runs: Array<{ cmd: string; pass: boolean; by: string; at: string; tail?: string[] }>
+  runs: Array<{ cmd: string; pass: boolean; by: string; at: string; tail?: string[]; ms?: number }>
   lastError?: { what: string; at: string; lines: string[] }
   failure?: { step: string; error: string; log: string[] }
   /** Alfred's helpers (subagents): name, task, last action, finished or not. */
@@ -53,7 +53,8 @@ export function cleanBoard(raw: unknown): JobBoard | undefined {
     const cmd = str(x?.cmd, 200)
     if (!cmd) return []
     const tail = lines(x.tail, 30)
-    return [{ cmd, pass: x.pass === true, by: str(x.by, 60) ?? 'alfred', at: str(x.at, 40) ?? '', ...(tail.length ? { tail } : {}) }]
+    const ms = typeof x.ms === 'number' && Number.isFinite(x.ms) && x.ms >= 0 ? Math.round(x.ms) : undefined
+    return [{ cmd, pass: x.pass === true, by: str(x.by, 60) ?? 'alfred', at: str(x.at, 40) ?? '', ...(tail.length ? { tail } : {}), ...(ms === undefined ? {} : { ms }) }]
   })
   const b: JobBoard = { todos, runs }
   const helpers = (Array.isArray(o.helpers) ? o.helpers : []).slice(-12).flatMap(h => {
