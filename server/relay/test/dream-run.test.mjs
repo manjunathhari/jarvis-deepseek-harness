@@ -104,14 +104,14 @@ test('a night suggests only evidence-backed refiles and explains the two bad one
   assert.equal(report.dryRun, true)
   assert.equal(report.bound, null)
   assert.equal(report.stoppedBefore, null)
-  assert.deepEqual(report.counts, { scanned: 11, refiled: 3, merged: 1, promoted: 1, digests: 3, archived: 1, skipped: 1 })
-  assert.equal(report.note, 'Would suggest: 3 refiles, 1 duplicate merged, 1 promoted, 3 folder digests, 1 archived.')
+  assert.deepEqual(report.counts, { scanned: 11, refiled: 2, merged: 1, promoted: 1, digests: 2, archived: 1, skipped: 1 })
+  assert.equal(report.note, 'Would suggest: 2 refiles, 1 duplicate merged, 1 promoted, 2 folder digests, 1 archived.')
 
-  assert.deepEqual(report.refile.map(item => item.to), ['preferences', 'preferences', 'health'])
-  assert.deepEqual(report.refile.map(item => item.from), ['facts', 'facts', 'tasks'])
-  assert.equal(report.refile[2].id, 'drawer_dan_tasks_1')
-  assert.ok(report.refile[2].score >= 4)
-  assert.ok(report.refile[2].signals.some(signal => signal.term === 'my prescription'))
+  // Merge runs first: the copy it sets aside (facts_2) is not also refiled.
+  assert.deepEqual(report.refile.map(item => item.id), ['drawer_dan_facts_1', 'drawer_dan_tasks_1'])
+  assert.deepEqual(report.refile.map(item => item.to), ['preferences', 'health'])
+  assert.ok(report.refile[1].score >= 4)
+  assert.ok(report.refile[1].signals.some(signal => signal.term === 'my prescription'))
 
   assert.equal(report.refileRejectedTotal, 2)
   const rejected = report.refileRejected.map(item => item.id)
@@ -128,7 +128,8 @@ test('a night suggests only evidence-backed refiles and explains the two bad one
   assert.equal(report.merge[0].canonical.id, 'drawer_dan_facts_1')
   assert.equal(report.promote.length, 1)
   assert.equal(report.promote[0].to, 'health')
-  assert.deepEqual(report.digest.map(item => item.room), ['health', 'facts', 'tasks'])
+  // facts holds one memory once its copy is set aside, so it gets no digest.
+  assert.deepEqual(report.digest.map(item => item.room), ['health', 'tasks'])
   assert.equal(report.archive.count, 1)
   assert.equal(report.skipped.find(item => item.reason === 'not a typed message')?.count, 1)
 
@@ -162,16 +163,16 @@ test('a second night does not repeat promotions or unchanged digests, and says w
 
   assert.equal(report.promote.length, 0)
   assert.equal(report.digest.length, 0)
-  assert.deepEqual(report.digestSkipped, ['health', 'facts', 'tasks'])
-  assert.equal(report.refile.length, 3)
+  assert.deepEqual(report.digestSkipped, ['health', 'tasks'])
+  assert.equal(report.refile.length, 2)
   assert.equal(report.refileRejectedTotal, 2)
   assert.equal(report.merge.length, 1)
   assert.equal(report.archive.count, 1)
   assert.equal(report.totals.conversationsInWindow, 0)
   assert.equal(report.counts.scanned, 7)
-  assert.equal(report.note, 'Would suggest: 3 refiles, 1 duplicate merged, 1 archived.')
+  assert.equal(report.note, 'Would suggest: 2 refiles, 1 duplicate merged, 1 archived.')
   const markdown = readFileSync(second.markdown, 'utf8')
-  assert.match(markdown, /Unchanged since the last report: health, facts, tasks\./)
+  assert.match(markdown, /Unchanged since the last report: health, tasks\./)
 })
 
 test('identical runs over the same memories produce identical reports', async (t) => {
@@ -205,4 +206,19 @@ test('a report throws when a read fails, so the scheduler records a failure and 
   }
   await assert.rejects(runDreamReport(host, { now: NOW }), /memory server answered 500/)
   assert.equal(existsSync(join(dir, 'report-state.json')), false)
+})
+
+test('words the user asked Dan to remember are not promoted again from the same turn', async (t) => {
+  const dir = scratch(t)
+  const turn = NOW - 2 * 3_600_000
+  const host = fakeHost(dir, [
+    // remember saved it in Dan's words a few seconds before the exchange was filed.
+    drawer('drawer_dan_home_1', 'home', 'The gardener comes on Wednesdays.', turn - 5_000),
+    drawer('drawer_dan_conversations_1', 'conversations', exchange(turn, 'typed', 'Remember that the gardener comes on Wednesdays.'), turn),
+    // A separate turn with no save is still promoted.
+    drawer('drawer_dan_conversations_2', 'conversations', exchange(NOW - 3_600_000, 'typed', 'I prefer green tea after lunch.'), NOW - 3_600_000),
+  ])
+  const report = (await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })).report
+  assert.deepEqual(report.promote.map(item => item.quote), ['I prefer green tea after lunch.'])
+  assert.equal(report.skipped.find(item => item.reason === 'saved by remember in the same turn')?.count, 1)
 })

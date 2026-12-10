@@ -52,6 +52,10 @@ const READ_BATCH = 200
 const MAX_PER_KNOWLEDGE_ROOM = 300
 const MAX_PROMOTION_DRAWERS = 300
 const QUOTES_PER_DIGEST = 5
+/** A fact saved up to this long before a conversation was filed counts as the same turn. */
+const SAME_TURN_BEFORE_MS = 5 * 60 * 1000
+/** The exchange is filed after the reply, so a save is never much later than it. */
+const SAME_TURN_AFTER_MS = 30 * 1000
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -258,12 +262,41 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
     skip('could not read the conversation archive')
   }
 
+  // ── merge: word-for-word copies, never near-duplicates ─────────────────────
+  const groups = new Map<string, Drawer[]>()
+  for (const drawer of knowledge) {
+    const key = mergeKey(drawer.content)
+    if (key.length < 8) continue
+    const group = groups.get(key)
+    if (group === undefined) groups.set(key, [drawer])
+    else group.push(drawer)
+  }
+  const merge: MergeProposal[] = []
+  /** Copies the merge would set aside: never refiled, never quoted in a digest. */
+  const setAside = new Set<string>()
+  let merged = 0
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    const ordered = [...group].sort(byOldest)
+    const canonical = ordered[0]
+    const duplicates = ordered.slice(1)
+    merged += duplicates.length
+    for (const item of duplicates) setAside.add(item.id)
+    if (merge.length >= MAX_MERGE) { stop(`merge-proposal cap (${MAX_MERGE})`); continue }
+    merge.push({
+      canonical: { id: canonical.id, room: canonical.room },
+      duplicates: duplicates.map(item => ({ id: item.id, room: item.room })),
+      text: preview(canonical.content),
+    })
+  }
+
   // ── refile: only a suggestion, with its evidence ───────────────────────────
   const refile: RefileProposal[] = []
   const refileRejected: RefileRejection[] = []
   let rejectedTotal = 0
   for (const drawer of knowledge) {
     if (drawer.room !== 'facts' && !legacy.includes(drawer.room)) continue
+    if (setAside.has(drawer.id)) continue
     const match = classifyTopic(drawer.content, { sourceRoom: drawer.room })
     if (match.folder !== null && match.folder !== drawer.room) {
       if (refile.length >= MAX_REFILE) { stop(`refile-suggestion cap (${MAX_REFILE})`); continue }
@@ -284,33 +317,15 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
     }
   }
 
-  // ── merge: word-for-word copies, never near-duplicates ─────────────────────
-  const groups = new Map<string, Drawer[]>()
-  for (const drawer of knowledge) {
-    const key = mergeKey(drawer.content)
-    if (key.length < 8) continue
-    const group = groups.get(key)
-    if (group === undefined) groups.set(key, [drawer])
-    else group.push(drawer)
-  }
-  const merge: MergeProposal[] = []
-  let merged = 0
-  for (const group of groups.values()) {
-    if (group.length < 2) continue
-    const ordered = [...group].sort(byOldest)
-    const canonical = ordered[0]
-    const duplicates = ordered.slice(1)
-    merged += duplicates.length
-    if (merge.length >= MAX_MERGE) { stop(`merge-proposal cap (${MAX_MERGE})`); continue }
-    merge.push({
-      canonical: { id: canonical.id, room: canonical.room },
-      duplicates: duplicates.map(item => ({ id: item.id, room: item.room })),
-      text: preview(canonical.content),
-    })
-  }
-
   // ── promote: the user's exact words, only when they look lasting ───────────
   const known = new Set(knowledge.map(drawer => normalizeText(drawer.content)))
+  // When Dan already saved a fact in the same turn (remember), the user's words are
+  // a second copy in other wording: do not promote them again.
+  const savedTimes = knowledge.map(drawer => at(drawer.filedAt)).filter((t): t is number => Number.isFinite(t))
+  const savedInTurn = (filedAt: string | undefined): boolean => {
+    const t = at(filedAt)
+    return Number.isFinite(t) && savedTimes.some(saved => saved <= (t as number) + SAME_TURN_AFTER_MS && saved >= (t as number) - SAME_TURN_BEFORE_MS)
+  }
   const alreadyReported = new Set(state.reported)
   const promote: PromoteProposal[] = []
   const proposed = new Set<string>()
@@ -319,6 +334,7 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
     if (outOfTime()) { stop('5-minute deadline'); break }
     const typed = parseUserTyped(drawer.content)
     if (typed === null) { notTyped++; continue }
+    if (savedInTurn(drawer.filedAt)) { skip('saved by remember in the same turn'); continue }
     for (const candidate of promotionCandidates(typed)) {
       const key = promotionKey(candidate.quote)
       if (key === '' || proposed.has(key)) continue
@@ -350,7 +366,7 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
     for (const room of foldersWithContent) {
       if (outOfTime()) { stop('5-minute deadline'); break }
       const items = knowledge
-        .filter(drawer => drawer.room === room)
+        .filter(drawer => drawer.room === room && !setAside.has(drawer.id))
         .sort(byNewest)
         .slice(0, QUOTES_PER_DIGEST)
       if (items.length < 2) continue

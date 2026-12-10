@@ -48,6 +48,14 @@ failed, it prints a "not suggested" line with the score, the reason (only one
 signal, no phrase, below threshold, two folders close) and the ignored shared or
 source-folder words.
 
+## Duplicates and remembered facts
+
+Merge runs first: a copy it would set aside is never also suggested for refiling
+or quoted in a digest. A typed sentence is not promoted when `remember` already
+saved something in the same turn (a fact filed from 5 minutes before to 30
+seconds after the exchange), because that fact is the same thing in Dan's
+wording. Spoken messages are never promoted (speech recognition can mishear).
+
 ## What it never does
 
 - No write to MemPalace (the integration test asserts only the three read tools
@@ -125,6 +133,12 @@ node --test test/dream-policy.test.mjs test/dream-report.test.mjs test/dream-run
 health fact sitting in `tasks`, shared-word and source-room exclusion, the
 two-fold ambiguity margin, identical-run determinism, the digest-unchanged
 explanation, the pre-digest bound, and the no-write assertion.
+
+## Note for Stage 2
+
+The cursor (`promotionSince`) and the reported quote keys stop a quote from being
+reported twice. Stage 2 must apply from the saved report files, or reset that
+state, or promotions reported during Stage 1 will never be applied.
 
 ## Not in Stage 1
 
