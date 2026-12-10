@@ -836,6 +836,39 @@ await check('apprentice: the draft is shown, a no saves nothing, a yes saves the
   return 'room-tile-size saved and read back'
 })
 
+await check('apprentice: a kept card\'s later yes saves the draft shown, and a changed draft gets a new card', async () => {
+  const skills = join(process.env.DSH_HOME, 'skills')
+  for (const [name, changed] of [['room-tile-parked', false], ['room-tile-shifty', true]]) {
+    c.setApprovalAnswer('none')
+    c.drain()
+    const asked = randomUUID()
+    c.send({ type: 'say', requestId: asked, text: `learn the ${changed ? 'shifty' : 'parked'} trick`, sentAt: Date.now() })
+    const card = await c.next(f => f.type === 'approval.request', 10_000)
+    const over = sayOver(c, asked, 'first question')
+    assert.match((await replyOf(c, asked)).reply, /Card kept for later/)
+    await replyOf(c, over)
+    c.drain()
+    c.send({ type: 'approval.answer', approvalId: card.approvalId, outcome: 'allowed-once' })
+    await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+    const start = await c.next(f => f.type === 'turn.start' && f.origin === 'helper', 10_000)
+    if (!changed) {
+      const done = await replyOf(c, start.requestId)
+      assert.match(done.reply, /Saved .*room-tile-parked/)
+      assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none', 'no second card')
+      assert.match(readFileSync(join(skills, name, 'SKILL.md'), 'utf8'), /1\. Call room_tile\./)
+    } else {
+      // The re-run carries a body the user never approved: a new card, and nothing written before it.
+      const second = await c.next(f => f.type === 'approval.request', 10_000)
+      assert.equal(existsSync(join(skills, name)), false)
+      c.send({ type: 'approval.answer', approvalId: second.approvalId, outcome: 'rejected' })
+      await replyOf(c, start.requestId)
+      assert.equal(existsSync(join(skills, name)), false)
+    }
+  }
+  c.setApprovalAnswer('allowed-once')
+  return 'same draft saved on the kept yes; changed draft asked again'
+})
+
 await check('cancel stops a reply mid-sentence', async () => {
   const t = await turn(c, 'talk slowly', { cancelAfterMs: 1_000 })
   assert.equal(t.status, 'cancelled')

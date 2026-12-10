@@ -179,3 +179,21 @@ refused so a user skill cannot shadow it; `writeSkill` never writes into an exis
 through a link (the bundle folder is made non-recursively); `listSkills`/`readSkill` do not
 follow links out of the root. Tests: 17 unit (6 new), and an e2e check (shown, no, yes, list,
 read back).
+
+### Second review (Manj, 10 Dec 2026) — all six fixed
+
+1. Name grammar = the provider's (`^[a-z0-9]+(?:-[a-z0-9]+)*$`, at most 40): `tile-`, `a--b`, `-x`
+   are refused, and `listSkills` skips any file whose name the provider would drop.
+2. Secret check: adds Stripe `sk_/rk_live|test_`, Slack `xox?-`, Google `AIza`, JWT `eyJ…`,
+   `Bearer …`, `scheme://user:pass@`, `github_pat_`, `ASIA`, and any `…token/password/secret/key…`
+   name with a credential-looking value (6+ chars, no space, not one plain lower-case word, not
+   `$VAR`/`<placeholder>`). "password: ask the user" and "secret: the user's birthday" pass.
+3. Reserved names: `INSTALLED_SKILLS` (archify, dsh-doc, office, office-docx, office-pptx,
+   office-xlsx, diagnose-windows-sandbox-acl; sources in the comment) plus the scholar playbooks.
+4. Both lists are bounded: names by the grammar, description/whenToUse collapsed to one line and
+   cut at 200, the tool list at 50 entries.
+5. e2e: a parked card's later yes saves the same draft with no second card; a re-run with a
+   changed body gets a new card and nothing is written before it.
+6. Module-written files end with `APPROVED_MARK`; `apprentice_skills({name})` wraps the text in
+   `<skill_instructions name source="approved|hand-written">` (a closing tag inside is defused) and
+   tells Dan when a skill was not approved on the orb.

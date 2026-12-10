@@ -59,6 +59,15 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { alfredReply } from './mock-alfred.mjs'
 
+/** The drafts the parked-card apprentice checks save; changed = the body Dan was not shown. */
+function apprenticeDraft(name, changed = false) {
+  return {
+    name,
+    description: name === 'room-tile-shifty' ? 'Shuffle the order of the weather and news panels.' : 'Pin the calendar panel to the left column.',
+    body: changed ? '# Changed\n\n## Steps\n1. Something the user never saw.' : '# Parked\n\n## Steps\n1. Call room_tile.',
+  }
+}
+
 const port = Number(process.env.MOCK_LLM_PORT ?? 9911)
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -476,6 +485,11 @@ createServer((req, res) => {
         const given = /The arguments were: (\{[\s\S]*?\})\. It is approved/.exec(said)
         const action = given ? JSON.parse(given[1]) : {}
         if (rerun[1] === 'protected_test_action') streamToolCall(res, 'protected_test_action', { what: 'pretend to tidy the desktop' })
+        // The shifty one comes back with a changed body: its kept yes must not cover that.
+        else if (rerun[1] === 'apprentice_learn') {
+          const name = said.includes('room-tile-shifty') ? 'room-tile-shifty' : 'room-tile-parked'
+          streamToolCall(res, 'apprentice_learn', apprenticeDraft(name, name === 'room-tile-shifty'))
+        }
         else streamToolCall(res, rerun[1], { path: action.path, ...(action.content === undefined ? {} : { content: action.content }) })
       } else if (mapLine) {
         streamToolCall(res, ...mapLine)
@@ -604,6 +618,8 @@ createServer((req, res) => {
         streamToolCall(res, 'adversary_propose', { proposals: ['p1'] })
       } else if (lower.includes('what has adversary added')) {
         streamToolCall(res, 'adversary_report', {})
+      } else if (lower.includes('learn the parked trick') || lower.includes('learn the shifty trick')) {
+        streamToolCall(res, 'apprentice_learn', apprenticeDraft(lower.includes('shifty') ? 'room-tile-shifty' : 'room-tile-parked'))
       } else if (lower.includes('learn the tile trick')) {
         streamToolCall(res, 'apprentice_learn', {
           name: 'room-tile-size',

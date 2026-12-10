@@ -2083,7 +2083,7 @@ export function apply(ctx: Context): void {
         return shown.ok ? undefined : (shown.error ?? 'the screen did not open it')
       },
       bindCard: (callId, binding) => { if (binding === undefined) cardBindings.delete(callId); else cardBindings.set(callId, binding) },
-      reserved: ['archify', ...Object.keys(SCHOLAR_SKILLS)],
+      reserved: Object.keys(SCHOLAR_SKILLS),
     })
   }
   process.stdout.write(`jarvis-relay: apprentice ${apprenticeOn ? 'on' : 'off'}\n`)
