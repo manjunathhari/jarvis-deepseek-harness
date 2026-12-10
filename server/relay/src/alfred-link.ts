@@ -14,10 +14,10 @@ import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import {
   ENDED, JobStore, alfredOff, noticeLine, planBranch, planBudgetUsd, planModelName, planTitle, readAlfredSettings, sha256, statusLine,
-  type AlfredJob, type AlfredSettings, type JobState,
+  type AlfredJob, type AlfredSettings, type JobState, type PlanCost,
 } from './alfred.js'
 import type { ArtifactStore } from './artifacts.js'
-import { BOARD_TITLE, cleanBoard, renderJobsBoard } from './alfred-board.js'
+import { BOARD_TITLE, cleanBoard, planCostLabel, renderJobsBoard } from './alfred-board.js'
 import { failureEntry, isLasting, readFailure, readProbe, type ModelFailure, type ProbeResult } from './alfred-model.js'
 import type { ErrorInput } from './errors.js'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -72,9 +72,14 @@ interface WorkerEvent {
   amendment?: boolean
   state?: JobState
   partial?: boolean
+  /** With kind plan: what the discussion had cost when the plan was written (the gate's count). */
+  cost?: PlanCost
 }
 
-interface WorkerView { ok: boolean; state?: JobState; note?: string; seq?: number; events?: WorkerEvent[]; error?: string; pr?: { number: number; url: string } }
+interface WorkerView {
+  ok: boolean; state?: JobState; note?: string; seq?: number; events?: WorkerEvent[]; error?: string; pr?: { number: number; url: string }
+  planCost?: PlanCost
+}
 
 const ok = {
   schema: {
@@ -236,11 +241,13 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         const version = e.version ?? 0
         store.savePlan(j, version, e.text ?? '', !!e.amendment)
         const art = showPlan(j, version, e.text ?? '')
+        if (e.cost) j.planCost = e.cost
         setState(j, 'awaiting_review', `plan v${version}${e.amendment ? ' (amendment)' : ''} is ready for the user`)
-        store.audit(j, { event: 'plan', version, sha256: sha256(e.text ?? ''), amendment: !!e.amendment })
+        store.audit(j, { event: 'plan', version, sha256: sha256(e.text ?? ''), amendment: !!e.amendment, ...(e.cost ? { planTokens: e.cost.tokens, planUsd: e.cost.usd, planMinutes: e.cost.minutes } : {}) })
+        const cost = e.cost ? ` (${planCostLabel(e.cost)})` : ''
         const line = e.amendment
           ? `Alfred stopped the build: the plan must change. Amendment v${version} is artifact ${art}; show it (get_artifact show true), explain why, and ask the user to approve it (alfred_approve version ${version}) or cancel.`
-          : `plan v${version} "${planTitle(e.text ?? '')}" is ready: artifact ${art}. Show it (get_artifact show true) and ask the user to approve, change or reject it.`
+          : `plan v${version} "${planTitle(e.text ?? '')}" is ready${cost}: artifact ${art}. Show it (get_artifact show true) and ask the user to approve, change or reject it.`
         const waiter = sayWaiters.get(j.id)
         if (waiter) { sayWaiters.delete(j.id); waiter({ ...e, text: line }) } else say(j, line)
         // A plan waiting for the user's OK is one of the few things worth a buzz.
@@ -329,6 +336,8 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         }
         failures = 0
         const v = res.body as WorkerView
+        // The worker's own record of the plan phase, for a relay that missed the plan event.
+        if (v.planCost && !j.planCost) { j.planCost = v.planCost; store.save(j) }
         for (const e of v.events ?? []) await take(j, e)
         if (v.state && ENDED.has(v.state) && j.state !== v.state && v.state !== 'done') {
           setState(j, v.state, v.note ?? '')

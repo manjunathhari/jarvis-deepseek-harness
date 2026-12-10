@@ -62,11 +62,20 @@ export interface AlfredJob {
   /** Money spent and the budget, as the gate last said. */
   spentUsd?: number
   budgetUsd?: number
+  /**
+   * What the discussion cost by the time the plan was written, as Alfred's gate counts it
+   * (fresh tokens, dollars, minutes). Measured so the plan phase can be compared with the
+   * build instead of guessed at; absent until a plan is written, and on jobs from before.
+   */
+  planCost?: PlanCost
   /** The last worker event the relay has taken in. */
   seq: number
   createdAt: number
   updatedAt: number
 }
+
+/** The plan phase of a job, as the gate counts it (alfred/src/rules.ts, PlanCost). */
+export interface PlanCost { version: number; tokens: number; usd: number; minutes: number }
 
 export interface AlfredSettings {
   workerUrl: string
@@ -282,8 +291,9 @@ export function planBranch(job: string, text: string): string | undefined {
 export function statusLine(j: AlfredJob): string {
   const plan = j.plans.length > 0 ? `, plan v${j.plans.at(-1)!.version}${j.approved ? ` (v${j.approved.version} approved)` : ''}` : ''
   const pr = j.pr ? `, PR ${j.pr.number}${j.merged ? ' merged' : ''}` : ''
+  const cost = j.planCost ? `, plan phase ${j.planCost.tokens.toLocaleString('en')} tokens / $${j.planCost.usd.toFixed(2)} / ${j.planCost.minutes} min` : ''
   const note = j.note ? `: ${j.note}` : ''
-  return `${j.id} "${j.request.slice(0, 60)}" ${j.state}${note}${plan}${pr}`
+  return `${j.id} "${j.request.slice(0, 60)}" ${j.state}${note}${plan}${pr}${cost}`
 }
 
 export const ALFRED_RULES = `Alfred is your developer colleague: a senior programmer working on the user's code (the Dan app's own repository) on the server, in his own sealed box. He talks only to you; you are the only one who talks to the user. Use him for real code changes ("add a dark mode to the sketch pad"); for a quick look at something, a helper is enough.

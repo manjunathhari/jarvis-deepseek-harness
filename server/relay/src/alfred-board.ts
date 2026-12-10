@@ -39,6 +39,17 @@ const RECENT = 20
 
 const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))
 
+/**
+ * The plan phase in a few words for the dashboard: "183k tokens · $0.41 · 9 min".
+ * Measured by the worker when the plan is written, so the discussion's cost can be seen
+ * beside what the build goes on to spend.
+ */
+export function planCostLabel(c: { tokens: number; usd: number; minutes: number } | undefined): string {
+  if (c === undefined) return ''
+  const tokens = c.tokens >= 10_000 ? `${Math.round(c.tokens / 1000)}k` : c.tokens.toLocaleString('en')
+  return `${tokens} tokens · $${c.usd.toFixed(2)} · ${c.minutes} min`
+}
+
 /** A worker board from an event, checked field by field (it crosses a process boundary). */
 export function cleanBoard(raw: unknown): JobBoard | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined
@@ -173,7 +184,7 @@ function jobCard(j: BoardJob, open: boolean, tz: string): string {
   const head = `<summary><span class="id">${esc(j.id)}</span> <span class="title">${esc(j.request.slice(0, 90))}</span>`
     + ` <span class="pill s-${esc(j.state)}">${esc(j.state.replace('_', ' '))}</span>${money ? ` <span class="money">${esc(money)}</span>` : ''}</summary>`
   const parts: string[] = []
-  const meta = [branch && `branch ${branch}`, j.pr && `PR ${j.pr.number}${j.merged ? ' (merged)' : ''}`, `opened ${clock(j.createdAt, tz)}`].filter(Boolean)
+  const meta = [branch && `branch ${branch}`, j.pr && `PR ${j.pr.number}${j.merged ? ' (merged)' : ''}`, `opened ${clock(j.createdAt, tz)}`, j.planCost && `plan: ${planCostLabel(j.planCost)}`].filter(Boolean)
   parts.push(`<div class="meta">${esc(meta.join(' · '))}</div>`)
   const w = waitingFor(j)
   if (w) parts.push(`<div class="wait">${esc(w)}</div>`)
@@ -282,10 +293,12 @@ export function renderJobsBoard(all: BoardJob[], opts: { now: number; timeZone: 
   const today = dayOf(opts.now, tz)
   const todays = jobs.filter(j => dayOf(j.updatedAt, tz) === today)
   const spent = todays.reduce((sum, j) => sum + (j.spentUsd ?? 0), 0)
+  const planSpent = todays.reduce((sum, j) => sum + (j.planCost?.usd ?? 0), 0)
+  const planNote = planSpent > 0 ? ` (plan phases $${planSpent.toFixed(2)})` : ''
   const section = (title: string, list: BoardJob[], open: (j: BoardJob) => boolean, none: string) =>
     `<h2>${esc(title)} <span class="dim">${list.length}</span></h2>` + (list.length ? list.map(j => jobCard(j, open(j), tz)).join('') : `<div class="empty">${esc(none)}</div>`)
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(BOARD_TITLE)}</title><style>${CSS}</style></head><body>`
-    + `<div class="top"><h1>${esc(BOARD_TITLE)}</h1><span class="dim">updated ${esc(clock(opts.now, tz))} · today $${spent.toFixed(2)} on ${todays.length} job${todays.length === 1 ? '' : 's'}</span></div>`
+    + `<div class="top"><h1>${esc(BOARD_TITLE)}</h1><span class="dim">updated ${esc(clock(opts.now, tz))} · today $${spent.toFixed(2)} on ${todays.length} job${todays.length === 1 ? '' : 's'}${planNote}</span></div>`
     + section('Waiting for you', waiting, () => true, 'Nothing needs you.')
     + section('Running', running, () => true, 'Alfred is not working on anything.')
     + section('Recent', recent, j => j.state === 'failed' && opts.now - j.updatedAt < 3_600_000, 'No finished jobs yet.')
