@@ -549,6 +549,16 @@ createServer((req, res) => {
         streamToolCall(res, 'documents_scan', { folder: '/' })
       } else if (lower.includes('find my electricity bill')) {
         streamToolCall(res, 'documents_find', { query: 'electricity bill' })
+      } else if (lower.includes('verify the electricity bill')) {
+        const home = process.env.DSH_HOME ?? ''
+        streamToolCall(res, 'verify', { claim: 'the March bill is in the library and the keys stay private', checks: [
+          { kind: 'file', path: `${home}/jarvis-documents/library/Bills/electricity-march.txt`, contains: ['Rs 1,240'] },
+          { kind: 'search', path: `${home}/jarvis-documents/library`, query: 'BESCOM' },
+          { kind: 'file', path: `${home}/profiles/jarvis/package.json`, contains: ['jarvis'] },
+          { kind: 'url', url: 'http://127.0.0.1:8791/' },
+        ], mode: 'any' })
+      } else if (lower.includes('did you check that')) {
+        streamToolCall(res, 'verify_log', { days: 1 })
       } else if (lower.includes('am i slower than last week')) {
         streamToolCall(res, 'performance', { days: 7 })
       } else if (lower.includes('show me the page')) {
