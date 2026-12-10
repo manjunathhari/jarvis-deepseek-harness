@@ -223,9 +223,10 @@ services:
     networks: [alfred]
     volumes:
       - alfred-work:/work
-    # Builds and tests are heavy: at most 2 of the 4 CPUs, and they give way to voice and the brain.
+    # Builds and tests: at most 2 of the 4 CPUs. Idle between jobs, so the share only counts while
+    # he builds; 768 still gives way a little to voice and the brain (1024) when all are busy.
     cpus: 2
-    cpu_shares: 256
+    cpu_shares: 768
     mem_limit: 5g
     pids_limit: 1024
     restart: unless-stopped

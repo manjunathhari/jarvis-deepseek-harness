@@ -174,6 +174,9 @@ await check('3. the user approves: plan.approved.md has the hash; a new branch, 
   assert.match(r.reply, /j1 receipt: .*receipt\.md\. Artifact art-\w+\. PR 42/)
   const audit = readFileSync(join(process.env.ALFRED_WORK, 'jobs', 'j1', 'audit.log'), 'utf8')
   assert.match(audit, /"tool":"bash","args":\{"command":"node --test"/, 'the tests ran')
+  assert.match(audit, /"event":"handoff","ok":true/, 'the discussion wrote a handoff note')
+  assert.match(audit, /"event":"session\.fresh"/, 'the build ran in a fresh session')
+  assert.match(audit, /"event":"cmd","cmd":"node --test","ms":\d+,"ok":true/, 'each command is timed')
   return `PR 42 from ${pr.head.ref}`
 })
 
