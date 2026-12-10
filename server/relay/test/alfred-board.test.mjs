@@ -1,7 +1,7 @@
 // Unit tests for the Jobs dashboard page (relay/src/alfred-board.ts).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanBoard, dayOf, renderJobsBoard, sectionOf } from '../src/alfred-board.ts'
+import { cleanBoard, dayOf, planCostLabel, renderJobsBoard, sectionOf } from '../src/alfred-board.ts'
 
 const NOW = Date.parse('2026-12-06T17:00:00Z')
 const job = (over) => ({ id: 'j1', request: 'add dark mode', trusted: false, state: 'building', note: '', rounds: 1, plans: [{ version: 1 }], seq: 0, createdAt: NOW - 600_000, updatedAt: NOW - 60_000, ...over })
@@ -98,4 +98,18 @@ test('the page shows how long each command took, with the slow ones marked', () 
   assert.match(html, /<span class="slow">5 min 36 s<\/span> <span class="res failrun">error<\/span> <code>bash server\/test\/run-e2e\.sh<\/code> <span class="dim">\(worker\)<\/span>/)
   assert.match(html, /<span class="dim">120 ms<\/span> <code>git status<\/code>/)
   assert.match(html, /<code>npm test<\/code> <span class="slow">1 min 05 s<\/span>/)
+})
+
+test('the plan phase is shown per job and in the day\'s total', () => {
+  const withCost = job({
+    id: 'j6', state: 'awaiting_review', spentUsd: 0.41, budgetUsd: 5,
+    planCost: { version: 1, tokens: 183_000, usd: 0.41, minutes: 9 },
+  })
+  const html = renderJobsBoard([withCost, job({ id: 'j7', state: 'building', spentUsd: 1 })], { now: NOW, timeZone: 'Asia/Kolkata' })
+  assert.match(html, /plan: 183k tokens · \$0\.41 · 9 min/)
+  assert.match(html, /today \$1\.41 on 2 jobs \(plan phases \$0\.41\)/)
+  // No measurement, nothing printed; small counts stay exact.
+  assert.doesNotMatch(renderJobsBoard([job({ id: 'j8' })], { now: NOW, timeZone: 'Asia/Kolkata' }), /plan:/)
+  assert.equal(planCostLabel({ tokens: 8_400, usd: 0.02, minutes: 1 }), '8,400 tokens · $0.02 · 1 min')
+  assert.equal(planCostLabel(undefined), '')
 })

@@ -110,6 +110,17 @@ save button copies a plan or receipt into the Dan folder.
    (docs, say) a check such as a `grep`. The worker counts those commands, along with
    the usual test runners, as Alfred's test runs, since they were approved with the plan. The relay saves `plan.vN.md` and `plan.md`, updates
    the job's artifact, and tells Dan to show it.
+
+   What the discussion cost by the time the plan is written is measured, not guessed: the
+   worker asks the gate for the job's totals (fresh tokens — input, output and cache
+   writes, the token budget's own count — and dollars) and the minutes since the job
+   opened, and records them as `planCost` on the job and `plan.cost` in the audit log.
+   The relay puts them on the Jobs board beside the job (`plan: 183k tokens · $0.41 ·
+   9 min`) and in the line that says the plan is ready. When the approved build starts,
+   the worker records the same totals as `buildBase`, so the receipt's "Where the tokens
+   went" line can separate the plan phase from the build. This is measurement only: it
+   changes nothing about how Alfred works, and a gate that cannot answer leaves the
+   numbers out rather than blocking the job.
 4. **Review.** The user can approve the plan, ask for changes or reject it. For
    changes, `alfred_revise(jobId, comments)` makes Alfred write the next version.
    Older versions are kept.

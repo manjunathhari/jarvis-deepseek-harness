@@ -34,8 +34,8 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
-  ALFRED_PROMPT, DEFAULT_MODELS, HANDOFF_ASK, DENIED_TOOLS, describeError, holdsSlot, isStale, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planModel, planTestCommands, missingSections, refusal, sha256,
-  type Mode,
+  ALFRED_PROMPT, DEFAULT_MODELS, HANDOFF_ASK, DENIED_TOOLS, describeError, holdsSlot, isStale, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planCostLine, planModel, planTestCommands, missingSections, refusal, sha256,
+  type Mode, type PlanCost,
 } from './rules.js'
 import { cgroupUse } from './cgroup.js'
 import { warm, type WarmResult } from './warm.js'
@@ -60,6 +60,8 @@ export interface JobEvent {
   partial?: boolean
   /** With kind progress: the Jobs dashboard's view of the job (only the newest is kept). */
   board?: Board
+  /** With kind plan: what the discussion had cost when the plan was written (the gate's count). */
+  cost?: PlanCost
 }
 
 interface Approval { version: number; sha256: string; branch: string; trusted?: boolean; approver: string; at: string }
@@ -101,6 +103,10 @@ interface Job {
   board?: Board
   /** The worker's own run of the plan's checks before the push (the latest pass). */
   verify?: { runs: CheckRun[]; alreadyPassed: Array<{ cmd: string; by: string }> }
+  /** What the discussion cost by the time the plan was written, as the gate counts it. */
+  planCost?: PlanCost
+  /** The gate's totals when the approved build started: the build's share is the total minus this. */
+  buildBase?: { tokens: number; usd: number }
   /** Time the worker has spent running the plan's checks in this job (capped by ALFRED_VERIFY_MINUTES). */
   verifyMs?: number
   /** Round trips to Alfred after a failed worker check. */
@@ -110,6 +116,9 @@ interface Job {
   /** When anyone last did anything on the job (for closing stale ones). */
   lastActivity?: number
 }
+
+/** What git and the gate say was done on the branch: commits, files, time, tokens and cost. */
+interface Facts { commits: string; files: string; dirty: string; cost: string; minutes: number; tokens?: number; usd?: number }
 
 /** Where plugin sources are fetched from (tests point it at local bare repos). */
 /** The project notes Alfred keeps in the repository and reads at the start of each job. */
@@ -267,6 +276,27 @@ export function apply(ctx: Context): void {
   const gate = async (path: string, init: RequestInit = {}) => {
     const res = await fetch(`${s.gate}${path}`, { ...init, signal: AbortSignal.timeout(300_000) })
     return res
+  }
+
+  /**
+   * The job's totals as the gate counts them: fresh tokens and dollars spent so far, or
+   * undefined when the gate cannot say (a measurement is never worth failing a job for).
+   */
+  async function gateTotals(j: Job): Promise<{ tokens: number; usd: number } | undefined> {
+    try {
+      const r = await gate(`/jobs/${j.id}`, { signal: AbortSignal.timeout(5_000) })
+      if (!r.ok) return undefined
+      const v = await r.json() as { tokens?: number; spent_usd?: number }
+      if (typeof v.tokens !== 'number' || typeof v.spent_usd !== 'number') return undefined
+      return { tokens: v.tokens, usd: v.spent_usd }
+    } catch { return undefined }
+  }
+
+  /** What the discussion has cost so far, for the plan event and the audit log. */
+  async function planCostOf(j: Job, version: number): Promise<PlanCost | undefined> {
+    const t = await gateTotals(j)
+    if (t === undefined) return undefined
+    return { version, tokens: t.tokens, usd: Math.round(t.usd * 10_000) / 10_000, minutes: Math.max(0, Math.round((Date.now() - j.createdAt) / 60_000)) }
   }
 
   // Alfred's work memory (his own MemPalace, through the gate): code knowledge only.
@@ -628,8 +658,15 @@ export function apply(ctx: Context): void {
           const version = (j.plans.at(-1)?.version ?? 0) + 1
           j.plans.push({ version, text: args.markdown })
           writeFileSync(join(dirOf(j.id), `plan.v${version}.md`), args.markdown)
+          // Where the tokens went: the gate's count at the moment the plan was written. The
+          // first plan's count is what the discussion cost; before the build there is nothing else.
+          const cost = await planCostOf(j, version)
+          if (cost !== undefined) {
+            if (j.buildBase === undefined) j.planCost = cost
+            audit(j.id, { event: 'plan.cost', version, tokens: cost.tokens, usd: cost.usd, minutes: cost.minutes })
+          }
           audit(j.id, { event: 'plan', version, sha256: sha256(args.markdown) })
-          emit(j, { kind: 'plan', version, text: args.markdown })
+          emit(j, { kind: 'plan', version, text: args.markdown, ...(cost !== undefined && j.buildBase === undefined ? { cost } : {}) })
           setState(j, 'awaiting_review', `plan v${version} is ready for the user`)
           return { ok: true, message: `Saved plan v${version}. Dan will show it to the user; wait for approval or comments.` }
         },
@@ -650,6 +687,9 @@ export function apply(ctx: Context): void {
           const text = `${args.markdown}\n\n## Why this amendment\n${args.reason}`
           j.plans.push({ version, text, amendment: true })
           writeFileSync(join(dirOf(j.id), `plan.v${version}.md`), text)
+          // The discussion is long over: this count is the whole job so far, logged for the record.
+          const cost = await planCostOf(j, version)
+          if (cost !== undefined) audit(j.id, { event: 'plan.cost', version, amendment: true, tokens: cost.tokens, usd: cost.usd, minutes: cost.minutes })
           j.mode = 'waiting'
           audit(j.id, { event: 'amendment', version, reason: args.reason.slice(0, 300) })
           emit(j, { kind: 'plan', version, text, amendment: true })
@@ -780,6 +820,16 @@ export function apply(ctx: Context): void {
     }
     j.mode = 'build'
     j.error = undefined
+    // The gate's totals when the approved build starts: the build's share is the total minus
+    // this, so the receipt can say where the tokens went. The handoff note above is the
+    // discussion's last call, so it counts on the plan phase's side of that line.
+    if (kind === 'plan' && j.buildBase === undefined) {
+      const t = await gateTotals(j)
+      if (t !== undefined) {
+        j.buildBase = t
+        audit(j.id, { event: 'build.start', tokens: t.tokens, usd: t.usd, ...(j.planCost ? { planTokens: j.planCost.tokens, planUsd: j.planCost.usd, planMinutes: j.planCost.minutes } : {}) })
+      }
+    }
     // A verify round keeps the finished build's receipt: any real change clears it (guardCall).
     if (kind !== 'verify') j.receiptDraft = undefined
     if (kind === 'plan') {
@@ -1034,23 +1084,28 @@ export function apply(ctx: Context): void {
     return `Test runs (recorded by the worker, not by Alfred):\n${runs}\n\nFailed test runs: ${l?.fails ?? 0}. Checks fix rounds: ${j.ciRounds ?? 0}. Helpers: ${j.helpers?.length ? j.helpers.join(', ') : 'none'}.`
   }
 
-  /** What git says was done on the branch: commits and files. */
-  async function facts(j: Job) {
+  /** What git and the gate say was done on the branch: commits, files, time, tokens and cost. */
+  async function facts(j: Job): Promise<Facts> {
     const range = `${j.baseCommit}..HEAD`
     const commits = await git(j.id, ['log', '--format=%h %s', range]).catch(() => '')
     const files = await git(j.id, ['diff', '--stat', j.baseCommit!, 'HEAD']).catch(() => '')
     const dirty = await git(j.id, ['status', '--porcelain']).catch(() => '')
     let cost = 'unknown'
+    let tokens: number | undefined
+    let usd: number | undefined
     try {
       const v = await (await gate(`/jobs/${j.id}`)).json() as { spent_usd?: number; tokens?: number }
-      cost = `$${(v.spent_usd ?? 0).toFixed(2)} (${(v.tokens ?? 0).toLocaleString('en')} tokens)`
+      usd = v.spent_usd
+      tokens = v.tokens
+      cost = `$${(usd ?? 0).toFixed(2)} (${(tokens ?? 0).toLocaleString('en')} tokens)`
     } catch { /* gate unreachable */ }
     const minutes = j.buildStarted ? Math.round((Date.now() - j.buildStarted) / 60_000) : 0
-    return { commits, files, dirty, cost, minutes }
+    return { commits, files, dirty, cost, minutes, tokens, usd }
   }
 
-  function receiptText(j: Job, f: Awaited<ReturnType<typeof facts>>, partial: string | undefined): string {
+  function receiptText(j: Job, f: Facts, partial: string | undefined): string {
     const a = j.approval!
+    const split = planCostLine(j.planCost, j.buildBase, { tokens: f.tokens, usd: f.usd })
     return [
       `# Receipt: ${j.id}${partial ? ' (partial)' : ''}`,
       partial ? `**Stopped:** ${partial}. Nothing more was pushed.` : '',
@@ -1062,7 +1117,7 @@ export function apply(ctx: Context): void {
       `## Files changed\n\`\`\`\n${f.files || '(none)'}\n\`\`\``,
       `## Commits\n${f.commits ? f.commits.split('\n').map(l => `- ${l}`).join('\n') : '(none)'}`,
       f.dirty ? `Uncommitted changes left in the checkout:\n\`\`\`\n${f.dirty.slice(0, 2000)}\n\`\`\`` : '',
-      `## Time and cost\n${f.minutes} minutes building; ${f.cost} for the whole job.`,
+      `## Time and cost\n${f.minutes} minutes building; ${f.cost} for the whole job.${split ? `\n\n${split}` : ''}`,
       `## Branch\n${a.branch}`,
       `## Pull request\n${j.pr ? j.pr.url : partial ? 'not opened' : 'opening...'}`,
       `## Audit log\nServer: Dan's jarvis-alfred/jobs/${j.id}/audit.log (Alfred's tool calls) and alfred-gate's audit.log (model calls, pushes), tagged ${j.id}.`,
@@ -1151,6 +1206,7 @@ export function apply(ctx: Context): void {
   const view = (j: Job, after = 0) => ({
     ok: true, id: j.id, state: j.state, note: j.note, mode: j.mode, plans: j.plans.map(p => ({ version: p.version, amendment: !!p.amendment })),
     ...(j.pr ? { pr: j.pr } : {}), ...(j.error ? { error: j.error } : {}), seq: j.seq,
+    ...(j.planCost ? { planCost: j.planCost } : {}), ...(j.buildBase ? { buildBase: j.buildBase } : {}),
     events: j.events.filter(e => e.seq > after),
   })
 

@@ -19,6 +19,32 @@ export const PLAN_SECTIONS = ['Goal', 'Files to change', 'Approach', 'Risks', 'T
 /** What Alfred writes in the receipt; the worker adds commits, files, time, cost, branch and PR itself. */
 export const RECEIPT_SECTIONS = ['Steps', 'Tests', 'Review', 'Agents used'] as const
 
+/**
+ * What the discussion cost by the time the plan was written, as the gate counts it: fresh
+ * tokens (input, output and cache writes; cache reads are replayed context, not new work),
+ * dollars, and the minutes from the job's start. Recorded so the plan phase can be measured
+ * against the build instead of guessed at.
+ */
+export interface PlanCost { version: number; tokens: number; usd: number; minutes: number }
+
+/**
+ * One line for the receipt: where the tokens went, from the gate's totals at two moments
+ * (the plan, and the start of the build). A total the gate could not give is left out rather
+ * than guessed, and a build in progress is not printed as its final cost.
+ */
+export function planCostLine(
+  plan: PlanCost | undefined,
+  buildBase: { tokens: number; usd: number } | undefined,
+  total: { tokens?: number; usd?: number },
+): string {
+  const parts: string[] = []
+  if (plan !== undefined) parts.push(`discussion to plan v${plan.version}: ${plan.tokens.toLocaleString('en')} tokens, $${plan.usd.toFixed(2)}, ${plan.minutes} min`)
+  if (buildBase !== undefined && total.tokens !== undefined && total.usd !== undefined) {
+    parts.push(`build: ${Math.max(0, total.tokens - buildBase.tokens).toLocaleString('en')} tokens, $${Math.max(0, total.usd - buildBase.usd).toFixed(2)}`)
+  }
+  return parts.length > 0 ? `Where the tokens went — ${parts.join('; ')}.` : ''
+}
+
 function headings(markdown: string): string[] {
   return markdown.split('\n').filter(l => /^##\s+/.test(l)).map(l => l.replace(/^##\s+/, '').trim().toLowerCase())
 }

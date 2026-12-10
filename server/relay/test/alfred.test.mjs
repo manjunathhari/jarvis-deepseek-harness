@@ -74,4 +74,7 @@ test('status line', () => {
   s.savePlan(j, 1, plan)
   j.state = 'done'; j.note = 'PR 42 is open'; j.pr = { number: 42, url: 'u' }
   assert.equal(statusLine(j), 'j1 "add dark mode" done: PR 42 is open, plan v1, PR 42')
+  // The plan phase is measured: the status says what the discussion cost before the build.
+  j.planCost = { version: 1, tokens: 183_000, usd: 0.41, minutes: 9 }
+  assert.equal(statusLine(j), 'j1 "add dark mode" done: PR 42 is open, plan v1, PR 42, plan phase 183,000 tokens / $0.41 / 9 min')
 })

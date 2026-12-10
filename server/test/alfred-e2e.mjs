@@ -103,7 +103,9 @@ await check('1. "ask Alfred to add dark mode to the sketch pad": a discussion, t
   const said = await heard(/Alfred says: I have read sketch\.js/)
   assert.match(said, /should dark mode follow the system setting/)
   const t2 = await turn('tell alfred a toggle please, and keep light as the default')
-  assert.match(t2.reply, /plan v1 "Dark mode for the sketch pad" is ready: artifact art-/)
+  // The plan phase's cost, as the gate counted it when the plan was written (fresh tokens, $, minutes).
+  assert.match(t2.reply, /plan v1 "Dark mode for the sketch pad" is ready \([\d,]+k? tokens · \$\d+\.\d\d · \d+ min\): artifact art-/)
+  assert.match(readFileSync(join(process.env.ALFRED_WORK, 'jobs', 'j1', 'audit.log'), 'utf8'), /"event":"plan\.cost","version":1,"tokens":\d+/)
   assert.ok(existsSync(file('j1', 'plan.v1.md')) && existsSync(file('j1', 'plan.md')))
   assert.match(readFileSync(file('j1', 'plan.md'), 'utf8'), /## Branch\nalfred\/j1-dark-mode-for-the-sketch-pad/)
   assert.deepEqual(branches(), ['main'], 'nothing pushed')

@@ -1,7 +1,7 @@
 // Unit tests for Alfred's rules: plans, receipts, branches and the tool guard.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { describeError, planModel, changesCode, failedRun, checkPlan, isTestRun, classifyShell, shellParts, planTestCommands, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
+import { describeError, planModel, changesCode, failedRun, checkPlan, isTestRun, classifyShell, shellParts, planCostLine, planTestCommands, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
 
 const plan = `# Dark mode for the sketch pad
 
@@ -273,4 +273,25 @@ test('slots: a plan waiting long for a yes stops holding one of the three places
   for (const state of ['discussing', 'building', 'testing', 'checking']) assert.equal(holdsSlot({ state, createdAt: now - 200 * H }, now, 72), true, state)
   for (const state of ['done', 'failed', 'cancelled']) assert.equal(holdsSlot({ state, createdAt: now }, now, 72), false, state)
   assert.equal(holdsSlot({ state: 'discussing', ask: true, createdAt: now }, now, 72), false)
+})
+
+test('where the tokens went: the plan phase and the build are measured apart, never guessed', () => {
+  // Both moments known: the build's share is the total minus the count when it started.
+  assert.equal(
+    planCostLine({ version: 1, tokens: 183_000, usd: 0.41, minutes: 9 }, { tokens: 183_000, usd: 0.41 }, { tokens: 691_000, usd: 2.59 }),
+    'Where the tokens went — discussion to plan v1: 183,000 tokens, $0.41, 9 min; build: 508,000 tokens, $2.18.',
+  )
+  // Discussion, then the build cost, apart.
+  assert.equal(
+    planCostLine({ version: 2, tokens: 12_000, usd: 0, minutes: 0 }, { tokens: 12_000, usd: 0 }, { tokens: 12_000, usd: 0 }),
+    'Where the tokens went — discussion to plan v2: 12,000 tokens, $0.00, 0 min; build: 0 tokens, $0.00.',
+  )
+  // No gate numbers: nothing is claimed.
+  assert.equal(planCostLine({ version: 1, tokens: 5_000, usd: 0.1, minutes: 3 }, undefined, {}), 'Where the tokens went — discussion to plan v1: 5,000 tokens, $0.10, 3 min.')
+  assert.equal(planCostLine(undefined, { tokens: 5, usd: 1 }, {}), '')
+  // A total below the base (a reset gate) never prints a negative.
+  assert.equal(
+    planCostLine(undefined, { tokens: 100, usd: 1 }, { tokens: 10, usd: 0.1 }),
+    'Where the tokens went — build: 0 tokens, $0.00.',
+  )
 })
