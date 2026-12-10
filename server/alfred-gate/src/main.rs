@@ -314,6 +314,34 @@ async fn board_ci(State(s): State<S>, headers: HeaderMap) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct PrsQuery {
+    #[serde(default)]
+    numbers: String,
+}
+
+/// Where up to ten pull requests stand on GitHub (open, closed, merged), so the board never lists
+/// one as waiting that was merged on GitHub directly. Reads only.
+async fn board_prs(State(s): State<S>, headers: HeaderMap, Query(q): Query<PrsQuery>) -> Response {
+    relay_only!(s, headers);
+    let Some(numbers) = board::pr_numbers(&q.numbers) else {
+        return err(StatusCode::BAD_REQUEST, "numbers must be 1 to 10 pull request numbers, comma-separated");
+    };
+    let mut prs = Vec::new();
+    for n in numbers {
+        prs.push(match s.github.get_pr(n).await {
+            Ok(v) => json!({
+                "number": n,
+                "state": v.get("state").and_then(|x| x.as_str()).unwrap_or("unknown"),
+                "merged": v.get("merged").and_then(|x| x.as_bool()).unwrap_or(false),
+                "merged_at": v.get("merged_at").and_then(|x| x.as_str()),
+            }),
+            Err(e) => json!({ "number": n, "error": e.to_string().chars().take(200).collect::<String>() }),
+        });
+    }
+    Json(json!({ "ok": true, "prs": prs })).into_response()
+}
+
 /// Which keys the gate holds (set or not), never a value; the GitHub token's expiry as GitHub states it.
 async fn board_secrets(State(s): State<S>, headers: HeaderMap) -> Response {
     relay_only!(s, headers);
@@ -794,6 +822,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/board/code", get(board_code))
         .route("/board/ci", get(board_ci))
         .route("/board/secrets", get(board_secrets))
+        .route("/board/prs", get(board_prs))
         .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(listen).await?;

@@ -50,6 +50,22 @@ export const SIGHTGLASS_HTML = `<!doctype html>
   @keyframes shimmer { 50% { opacity: .45; } }
   footer { display: flex; gap: 10px; align-items: center; padding: 9px 14px; border-top: 1px solid #1d2635; background: #0f1520; flex-wrap: wrap; }
   footer .ro { margin-left: auto; color: #7f90a8; }
+  #now { border-bottom: 1px solid #1d2635; background: #0d131c; padding: 10px 14px 12px; display: none; max-height: 55%; overflow-y: auto; }
+  #now .nowhead { display: flex; gap: 10px; align-items: baseline; margin-bottom: 8px; }
+  #now .nowhead h2 { font-size: 13px; margin: 0; color: #e8eef7; font-weight: 650; }
+  #now .nowhead .note { font-size: 12px; }
+  #now .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  #now .card { border: 1px solid #243144; border-radius: 8px; padding: 8px 10px; background: #0f1520; min-width: 0; }
+  #now .card h3 { margin: 0 0 6px; font-size: 11.5px; letter-spacing: .4px; color: #94a3b8; display: flex; gap: 8px; align-items: center; }
+  #now .count { font-size: 12px; font-weight: 700; padding: 0 8px; border-radius: 999px; background: #1e293b; color: #94a3b8; letter-spacing: 0; }
+  #now .count.calm { background: #0f3b2c; color: #34d399; } #now .count.ask { background: #4a3410; color: #fbbf24; } #now .count.bad { background: #4a1414; color: #f87171; }
+  #now ul { list-style: none; margin: 0; padding: 0; }
+  #now li { font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; padding: 3px 0; border-top: 1px solid #172131; }
+  #now li:first-child { border-top: 0; }
+  #now .nothing { color: #7f90a8; font-style: italic; }
+  #now .nnote { color: #7f90a8; font-size: 11.5px; margin-top: 4px; }
+  #now .foot { color: #7f90a8; font-size: 11.5px; margin-top: 8px; }
+  @media (max-width: 760px) { #now .cards { grid-template-columns: 1fr; } #now { max-height: 60%; } }
   button { background: #16243a; color: #dbe9ff; border: 1px solid #2b3f5c; border-radius: 7px; padding: 5px 12px; font: inherit; cursor: pointer; }
   button:hover { background: #1b2d48; } button:disabled { opacity: .45; cursor: default; }
   button:focus-visible, .chip-btn:focus-visible { outline: 2px solid #8fb3e6; outline-offset: 2px; }
@@ -77,6 +93,7 @@ export const SIGHTGLASS_HTML = `<!doctype html>
   <div class="row2 warn" id="warnline" aria-live="polite"></div>
 </header>
 <div class="lost" id="lost">Connection lost — heartbeats stopped.</div>
+<section id="now" aria-label="Now" aria-live="polite"></section>
 <main>
   <section id="transcript"></section>
   <aside id="aside" aria-label="Proposals"></aside>
@@ -246,10 +263,63 @@ export const SIGHTGLASS_HTML = `<!doctype html>
     void pending;
   }
 
+  // ── the Now screen: what is happening, what waits for you, what is broken ──
+  let nowOn = true;          // shown by default while the board is open
+  let nowBusy = false;
+  let nowTimer = null;
+  let nowView = null;
+  let nowFor = null;         // the board the Now screen was first read for
+  function countClass(key, n) {
+    if (n === null || n === undefined) return 'count';
+    if (n === 0) return 'count calm';
+    return key === 'broken' ? 'count bad' : key === 'waiting' ? 'count ask' : 'count';
+  }
+  function renderNow() {
+    const box = $('now');
+    const open = last && last.session && last.session.id === myId && !last.session.closedAt;
+    box.style.display = open && nowOn ? 'block' : 'none';
+    if (!open || !nowOn) return;
+    const head = el('div', 'nowhead');
+    head.append(el('h2', '', 'Now'));
+    head.append(el('span', 'note', nowBusy && !nowView ? 'reading…' : nowView ? 'as of ' + clock(nowView.at) + (nowBusy ? ' · refreshing…' : '') : ''));
+    const cards = el('div', 'cards');
+    if (nowView) {
+      for (const sec of nowView.sections) {
+        const c = el('div', 'card');
+        const h = el('h3', '', sec.title);
+        h.append(el('span', countClass(sec.key, sec.count), sec.count === null ? '?' : String(sec.count)));
+        c.append(h);
+        const ul = el('ul');
+        if (sec.items.length) for (const it of sec.items) ul.append(el('li', '', it));
+        else ul.append(el('li', 'nothing', sec.count === null ? sec.countText : 'nothing'));
+        c.append(ul);
+        for (const n of sec.notes) c.append(el('div', 'nnote', n));
+        cards.append(c);
+      }
+    }
+    box.replaceChildren(head, cards);
+    if (nowView) box.append(el('div', 'foot', nowView.footer));
+  }
+  async function loadNow() {
+    clearTimeout(nowTimer);
+    const open = last && last.session && last.session.id === myId && !last.session.closedAt;
+    if (open && nowOn && document.visibilityState === 'visible' && !nowBusy) {
+      nowBusy = true; renderNow();
+      try {
+        const r = await call('/session/' + myId + '/now');
+        if (r.status === 200 && r.data && r.data.view) nowView = r.data.view;
+      } catch {}
+      nowBusy = false; renderNow();
+    }
+    nowTimer = setTimeout(loadNow, 30000);
+  }
+  function toggleNow() { nowOn = !nowOn; interacted = true; renderNow(); if (nowOn) loadNow(); render(); }
+
   function render() {
     const st = last;
     $('lost').style.display = lost ? 'block' : 'none';
     if (!st) return;
+    renderNow();
     const s = st.session;
     if (st.on === false) {
       setHeader('', 'unavailable');
@@ -305,7 +375,7 @@ export const SIGHTGLASS_HTML = `<!doctype html>
     renderTranscript(st);
     renderProposals(st);
     $('banner').style.display = 'none';
-    $('actions').replaceChildren(button('Close and write summary', closeBoard, busy || lost), button('Copy address', () => navigator.clipboard && navigator.clipboard.writeText(st.address || location.href)));
+    $('actions').replaceChildren(button(nowOn ? 'Hide Now' : 'Now', toggleNow), button('Refresh Now', () => { interacted = true; loadNow(); }, busy || lost || nowBusy || !nowOn), button('Close and write summary', closeBoard, busy || lost), button('Copy address', () => navigator.clipboard && navigator.clipboard.writeText(st.address || location.href)));
   }
 
   let pollTimer = null;
@@ -317,8 +387,9 @@ export const SIGHTGLASS_HTML = `<!doctype html>
       if (r.status === 401) { setHeader('', 'unavailable'); center([{ text: 'This board needs its token in the address (?t=…).' }]); return; }
       if (!r.ok) throw new Error(String(r.status));
       const st = await r.json();
-      if (last && last.session && st.session && last.session.id !== st.session.id) { shown.clear(); seq = -1; $('transcript').replaceChildren(); }
+      if (last && last.session && st.session && last.session.id !== st.session.id) { shown.clear(); seq = -1; $('transcript').replaceChildren(); nowView = null; }
       last = st; lost = false;
+      if (st.session && st.session.id === myId && !st.session.closedAt && nowFor !== myId && !nowBusy) { nowFor = myId; loadNow(); }
     } catch {
       lost = true;
     }

@@ -31,7 +31,7 @@ export interface NowLive {
   /** Alfred's plans waiting for the user's OK. */
   plans: Array<{ id: string; version: number }>
   /** Alfred's pull requests that wait for the user's yes to merge (ended jobs of the last 7 days). */
-  merges: Array<{ id: string; pr: number }>
+  merges: Array<{ id: string; pr: number; github?: PrState }>
   /** Questions Alfred parked for the user. */
   questions: Array<{ id: string; text: string }>
   /** Dan's first word in the last hour against its budget. */
@@ -87,8 +87,13 @@ export interface TraceSources {
   book?(): { find(q: { hours?: number; limit?: number; text?: string }): Array<{ at: number; severity: string; kind: string; message: string; source: string }> } | undefined
 }
 
+/** Where a pull request stands on GitHub, as the gate read it; or why it could not be read. */
+export type PrState = { state: string; merged: boolean; mergedAt?: string } | { error: string }
+
 export interface MoreDeps {
   now(): number
+  /** GitHub's word on Alfred's pull requests (through the gate), so a PR merged on GitHub is not listed as waiting. */
+  prs?(numbers: number[]): Promise<Map<number, PrState>>
   live?(): NowLive
   health?(): HealthCheck[]
   book?(): { find(q: { hours?: number; days?: number; limit?: number; severity?: 'fatal'; text?: string }): Array<{ at: number; severity: string; kind: string; message: string; source: string }> } | undefined
@@ -222,57 +227,102 @@ export interface NowFacts {
   slowChecks: CheckOutcome[]
 }
 
-export function renderNow(f: NowFacts): string {
-  const lines: string[] = []
+/** One section of the "now" view: its count ("not known" when the source is off), its lines, and notes. */
+export interface NowSection { key: 'happening' | 'waiting' | 'broken'; title: string; count: number | null; countText: string; items: string[]; notes: string[] }
+export interface NowView { at: number; sections: NowSection[]; footer: string }
+
+/** The three sections, as data: the page draws them, and renderNow writes them as plain text. */
+export function nowSections(f: NowFacts): NowView {
   const live = f.live
   // 1. what is happening
   const happening: string[] = []
-  if (live === undefined) happening.push('  not known: the live state is not available')
+  const happeningNotes: string[] = []
+  if (live === undefined) happeningNotes.push('not known: the live state is not available')
   else {
     for (const j of live.jobs) {
       const step = j.step ? ` · step: ${clip(j.step, 90)}` : ''
       const act = j.action ? ` · last: ${clip(j.action, 70)} (${ago(f.now, j.updatedAt)})` : ''
       happening.push(j.ended
-        ? `  Alfred ${j.id}: ${j.state} at ${dayTime(j.updatedAt)} (started ${dayTime(j.createdAt)})`
-        : `  Alfred ${j.id}: ${j.state}${step}${act} · started ${dayTime(j.createdAt)}`)
+        ? `Alfred ${j.id}: ${j.state} at ${dayTime(j.updatedAt)} (started ${dayTime(j.createdAt)})`
+        : `Alfred ${j.id}: ${j.state}${step}${act} · started ${dayTime(j.createdAt)}`)
     }
     for (const h of live.helpers) {
       happening.push(h.endedAt !== undefined
-        ? `  helper ${h.id} (${h.role}): ${h.state} at ${dayTime(h.endedAt)}`
-        : `  helper ${h.id} (${h.role}): ${h.state}, ${span(h.elapsedS * 1000)}`)
+        ? `helper ${h.id} (${h.role}): ${h.state} at ${dayTime(h.endedAt)}`
+        : `helper ${h.id} (${h.role}): ${h.state}, ${span(h.elapsedS * 1000)}`)
     }
   }
-  lines.push(`WHAT IS HAPPENING: ${live === undefined ? 'not known' : happening.length}`)
-  lines.push(...(happening.length ? happening : ['  nothing']))
   // 2. what is waiting for the user
   const waiting: string[] = []
+  const waitNotes: string[] = []
   if (live !== undefined) {
-    for (const c of live.cards) waiting.push(`  card on ${c.device}${c.kept ? ' (kept for later)' : ''}: ${clip(c.reason, 120)} [${c.tool}]`)
-    for (const p of live.plans) waiting.push(`  Alfred's plan v${p.version} for ${p.id} waits for your OK on the orb`)
-    for (const m of live.merges) waiting.push(`  Alfred's pull request #${m.pr} (${m.id}) waits for your yes to merge`)
-    for (const q of live.questions) waiting.push(`  Alfred asks (${q.id}): ${clip(q.text, 140)}`)
+    for (const c of live.cards) waiting.push(`card on ${c.device}${c.kept ? ' (kept for later)' : ''}: ${clip(c.reason, 120)} [${c.tool}]`)
+    for (const p of live.plans) waiting.push(`Alfred's plan v${p.version} for ${p.id} waits for your OK on the orb`)
+    const gone = live.merges.filter(m => m.github !== undefined && !('error' in m.github) && (m.github.merged || m.github.state === 'closed'))
+    for (const m of live.merges) {
+      if (gone.includes(m)) continue
+      const unchecked = m.github === undefined ? ' (not checked on GitHub)' : 'error' in m.github ? ` (not checked on GitHub: ${clip(m.github.error, 80)})` : ''
+      waiting.push(`Alfred's pull request #${m.pr} (${m.id}) waits for your yes to merge${unchecked}`)
+    }
+    if (gone.length) waitNotes.push(`not waiting: ${gone.map(m => `#${m.pr} (${m.id}) ${m.github && !('error' in m.github) && m.github.merged ? 'was merged' : 'was closed'} on GitHub directly`).join(', ')}; Alfred's own record still says it waits`)
+    for (const q of live.questions) waiting.push(`Alfred asks (${q.id}): ${clip(q.text, 140)}`)
   }
-  for (const p of f.proposals) waiting.push(`  board proposal ${p.id} (risk ${p.risk}): ${clip(p.title, 100)}`)
-  lines.push(`WHAT IS WAITING FOR YOU: ${live === undefined ? `not known (board proposals: ${f.proposals.length})` : waiting.length}`)
-  lines.push(...(waiting.length ? waiting : ['  nothing']))
+  for (const p of f.proposals) waiting.push(`board proposal ${p.id} (risk ${p.risk}): ${clip(p.title, 100)}`)
   // 3. what is broken
   const broken: string[] = []
   const bad = f.health?.filter(o => o.status === 'fail' || o.status === 'warn') ?? []
-  for (const o of bad) broken.push(`  ${pad(o.status, 4)}  ${o.id}: ${clip(o.detail, 130)}`)
-  if (f.fatal) broken.push(`  newest fatal error: ${dayTime(f.fatal.at)} ${f.fatal.kind}: ${clip(f.fatal.message, 120)} [${f.fatal.source}]`)
-  for (const o of f.slowChecks) broken.push(`  slow  ${o.id}: answered in ${span(o.ms)}, at its time limit`)
+  for (const o of bad) broken.push(`${pad(o.status, 4)}  ${o.id}: ${clip(o.detail, 130)}`)
+  if (f.fatal) broken.push(`newest fatal error: ${dayTime(f.fatal.at)} ${f.fatal.kind}: ${clip(f.fatal.message, 120)} [${f.fatal.source}]`)
+  for (const o of f.slowChecks) broken.push(`slow  ${o.id}: answered in ${span(o.ms)}, at its time limit`)
   const fw = live?.firstWord
-  if (fw !== undefined && fw.p95 !== null && fw.p95 > fw.budgetMs) broken.push(`  slow  Dan's first word: p95 ${(fw.p95 / 1000).toFixed(1)} s over ${plural(fw.replies, 'reply', 'replies')} this hour, over the ${(fw.budgetMs / 1000).toFixed(0)} s budget`)
-  const count = broken.length
-  lines.push(`WHAT IS BROKEN: ${f.health === undefined ? `not known (the health checks are not available)${count ? `; ${count} other` : ''}` : count}`)
-  lines.push(...(broken.length ? broken : f.health === undefined ? [] : ['  nothing']))
+  if (fw !== undefined && fw.p95 !== null && fw.p95 > fw.budgetMs) broken.push(`slow  Dan's first word: p95 ${(fw.p95 / 1000).toFixed(1)} s over ${plural(fw.replies, 'reply', 'replies')} this hour, over the ${(fw.budgetMs / 1000).toFixed(0)} s budget`)
   const notes: string[] = []
   if (f.fatal === undefined) notes.push('the error book is off, so fatal errors are not known')
   else if (f.fatal === null) notes.push('no fatal error in 7 days')
   if (fw === undefined) notes.push("Dan's reply speed is not known")
   else if (fw.p95 === null) notes.push('no reply this hour to time')
-  lines.push(`(health: ${f.health === undefined ? 'not run' : `${f.health.length} checks run`}; budgets: Dan's first word 2 s, each check its own time limit${notes.length ? `; ${notes.join('; ')}` : ''})`)
+  const brokenCount = f.health === undefined ? null : broken.length
+  return {
+    at: f.now,
+    sections: [
+      { key: 'happening', title: 'WHAT IS HAPPENING', count: live === undefined ? null : happening.length, countText: live === undefined ? 'not known' : String(happening.length), items: happening, notes: happeningNotes },
+      { key: 'waiting', title: 'WHAT IS WAITING FOR YOU', count: live === undefined ? null : waiting.length, countText: live === undefined ? `not known (board proposals: ${f.proposals.length})` : String(waiting.length), items: live === undefined ? [] : waiting, notes: waitNotes },
+      { key: 'broken', title: 'WHAT IS BROKEN', count: brokenCount, countText: f.health === undefined ? `not known (the health checks are not available)${broken.length ? `; ${broken.length} other` : ''}` : String(broken.length), items: broken, notes: [] },
+    ],
+    footer: `(health: ${f.health === undefined ? 'not run' : `${f.health.length} checks run`}; budgets: Dan's first word 2 s, each check its own time limit${notes.length ? `; ${notes.join('; ')}` : ''})`,
+  }
+}
+
+export function renderNow(f: NowFacts): string {
+  const v = nowSections(f)
+  const lines: string[] = []
+  for (const sec of v.sections) {
+    lines.push(`${sec.title}: ${sec.countText}`)
+    if (sec.key === 'happening' && sec.count === null) lines.push(...sec.notes.map(n => `  ${n}`))
+    else {
+      // "nothing" when the source answered and the list is empty; nothing more when it is not known.
+      lines.push(...(sec.items.length ? sec.items.map(i => `  ${i}`) : sec.count === null && sec.key === 'broken' ? [] : ['  nothing']))
+      lines.push(...sec.notes.map(n => `  (${n})`))
+    }
+  }
+  lines.push(v.footer)
   return fit(lines)
+}
+
+/** Gathers the facts for "now" (the ask and the page's Now screen share it). Reads only. */
+export async function gatherNow(deps: MoreDeps): Promise<NowFacts> {
+  const now = deps.now()
+  const live = deps.live?.()
+  if (live !== undefined && live.merges.length > 0 && deps.prs !== undefined) {
+    const states = await deps.prs(live.merges.map(m => m.pr)).catch((): Map<number, PrState> => new Map())
+    live.merges = live.merges.map(m => (states.has(m.pr) ? { ...m, github: states.get(m.pr)! } : m))
+  }
+  const health = deps.health === undefined ? undefined : await runChecks(deps.health(), { scope: 'all', now: deps.now })
+  const book = deps.book?.()
+  const fatal = book === undefined ? undefined : (book.find({ days: 7, severity: 'fatal', limit: 1 })[0] ?? null)
+  // A check that ran to its own time limit is slow by its own budget (it also shows as failed).
+  const slowChecks = (health ?? []).filter(o => o.status !== 'ok' && /timed out|time limit|did not answer in/i.test(o.detail))
+  return { now, ...(live ? { live } : {}), proposals: deps.proposals?.() ?? [], ...(health ? { health } : {}), ...(fatal === undefined ? {} : { fatal }), slowChecks }
 }
 
 // ── resources ─────────────────────────────────────────────────────────────────────────────────
@@ -562,13 +612,8 @@ export async function answerMore(kind: MoreKind, params: Record<string, unknown>
   const now = deps.now()
   switch (kind) {
     case 'now': {
-      const live = deps.live?.()
-      const health = deps.health === undefined ? undefined : await runChecks(deps.health(), { scope: 'all', now: deps.now })
-      const book = deps.book?.()
-      const fatal = book === undefined ? undefined : (book.find({ days: 7, severity: 'fatal', limit: 1 })[0] ?? null)
-      // A check that ran to its own time limit is slow by its own budget (it also shows as failed).
-      const slowChecks = (health ?? []).filter(o => o.status !== 'ok' && /timed out|time limit|did not answer in/i.test(o.detail))
-      const f: NowFacts = { now, ...(live ? { live } : {}), proposals: deps.proposals?.() ?? [], ...(health ? { health } : {}), ...(fatal === undefined ? {} : { fatal }), slowChecks }
+      const f = await gatherNow(deps)
+      const health = f.health
       const findings = (health ?? []).filter(o => o.status === 'fail').map(o => `now: ${o.id} failing`)
       return { status: 'ok', text: renderNow(f), facts: { ...f, health: health?.map(o => ({ id: o.id, status: o.status, detail: o.detail, ms: o.ms })) }, findings }
     }

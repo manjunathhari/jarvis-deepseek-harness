@@ -8,7 +8,7 @@
 import { cpus, totalmem } from 'node:os'
 import type { AlfredJob } from './alfred.ts'
 import type { CgroupUse } from './cgroup.ts'
-import type { AlfredRun, CiRun, CodeAsk, CodeReply, NowLive, ResourceFacts, SecretRow, ServiceUse } from './sightglass-kinds.ts'
+import type { AlfredRun, CiRun, CodeAsk, CodeReply, NowLive, PrState, ResourceFacts, SecretRow, ServiceUse } from './sightglass-kinds.ts'
 
 const ENDED_STATES = new Set(['done', 'failed', 'cancelled'])
 const HOUR = 3_600_000
@@ -95,6 +95,30 @@ export async function resourceFacts(src: { own(): Promise<CgroupUse | undefined>
   const alfredRuns: AlfredRun[] = src.jobs().flatMap(j => (j.board?.runs ?? []).map(r => ({ job: j.id, cmd: r.cmd, pass: r.pass, by: r.by, at: r.at, ...(r.ms === undefined ? {} : { ms: r.ms }) })))
     .sort((a, b) => Date.parse(b.at || '0') - Date.parse(a.at || '0')).slice(0, 4)
   return { cores: cpus().length, memTotal: totalmem(), use, ...(ciFacts ? { ci: ciFacts } : {}), alfredRuns, ...(src.commit ? { commit: src.commit } : {}) }
+}
+
+/** Where Alfred's pull requests stand on GitHub, read by the gate (relay-only, reads only). */
+export async function prStates(alfred: AlfredRead, numbers: number[]): Promise<Map<number, PrState>> {
+  const out = new Map<number, PrState>()
+  const list = [...new Set(numbers)].filter(n => Number.isInteger(n) && n > 0).slice(0, 10)
+  if (list.length === 0) return out
+  try {
+    const r = await alfred('gate', `/board/prs?numbers=${list.join(',')}`, 20_000)
+    if (r.status !== 200 || r.body.ok !== true || !Array.isArray(r.body.prs)) {
+      for (const n of list) out.set(n, { error: String(r.body.error ?? `the gate answered ${r.status}`) })
+      return out
+    }
+    for (const p of r.body.prs as Array<Record<string, unknown>>) {
+      const n = Number(p.number)
+      if (!list.includes(n)) continue
+      out.set(n, typeof p.error === 'string'
+        ? { error: p.error.slice(0, 200) }
+        : { state: String(p.state ?? 'unknown').slice(0, 20), merged: p.merged === true, ...(typeof p.merged_at === 'string' ? { mergedAt: p.merged_at.slice(0, 40) } : {}) })
+    }
+  } catch (e) {
+    for (const n of list) out.set(n, { error: why(e) })
+  }
+  return out
 }
 
 export async function readCode(alfred: AlfredRead, q: CodeAsk): Promise<CodeReply> {
