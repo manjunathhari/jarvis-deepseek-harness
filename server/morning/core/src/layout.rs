@@ -76,12 +76,14 @@ pub fn default_layout(device: Device) -> Layout {
         tile("t-player", TileKind::Player, "", "YouTube 1", 0, 8, 6, 6),
         tile("t-player-2", TileKind::Player, "", "YouTube 2", 6, 8, 6, 6),
         tile("t-ticker", TileKind::Ticker, "", "Latest", 0, 14, 12, 1),
+        // Sport headlines: the existing sport scope, at the end so nothing already there moves.
+        tile("t-sport", TileKind::Headlines, "sport", "Sport", 0, 15, 4, 4),
     ];
     match device {
         Device::Pc => Layout { tiles: pc },
         Device::Phone => {
-            // weather, top story, India, local, the players; world and the ticker below.
-            let order = ["t-weather", "t-top", "t-india", "t-local", "t-player", "t-player-2", "t-world", "t-ticker"];
+            // weather, top story, India, local, the players; world, the ticker and sport below.
+            let order = ["t-weather", "t-top", "t-india", "t-local", "t-player", "t-player-2", "t-world", "t-ticker", "t-sport"];
             let mut tiles: Vec<Tile> = order.iter().filter_map(|id| pc.iter().find(|t| t.id == *id).cloned()).collect();
             for t in &mut tiles {
                 if t.id == "t-india" || t.id == "t-local" {
@@ -251,6 +253,7 @@ fn default_title(kind: TileKind, scope: &str) -> String {
             "world" => "World".into(),
             "india" => "India".into(),
             "local" => "Bengaluru & Karnataka".into(),
+            "sport" => "Sport".into(),
             other => other.trim_start_matches("region:").to_uppercase(),
         },
     }
@@ -356,7 +359,32 @@ mod tests {
         let w = get(&l, "t-weather");
         assert_eq!((w.x, w.y), (8, 0));
         assert!(no_overlaps(&l));
-        assert_eq!(l.tiles.len(), 8);
+        assert_eq!(l.tiles.len(), 9);
+    }
+
+    #[test]
+    fn both_default_boards_end_with_a_sport_tile() {
+        let pc = default_layout(Device::Pc);
+        let sport = get(&pc, "t-sport");
+        assert_eq!((sport.kind, sport.scope.as_str(), sport.title.as_str()), (TileKind::Headlines, "sport", "Sport"));
+        assert_eq!((sport.w, sport.h), (4, 4));
+        // It is last: below every tile that was already there.
+        let lowest = pc.tiles.iter().filter(|t| t.id != "t-sport").map(|t| t.y + t.rows()).max().unwrap();
+        assert!(sport.y >= lowest);
+        assert!(no_overlaps(&pc));
+        assert_eq!(validate_layout(&pc, Device::Pc).unwrap(), pc);
+        // On the phone it is the last tile in the one-column stack, full width.
+        let phone = default_layout(Device::Phone);
+        let last = phone.tiles.last().unwrap();
+        assert_eq!((last.id.as_str(), last.scope.as_str()), ("t-sport", "sport"));
+        assert!(last.x == 0 && last.w == COLS);
+        assert!(no_overlaps(&phone));
+        // Adding one by hand (room_tile add type sport) makes the same kind of tile, titled Sport.
+        let without = Layout { tiles: pc.tiles.into_iter().filter(|t| t.id != "t-sport").collect() };
+        let l = apply(&without, &LayoutOp::Add { kind: TileKind::Headlines, scope: Some("sport".into()), title: None, x: None, y: None, w: None, h: None }, Device::Pc).unwrap();
+        let added = get(&l, "t-headlines-sport");
+        assert_eq!((added.scope.as_str(), added.title.as_str()), ("sport", "Sport"));
+        assert!(no_overlaps(&l));
     }
 
     #[test]

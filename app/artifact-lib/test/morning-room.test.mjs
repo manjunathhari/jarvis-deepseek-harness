@@ -360,6 +360,62 @@ test('YouTube search results fill the Search tile; a tap plays one, or opens You
   await page.close()
 })
 
+test('the Sport tile lists sport items with their category, source and age; a stale feed is marked', async () => {
+  const { page, errors } = await openRoom()
+  const now = Math.floor(Date.now() / 1000)
+  const item = (n, title, category, published, outlets = 1) => ({
+    title, source: 'The Hindu', country: 'IN', url: `https://www.thehindu.com/sport/${n}`, published, outlets, clusterId: '', viaGoogle: false, category,
+  })
+  const layout = {
+    tiles: [...snapshot.layout.tiles, { id: 't-sport', type: 'headlines', title: 'Sport', scope: 'sport', x: 0, y: 15, w: 4, h: 4, state: 'normal' }],
+  }
+  await page.evaluate(({ snapshot, layout, items, asOf }) => {
+    window.__snapshot = {
+      ...snapshot,
+      layout,
+      // A world item that carries a category too: only the Sport tile may show it (the other
+      // tiles must look exactly as they did).
+      feeds: [...snapshot.feeds.map(f => f.scope === 'world'
+        ? { ...f, items: f.items.map((h, i) => (i === 0 ? { ...h, category: 'Maharashtra' } : h)) }
+        : f), { scope: 'sport', stale: true, note: 'The Hindu feed is down', asOf, items }],
+    }
+    window.__emit('content-updated', {})
+  }, {
+    snapshot, layout, asOf: now - 1800,
+    items: [
+      item(1, 'India complete eight-wicket comeback', 'Cricket', now - 300),
+      item(2, '<b>Barcelona</b> beat Manchester City', 'Football', now - 600, 2),
+      item(3, 'Indian pair reach ATP doubles final in Pune', 'Tennis', now - 900),
+      item(4, 'Satwik and Chirag storm into the semifinals', 'Badminton', now - 1200),
+      item(5, 'Praful Patel frontrunner for AIFF president', 'Sport', now - 1500),
+    ],
+  })
+  const tile = page.locator('[data-id="t-sport"]')
+  await tile.locator('.mr-list > li').first().waitFor()
+  assert.equal(await tile.locator('.mr-list > li').count(), 5, 'at least five rows, one line each')
+  assert.equal(await tile.locator('.mr-list > li .mr-headline').count(), 5, 'one headline per row')
+  assert.equal(await tile.locator('.mr-tile-name').textContent(), 'Sport')
+  const text = await tile.innerText()
+  // Category, source and age, in the same shape as the world/india/local rows.
+  assert.match(text, /India complete eight-wicket comeback[\s\S]*The Hindu · Cricket · 5 min ago/)
+  assert.match(text, /Barcelona beat Manchester City[\s\S]*The Hindu · Football · 10 min ago[\s\S]*2 outlets/)
+  assert.match(text, /Tennis/)
+  assert.match(text, /Badminton/)
+  // The stale feed is marked, and every row carries its own as-of time, so nothing crashes.
+  assert.match(text, /The Hindu feed is down/)
+  assert.equal(await tile.locator('.mr-stale').count(), 1)
+  assert.equal(await tile.locator('.mr-meta [data-asof]').count(), 5)
+  assert.equal(await tile.locator('b, img').count(), 0, 'a title is text, never markup')
+  // The other headline tiles are unchanged: a category in their feed is not shown.
+  assert.doesNotMatch(await page.locator('[data-id="t-world"]').innerText(), /Maharashtra/)
+  // A tap opens the article, like the other headline tiles.
+  await tile.locator('.mr-list > li').first().locator('button').click()
+  const opened = await page.evaluate(() => window.__calls.find(c => c.cmd === 'room_open_link'))
+  assert.deepEqual(opened.args, { url: 'https://www.thehindu.com/sport/1' })
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
 test('the idle player lists the user\'s own channels, live first; a tap plays one', async () => {
   const { page, errors, events } = await openRoom()
   await page.evaluate((snapshot) => {
