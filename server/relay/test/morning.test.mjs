@@ -92,6 +92,14 @@ test('the opening line is short and carries weather, top story and stale feeds',
   assert.match(text, /Note: NDTV feed is down\./)
 })
 
+test('a sport feed that is down is only noted when the room shows a sport tile', () => {
+  const sport = { scope: 'sport', items: [], stale: true, note: 'The Hindu feed is down', asOf: 0 }
+  const snap = { layout, view: 'home', feeds: [sport], ticker: [], channels: [], youtube: true, asOf: 0 }
+  assert.doesNotMatch(openText(snap, 'pc'), /The Hindu feed is down/)
+  const withSport = { ...snap, layout: { tiles: [...layout.tiles, { id: 't-sport', type: 'headlines', title: 'Sport', scope: 'sport', x: 0, y: 15, w: 4, h: 4, state: 'normal' }] } }
+  assert.match(openText(withSport, 'pc'), /Note: The Hindu feed is down\./)
+})
+
 test('player status reads well', () => {
   assert.equal(playerText(undefined), 'Nothing is playing in the Morning Room.')
   assert.equal(

@@ -393,6 +393,7 @@ test('the Sport tile lists sport items with their category, source and age; a st
   const tile = page.locator('[data-id="t-sport"]')
   await tile.locator('.mr-list > li').first().waitFor()
   assert.equal(await tile.locator('.mr-list > li').count(), 5, 'at least five rows, one line each')
+  assert.equal(await tile.locator('.mr-list > li .mr-headline').count(), 5, 'one headline per row')
   assert.equal(await tile.locator('.mr-tile-name').textContent(), 'Sport')
   const text = await tile.innerText()
   // Category, source and age, in the same shape as the world/india/local rows.

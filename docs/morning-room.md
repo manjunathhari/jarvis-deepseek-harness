@@ -301,7 +301,8 @@ categories too.
   the user arranged; the tile is added with `room_tile add type sport`, or `reset` brings the
   default back. `type sport` is a shorthand the relay turns into `{type: "headlines", scope: "sport"}`.
   The sport feed is always in the room's snapshot, even with no sport tile, so a tile added to a
-  room that is already open fills at once (a tile change sends only the new layout).
+  room that is already open fills at once (a tile change sends only the new layout). A room left
+  open across the update that added this picks the feed up the next time it is opened.
 - **Not in the review.** The spoken review still reads weather, most covered, world, India,
   Bengaluru and the live-channel offer; sport is not mentioned unless the user asks for it later.
 

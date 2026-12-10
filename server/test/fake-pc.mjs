@@ -847,6 +847,7 @@ if (process.env.EXPECT_MORNING) {
     assert.deepEqual([sportOf(initial)[0].type, sportOf(initial)[0].scope, sportOf(initial)[0].w, sportOf(initial)[0].h], ['headlines', 'sport', 4, 4])
     const feed = (await get('/v1/snapshot?device=pc')).feeds.find(f => f.scope === 'sport')
     assert.ok(feed, 'the snapshot carries the sport feed')
+    assert.ok(room.room.feeds.some(f => f.scope === 'sport'), 'the open room on the PC carries the sport feed too')
     assert.ok(feed.items.length >= 5, `expected at least five sport items, got ${feed.items.length}`)
     assert.ok(feed.items.every(i => i.source && i.category && i.published > 0), 'every sport row has a source, a category and a time')
     assert.match((await say('list', 'which tiles are out')).reply, /t-sport Sport at column/)

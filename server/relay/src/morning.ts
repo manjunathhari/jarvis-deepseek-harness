@@ -300,7 +300,10 @@ export function openText(s: Snapshot, device: Device): string {
     parts.push(`Weather in ${plain(w.place, 40)}: ${Math.round(w.temp)}°C, ${plain(w.condition, 40)}, high ${Math.round(w.today.high)}°, ${w.today.rainChance}% chance of rain.`)
   }
   if (s.top) parts.push(`Most covered: ${plain(s.top.title)} (${s.top.outletCount} outlets). ${INFO_NOTE}`)
-  const stale = s.feeds.filter(f => f.stale && f.note).map(f => plain(f.note!, 80))
+  // The sport feed is always in the snapshot (so a sport tile added later fills at once), but
+  // its note belongs in the opening line only when the room actually shows a sport tile.
+  const sportTile = s.layout.tiles.some(t => t.type === 'headlines' && t.scope === 'sport')
+  const stale = s.feeds.filter(f => f.stale && f.note && (f.scope !== 'sport' || sportTile)).map(f => plain(f.note!, 80))
   if (stale.length) parts.push(`Note: ${stale.join('; ')}.`)
   return parts.join(' ')
 }
