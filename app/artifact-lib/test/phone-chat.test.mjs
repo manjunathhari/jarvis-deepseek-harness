@@ -212,3 +212,66 @@ test('force stop: when Dan is busy with a reply the phone did not ask for, the p
   assert.deepEqual([...errors, ...again.errors], [])
   await context.close()
 })
+
+test('cards stay up while the user talks: a yes or a no answers them, by number when there are several', async () => {
+  const context = await browser.newContext({ viewport: { width: 412, height: 700 } })
+  const { page, errors } = await openPhone(context)
+  const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter(c => c.cmd === cmd).map(c => c.args), cmd)
+  const type = async (text) => { await page.fill('#chat-input', text); await page.press('#chat-input', 'Enter'); await page.waitForTimeout(100) }
+  await type('save a note called test')
+  const asked = await page.evaluate(() => window.__lastSay)
+  await page.evaluate((id) => {
+    window.__frame({ type: 'turn.start', requestId: id })
+    window.__frame({ type: 'approval.request', approvalId: 'a1', toolName: 'fs_write', reason: 'Save notes/test.md', expiresAt: Date.now() + 60000,
+      card: { title: 'Save notes/test.md', detail: 'test' } })
+  }, asked)
+  assert.equal(await page.isVisible('#approval'), true)
+  // Something else: sent, the reply the card came up in is not stopped, the card stays.
+  await type('what time is it')
+  assert.deepEqual(await calls('cancel'), [], 'nothing stopped the reply the card belongs to')
+  assert.equal((await calls('say')).at(-1).text, 'what time is it')
+  assert.equal(await page.isVisible('#approval'), true, 'the card is still up')
+  // The server kept the card for later and ended that reply; a second card comes up.
+  await page.evaluate((id) => {
+    window.__frame({ type: 'turn.end', requestId: id, status: 'completed', timings: { received: 0, firstText: 0, total: 0 } })
+    window.__frame({ type: 'approval.request', approvalId: 'a2', toolName: 'fs_delete', reason: 'Delete notes/old.md', expiresAt: Date.now() + 60000 })
+  }, asked)
+  assert.match(await page.textContent('#approval-title'), /\(2 cards\)/)
+  assert.match(await page.textContent('#approval-reason'), /^2\) Delete notes\/old\.md/)
+  assert.match(await page.textContent('#approval-more'), /1\) Save notes\/test\.md/)
+  // A plain yes with two cards up does not say which: the server asks.
+  const says = (await calls('say')).length
+  await type('yes')
+  assert.deepEqual(await calls('answer_approval'), [])
+  assert.equal((await calls('say')).at(-1).text, 'yes')
+  await page.evaluate(() => {
+    const id = window.__lastSay
+    window.__frame({ type: 'turn.start', requestId: id })
+    window.__frame({ type: 'text', requestId: id, delta: 'Which card? 1) Save notes/test.md; 2) Delete notes/old.md.' })
+    window.__frame({ type: 'turn.end', requestId: id, status: 'completed', timings: { received: 0, firstText: 0, total: 0 } })
+  })
+  // "no to the second one, and read me the news": that card refused here, the rest asked.
+  await type('no to the second one, and read me the news')
+  assert.deepEqual(await calls('answer_approval'), [{ approvalId: 'a2', approve: false }])
+  assert.equal((await calls('say')).at(-1).text, 'read me the news')
+  assert.equal(await page.isVisible('#approval-more'), false)
+  // "yes please": the last card (a file change, which needs this phone's own yes) is answered here; nothing sent.
+  const before = (await calls('say')).length
+  await type('yes please')
+  assert.deepEqual((await calls('answer_approval')).at(-1), { approvalId: 'a1', approve: true })
+  assert.equal((await calls('say')).length, before, 'a plain yes is not sent as a request')
+  assert.equal(await page.isVisible('#approval'), false)
+  assert.ok(says > 0)
+  // An older card's own buttons work too.
+  await page.evaluate(() => {
+    window.__frame({ type: 'approval.request', approvalId: 'b1', reason: 'One', expiresAt: Date.now() + 60000 })
+    window.__frame({ type: 'approval.request', approvalId: 'b2', reason: 'Two', expiresAt: Date.now() + 60000 })
+  })
+  await page.click('#approval-more .card-more button.yes')
+  assert.deepEqual((await calls('answer_approval')).at(-1), { approvalId: 'b1', approve: true })
+  await page.evaluate(() => window.__frame({ type: 'approval.closed', approvalId: 'b2', outcome: 'cancelled' }))
+  assert.equal(await page.isVisible('#approval'), false)
+  assert.deepEqual(await calls('cancel'), [])
+  assert.deepEqual(errors, [])
+  await context.close()
+})

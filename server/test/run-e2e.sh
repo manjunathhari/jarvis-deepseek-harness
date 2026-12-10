@@ -134,7 +134,7 @@ echo "Water bill paid" > "$DSH_HOME/jarvis-documents/library/Bills/water.txt"
 
 node "$ROOT/server/test/mock-llm.mjs" &
 JARVIS_RELAY_PORT=8791 JARVIS_DEVICE_TOKENS="gate:upstream-secret-0123456789abcdef" JARVIS_MODEL_CHOICES="mock-george,mock-fast" \
-  JARVIS_TURN_STALE_MS=4000 JARVIS_TURN_GRACE_MS=3000 \
+  JARVIS_TURN_STALE_MS=4000 JARVIS_TURN_GRACE_MS=3000 JARVIS_APPROVAL_TIMEOUT_MS=8000 \
   "$DSH" --profile jarvis --patch "$ROOT/server/test/mock-llm.patch.yml" --no-open --port 3080 > "$WORK/dsh.log" 2>&1 &
 # The browser checks add turns; the real limit (30 a minute) is unit-tested in the gate.
 JARVIS_SAYS_PER_MINUTE=120 JARVIS_DEVICE_TOKENS="testpc:test-token-0123456789abcdefghij,phone-test:phone-token-0123456789abcdefgh" JARVIS_UPSTREAM_TOKEN=upstream-secret-0123456789abcdef \

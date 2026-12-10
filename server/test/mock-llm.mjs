@@ -339,8 +339,11 @@ createServer((req, res) => {
       // The relay puts a device line ([device: phone, portrait 412x915]) in front of each request.
       const raw = lastUserText(messages)
       const device = /^\[device: ([^\]]*)\]\n?/.exec(raw)
-      const said = device ? raw.slice(device[0].length) : raw
+      // ...and, while cards are kept for later, a line naming them (docs/approval-cards.md).
+      const said = (device ? raw.slice(device[0].length) : raw).replace(/^\[Cards waiting for the user's yes[^\n]*\]\n/, '')
       const lower = said.toLowerCase()
+      // A card kept for later got its yes: call the same tool again.
+      const rerun = /^\[A card you raised earlier was answered: [\s\S]*?calling (\w+) again/.exec(said)
       const desk = [
         ['open another window', 'open_window', { kind: 'note', title: 'Second window', content: 'Another note.', monospace: true, fontSize: 13 }],
         ['move the window to the top-right corner', 'move_window', { position: 'top-right' }],
@@ -441,7 +444,12 @@ createServer((req, res) => {
         [/^put window (w-[a-z0-9-]+) in the bottom right/, 'move_window', m => ({ windowId: m[1], position: 'bottom-right' })],
         [/^pin window (w-[a-z0-9-]+) on top/, 'focus_window', m => ({ windowId: m[1], alwaysOnTop: true })],
       ].map(([re, tool, args]) => { const m = re.exec(said.trim()); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
-      if (mapLine) {
+      if (rerun) {
+        const given = /The arguments were: (\{[\s\S]*?\})\. It is approved/.exec(said)
+        const action = given ? JSON.parse(given[1]) : {}
+        if (rerun[1] === 'protected_test_action') streamToolCall(res, 'protected_test_action', { what: 'pretend to tidy the desktop' })
+        else streamToolCall(res, rerun[1], { path: action.path, ...(action.content === undefined ? {} : { content: action.content }) })
+      } else if (mapLine) {
         streamToolCall(res, ...mapLine)
       } else if (/^remind me at (\d{1,2}:\d{2}) to (.+?)( then run a health check)?$/.test(lower)) {
         const m = /^remind me at (\d{1,2}:\d{2}) to (.+?)( then run a health check)?$/.exec(lower)

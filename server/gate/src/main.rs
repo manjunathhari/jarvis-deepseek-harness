@@ -179,12 +179,34 @@ fn refusal(message: &str) -> Message {
     Message::Text(serde_json::json!({ "v": 1, "type": "error", "code": "REFUSED_BY_GATE", "message": message }).to_string().into())
 }
 
-/// The one approval card the brain is waiting on, if any. Answers must match
-/// it exactly, arrive before it expires, and are accepted once.
+/// The approval cards the brain is waiting on: the one on the running reply, and cards
+/// kept for later (docs/approval-cards.md). Answers must match one exactly, arrive before
+/// it expires, and are accepted once.
 #[derive(Default)]
-struct PendingApproval {
-    id: Option<String>,
-    expires_at_ms: u64,
+struct PendingApprovals {
+    cards: Vec<(String, u64)>,
+}
+
+/// At most this many cards are answerable at once on one link (the relay keeps fewer).
+const MAX_PENDING_CARDS: usize = 8;
+
+impl PendingApprovals {
+    fn shown(&mut self, id: String, expires_at_ms: u64) {
+        self.cards.retain(|(c, _)| *c != id);
+        if self.cards.len() >= MAX_PENDING_CARDS {
+            self.cards.remove(0);
+        }
+        self.cards.push((id, expires_at_ms));
+    }
+    fn closed(&mut self, id: &str) {
+        self.cards.retain(|(c, _)| c != id);
+    }
+    /// Use up an answer: true if the card is pending and fresh.
+    fn answer(&mut self, id: &str, now_ms: u64) -> bool {
+        let Some(i) = self.cards.iter().position(|(c, _)| c == id) else { return false };
+        let (_, expires) = self.cards.remove(i);
+        now_ms < expires
+    }
 }
 
 async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Result<()> {
@@ -203,7 +225,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
         }
     };
     let (mut up_tx, mut up_rx) = upstream.split();
-    let approval = Arc::new(tokio::sync::Mutex::new(PendingApproval::default()));
+    let approval = Arc::new(tokio::sync::Mutex::new(PendingApprovals::default()));
     let (refuse_tx, mut refuse_rx) = tokio::sync::mpsc::channel::<Message>(16);
 
     // PC -> brain
@@ -251,13 +273,11 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                     recent_says.push_back(now);
                 }
                 ClientFrame::ApprovalAnswer { approval_id } => {
-                    let mut pending = approvals.lock().await;
-                    let valid = pending.id.as_deref() == Some(approval_id.as_str()) && now_ms() < pending.expires_at_ms;
-                    if !valid {
+                    // Single use: a card is answered once.
+                    if !approvals.lock().await.answer(&approval_id, now_ms()) {
                         let _ = refuse_tx.send(refusal("that approval is not pending or has expired")).await;
                         continue;
                     }
-                    pending.id = None; // single use
                 }
                 ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::RemindersSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet | ClientFrame::NotifyAck | ClientFrame::ClientHello => {}
                 ClientFrame::ErrorsReport => {
@@ -292,13 +312,10 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                     };
                     match check_server(&text) {
                         Ok(ServerFrame::ApprovalRequest { approval_id, expires_at_ms }) => {
-                            *approval.lock().await = PendingApproval { id: Some(approval_id), expires_at_ms };
+                            approval.lock().await.shown(approval_id, expires_at_ms);
                         }
                         Ok(ServerFrame::ApprovalClosed { approval_id }) => {
-                            let mut pending = approval.lock().await;
-                            if pending.id.as_deref() == Some(approval_id.as_str()) {
-                                pending.id = None;
-                            }
+                            approval.lock().await.closed(&approval_id);
                         }
                         Ok(ServerFrame::Other) => {}
                         Err(reason) => {
@@ -336,5 +353,34 @@ mod close_tests {
         let long = device_broke(&"é\n".repeat(200));
         assert!(long.reason.len() <= 120);
         assert!(!long.reason.as_str().contains('\n'));
+    }
+}
+
+#[cfg(test)]
+mod pending_cards {
+    use super::*;
+
+    #[test]
+    fn several_cards_each_answered_once_until_they_expire() {
+        let mut p = PendingApprovals::default();
+        p.shown("a".into(), 1_000);
+        p.shown("b".into(), 2_000);
+        assert!(p.answer("a", 500), "the older card is still answerable");
+        assert!(!p.answer("a", 500), "only once");
+        assert!(!p.answer("b", 2_500), "expired");
+        assert!(!p.answer("zzz", 0), "never shown");
+        p.shown("c".into(), 9_000);
+        p.closed("c");
+        assert!(!p.answer("c", 0), "closed by the brain");
+    }
+
+    #[test]
+    fn the_oldest_card_gives_way_past_the_cap() {
+        let mut p = PendingApprovals::default();
+        for i in 0..=MAX_PENDING_CARDS {
+            p.shown(format!("c{i}"), 10_000);
+        }
+        assert!(!p.answer("c0", 0));
+        assert!(p.answer(&format!("c{MAX_PENDING_CARDS}"), 0));
     }
 }
