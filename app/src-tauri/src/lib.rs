@@ -48,6 +48,34 @@ const MAX_WINDOW_TEXT: usize = 20_000;
 const MAX_WINDOW_IMAGE: usize = 1_500_000;
 const MAX_WINDOW_URL: usize = 2_048;
 const WINDOW_KINDS: &[&str] = &["note", "web", "artifact", "morning", "work"];
+/// Phone notifications with their own handling (DanNotifications.kt: approval and alfred are loud);
+/// any other kind still shows, quietly.
+const NOTIFY_KINDS: &[&str] = &["approval", "alfred", "jeeves", "helper", "error"];
+
+/// Short names only (the gate checks the same): letters, digits, dots, dashes, underscores.
+fn hello_name(s: &str, max: usize) -> Option<&str> {
+    if !s.is_ascii() {
+        return None;
+    }
+    let s = &s[..s.len().min(max)];
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')).then_some(s)
+}
+
+/// Who this app is, sent once per link for Sightglass's "ui" question: the build CI stamped in
+/// (DAN_BUILD = the workflow run number, DAN_COMMIT), the window kinds it shows (the phone shows
+/// them as cards; the Work window is the PC's only) and, on the phone, its notification kinds.
+fn hello_frame(build: Option<&str>, commit: Option<&str>, desktop: bool) -> Value {
+    let kinds: Vec<&str> = WINDOW_KINDS.iter().copied().filter(|k| desktop || *k != "work").collect();
+    let notify: &[&str] = if desktop { &[] } else { NOTIFY_KINDS };
+    json!({
+        "v": 1, "type": "client.hello",
+        "platform": hello_name(std::env::consts::OS, 20).unwrap_or("unknown"),
+        "build": build.and_then(|b| hello_name(b, 40)).unwrap_or("local"),
+        "commit": commit.and_then(|c| hello_name(c, 7)).unwrap_or("unknown"),
+        "windowKinds": kinds,
+        "notifyKinds": notify,
+    })
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -782,6 +810,7 @@ fn handle_frame(app: &AppHandle, raw: &str) {
         "pong" => { errlog::flush(app); return }
         "ready" => {
             set_status(app, "online");
+            send_frame(app, hello_frame(option_env!("DAN_BUILD"), option_env!("DAN_COMMIT"), cfg!(desktop)));
             errlog::link_up(app);
         }
         "errors.ack" => { errlog::on_ack(app, &frame); return }
@@ -1228,6 +1257,28 @@ mod jeeves_tests {
         assert_eq!(f["meetingTime"], "12:00");
         assert!(jeeves_frame(&json!({ "installPlugin": "x" })).is_err());
         assert!(jeeves_frame(&json!("12:00")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod hello_tests {
+    use super::hello_frame;
+
+    #[test]
+    fn the_app_says_its_build_and_what_it_shows() {
+        let pc = hello_frame(Some("281"), Some("abc1234def"), true);
+        assert_eq!(pc["type"], "client.hello");
+        assert_eq!(pc["build"], "281");
+        assert_eq!(pc["commit"], "abc1234");
+        assert!(pc["windowKinds"].as_array().unwrap().iter().any(|k| k == "work"));
+        assert!(pc["notifyKinds"].as_array().unwrap().is_empty());
+        let phone = hello_frame(None, None, false);
+        assert_eq!(phone["build"], "local");
+        assert_eq!(phone["commit"], "unknown");
+        assert!(!phone["windowKinds"].as_array().unwrap().iter().any(|k| k == "work"));
+        assert_eq!(phone["notifyKinds"].as_array().unwrap().len(), 5);
+        // Whatever CI stamps in, only a short safe name goes up (the gate refuses anything else).
+        assert_eq!(hello_frame(Some("<b>"), Some("x y"), true)["build"], "local");
     }
 }
 

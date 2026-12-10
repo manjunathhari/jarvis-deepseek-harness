@@ -1,4 +1,7 @@
 fn main() {
+    // The build number and commit CI stamps in for client.hello (lib.rs hello_frame).
+    println!("cargo:rerun-if-env-changed=DAN_BUILD");
+    println!("cargo:rerun-if-env-changed=DAN_COMMIT");
     // The artifact panel's libraries are built by app/artifact-lib (npm ci && npm run build).
     // Without them React, Markdown, Mermaid and code artifacts cannot render.
     println!("cargo:rerun-if-changed=../ui/artifact/lib");

@@ -16,6 +16,7 @@ export type ClientFrame =
   | { v: 1; type: 'window.closed'; windowId: string }
   /** The phone app received a `notify` frame; the relay stops sending it (docs/notifications.md). */
   | { v: 1; type: 'notify.ack'; id: string }
+  | { v: 1; type: 'client.hello'; platform: string; build: string; commit: string; windowKinds: string[]; notifyKinds: string[] }
   | { v: 1; type: 'desk.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'fs.result'; requestId: string; ok: boolean; error?: string; data?: Record<string, unknown> }
   | { v: 1; type: 'ping'; at?: number }
@@ -161,7 +162,9 @@ export type PendingItem =
   | { kind: 'alfred'; id: string; text: string }
 
 /** note = plain text; web = a page from Dan's browser (screenshot, address, text); artifact = the artifact panel. */
-export type WindowKind = 'note' | 'web' | 'artifact' | 'morning' | 'work'
+/** Every window kind the harness can send (the gate allows the same list). */
+export const WINDOW_KINDS = ['note', 'web', 'artifact', 'morning', 'work'] as const
+export type WindowKind = typeof WINDOW_KINDS[number]
 
 /** What an artifact can be (artifacts.ts; the app renders each in a sandboxed frame). */
 export const ARTIFACT_TYPES = ['html', 'react', 'markdown', 'svg', 'mermaid', 'code'] as const
@@ -361,6 +364,16 @@ export function parseClientFrame(raw: string): ClientFrame {
     case 'notify.ack':
       if (!str(f.id)) throw new Error('invalid notify.ack')
       return { v: 1, type: 'notify.ack', id: f.id }
+    // The app says which build it is and what it can show, once per link (docs/sightglass.md, "ui").
+    case 'client.hello': {
+      const name = (x: unknown, max: number) => typeof x === 'string' && x.length > 0 && x.length <= max && /^[A-Za-z0-9._-]+$/.test(x)
+      const list = (x: unknown) => Array.isArray(x) && x.length <= 16 && x.every(k => name(k, 32))
+      if (!name(f.platform, 20) || !name(f.build, 40) || !name(f.commit, 40) || !list(f.windowKinds) || !(f.notifyKinds === undefined || list(f.notifyKinds))) throw new Error('invalid client.hello')
+      return {
+        v: 1, type: 'client.hello', platform: f.platform as string, build: f.build as string, commit: f.commit as string,
+        windowKinds: [...new Set(f.windowKinds as string[])], notifyKinds: [...new Set((f.notifyKinds as string[] | undefined) ?? [])],
+      }
+    }
     case 'window.closed':
       if (!str(f.windowId)) throw new Error('invalid window.closed')
       return { v: 1, type: 'window.closed', windowId: f.windowId }

@@ -20,6 +20,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { liveAddress } from './browse-live.ts'
 import { KINDS, ask as askQuestion, leaksSecret, scrub, secretValues, type Answer, type AskParams, type QuestionDeps } from './sightglass-questions.ts'
 import { SIGHTGLASS_HTML } from './sightglass-page.ts'
+import { surfaces } from './surfaces.ts'
 
 export const BASE = '/jarvis-sightglass'
 export type CloseReason = 'user' | 'no-heartbeat' | 'idle' | 'relay-restart'
@@ -620,8 +621,10 @@ export function registerSightglassPage(ctx: Context, board: Board | undefined, e
     try {
       webCtx.effect(() => web!.register({ kind: 'prefix', path: BASE, handler: nodeHandler(() => board, address, allowed) }))
       served = true
+      surfaces.route({ path: BASE, kind: 'prefix', owner: 'jarvis-dsh-relay', what: 'the Sightglass board (page, state, ask, close), opened by the user in a browser', served: true })
       ctx.logger.info(`jarvis-relay: sightglass at ${BASE}/`)
     } catch (error) {
+      surfaces.route({ path: BASE, kind: 'prefix', owner: 'jarvis-dsh-relay', what: 'the Sightglass board, opened by the user in a browser', served: false, why: 'the web server refused it (path already taken)' })
       ctx.logger.warn(`jarvis-relay: sightglass not served (${error instanceof Error ? error.message : String(error)})`)
     }
     webCtx.effect(() => () => { served = false; web = undefined })

@@ -49,6 +49,10 @@ jobs:
       - name: Build the installer
         run: cargo tauri build
         working-directory: app/src-tauri
+        env:
+          # Stamped into the app; it tells the brain which build it is (Sightglass "ui").
+          DAN_BUILD: ${{ github.run_number }}
+          DAN_COMMIT: ${{ github.sha }}
       - name: Print SHA-256 of each download
         shell: pwsh
         run: |

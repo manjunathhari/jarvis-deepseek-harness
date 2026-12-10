@@ -8,10 +8,11 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { installModelSelection, type AgentHandle } from '@deepseek-ai/dsh-agent'
@@ -28,7 +29,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
 import { reportOldIdentity } from './diagnose.js'
 import { BrainStore, DEFAULT_CHOICES, HOUSE_RULES, isClaude, matchModel, ollamaChoices, parseChoices, routeOf, type Via } from './brain.js'
-import { parseClientFrame, type Clock, type PendingItem, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
+import { WINDOW_KINDS, parseClientFrame, type Clock, type PendingItem, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
 import { deviceLine, placesStatus, type Where } from './place.js'
 
 interface TurnContext { screen?: Screen; clock?: Clock; where?: Where }
@@ -58,7 +59,7 @@ import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from '
 import { cookiesInfo, programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { REMINDER_DEFAULTS, REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
-import { NotificationCenter, type NotifyRecord } from './notifications.js'
+import { NOTIFY_KINDS, NotificationCenter, type NotifyRecord } from './notifications.js'
 import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
 import type { TaskStatus } from './scheduler.js'
 import { WORK_MAP_RULES, WorkMapStore, registerWorkMapTools, scheduleCheck, type WorkMapHost } from './work-map.js'
@@ -71,6 +72,8 @@ import { LINK_RULES, LinkLog, endOf, registerLinkTool } from './links.js'
 import { registerErrorsPanel, registerErrorsPanelTool } from './errors-panel.js'
 import { Board, readSettings as readSightglassSettings, registerSightglassPage } from './sightglass.js'
 import { SIGHTGLASS_RULES, registerSightglassTools } from './sightglass-tools.js'
+import { clientPlugins, surfaces, type ClientGraph } from './surfaces.js'
+import { pinnedBundles } from './sightglass-questions.js'
 import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools } from './eval.js'
 import { registerHistoryTools } from './history.js'
@@ -910,6 +913,19 @@ export function apply(ctx: Context): void {
   // the user opens, from the admin screen. Dan gets status/ask/propose and no opener. Off with SIGHTGLASS=0.
   const sightglass = (() => {
     const sgSettings = readSightglassSettings(process.env, settings.dshHome)
+    const profileDir = process.env.DSH_PROFILE_DIR || (process.env.DSH_HOME ? join(process.env.DSH_HOME, 'profiles', process.env.DSH_PROFILE || 'jarvis') : undefined)
+    // What the apps said about themselves survives a restart (surfaces.ts).
+    surfaces.load(join(settings.dshHome, 'jarvis-surfaces.json'))
+    // DSH's client module table: the admin screen's client plugins (absent → "not known").
+    let clientGraph: (() => ClientGraph) | undefined
+    ctx.inject(['clientModules'], (c) => {
+      const registry = (c as unknown as { clientModules?: { graph(): ClientGraph } }).clientModules
+      if (registry !== undefined) clientGraph = () => registry.graph()
+      c.effect(() => () => { clientGraph = undefined })
+    })
+    let dshDir: string | undefined
+    // Resolved the way the relay already imports DSH's package.json (for dshVersion).
+    try { dshDir = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh/package.json'))) } catch { dshDir = undefined }
     let board: Board | undefined
     if (sgSettings.on) {
       try {
@@ -922,8 +938,18 @@ export function apply(ctx: Context): void {
             book: () => errorBook,
             turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ status: e.event.status }] : [])),
             health: () => buildChecks(healthDeps(undefined)),
-            profileDir: process.env.DSH_PROFILE_DIR || (process.env.DSH_HOME ? join(process.env.DSH_HOME, 'profiles', process.env.DSH_PROFILE || 'jarvis') : undefined),
+            profileDir,
             dshVersion: () => dshVersion,
+            ui: () => {
+              const graph = clientGraph?.()
+              let relayBuild: string | null = null
+              try { relayBuild = profileDir === undefined ? null : (JSON.parse(readFileSync(join(profileDir, 'node_modules', 'jarvis-dsh-relay', 'package.json'), 'utf8')) as { version?: string }).version ?? null } catch { relayBuild = null }
+              return {
+                routes: surfaces.routes(), relayBuild, clients: surfaces.clients(), refusals: surfaces.refusals(),
+                windowKinds: WINDOW_KINDS, pcOnly: ['work'], notifyKinds: NOTIFY_KINDS,
+                ...(graph === undefined ? {} : { clientPlugins: clientPlugins(graph, { profileDir, dshDir, pinned: pinnedBundles(profileDir) }) }),
+              }
+            },
             model: () => {
               const text = routeOf(brain.modelFor('text'), fallback.provider)
               return { provider: text.provider, id: text.model, voiceId: routeOf(brain.modelFor('voice'), fallback.provider).model }
@@ -1765,6 +1791,7 @@ export function apply(ctx: Context): void {
       }
     }
     const client: Client = { ws, device, phone: isPhone(device) }
+    surfaces.seen(device, client.phone)
     try { client.linkId = linkLog?.up(device, client.phone) } catch (error) { ctx.logger.warn(`jarvis-relay: link log: ${errorText(error)}`) }
     clients.set(ws, client)
     const send = (frame: ServerFrame) => sendTo(client, frame)
@@ -1910,7 +1937,11 @@ export function apply(ctx: Context): void {
           // The device that asked, or a phone the card was mirrored to: both are the user's.
           if (approval?.approvalId === frame.approvalId && (approval.client === client || approval.others.has(client.device))) approval.resolve(frame.outcome)
           return
+        case 'client.hello':
+          surfaces.hello(client.device, client.phone, { platform: frame.platform, build: frame.build, commit: frame.commit, windowKinds: frame.windowKinds, notifyKinds: frame.notifyKinds })
+          return
         case 'window.ack': {
+          if (!frame.ok && frame.error !== undefined) surfaces.refused(client.device, frame.error)
           windowAcks.answer(frame.windowId, { ok: frame.ok, ...(frame.error === undefined ? {} : { error: frame.error }) })
           return
         }

@@ -10,6 +10,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { surfaces } from './surfaces.ts'
 
 export const LIVE_PATHS = ['/jarvis-browser/watch', '/jarvis-browser/live'] as const
 /** A picture younger than this is reused for every viewer. */
@@ -183,19 +184,21 @@ export function registerBrowseLive(ctx: Context, deps: LiveDeps): { address(): s
   let web: WebServerLike | undefined
   ctx.inject(['webServer'], (webCtx) => {
     web = (webCtx as unknown as { webServer: WebServerLike }).webServer
-    const take = (path: string, resource: (request: Request) => Promise<Response>): boolean => {
+    const take = (path: string, resource: (request: Request) => Promise<Response>, what: string): boolean => {
       try {
         webCtx.effect(() => web!.register({ kind: 'exact', path, resource }))
+        surfaces.route({ path, kind: 'exact', owner: 'jarvis-dsh-relay', what, served: true })
         return true
       } catch (error) {
+        surfaces.route({ path, kind: 'exact', owner: 'jarvis-dsh-relay', what, served: false, why: 'the web server refused it (path already taken)' })
         ctx.logger.warn(`jarvis-relay: ${path} is already served (${error instanceof Error ? error.message : String(error)})`)
         return false
       }
     }
     // Each route on its own; the address names a path only when both its page and its picture are ours.
     for (const path of LIVE_PATHS) {
-      const page = take(path, async () => new Response(html, { headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } }))
-      const shot = take(`${path}/shot.jpg`, picture)
+      const page = take(path, async () => new Response(html, { headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } }), "Dan's browser live view, opened in a browser from Dan's link")
+      const shot = take(`${path}/shot.jpg`, picture, 'the live view\'s picture, read by that page')
       if (page && shot) served ??= path
     }
     if (served !== undefined) ctx.logger.info(`jarvis-relay: browser live view at ${served}`)

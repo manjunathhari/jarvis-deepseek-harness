@@ -61,10 +61,37 @@ own wording of the question, plus Dan's one-line "why" labelled as his.
 | `model` | none | Dan's model, the newest failure in 24 h among `alfred.model.call.failed`, `alfred.job.failed` and `turn.failed` (a failed reply carries no provider detail yet, and says so), and 24 h counts (Dan's replies ok/failed from the activity log; Alfred's counts read at most 200 each and say "at least 200" at the cap) |
 | `logs` | `pattern` (required: `startup`, `plugin`, `tool`, `model`), `since` 1–60 min (10) | `SIGHTGLASS_SERVER_LOG` only, the last 512 KB, at most 40 lines, each shown as quoted data behind a `│` gutter. Lines with a leading ISO time get the window; lines without one are counted and shown apart as "with no timestamp (possibly older)" |
 | `health` | `scope` (health_check's scopes, default all) | the same checks `health_check` runs: the summary line and only what is not ok |
+| `ui` | none | the surfaces each part registers ([below](#ui-the-surfaces)): the relay's web routes, the admin screen's client plugins (DSH's client module table) and settings pages, the window kinds the harness sends, each app's build and the windows (PC) or cards and notifications (phone) it shows, windows an app refused, and anything registered but never reachable |
 
 Every answer has a status: `ok`, `unknown` ("Not known: …", the system being honest, never a
 guess), `refused` (one line saying what is allowed), or `closed` (the board is not open, with the
 address).
+
+### ui: the surfaces
+
+Added 10 Dec (Manj's ask: a window kind was refused as "unknown window kind work" by an app that
+was simply older, and the board could not say why). Everything comes from a registration or from
+what an app says about itself, never from a guess:
+
+- **Web routes**: the relay notes each route as it registers it with the admin web server
+  (`server/relay/src/surfaces.ts`): path, exact or prefix, what it is and who opens it, served or
+  refused. The web server keeps no list it shares, so other plugins' routes are "not known".
+- **Admin screen client plugins**: DSH's `clientModules.graph()` (the same table the admin screen
+  boots from), each with its version and where it came from: the DSH install, pinned in the image,
+  or added at runtime. Settings pages are the client plugins named `*settings*`. Without the table:
+  "not known".
+- **Apps**: on every link the app sends `client.hello` (gate- and relay-checked): its platform, the
+  build number and commit CI stamped in (`DAN_BUILD` = the workflow run number, so build 281 is
+  `dan-windows-281`; `local` for a build made by hand), the window kinds it shows (the phone shows them
+  as cards and never gets `work`) and, on the phone, its notification kinds. An app older than this
+  never says hello: it is listed as "build not known (… older than the build that does)". The last
+  word from each device (at most 12) is kept in `$DSH_HOME/jarvis-surfaces.json`, so the board knows
+  builds before the apps reconnect after a restart.
+- **Refusals**: the newest 10 `window.ack` failures, in the app's own words, with device and time.
+- **Never reachable**: a route registered but not served; a window kind the harness sends that an
+  app's build does not list (`work` on the phone is by design and not counted); a notification kind
+  the relay sends that the phone does not list; a kind an app shows that the harness never sends.
+  Each is also a `sightglass.finding` line.
 
 ### The config allowlist (day one, 9 Dec)
 
