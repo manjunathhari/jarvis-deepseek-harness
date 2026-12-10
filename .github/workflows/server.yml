@@ -250,5 +250,7 @@ jobs:
           context: ${{ matrix.context }}
           push: true
           tags: ${{ steps.tags.outputs.list }}
+          # The commit the image was built from, for Sightglass's "changes" and "resources".
+          build-args: JARVIS_COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}

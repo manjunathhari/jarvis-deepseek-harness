@@ -33,6 +33,22 @@ export interface ClientRow {
 export interface Refusal { device: string; at: number; error: string }
 
 export const MAX_REFUSALS = 10
+export const MAX_WINDOW_EVENTS = 60
+
+/**
+ * What happened to a window, for Sightglass's "trace": opened (the app said ok), refused (the app
+ * said no), closed-app (the app's window.closed: the user closed it, or the app did), closed-dan
+ * (Dan's window.close), lost (the device's link dropped while it was open).
+ */
+export type WindowEventKind = 'opened' | 'refused' | 'closed-app' | 'closed-dan' | 'lost'
+export interface WindowEvent { at: number; kind: string; windowId: string; device: string; event: WindowEventKind; detail?: string }
+const WINDOW_EVENTS: readonly WindowEventKind[] = ['opened', 'refused', 'closed-app', 'closed-dan', 'lost']
+function validWindowEvent(e: unknown): e is WindowEvent {
+  const o = e as WindowEvent
+  return typeof e === 'object' && e !== null && Number.isFinite(o.at) && typeof o.kind === 'string' && /^[A-Za-z0-9._-]{1,32}$/.test(o.kind)
+    && typeof o.windowId === 'string' && o.windowId.length <= 80 && typeof o.device === 'string' && o.device.length <= 64
+    && WINDOW_EVENTS.includes(o.event) && (o.detail === undefined || typeof o.detail === 'string')
+}
 export const MAX_DEVICES = 12
 const NAME = /^[A-Za-z0-9._-]{1,40}$/
 
@@ -55,6 +71,7 @@ export class Surfaces {
   /** Devices that already said hello on their current link: one hello per link. */
   private readonly saidHello = new Set<string>()
   private refusalRows: Refusal[] = []
+  private windowRows: WindowEvent[] = []
   private file: string | undefined
 
   /**
@@ -64,12 +81,15 @@ export class Surfaces {
   load(file: string): void {
     this.file = file
     try {
-      const saved = JSON.parse(readFileSync(file, 'utf8')) as { clients?: unknown; refusals?: unknown }
+      const saved = JSON.parse(readFileSync(file, 'utf8')) as { clients?: unknown; refusals?: unknown; windows?: unknown }
       const clients = Array.isArray(saved.clients) ? saved.clients.filter(validClient) : []
       for (const c of clients.slice(0, MAX_DEVICES)) this.clientRows.set(c.device, { device: c.device, phone: c.phone, seenAt: c.seenAt, ...(c.hello ? { hello: c.hello } : {}) })
       const refusals: unknown[] = Array.isArray(saved.refusals) ? saved.refusals : []
       this.refusalRows = refusals.filter((r): r is Refusal => typeof (r as Refusal)?.device === 'string' && (r as Refusal).device.length <= 64 && typeof (r as Refusal).error === 'string' && Number.isFinite((r as Refusal).at))
         .slice(-MAX_REFUSALS).map(r => ({ device: r.device, at: r.at, error: redact(r.error).slice(0, 200) }))
+      const windows: unknown[] = Array.isArray(saved.windows) ? saved.windows : []
+      this.windowRows = windows.filter(validWindowEvent).slice(-MAX_WINDOW_EVENTS)
+        .map(e => ({ at: e.at, kind: e.kind, windowId: e.windowId, device: e.device, event: e.event, ...(e.detail ? { detail: redact(e.detail).slice(0, 200) } : {}) }))
       this.trim()
     } catch { /* first start, or an unreadable file: start empty */ }
   }
@@ -112,6 +132,15 @@ export class Surfaces {
     this.save()
   }
 
+  /** Something happened to a window (see WindowEvent); kept in order, the newest 60. */
+  window(e: Omit<WindowEvent, 'at'>, now = Date.now()): void {
+    const row: WindowEvent = { at: now, kind: e.kind.slice(0, 32), windowId: e.windowId.slice(0, 80), device: e.device.slice(0, 64), event: e.event, ...(e.detail ? { detail: redact(e.detail).slice(0, 200) } : {}) }
+    this.windowRows = [...this.windowRows, row].slice(-MAX_WINDOW_EVENTS)
+    this.save()
+  }
+
+  windows(): WindowEvent[] { return [...this.windowRows] }
+
   routes(): RouteRow[] { return [...this.routeRows.values()].sort((a, b) => a.path.localeCompare(b.path)) }
   clients(): ClientRow[] { return [...this.clientRows.values()].sort((a, b) => b.seenAt - a.seenAt) }
   refusals(): Refusal[] { return [...this.refusalRows] }
@@ -126,7 +155,7 @@ export class Surfaces {
     try {
       mkdirSync(dirname(this.file), { recursive: true })
       const tmp = `${this.file}.tmp`
-      writeFileSync(tmp, JSON.stringify({ clients: this.clients(), refusals: this.refusalRows }, null, 2), { mode: 0o600 })
+      writeFileSync(tmp, JSON.stringify({ clients: this.clients(), refusals: this.refusalRows, windows: this.windowRows }, null, 2), { mode: 0o600 })
       renameSync(tmp, this.file)
     } catch { /* the board then knows only this start's devices */ }
   }

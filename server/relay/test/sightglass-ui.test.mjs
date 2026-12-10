@@ -20,8 +20,7 @@ const base = (surfaces, extra = {}) => ({
 const deps = ui => ({ now: () => T0, tool: () => false, env: {}, ui: () => ui })
 
 test('ui is the ninth kind and takes no parameters', () => {
-  assert.equal(KINDS.length, 9)
-  assert.ok(KINDS.includes('ui'))
+  assert.equal(KINDS[8], 'ui')
   assert.deepEqual(check('ui', {}), { ok: true, params: {} })
   const refused = check('ui', { name: 'windows' })
   assert.equal(refused.ok, false)

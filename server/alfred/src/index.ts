@@ -37,6 +37,7 @@ import {
   ALFRED_PROMPT, DEFAULT_MODELS, HANDOFF_ASK, DENIED_TOOLS, describeError, holdsSlot, isStale, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planModel, planTestCommands, missingSections, refusal, sha256,
   type Mode,
 } from './rules.js'
+import { cgroupUse } from './cgroup.js'
 import { warm, type WarmResult } from './warm.js'
 import { addCmd, addHelper, addRun, describeCall, emptyBoard, failureOf, helperAction, helperDone, helpersReceipt, renameHelper, tailLines, todosFrom, type Board } from './board.js'
 import { checksToRun, fixBrief, MAX_CHECKS, receiptSection, sameCheck, verdict, type CheckRun } from './verify.js'
@@ -340,7 +341,6 @@ export function apply(ctx: Context): void {
 
   /** The description of each subagent call, waiting for the helper it starts (agent/created). */
   const helperTasks = new Map<string, string[]>()
-
   function guardCall(j: Job, who: string, exec: Exec): string | undefined {
     const args = argsOf(exec)
     const repo = repoOf(j.id)
@@ -386,7 +386,9 @@ export function apply(ctx: Context): void {
       if (j.state === 'testing') setState(j, 'building', '')
       if (exec.name !== 'bash') j.note = `editing ${String(args.file_path ?? '').replace(`${repo}/`, '').slice(0, 60)}`
     }
-    if (exec.name === 'bash' && isTestRun(String(args.command ?? ''), planChecks(j))) setState(j, 'testing', `running ${String(args.command).slice(0, 60)}`)
+    if (exec.name === 'bash' && isTestRun(String(args.command ?? ''), planChecks(j))) {
+      setState(j, 'testing', `running ${String(args.command).slice(0, 60)}`)
+    }
     return undefined
   }
 
@@ -1306,6 +1308,11 @@ export function apply(ctx: Context): void {
       const parts = url.pathname.split('/').filter(Boolean)
       try {
         if (req.method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true, jobs: jobs.size })
+        // Sightglass `resources`: this box's own CPU and memory limits and use (read-only).
+        if (req.method === 'GET' && url.pathname === '/resources') {
+          const use = await cgroupUse(500)
+          return send(res, 200, use === undefined ? { ok: false, error: 'no cgroup to read' } : { ok: true, ...use })
+        }
         if (req.method === 'GET' && url.pathname === '/jobs') return send(res, 200, { ok: true, jobs: [...jobs.values()].map(j => ({ id: j.id, state: j.state, note: j.note })) })
         if (req.method === 'POST' && url.pathname === '/jobs') {
           const j = await startJob(await readJson(req))
