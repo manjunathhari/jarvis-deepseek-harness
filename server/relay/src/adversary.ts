@@ -211,7 +211,8 @@ export function mine(input: MineInput): Offer {
     if (e?.kind !== 'tool' || typeof e.name !== 'string' || typeof e.t !== 'number' || e.t < since) continue
     const c = calls.get(e.name) ?? { calls: 0, failed: 0 }
     c.calls += 1
-    if (!e.ok) c.failed += 1
+    // A call cut off by a cancelled reply is not the tool failing (errors.ts, tool.<name>.aborted).
+    if (!e.ok && (e as { aborted?: boolean }).aborted !== true) c.failed += 1
     calls.set(e.name, c)
   }
   const classes = new Map<string, ErrorClassLike[]>()

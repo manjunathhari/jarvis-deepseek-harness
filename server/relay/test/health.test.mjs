@@ -374,6 +374,14 @@ test('video.cookies: none warns, a signed-in file is ok until it expires, never 
   out = await run(with_({ set: true, youtube: 9, loginExpiresMs: NOW - day }), 'video')
   assert.equal(out['video.cookies'].status, 'fail')
   assert.match(out['video.cookies'].detail, /sign-in expired/)
+  // The daily check (cookie-check.ts): a refusal fails even when the expiry date looks fine.
+  const probed = p => ({ video: { ...with_({ set: true, youtube: 9, loginExpiresMs: NOW + 30 * day }).video, cookieCheck: () => p } })
+  out = await run(probed({ at: NOW - 3_600_000, state: 'refused', why: "Sign in to confirm you're not a bot" }), 'video')
+  assert.equal(out['video.cookies'].status, 'fail')
+  assert.match(out['video.cookies'].detail, /^YouTube refused the cookies at the last check \(.* UTC\): Sign in to confirm/)
+  out = await run(probed({ at: NOW - 3_600_000, state: 'ok', why: 'YouTube accepted the cookies' }), 'video')
+  assert.equal(out['video.cookies'].status, 'ok')
+  assert.match(out['video.cookies'].detail, /; YouTube took them at .* UTC$/)
 })
 
 test('relay.errors: quiet is ok, new or fatal errors warn, no book is skipped', async () => {

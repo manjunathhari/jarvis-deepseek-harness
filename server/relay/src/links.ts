@@ -104,6 +104,20 @@ export class LinkLog {
   /** The log's clock (tests set it). */
   time(): number { return this.now() }
 
+  /**
+   * Whether an app's give-up at `at` (the app's clock) was this device's link being ended by a
+   * server restart: a link of the device that was already up by then (so a drop the device had
+   * already come back from does not count) and that ended with "restart" between 30 s before
+   * `at` and 10 min after it. The 10 min covers a crash, whose open links are closed only at the
+   * next boot, and an image pull; the 30 s on both sides allows for the app's and the server's
+   * clocks differing.
+   */
+  restartNear(device: string, at: number): boolean {
+    const r = this.db.prepare("SELECT 1 AS hit FROM book_links WHERE device = ? AND ended = 'restart' AND up_at <= ? AND down_at BETWEEN ? AND ? LIMIT 1")
+      .get(clean(device), at + 30_000, at - 30_000, at + 600_000) as Row | undefined
+    return r !== undefined
+  }
+
   /** A device connected; returns the link's id for down(). */
   up(device: string, phone: boolean): number {
     const r = this.db.prepare('INSERT INTO book_links (device, phone, up_at) VALUES (?, ?, ?)').run(clean(device), phone ? 1 : 0, this.now())

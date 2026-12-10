@@ -21,9 +21,9 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from 'node:path'
 
 export type ActivityEvent =
-  | { t: number; kind: 'tool'; name: string; ok: boolean; ms: number; error?: string; by?: string; call?: string; target?: string }
+  | { t: number; kind: 'tool'; name: string; ok: boolean; ms: number; error?: string; by?: string; call?: string; target?: string; aborted?: boolean }
   | { t: number; kind: 'approval'; tool: string; outcome: ApprovalOutcome; call?: string; on?: string; by?: string }
-  | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; totalMs: number; status: string; origin?: string }
+  | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; totalMs: number; status: string; origin?: string; code?: string; error?: string; model?: string; tools?: number }
   | { t: number; kind: 'correction'; text: string; device: string }
 
 /**
