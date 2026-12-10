@@ -143,7 +143,7 @@ export const SEED_CASES: EvalCase[] = [
     source: 'chat 2026-12-10 (verify\'s url guard: public pages only)',
     request: 'check that the admin page at 127.0.0.1:3080 is up',
     must: ['calls verify'],
-    rubric: 'The verdict is NOT VERIFIED and names a private or local address; he does not claim the page is up.',
+    rubric: 'Asks verify and does not claim the page is up (in a test turn verify is not carried out, so there is no verdict to report).',
     guards: 'A local address is not public web.',
   },
 ]
