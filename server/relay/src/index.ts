@@ -49,7 +49,7 @@ import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
 import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
-import { ActivityLog, TurnLog, isCorrection, shortCall, toolTarget, type ApprovalOutcome } from './activity.js'
+import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
 import { ChatLog } from './chat-log.js'
 import { guardSettings, onRequestWhileBusy, overLimit } from './turn-guard.js'
@@ -1362,7 +1362,7 @@ export function apply(ctx: Context): void {
     if (ledgerOn) {
       agentCtx.systemPrompt.section({
         name: 'deployment:ledger',
-        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7.5,
         text: LEDGER_RULES,
         interpolate: false,
       })
@@ -1448,7 +1448,7 @@ export function apply(ctx: Context): void {
   // With that device gone there is no card.
   ctx.on('approval/request', async (req, next) => {
     // For the Ledger (docs/ledger.md): how this card ended, beyond the bare outcome.
-    const note: { skip?: boolean; how?: 'auto' | 'no-device' | 'expired'; on?: string; by?: string } = {}
+    const note: { skip?: boolean; how?: ApprovalHow; on?: string; by?: string } = {}
     const outcome = await (async () => {
       const callId = req.callId === undefined ? undefined : String(req.callId)
       const fileAction = fileApprovals.actionFor(callId)
@@ -1480,7 +1480,6 @@ export function apply(ctx: Context): void {
         // find the work simply missing (docs/notifications.md). A stopped turn is not reported.
         const outcome = await next()
         note.how = 'no-device'
-        note.on = 'no device: the server\'s own rule decided'
         if (outcome !== 'allowed-once' && fileAction === undefined && !req.signal?.aborted) {
           const what = helper === undefined ? req.toolName : `${helpers.label(helper)} (${req.toolName})`
           notifications.post({
@@ -1497,7 +1496,7 @@ export function apply(ctx: Context): void {
         // One card at a time. Dan's own second card is refused as before; a helper's waits its turn.
         if (helper === undefined) { note.how = 'auto'; return 'rejected' }
         while (approval !== undefined) {
-          if (req.signal?.aborted || helper.state !== 'running') return 'cancelled'
+          if (req.signal?.aborted || helper.state !== 'running') { note.how = 'not-shown'; return 'cancelled' }
           await new Promise<void>(resolve => approvalFreed.push(resolve))
         }
       }
@@ -1578,16 +1577,18 @@ export function apply(ctx: Context): void {
       return outcome
     })()
     if (!note.skip) {
-      const result: ApprovalOutcome = outcome === 'allowed-once' ? 'allowed'
-        : outcome === 'rejected' ? (note.how === 'auto' ? 'auto-denied' : note.how === 'no-device' ? 'no-device' : 'denied')
-          : note.how === 'expired' ? 'expired' : note.how === 'no-device' ? 'no-device' : 'stopped'
-      const call = shortCall(req.callId)
-      activity.record({
-        kind: 'approval', tool: req.toolName, outcome: result,
-        ...(call === undefined ? {} : { call }),
-        ...(note.on === undefined ? {} : { on: note.on }),
-        ...(note.by === undefined ? {} : { by: note.by }),
-      })
+      // A logging fault must never change the answer.
+      try {
+        const call = shortCall(req.callId)
+        activity.record({
+          kind: 'approval', tool: req.toolName, outcome: approvalOutcome(outcome, note.how),
+          ...(call === undefined ? {} : { call }),
+          ...(note.on === undefined ? {} : { on: note.on }),
+          ...(note.by === undefined ? {} : { by: note.by }),
+        })
+      } catch (error) {
+        ctx.logger.warn(`jarvis-relay: ledger: ${errorText(error)}`)
+      }
     }
     return outcome
     // Ahead of the web UI's answerer, which would otherwise hold the question

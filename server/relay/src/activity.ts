@@ -27,12 +27,30 @@ export type ActivityEvent =
   | { t: number; kind: 'correction'; text: string; device: string }
 
 /**
- * How a card for one of Dan's tool calls ended. allowed / denied: a person answered (on the
- * device in `on`). auto-denied: the relay said no without asking (Jeeves, a helper's non-file
- * card, a second card while one is open). expired: nobody answered in time. no-device: no
- * Jarvis device was connected to show it. stopped: the turn was stopped while it was open.
+ * How a card for one of Dan's tool calls ended. Shown to a person: allowed / denied (answered on
+ * the device in `on`), expired (nobody answered in time), stopped (the turn was stopped while it
+ * was open). Never shown: auto-denied (the relay said no without asking: Jeeves, a helper's
+ * non-file card, a second card while one is open), not-shown (a helper's card withdrawn while it
+ * waited its turn), no-device (no Jarvis device connected; the server's own rule said no),
+ * rule-allowed (no Jarvis device connected; the server's own rule allowed it).
  */
-export type ApprovalOutcome = 'allowed' | 'denied' | 'auto-denied' | 'expired' | 'no-device' | 'stopped'
+export type ApprovalOutcome = 'allowed' | 'denied' | 'expired' | 'stopped' | 'auto-denied' | 'not-shown' | 'no-device' | 'rule-allowed'
+
+/** The outcomes where a card was actually in front of a person. */
+export const SHOWN_OUTCOMES: readonly ApprovalOutcome[] = ['allowed', 'denied', 'expired', 'stopped']
+
+/** How the relay's approval handler ended, beyond DSH's bare outcome. */
+export type ApprovalHow = 'auto' | 'not-shown' | 'no-device' | 'expired'
+
+/** DSH's outcome plus how it came about, as one Ledger outcome. */
+export function approvalOutcome(outcome: string, how: ApprovalHow | undefined): ApprovalOutcome {
+  if (how === 'no-device') return outcome === 'allowed-once' ? 'rule-allowed' : 'no-device'
+  if (outcome === 'allowed-once') return 'allowed'
+  if (how === 'auto') return 'auto-denied'
+  if (how === 'not-shown') return 'not-shown'
+  if (outcome === 'rejected') return 'denied'
+  return how === 'expired' ? 'expired' : 'stopped'
+}
 
 /** An event without its time (the log stamps it). */
 export type ActivityInput = ActivityEvent extends infer E ? E extends ActivityEvent ? Omit<E, 't'> & { t?: number } : never : never
@@ -68,12 +86,22 @@ export const TARGET_CHARS = 160
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 
-/** Argument fields that name a web address: only the host is kept. */
+/** Argument fields that name a web address (the first one present): only the host is kept. */
 const URL_KEYS = ['url', 'href', 'link']
-/** Argument fields that name a place on disk, a window, or a thing by id: kept as they are, cut short. */
-const PLACE_KEYS = ['path', 'file', 'filePath', 'folder', 'dir', 'room', 'windowId', 'window', 'id', 'jobId', 'drawerId', 'artifactId', 'reminderId', 'channel', 'tile']
-/** Argument fields that name a person a message goes to: kept only after redaction (emails become [email]). */
-const TO_KEYS = ['to', 'recipient']
+/**
+ * Fields that may hold a web address but not always (a Morning Room channel is a link or a bare
+ * name): only the host of a link; anything else is not kept.
+ */
+const MAYBE_URL_KEYS = ['channel']
+/**
+ * Argument fields that name a place on disk, a window, or a thing by id: kept, redacted, cut short.
+ * Fields that can hold the user's own words (a tile's title, a window move's `to`) are not here.
+ */
+const PLACE_KEYS = ['path', 'file', 'filePath', 'folder', 'dir', 'room', 'windowId', 'window', 'id', 'jobId', 'drawerId', 'artifactId', 'reminderId']
+
+const hostOf = (v: string): string | undefined => {
+  try { return new URL(v).host || undefined } catch { return undefined }
+}
 
 /**
  * A short, redacted line saying what one tool call touched, from a fixed list of argument
@@ -89,18 +117,18 @@ export function toolTarget(args: unknown): string | undefined {
   for (const k of URL_KEYS) {
     const v = scalar(a[k])
     if (!v) continue
-    let host: string
-    try { host = new URL(v).host } catch { host = '(not a web address)' }
-    parts.push(`host=${host || '(none)'}`)
+    parts.push(`host=${hostOf(v) ?? '(not a web address)'}`)
     break
   }
+  for (const k of MAYBE_URL_KEYS) {
+    const v = scalar(a[k])
+    const host = v ? hostOf(v) : undefined
+    if (host) parts.push(`${k}=${host}`)
+  }
+  // Redact each value before it is cut: a cut can break a pattern (an email without its TLD).
   for (const k of PLACE_KEYS) {
     const v = scalar(a[k])
-    if (v) parts.push(`${k}=${clip(v, 100)}`)
-  }
-  for (const k of TO_KEYS) {
-    const v = scalar(a[k])
-    if (v) parts.push(`${k}=${clip(v, 60)}`)
+    if (v) parts.push(`${k}=${clip(redact(v), 100)}`)
   }
   if (parts.length === 0) return undefined
   return clip(redact(parts.join(' ')), TARGET_CHARS)
@@ -177,8 +205,12 @@ export class ActivityLog {
     this.flush()
     const since = this.now() - hours * 3_600_000
     const out: LoggedEvent[] = []
+    // Each day's file once (a Set, not a scan of what was read: a 60-day read is ~20k lines).
+    const days = new Set<string>()
     for (let d = since - DAY_MS; d <= this.now() + DAY_MS; d += DAY_MS) {
       const date = utcDate(d)
+      if (days.has(date)) continue
+      days.add(date)
       const file = join(this.dir, `${date}.jsonl`)
       if (!existsSync(file)) continue
       const lines = readFileSync(file, 'utf8').split('\n')
@@ -186,7 +218,7 @@ export class ActivityLog {
         if (!line.trim()) return
         try {
           const event = JSON.parse(line) as ActivityEvent
-          if (event.t >= since && !out.some(o => o.ref === `log:${date}#${i + 1}`)) out.push({ ref: `log:${date}#${i + 1}`, event })
+          if (event.t >= since) out.push({ ref: `log:${date}#${i + 1}`, event })
         } catch { /* a torn line */ }
       })
     }

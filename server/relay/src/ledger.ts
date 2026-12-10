@@ -9,7 +9,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type { ActivityEvent, ApprovalOutcome, LoggedEvent } from './activity.js'
+import { SHOWN_OUTCOMES, type ActivityEvent, type ApprovalOutcome, type LoggedEvent } from './activity.ts'
 
 type Tool = Extract<ActivityEvent, { kind: 'tool' }>
 type Approval = Extract<ActivityEvent, { kind: 'approval' }>
@@ -31,7 +31,7 @@ export interface LedgerFilter {
   hours: number
   /** Only calls whose tool name contains this. */
   tool?: string
-  /** Only calls that showed (or refused) a card. */
+  /** Only calls that met a card (shown to a person or refused without asking). */
   asked?: boolean
   /** Only calls that failed. */
   failed?: boolean
@@ -82,10 +82,12 @@ const askedOf = (e: Approval): NonNullable<LedgerRow['asked']> => ({
 const OUTCOME_WORDS: Record<ApprovalOutcome, string> = {
   allowed: 'asked, you said yes',
   denied: 'asked, you said no',
-  'auto-denied': 'refused without asking',
   expired: 'asked, nobody answered in time',
-  'no-device': 'not asked: no device connected',
   stopped: 'asked, the turn was stopped',
+  'auto-denied': 'refused without asking',
+  'not-shown': 'not asked: withdrawn before the card was shown',
+  'no-device': 'not asked: no device connected, the server\'s rule said no',
+  'rule-allowed': 'not asked: no device connected, the server\'s rule allowed it',
 }
 
 function hhmm(t: number, zone: string): string {
@@ -115,9 +117,9 @@ export function ledgerReport(rows: LedgerRow[], f: LedgerFilter, zone: string, l
   const span = f.hours % 24 === 0 ? `${f.hours / 24} day${f.hours === 24 ? '' : 's'}` : `${f.hours} hour${f.hours === 1 ? '' : 's'}`
   const which = [f.tool ? `tool "${f.tool}"` : '', f.asked ? 'with a card' : '', f.failed ? 'failed' : ''].filter(Boolean).join(', ')
   if (rows.length === 0) return `Ledger, last ${span}${which ? ` (${which})` : ''}: nothing.`
-  const asked = rows.filter(r => r.asked !== undefined).length
+  const asked = rows.filter(r => r.asked !== undefined && SHOWN_OUTCOMES.includes(r.asked.outcome)).length
   const failed = rows.filter(r => r.ok === false).length
-  const head = `Ledger, last ${span}${which ? ` (${which})` : ''}: ${rows.length} entr${rows.length === 1 ? 'y' : 'ies'}, ${asked} with a card, ${failed} failed. Times in ${zone}.`
+  const head = `Ledger, last ${span}${which ? ` (${which})` : ''}: ${rows.length} entr${rows.length === 1 ? 'y' : 'ies'}, ${asked} asked you, ${failed} failed. Times in ${zone}.`
   const shown = rows.slice(-n)
   const more = rows.length > shown.length ? [`(${rows.length - shown.length} earlier not shown; narrow it with tool, asked or failed.)`] : []
   return [head, ...more, ...shown.map(r => ledgerLine(r, zone))].join('\n')
@@ -135,7 +137,7 @@ export function registerLedgerTool(ctx: Context, read: (hours: number) => Logged
     parameters: {
       hours: { type: 'integer', description: 'How far back, in hours (default 24, at most 1440 = 60 days).' },
       tool: { type: 'string', description: 'Only tools whose name contains this, e.g. "browse" or "fs_".' },
-      asked: { type: 'boolean', description: 'Only calls that showed (or refused) a yes/no card.' },
+      asked: { type: 'boolean', description: 'Only calls that met a yes/no card (shown to the user, or refused without asking).' },
       failed: { type: 'boolean', description: 'Only calls that failed.' },
       limit: { type: 'integer', description: `How many lines at most (default 30, at most ${LEDGER_MAX_LINES}); the newest are shown.` },
     },
