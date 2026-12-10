@@ -187,6 +187,8 @@ interface PendingApproval {
   fileCard: boolean
   toolName: string
   fileAction?: unknown
+  /** What exactly the card's yes covers (adversary_propose: the ids and their list), when the tool says. */
+  binding?: string
   /** Kept for later: the user moved on, the reply ended, the card stays on screen. */
   parked?: boolean
   resolve: (outcome: 'allowed-once' | 'rejected' | 'cancelled') => void
@@ -254,13 +256,16 @@ export function apply(ctx: Context): void {
     reason: string
     toolName: string
     fileAction?: unknown
+    binding?: string
     device: string
     others: Set<string>
     timer: NodeJS.Timeout
   }
   const parked: ParkedCard[] = []
   /** A yes to a kept card: the one call Dan makes to carry it out runs without a new card. */
-  let preApproved: { toolName: string; fileAction?: unknown; approvalId: string } | undefined
+  let preApproved: { toolName: string; fileAction?: unknown; binding?: string; approvalId: string } | undefined
+  /** What a tool says its card's yes covers, by call id (adversary_propose binds its batch). */
+  const cardBindings = new Map<string, string>()
   const clientOf = (device: string): Client | undefined => [...clients.values()].find(c => isOpen(c) && c.device === device)
   function closeCard(card: { approvalId: string; device: string; others: Set<string> }, outcome: 'allowed-once' | 'rejected' | 'cancelled'): void {
     const closed: ServerFrame = { v: 1, type: 'approval.closed', approvalId: card.approvalId, outcome }
@@ -302,6 +307,7 @@ export function apply(ctx: Context): void {
     const expiresAt = (card.frame as { expiresAt?: number }).expiresAt ?? Date.now() + settings.approvalTimeoutMs
     const kept: ParkedCard = {
       approvalId: card.approvalId, frame: card.frame, reason: card.reason, toolName: card.toolName, fileAction: card.fileAction,
+      ...(card.binding === undefined ? {} : { binding: card.binding }),
       device: card.client.device, others: card.others,
       timer: setTimeout(() => expireParked(card.approvalId), Math.max(0, expiresAt - Date.now())),
     }
@@ -352,7 +358,7 @@ export function apply(ctx: Context): void {
       device, requestId, run: async () => {
         const c = clientOf(device) ?? clientOf(p.device)
         if (c === undefined) { ctx.logger.warn(`jarvis-relay: kept card ${p.approvalId}: no device to carry it out for`); return }
-        preApproved = { toolName: p.toolName, fileAction: p.fileAction, approvalId: p.approvalId }
+        preApproved = { toolName: p.toolName, fileAction: p.fileAction, ...(p.binding === undefined ? {} : { binding: p.binding }), approvalId: p.approvalId }
         try {
           await runTurn(c, requestId, rerunText(p.toolName, p.reason, p.fileAction), 'text', {}, 'card')
         } finally {
@@ -1401,7 +1407,10 @@ export function apply(ctx: Context): void {
   const alfredNotices: Array<{ line: string; owner: unknown }> = []
   /** PubMed Ai updates, with the device that asked. */
   const evidenceNotices: Array<{ line: string; owner: unknown }> = []
-  /** The nightly eval run's line, only when a case regressed (adversary.ts). */
+  /**
+   * The nightly eval run's line, only when a case regressed (adversary.ts). It waits for the user's
+   * next turn: never spoken at 03:30, never a voice turn of its own. Only the newest line is kept.
+   */
   const evalNotices: string[] = []
   let announceTimer: NodeJS.Timeout | undefined
   helpers.manager.onSettled((h) => {
@@ -1423,14 +1432,15 @@ export function apply(ctx: Context): void {
       flushNotifications()
     }
   })
-  const takeNotices = (): string => {
+  /** `forUser`: a user's own turn, the only one that carries the nightly eval line. */
+  const takeNotices = (forUser = false): string => {
     const fresh = notices.splice(0).filter(h => !h.delivered)
     for (const h of fresh) h.delivered = true
     const alfred = alfredNotices.splice(0)
     const evidenceLines = evidenceNotices.splice(0)
     const jeevesLines = jeevesNotices.splice(0)
     const reminderLines = reminderNotices.splice(0).map(n => n.line)
-    const evalLines = evalNotices.splice(0)
+    const evalLines = forUser ? evalNotices.splice(0) : []
     const parts: string[] = []
     if (reminderLines.length > 0) parts.push(reminderLines.join('\n'))
     if (jeevesLines.length > 0) parts.push(`[jeeves update]\n${jeevesLines.join('\n')}\n[/jeeves update]`)
@@ -1444,7 +1454,7 @@ export function apply(ctx: Context): void {
     if (announceTimer !== undefined) return
     announceTimer = setTimeout(() => {
       announceTimer = undefined
-      if (!notices.some(h => !h.delivered) && alfredNotices.length === 0 && evidenceNotices.length === 0 && reminderNotices.length === 0 && evalNotices.length === 0) return
+      if (!notices.some(h => !h.delivered) && alfredNotices.length === 0 && evidenceNotices.length === 0 && reminderNotices.length === 0) return
       // Busy (a turn, a card on the orb, or no device): try again shortly; a user turn takes them first.
       if (turn !== undefined || approval !== undefined || rotating !== undefined) { scheduleAnnounce(1_500); return }
       const owner = [...reminderNotices.map(n => n.owner), ...notices.map(h => h.owner), ...alfredNotices.map(n => n.owner), ...evidenceNotices.map(n => n.owner)].map(o => o as Client | undefined).find(c => isOpen(c))
@@ -1767,6 +1777,10 @@ export function apply(ctx: Context): void {
   // With that device gone there is no card.
   /** How the newest cards ended, by call id: adversary writes a case only on a person's yes. */
   const cardOutcomes = new Map<string, string>()
+  function rememberCard(callId: string, how: string): void {
+    cardOutcomes.set(callId, how)
+    if (cardOutcomes.size > 200) cardOutcomes.delete(cardOutcomes.keys().next().value!)
+  }
   ctx.on('approval/request', async (req, next) => {
     // For the Ledger (docs/ledger.md): how this card ended, beyond the bare outcome.
     const note: { skip?: boolean; how?: ApprovalHow; on?: string; by?: string } = {}
@@ -1786,9 +1800,13 @@ export function apply(ctx: Context): void {
       if (!ours) { note.skip = true; return next() }
       // Carrying out a card the user said yes to after it was kept for later (its yes is in the Ledger).
       const pre = preApproved
-      if (pre !== undefined && helper === undefined && req.toolName === pre.toolName && JSON.stringify(fileAction) === JSON.stringify(pre.fileAction)) {
+      const binding = req.callId === undefined ? undefined : cardBindings.get(String(req.callId))
+      if (pre !== undefined && helper === undefined && req.toolName === pre.toolName && JSON.stringify(fileAction) === JSON.stringify(pre.fileAction)
+        && binding === pre.binding) {
         preApproved = undefined
         if (fileAction !== undefined) fileApprovals.shown(String(req.callId), pre.approvalId)
+        // The user's yes on the kept card is in the Ledger already; this call is the one it covered.
+        if (req.callId !== undefined) rememberCard(String(req.callId), 'allowed')
         note.skip = true
         return 'allowed-once'
       }
@@ -1846,7 +1864,7 @@ export function apply(ctx: Context): void {
           ...(fileAction === undefined ? {} : { action: fileAction }),
           ...(helper === undefined ? {} : { helperId: helper.id }),
         }
-        pending = { approvalId, client: asker, frame, others: new Set(), reason: shownReason, fileCard: fileAction !== undefined, toolName: req.toolName, ...(fileAction === undefined ? {} : { fileAction }), resolve }
+        pending = { approvalId, client: asker, frame, others: new Set(), reason: shownReason, fileCard: fileAction !== undefined, toolName: req.toolName, ...(fileAction === undefined ? {} : { fileAction }), ...(binding === undefined ? {} : { binding }), resolve }
         if (turn !== undefined && helper === undefined) turn.hadCard = true
         approval = pending
         const timer = setTimeout(() => { expired = true; resolve('cancelled') }, settings.approvalTimeoutMs)
@@ -1924,10 +1942,7 @@ export function apply(ctx: Context): void {
       try {
         const call = shortCall(req.callId)
         const how = approvalOutcome(outcome, note.how)
-        if (req.callId !== undefined) {
-          cardOutcomes.set(String(req.callId), how)
-          if (cardOutcomes.size > 200) cardOutcomes.delete(cardOutcomes.keys().next().value!)
-        }
+        if (req.callId !== undefined) rememberCard(String(req.callId), how)
         activity.record({
           kind: 'approval', tool: req.toolName, outcome: how,
           ...(call === undefined ? {} : { call }),
@@ -1979,7 +1994,8 @@ export function apply(ctx: Context): void {
   // adversary (docs/adversary.md): draft eval cases from Dan's own failures, added only on a
   // person's yes; and the nightly eval run, which speaks only when a case regressed.
   if (adversaryOn && evalHandle !== undefined) {
-    const max = Number(process.env.JARVIS_ADVERSARY_MAX ?? 5)
+    // Empty or below 1 means the default (5), not 1.
+    const max = Number(process.env.JARVIS_ADVERSARY_MAX || 5)
     registerAdversaryTools(ctx, {
       dir: process.env.JARVIS_ADVERSARY_DIR ?? join(settings.dshHome, 'jarvis-adversary'),
       casesDir: join(evalHome, 'cases'),
@@ -1992,8 +2008,9 @@ export function apply(ctx: Context): void {
       isDan: agent => ownsAgent(agent),
       personSaidYes: callId => cardOutcomes.get(callId) === 'allowed',
       eval: evalHandle,
-      announce: (line) => { evalNotices.push(line); scheduleAnnounce(400) },
-      ...(Number.isFinite(max) ? { max } : {}),
+      announce: (line) => { evalNotices.splice(0, evalNotices.length, line) },
+      bindCard: (callId, binding) => { if (binding === undefined) cardBindings.delete(callId); else cardBindings.set(callId, binding) },
+      ...(Number.isFinite(max) && max >= 1 ? { max } : {}),
     })
   }
   process.stdout.write(`jarvis-relay: adversary ${adversaryOn && evalHandle !== undefined ? 'on' : 'off'}\n`)
@@ -2078,7 +2095,7 @@ export function apply(ctx: Context): void {
     try {
       // Dan sees which device each request comes from, so he can fit replies and windows to it,
       // and hears about helpers that finished since his last turn.
-      const update = origin === 'user' ? takeNotices() : ''
+      const update = origin === 'user' ? takeNotices(true) : ''
       const cardsNote = waiting.length > 0 ? `${parkedNote(waiting)}\n` : ''
       const head = deviceLine(client.phone, context.screen, context.clock, context.where)
       const rest = `${update ? `${update}\n` : ''}${cardsNote}${text}`
@@ -2264,7 +2281,7 @@ export function apply(ctx: Context): void {
       // Notifications held by quiet hours, or waiting for a phone: they go out with the link up.
       flushNotifications(client.phone)
       // Helpers that finished while no device was connected.
-      if (notices.length > 0 || alfredNotices.length > 0 || reminderNotices.length > 0 || evalNotices.length > 0) scheduleAnnounce(1_500)
+      if (notices.length > 0 || alfredNotices.length > 0 || reminderNotices.length > 0) scheduleAnnounce(1_500)
     })().catch((error) => {
       send({ v: 1, type: 'error', code: 'SESSION_UNAVAILABLE', message: errorText(error) })
     })

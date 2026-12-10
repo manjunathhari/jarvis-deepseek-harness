@@ -298,6 +298,21 @@ prove it never writes.
 A case that has never failed for a month is a candidate for retirement, not a reason to keep
 it — retirement is a human action, not part of v1.
 
+### After the review (10 Dec)
+
+- The nightly line is never spoken at night: it waits for the user's next turn, and only the
+  newest line (with its date) is kept.
+- A kept card answered later covers exactly the ids and the list it was raised for: the relay
+  binds the card to `<offer time>:<ids>` and pre-approves only a call with the same binding.
+- A test turn that failed or timed out is "did not run", never "regressed". Each case is
+  compared with its last completed result across recent runs, not just the newest run.
+- A verify draft carries the guard that refused its check, so "outside the folders" or "no
+  shell" drafts are not mistaken for c11. `.local`, `.internal` and `.lan` hosts count as private.
+- The nightly tries once more 30 minutes later if another eval run is going, writes an error
+  record if it throws, does not keep a stuck user turn alive, and skips a missed 03:30 slot
+  more than 3 hours old instead of running it in the daytime.
+- The chat observations use the last 300 chat lines, so on a busy week "7 days" can mean fewer.
+
 ## 14. Decisions (Manj, 10 Dec 2026: "all yes")
 
 1. **H5 corrections** stay observations; Manj can ask Dan to write a case from one.

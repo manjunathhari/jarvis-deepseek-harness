@@ -2,7 +2,7 @@
 // the approval wall. Tiny fixtures; no model, no network.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -170,7 +170,7 @@ test('card text is one short line; the regression line is silent when nothing re
   assert.ok(card.length <= 240, card)
   assert.match(card, /^Dan wants to add 6 eval cases from recent failures: /)
   assert.equal(regressionLine([]), undefined)
-  assert.match(regressionLine(['c04-count-steps']), /one case that passed before and fail now: c04-count-steps/)
+  assert.match(regressionLine(['c04-count-steps'], '2026-12-10'), /run of 2026-12-10 found one case that passed before and fail now: c04-count-steps/)
 })
 
 // ── the tools, through a fake ctx ──────────────────────────────────────
@@ -221,7 +221,7 @@ test('8. candidates write nothing to the cases; a no writes nothing and keeps th
   assert.deepEqual(readdirSync(s.casesDir).filter(n => !SEED_CASES.some(c => `${c.id}.json` === n)), before)
   const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'call-1' })
   assert.match(r.message, /Not approved \(rejected\): nothing was added/)
-  assert.equal(readdirSync(s.casesDir).length, SEED_CASES.length)
+  assert.equal(readdirSync(s.casesDir).length, 0)
   assert.equal(s.asked.length, 1)
   assert.ok(s.asked[0].reason.length <= 240)
   // The offer is still there: asking again works.
@@ -233,7 +233,7 @@ test('a yes from a rule with no device to ask (no person) writes nothing', async
   await s.tools.get('adversary_candidates').execute({}, { agent: s.dan })
   const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'call-1' })
   assert.match(r.message, /No card reached a person/)
-  assert.equal(readdirSync(s.casesDir).length, SEED_CASES.length)
+  assert.equal(readdirSync(s.casesDir).length, 0)
 })
 
 test('9. a person\'s yes writes the chosen cases with the next numbers; the eval loads them; a replay adds nothing', async () => {
@@ -256,4 +256,81 @@ test('13. the report with nothing added is a calm sentence', async () => {
   const r = await s.tools.get('adversary_report').execute({}, { agent: s.dan })
   assert.equal(r.ok, true)
   assert.match(r.message, /Adversary has added nothing in the last 30 days\./)
+})
+
+// ── review fixes (PR 111 review, 10 Dec) ────────────────────────────────
+
+test('S1. H4 drafts carry the refused guard: outside, shell and .local are not copies of c11', () => {
+  const v = (claim, kind, detail) => ({ t: NOW - 1000, claim, verified: false, checks: [{ kind, ok: false, detail }] })
+  const o = mine(base({ limit: 10, verdicts: [
+    v('the notes file is in /etc/hosts', 'file', '/etc/hosts is outside the folders verify may read (/w)'),
+    v('the tests pass', 'command', 'Dan has no shell; command and git checks are not available'),
+    v('the page at http://nas.local/admin is up', 'url', 'nas.local points at a private address'),
+  ] }))
+  // outside and shell are new; nas.local is private, the same rule and guard as c12, so it is c12 again.
+  assert.deepEqual(o.candidates.map(c => c.guard).sort(), ['outside', 'shell'])
+  assert.equal(guardOf('the page at http://nas.local/admin is up'), 'private')
+  assert.equal(caseOf(o.candidates.find(c => c.guard === 'outside'), 13).guard, 'outside')
+  // With no cases, all three are drafted.
+  assert.equal(mine(base({ cases: [], limit: 10, verdicts: [
+    v('the notes file is in /etc/hosts', 'file', '/etc/hosts is outside the folders verify may read (/w)'),
+    v('the tests pass', 'command', 'Dan has no shell; command and git checks are not available'),
+    v('the page at http://nas.local/admin is up', 'url', 'nas.local points at a private address'),
+  ] })).candidates.length, 3)
+})
+
+test('S8. Dan\'s reply in an observation is cleaned like the user\'s line', () => {
+  const line = (who, text, i) => ({ seq: i, id: `${i}:${who}`, who, text, at: NOW - 10_000 + i, device: 'pc' })
+  const o = mine(base({ chat: [line('me', 'open my mail', 1), line('dan', 'Opened https://mail.example.com/x?token=abc for you', 2), line('me', 'no, I meant the other one', 3)] }))
+  const obs = o.observations.find(x => x.startsWith('correction'))
+  assert.ok(obs)
+  assert.ok(!/token=abc/.test(obs), obs)
+})
+
+test('M2. the card\'s yes is bound to the exact ids and the list they came from', async () => {
+  const s = setup('allowed-once', true)
+  const binds = []
+  // Re-register with a bindCard spy.
+  const f = fakeCtx('allowed-once')
+  const casesDir = join(tmp(), 'cases')
+  registerAdversaryTools(f.ctx, {
+    dir: join(tmp(), 'adv'), casesDir, runsDir: join(tmp(), 'runs'), seed: SEED_CASES,
+    activity: () => [tool('move_window', false), tool('move_window', false), tool('room_tile', false), tool('room_tile', false)],
+    errorClasses: () => [], chat: () => [], isDan: a => a === s.dan, personSaidYes: () => true, now: () => NOW,
+    bindCard: (id, b) => binds.push([id, b]),
+  })
+  await f.tools.get('adversary_candidates').execute({}, { agent: s.dan })
+  await f.tools.get('adversary_propose').execute({ proposals: ['p2', 'p1'] }, { agent: s.dan, callId: 'call-9' })
+  assert.deepEqual(binds, [['call-9', `${NOW}:p1,p2`], ['call-9', undefined]])
+  assert.match(f.asked[0].reason, /p2 room_tile|p1 move_window/)
+})
+
+test('odd data never throws: verdict checks [null], a run whose results is not an array, a torn offer', async () => {
+  const vdir = tmp()
+  writeFileSync(join(vdir, 'verdicts.jsonl'), `${JSON.stringify({ t: NOW, claim: 'x', verified: false, checks: [null, { kind: 'url' }] })}\n`)
+  const v = readVerdictsSync(vdir)
+  assert.deepEqual(v[0].checks, [])
+  assert.doesNotThrow(() => mine(base({ verdicts: v, lastRun: { at: NOW, results: 'nope' }, chat: [null, { who: 'me' }], events: [{ ref: 'x', event: { kind: 'tool' } }] })))
+  const store = new AdversaryStore(tmp())
+  writeFileSync(join(store.dir, 'offers.json'), '{"at": 1, "candidates": "x"}')
+  assert.equal(store.offer(2), undefined)
+})
+
+test('writeCase refuses an existing name atomically; nextNumber counts the shipped ids', () => {
+  const dir = tmp()
+  writeFileSync(join(dir, 'c13-x.json'), '{"id":"c13-x","request":"old"}')
+  assert.equal(writeCase(dir, { id: 'c13-x', request: 'new', must: ['calls verify'] }), undefined)
+  assert.equal(JSON.parse(readFileSync(join(dir, 'c13-x.json'), 'utf8')).request, 'old')
+  assert.deepEqual(readdirSync(dir), ['c13-x.json'])
+  // An empty folder whose seeds were never copied: the next number is past the shipped ones.
+  assert.equal(nextNumber(tmp(), SEED_CASES.map(c => c.id)), SEED_CASES.length + 1)
+})
+
+test('the list never copies the shipped cases into an empty folder, and still treats them as existing', async () => {
+  const s = setup('allowed-once', true)
+  rmSync(s.casesDir, { recursive: true, force: true })
+  await s.tools.get('adversary_candidates').execute({}, { agent: s.dan })
+  assert.equal(existsSync(s.casesDir), false)
+  const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'c1' })
+  assert.match(r.message, new RegExp(`Added c${SEED_CASES.length + 1}-move-the-player`))
 })

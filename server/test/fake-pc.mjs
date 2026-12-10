@@ -797,12 +797,13 @@ await check('adversary: drafts a case from failures, a no adds nothing, a yes ad
   const cases = join(home, 'jarvis-eval', 'cases')
   const list = await turn(c, 'what did i get wrong this week')
   assert.match(list.reply, /p1 \(h1, medium\): "make the weather tile twice as big"/)
-  // The list seeds the shipped cases, as eval_cases does, and adds none of its own.
-  const before = readdirSync(cases).length
+  // The list writes no case.
+  const count = () => (existsSync(cases) ? readdirSync(cases).filter(n => n.endsWith('.json')).length : 0)
+  const before = count()
   c.setApprovalAnswer('rejected')
   const no = await turn(c, 'add candidate p1 to the eval')
   assert.match(no.reply, /Not approved \(rejected\): nothing was added/)
-  assert.equal(readdirSync(cases).length, before)
+  assert.equal(count(), before)
   c.setApprovalAnswer('allowed-once')
   const yes = await turn(c, 'add candidate p1 to the eval')
   const id = /Added (c\d+-make-the-weather-tile-twice-as)\./.exec(yes.reply)?.[1]

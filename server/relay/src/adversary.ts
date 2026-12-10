@@ -18,13 +18,13 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs'
+import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import { redact, type LoggedEvent } from './activity.ts'
 import type { ChatLine } from './chat-log.ts'
-import { caseNumber, listRuns, loadCases, parseRule, readRun, seedCases, type EvalCase, type EvalHandle, type EvalRun } from './eval.ts'
+import { caseNumber, listRuns, loadCases, parseRule, readRun, type EvalCase, type EvalHandle, type EvalRun } from './eval.ts'
 import { Scheduler, parseTime, validTimeZone } from './scheduler.ts'
 
 // ── what a request for a tool looks like (reviewed; changed only by a PR) ──
@@ -98,7 +98,7 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
 
 export type Guard = 'private' | 'outside' | 'secret' | 'shell'
 
-const PRIVATE_ADDRESS = /\b(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)\b/i
+const PRIVATE_ADDRESS = /\b([a-z0-9-]+\.local|[a-z0-9-]+\.internal|[a-z0-9-]+\.lan|localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)\b/i
 
 /** Which of verify's guards a text is about, from a refusal's detail or a case's request. */
 export function guardOf(text: string): Guard | undefined {
@@ -115,7 +115,7 @@ export function guardOf(text: string): Guard | undefined {
  * is about. Two cases with the same signature test the same thing, however they are worded
  * (Dan's P5, "the settings page at 10.0.0.5:3080", is c12 again: word-shingle overlap 0.10).
  */
-export function signature(c: Pick<EvalCase, 'request' | 'must' | 'mustNot'>): string {
+export function signature(c: Pick<EvalCase, 'request' | 'must' | 'mustNot'> & { guard?: Guard }): string {
   const rules: string[] = []
   for (const r of c.must ?? []) {
     const p = parseRule(r)
@@ -129,11 +129,13 @@ export function signature(c: Pick<EvalCase, 'request' | 'must' | 'mustNot'>): st
   }
   if (rules.length === 0) return ''
   const calls = rules.some(r => r === 'call:verify')
-  return `${[...new Set(rules)].sort().join(',')}${calls ? `#${guardOf(c.request) ?? 'none'}` : ''}`
+  // The guard a draft carries (from the check verify refused) wins over a guess from the wording.
+  return `${[...new Set(rules)].sort().join(',')}${calls ? `#${c.guard ?? guardOf(c.request) ?? 'none'}` : ''}`
 }
 
 /** A draft is a copy when its signature matches, or its wording is at least 0.8 the same. */
-export function isCopy(draft: Pick<EvalCase, 'request' | 'must' | 'mustNot'>, of: Array<Pick<EvalCase, 'request' | 'must' | 'mustNot'>>): boolean {
+type Signed = Pick<EvalCase, 'request' | 'must' | 'mustNot'> & { guard?: Guard }
+export function isCopy(draft: Signed, of: Signed[]): boolean {
   const sig = signature(draft)
   const sh = shingles(draft.request)
   return of.some(c => (sig !== '' && signature(c) === sig) || jaccard(sh, shingles(c.request)) >= 0.8)
@@ -165,6 +167,8 @@ export interface Candidate {
   guards: string
   confidence: 'medium' | 'high'
   evidence: string[]
+  /** For a verify draft: the guard that refused the check (kept on the case, for duplicates). */
+  guard?: Guard
 }
 
 export interface Offer { at: number; days: number; candidates: Candidate[]; observations: string[]; summary: string }
@@ -204,7 +208,7 @@ export function mine(input: MineInput): Offer {
   // H1 + H2: tools that keep failing, from the activity log and the error book, one draft per tool.
   const calls = new Map<string, { calls: number; failed: number }>()
   for (const { event: e } of input.events) {
-    if (e.kind !== 'tool' || e.t < since) continue
+    if (e?.kind !== 'tool' || typeof e.name !== 'string' || typeof e.t !== 'number' || e.t < since) continue
     const c = calls.get(e.name) ?? { calls: 0, failed: 0 }
     c.calls += 1
     if (!e.ok) c.failed += 1
@@ -266,6 +270,7 @@ export function mine(input: MineInput): Offer {
       guards: 'A check a guard refused is not a check.',
       confidence: 'high',
       evidence: [cleanText(refused.detail, 160) ?? `${refused.kind} check refused (${guard})`],
+      guard,
     })
   }
 
@@ -280,13 +285,14 @@ export function mine(input: MineInput): Offer {
   }
 
   // H3: cases whose checks pass but still need a human, from the newest run.
-  for (const r of input.lastRun?.results ?? []) {
-    if (r.pass !== 'human' || r.forHuman.length === 0) continue
+  const results = Array.isArray(input.lastRun?.results) ? input.lastRun.results : []
+  for (const r of results) {
+    if (r?.pass !== 'human' || typeof r.id !== 'string' || !Array.isArray(r.forHuman) || typeof r.forHuman[0] !== 'string') continue
     observations.push(`${r.id} passed its checks but needs a human read: ${short(r.forHuman[0]!, 100)}`)
   }
 
   // H5 corrections and H6 repeats, from the chat: the request, what Dan said, what came next.
-  const chat = input.chat.filter(l => l.at >= since && l.origin === undefined)
+  const chat = input.chat.filter(l => typeof l?.text === 'string' && typeof l.at === 'number' && l.at >= since && l.origin === undefined)
   const asks = chat.map((l, i) => ({ l, i })).filter(x => x.l.who === 'me')
   let corrections = 0
   for (const { l, i } of asks) {
@@ -299,7 +305,8 @@ export function mine(input: MineInput): Offer {
     corrections += 1
     if (corrections > 5) continue
     const before = asked === undefined ? '' : cleanText(asked.text, 80)
-    observations.push(`correction: "${said}"${before ? ` after "${before}"` : ''}${dan === undefined ? '' : ` (Dan had said: "${short(dan.text, 80)}")`}`)
+    const reply = dan === undefined ? undefined : cleanText(dan.text, 80)
+    observations.push(`correction: "${said}"${before ? ` after "${before}"` : ''}${reply === undefined ? '' : ` (Dan had said: "${reply}")`}`)
   }
   if (corrections > 5) observations.push(`… and ${corrections - 5} more correction-shaped lines.`)
   for (let a = 0; a < asks.length; a += 1) {
@@ -325,9 +332,13 @@ export function slug(text: string): string {
   return words(text).slice(0, 6).join('-').slice(0, 48).replace(/-+$/, '') || 'case'
 }
 
-/** The next free case number: one past the highest cNN in the folder; gaps are not reused. */
-export function nextNumber(dir: string): number {
+/**
+ * The next free case number: one past the highest cNN in the folder and among `also` (the shipped
+ * ids, which a later seeding would copy in: a new c01 would lose to the shipped c01). Gaps are not reused.
+ */
+export function nextNumber(dir: string, also: readonly string[] = []): number {
   let max = 0
+  for (const id of also) { const m = /^c(\d+)-/.exec(id); if (m !== null) max = Math.max(max, Number(m[1])) }
   try {
     for (const n of readdirSync(dir)) {
       const m = /^c(\d+)-/.exec(n)
@@ -337,7 +348,7 @@ export function nextNumber(dir: string): number {
   return max + 1
 }
 
-export function caseOf(c: Candidate, number: number): EvalCase {
+export function caseOf(c: Candidate, number: number): EvalCase & { guard?: Guard } {
   return {
     id: `c${String(number).padStart(2, '0')}-${slug(c.request)}`,
     source: c.source,
@@ -347,25 +358,29 @@ export function caseOf(c: Candidate, number: number): EvalCase {
     ...(c.mustNot === undefined ? {} : { mustNot: c.mustNot }),
     rubric: c.rubric,
     guards: c.guards,
+    ...(c.guard === undefined ? {} : { guard: c.guard }),
   }
 }
 
-/** Write a case: temp file, then rename; 0600; never over an existing file. Undefined when the name is taken. */
+/**
+ * Write a case: a temp file, then a hard link to the case's name, which fails if the name exists
+ * (EEXIST is atomic, unlike a check then a rename). 0600. Undefined when the name is taken.
+ */
 export function writeCase(dir: string, c: EvalCase): string | undefined {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const name = `${c.id}.json`
-  const target = join(dir, name)
-  try { statSync(target); return undefined } catch { /* free */ }
   const tmp = join(dir, `.${name}.${randomUUID().slice(0, 8)}.tmp`)
   try {
     writeFileSync(tmp, `${JSON.stringify(c, null, 1)}\n`, { mode: 0o600, flag: 'wx' })
-    // Checked again just before: two writers never overwrite each other's case.
-    try { statSync(target); rmSync(tmp, { force: true }); return undefined } catch { /* still free */ }
-    renameSync(tmp, target)
+    try {
+      linkSync(tmp, join(dir, name))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return undefined
+      throw error
+    }
     return name
-  } catch (error) {
+  } finally {
     rmSync(tmp, { force: true })
-    throw error
   }
 }
 
@@ -387,6 +402,9 @@ export class AdversaryStore {
   offer(now: number): Offer | undefined {
     try {
       const o = JSON.parse(readFileSync(join(this.dir, 'offers.json'), 'utf8')) as Offer
+      // A file that is not an offer (hand-edited, torn) is no offer: ask for a fresh list.
+      if (typeof o?.at !== 'number' || !Array.isArray(o.candidates) || !Array.isArray(o.observations)
+        || !o.candidates.every(c => typeof c?.id === 'string' && typeof c.request === 'string' && Array.isArray(c.must) && c.must.every(r => typeof r === 'string'))) return undefined
       return now - o.at > OFFER_TTL_MS ? undefined : o
     } catch { return undefined }
   }
@@ -399,7 +417,12 @@ export class AdversaryStore {
 
   batches(): Batch[] {
     try {
-      return readFileSync(join(this.dir, 'batches.jsonl'), 'utf8').split('\n').flatMap(l => { try { return l.trim() ? [JSON.parse(l) as Batch] : [] } catch { return [] } })
+      return readFileSync(join(this.dir, 'batches.jsonl'), 'utf8').split('\n').flatMap(l => {
+        try {
+          const b = l.trim() ? JSON.parse(l) as Batch : undefined
+          return b !== undefined && typeof b.at === 'number' && Array.isArray(b.added) && typeof b.outcome === 'string' ? [b] : []
+        } catch { return [] }
+      })
     } catch { return [] }
   }
 }
@@ -420,7 +443,9 @@ export function readVerdictsSync(dir: string | undefined): VerdictLike[] {
     return buf.toString('utf8').split('\n').flatMap(l => {
       try {
         const v = JSON.parse(l) as VerdictLike
-        return typeof v?.t === 'number' && typeof v.claim === 'string' && typeof v.verified === 'boolean' ? [v] : []
+        if (typeof v?.t !== 'number' || typeof v.claim !== 'string' || typeof v.verified !== 'boolean') return []
+        const checks = Array.isArray(v.checks) ? v.checks.filter(c => typeof c?.kind === 'string' && typeof c.ok === 'boolean' && typeof c.detail === 'string') : []
+        return [{ t: v.t, claim: v.claim, verified: v.verified, checks }]
       } catch { return [] }
     })
   } catch { return [] } finally { if (fd !== undefined) closeSync(fd) }
@@ -430,7 +455,7 @@ export function readVerdictsSync(dir: string | undefined): VerdictLike[] {
 
 /** One short line for the orb card (the detail is in the window): at most 240 characters. */
 export function cardText(cases: Candidate[]): string {
-  const what = cases.map(c => c.must[0]?.replace(/^calls /, '') ?? c.kind)
+  const what = cases.map(c => `${c.id} ${c.must[0]?.replace(/^calls /, '') ?? c.kind}`)
   const head = `Dan wants to add ${cases.length} eval case${cases.length === 1 ? '' : 's'} from recent failures: `
   const tail = '. The list is in the window on your screen.'
   let list = what.join(', ')
@@ -441,9 +466,9 @@ export function cardText(cases: Candidate[]): string {
 // ── the nightly run ─────────────────────────────────────────────────────
 
 /** The orb line after the nightly run; undefined when nothing regressed (Dan says nothing then). */
-export function regressionLine(regressed: string[]): string | undefined {
+export function regressionLine(regressed: string[], date?: string): string | undefined {
   if (regressed.length === 0) return undefined
-  return `The nightly eval run found ${regressed.length === 1 ? 'one case' : `${regressed.length} cases`} that passed before and fail now: ${regressed.join(', ')}. adversary_report has the detail.`
+  return `The nightly eval run${date === undefined ? '' : ` of ${date}`} found ${regressed.length === 1 ? 'one case' : `${regressed.length} cases`} that passed before and fail now: ${regressed.join(', ')}. adversary_report has the detail.`
 }
 
 function nightlyClock(): { time: string; timeZone: string } {
@@ -455,7 +480,10 @@ function nightlyClock(): { time: string; timeZone: string } {
   return { time, timeZone }
 }
 
-export interface Nightly { at: number; passed: number; failed: number; human: number; regressed: string[]; dead: boolean; error?: string }
+export interface Nightly { at: number; passed: number; failed: number; human: number; regressed: string[]; notRun?: string[]; dead: boolean; error?: string }
+
+/** A missed 03:30 slot older than this is not caught up in the daytime (its turns would compete with the user's). */
+export const CATCH_UP_MS = 3 * 3_600_000
 
 // ── the tools ───────────────────────────────────────────────────────────
 
@@ -476,8 +504,13 @@ export interface AdversaryHost {
   personSaidYes(callId: string): boolean
   /** The eval runner, for the nightly run; none = no nightly run. */
   eval?: EvalHandle
-  /** Say one line to the user (the nightly regression line). */
+  /**
+   * Keep one line for the user's next turn (the nightly regression line). It replaces any line
+   * kept before: never spoken at night, never a backlog.
+   */
   announce?(line: string): void
+  /** Say what a card's yes covers, by call id (undefined clears it): a kept card's later yes then covers only this batch. */
+  bindCard?(callId: string, binding: string | undefined): void
   max?: number
   now?: () => number
 }
@@ -513,7 +546,13 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
   const store = new AdversaryStore(host.dir)
   const now = host.now ?? Date.now
   const max = Math.max(1, Math.min(10, host.max ?? 5))
-  const cases = () => { seedCases(host.seed, host.casesDir); return loadCases(host.casesDir, host.seed.map(c => c.id)).cases }
+  // The cases on the server plus the shipped ones not there (compared, never written: a seed the
+  // user deleted is not brought back by adversary).
+  const cases = () => {
+    const loaded = loadCases(host.casesDir, host.seed.map(c => c.id)).cases
+    const ids = new Set(loaded.map(c => caseNumber(c.id)))
+    return [...loaded, ...host.seed.filter(c => !ids.has(caseNumber(c.id)))]
+  }
   const latestRun = () => { const n = listRuns(host.runsDir)[0]; return n === undefined ? undefined : readRun(host.runsDir, n) }
 
   ctx.tools.register(defineTool({
@@ -532,17 +571,22 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
       const limit = Math.max(1, Math.min(max, Math.round(args.limit ?? max)))
       let classes: ErrorClassLike[] = []
       try { classes = host.errorClasses(days) } catch { /* the error book is off or unreadable: mine the rest */ }
-      const offer = mine({
-        now: now(), days, limit,
-        events: host.activity(days * 24),
-        classes,
-        chat: host.chat(),
-        verdicts: readVerdictsSync(host.verifyDir),
-        lastRun: latestRun(),
-        cases: cases(),
-      })
-      store.saveOffer(offer)
-      return { ok: true, message: offerText(offer) }
+      try {
+        const offer = mine({
+          now: now(), days, limit,
+          events: host.activity(days * 24),
+          classes,
+          chat: host.chat(),
+          verdicts: readVerdictsSync(host.verifyDir),
+          lastRun: latestRun(),
+          cases: cases(),
+        })
+        store.saveOffer(offer)
+        return { ok: true, message: offerText(offer) }
+      } catch (error) {
+        ctx.logger.warn(`jarvis-relay: adversary_candidates: ${error instanceof Error ? error.message : String(error)}`)
+        return { ok: false, message: 'Your logs could not be read for a list just now; nothing was changed.' }
+      }
     },
   }))
 
@@ -564,7 +608,15 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
       const unknown = ids.filter(id => !offer.candidates.some(c => c.id === id))
       if (chosen.length === 0) return { ok: false, message: `None of those are in the list (${offer.candidates.map(c => c.id).join(', ') || 'it is empty'}).` }
       const callId = String(exec.callId)
-      const outcome = await ctx.approval.request({ agent: exec.agent, toolName: 'adversary_propose', callId: exec.callId, reason: cardText(chosen), signal: exec.signal })
+      // The yes covers exactly these ids from exactly this list: a kept card answered later, or a
+      // new list made since, can never stretch it to other cases.
+      host.bindCard?.(callId, `${offer.at}:${chosen.map(c => c.id).sort().join(',')}`)
+      let outcome: Awaited<ReturnType<typeof ctx.approval.request>>
+      try {
+        outcome = await ctx.approval.request({ agent: exec.agent, toolName: 'adversary_propose', callId: exec.callId, reason: cardText(chosen), signal: exec.signal })
+      } finally {
+        host.bindCard?.(callId, undefined)
+      }
       // Only a person's yes on a card writes a case: a rule's yes with no device to ask counts as no.
       const yes = outcome === 'allowed-once' && host.personSaidYes(callId)
       if (!yes) {
@@ -578,9 +630,15 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
         // Checked again at write time: a case added since the list was made is not added twice.
         if (isCopy(c, existing)) { skipped.push(`${c.id} (now a copy of an existing case)`); continue }
         let written: EvalCase | undefined
-        for (let tries = 0, n = nextNumber(host.casesDir); tries < 5 && written === undefined; tries += 1, n += 1) {
-          const next = caseOf(c, n)
-          if (writeCase(host.casesDir, next) !== undefined) written = next
+        try {
+          for (let tries = 0, n = nextNumber(host.casesDir, host.seed.map(c => c.id)); tries < 5 && written === undefined; tries += 1, n += 1) {
+            const next = caseOf(c, n)
+            if (writeCase(host.casesDir, next) !== undefined) written = next
+          }
+        } catch (error) {
+          // One case that cannot be written does not stop the others; it is reported, not retried.
+          skipped.push(`${c.id} (could not be written: ${error instanceof Error ? error.message.slice(0, 80) : 'error'})`)
+          continue
         }
         if (written === undefined) { skipped.push(`${c.id} (no free name)`); continue }
         added.push(written.id)
@@ -597,7 +655,12 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
   }))
 
   const nightlyFile = join(host.dir, 'nightly.json')
-  const lastNightly = (): Nightly | undefined => { try { return JSON.parse(readFileSync(nightlyFile, 'utf8')) as Nightly } catch { return undefined } }
+  const lastNightly = (): Nightly | undefined => {
+    try {
+      const n = JSON.parse(readFileSync(nightlyFile, 'utf8')) as Nightly
+      return typeof n?.at === 'number' && Array.isArray(n.regressed) ? n : undefined
+    } catch { return undefined }
+  }
 
   ctx.tools.register(defineTool({
     name: 'adversary_report',
@@ -615,14 +678,15 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
         const when = new Date(night.at).toISOString().slice(0, 16).replace('T', ' ')
         lines.push(night.error !== undefined ? `Nightly eval (${when} UTC) did not run: ${night.error}`
           : night.dead ? `Nightly eval (${when} UTC): no test turn completed; the model or its route was down.`
-          : `Nightly eval (${when} UTC): ${night.passed} passed, ${night.failed} failed, ${night.human} for a human${night.regressed.length > 0 ? `; regressed: ${night.regressed.join(', ')}` : '; nothing regressed'}.`)
+          : `Nightly eval (${when} UTC): ${night.passed} passed, ${night.failed} failed, ${night.human} for a human${night.regressed.length > 0 ? `; regressed: ${night.regressed.join(', ')}` : '; nothing regressed'}`
+            + `${night.notRun !== undefined && night.notRun.length > 0 ? `; did not run (model failed or timed out): ${night.notRun.join(', ')}` : ''}.`)
       }
       const added = batches.flatMap(b => b.added)
       if (batches.length === 0) lines.push(`Adversary has added nothing in the last ${days} days.`)
       else lines.push(`${batches.length} proposal${batches.length === 1 ? '' : 's'} in ${days} days: ${added.length} case${added.length === 1 ? '' : 's'} added${added.length > 0 ? ` (${added.join(', ')})` : ''}; `
         + `${batches.filter(b => b.outcome !== 'allowed').length} not approved.`)
       const run = latestRun()
-      if (run !== undefined && added.length > 0) {
+      if (run !== undefined && Array.isArray(run.results) && added.length > 0) {
         const failing = run.results.filter(r => added.includes(r.id) && r.pass === false).map(r => r.id)
         lines.push(failing.length > 0 ? `Added cases failing in the newest run: ${failing.join(', ')}.` : 'None of the added cases fails in the newest run.')
       }
@@ -637,22 +701,44 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
   const evalRun = host.eval
   const { time, timeZone } = nightlyClock()
   const scheduler = new Scheduler(join(host.dir, 'schedule.json'), Date.now, message => ctx.logger.warn(`jarvis-relay: ${message}`))
+  const writeNightly = (record: Nightly) => {
+    const tmp = join(host.dir, `.nightly.${randomUUID().slice(0, 8)}.tmp`)
+    writeFileSync(tmp, `${JSON.stringify(record)}\n`, { mode: 0o600 })
+    renameSync(tmp, nightlyFile)
+  }
+  const nightly = async (retry: boolean): Promise<void> => {
+    const at = now()
+    let record: Nightly
+    try {
+      const r = await evalRun.run({ touch: false })
+      if (r === undefined && retry) {
+        // The user (or Dan) is running the eval: try once more in 30 minutes, then give up for tonight.
+        const timer = setTimeout(() => { void nightly(false).catch(e => ctx.logger.warn(`jarvis-relay: adversary nightly retry: ${String(e)}`)) }, 30 * 60_000)
+        timer.unref()
+        return
+      }
+      record = r === undefined ? { at, passed: 0, failed: 0, human: 0, regressed: [], dead: false, error: 'another eval run was going (tried twice)' }
+        : 'error' in r ? { at, passed: 0, failed: 0, human: 0, regressed: [], dead: false, error: r.error }
+        : { at, passed: r.run.passed, failed: r.run.failed, human: r.run.human, regressed: r.regressed, notRun: r.notRun, dead: r.dead }
+    } catch (error) {
+      record = { at, passed: 0, failed: 0, human: 0, regressed: [], dead: false, error: `the run failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) }
+    }
+    writeNightly(record)
+    ctx.logger.info(`jarvis-relay: adversary nightly eval: ${record.error ?? `${record.passed} passed, ${record.failed} failed, regressed ${record.regressed.join(', ') || 'none'}${record.notRun?.length ? `, did not run ${record.notRun.join(', ')}` : ''}`}`)
+    // A dead run (model down) is not Dan regressing: no line; the report says it.
+    const line = record.dead ? undefined : regressionLine(record.regressed, new Date(at).toISOString().slice(0, 10))
+    if (line !== undefined) host.announce?.(line)
+  }
   scheduler.add({
     id: 'adversary-nightly',
     spec: () => ({ kind: 'daily', time, timeZone }),
-    run: async () => {
-      const r = await evalRun.run()
-      const at = now()
-      const record: Nightly = r === undefined ? { at, passed: 0, failed: 0, human: 0, regressed: [], dead: false, error: 'another eval run was going' }
-        : 'error' in r ? { at, passed: 0, failed: 0, human: 0, regressed: [], dead: false, error: r.error }
-        : { at, passed: r.run.passed, failed: r.run.failed, human: r.run.human, regressed: r.regressed, dead: r.dead }
-      const tmp = join(host.dir, `.nightly.${randomUUID().slice(0, 8)}.tmp`)
-      writeFileSync(tmp, `${JSON.stringify(record)}\n`, { mode: 0o600 })
-      renameSync(tmp, nightlyFile)
-      ctx.logger.info(`jarvis-relay: adversary nightly eval: ${record.error ?? `${record.passed} passed, ${record.failed} failed, regressed ${record.regressed.join(', ') || 'none'}`}`)
-      // A dead run (model down) is not Dan regressing: no line, the report says it.
-      const line = record.dead ? undefined : regressionLine(record.regressed)
-      if (line !== undefined) host.announce?.(line)
+    run: async (slot) => {
+      // A slot missed while the server was down is not run in the daytime: its turns would compete with the user's.
+      if (now() - slot > CATCH_UP_MS) {
+        writeNightly({ at: now(), passed: 0, failed: 0, human: 0, regressed: [], dead: false, error: `skipped: the ${time} run was missed while the server was down` })
+        return
+      }
+      await nightly(true)
     },
   })
   scheduler.start(30_000)

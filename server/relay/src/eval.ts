@@ -321,11 +321,32 @@ export function summarise(results: EvalResult[], ms: number, model?: string, at 
   }
 }
 
-/** The cases that passed (or passed for a human) in `before` and fail in `now`. */
-export function regressedIds(now: EvalRun, before: EvalRun | undefined): string[] {
+/**
+ * Each case's last result from a turn that completed, newest run first: the baseline a run is
+ * compared with. A case missing from the newest run (a one-case run), or one whose turn failed or
+ * timed out there (a model outage), keeps its earlier result.
+ */
+export function baseline(runs: EvalRun[]): Map<string, boolean | 'human'> {
+  const out = new Map<string, boolean | 'human'>()
+  for (const run of [...runs].sort((a, b) => b.at - a.at)) {
+    for (const r of run.results) if (r.status === 'completed' && !out.has(r.id)) out.set(r.id, r.pass)
+  }
+  return out
+}
+
+/**
+ * The cases that passed (or passed for a human) last time they ran and fail now. A turn that did
+ * not complete (failed, timed out) is not a regression: it is listed by notRun().
+ */
+export function regressedIds(now: EvalRun, before: EvalRun | Map<string, boolean | 'human'> | undefined): string[] {
   if (before === undefined) return []
-  const was = new Map(before.results.map(r => [r.id, r.pass]))
-  return now.results.filter(r => r.pass === false && (was.get(r.id) === true || was.get(r.id) === 'human')).map(r => r.id)
+  const was = before instanceof Map ? before : baseline([before])
+  return now.results.filter(r => r.status === 'completed' && r.pass === false && (was.get(r.id) === true || was.get(r.id) === 'human')).map(r => r.id)
+}
+
+/** The cases whose test turn did not complete (the model failed or timed out). */
+export function notRun(now: EvalRun): string[] {
+  return now.results.filter(r => r.status !== 'completed').map(r => r.id)
 }
 
 /** Most cases one run takes (the nightly run takes them all, up to this). */
@@ -544,8 +565,10 @@ const output = {
 export interface EvalOutcome {
   run: EvalRun
   before: EvalRun | undefined
-  /** Ids that passed (or passed for a human) last time and fail now. */
+  /** Ids that passed (or passed for a human) the last time they completed, and fail now. */
   regressed: string[]
+  /** Ids whose test turn did not complete (not counted as regressed). */
+  notRun: string[]
   /** No test turn completed: the model or its route is down, not Dan. */
   dead: boolean
   message: string
@@ -554,7 +577,7 @@ export interface EvalOutcome {
 /** What registerEvalTools hands back: the same run the tool does, for the nightly run. */
 export interface EvalHandle {
   /** Run the cases (or those matching `only`); undefined while another run is going. */
-  run(opts?: { only?: string; limit?: number }): Promise<EvalOutcome | { error: string } | undefined>
+  run(opts?: { only?: string; limit?: number; touch?: boolean }): Promise<EvalOutcome | { error: string } | undefined>
 }
 
 /** Dan's tools: run_eval and eval_cases. */
@@ -562,7 +585,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
   const store = new EvalStore(host.runsDir)
   let running = false
 
-  async function runCases(opts: { only?: string; limit?: number } = {}): Promise<EvalOutcome | { error: string } | undefined> {
+  async function runCases(opts: { only?: string; limit?: number; touch?: boolean } = {}): Promise<EvalOutcome | { error: string } | undefined> {
     if (running) return undefined
     running = true
     try {
@@ -582,9 +605,11 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
         } catch (error) {
           results.push({ id: c.id, pass: false, why: [`the test turn failed: ${error instanceof Error ? error.message : String(error)}`], forHuman: [], tools: [], ms: 0, status: 'failed', reply: '' })
         }
-        host.touch?.()
+        // The nightly run must not keep a stuck user turn alive (the turn guard would never fire).
+        if (opts.touch !== false) host.touch?.()
       }
       const before = store.last()
+      const past = listRuns(host.runsDir).slice(0, 30).flatMap(n => { const r = readRun(host.runsDir, n); return r === undefined ? [] : [r] })
       const run = summarise(results, Date.now() - started, host.model?.())
       const kept = store.save(run)
       ctx.logger.info(`jarvis-relay: eval ${run.passed} passed, ${run.failed} failed, ${run.human} for a human (${kept})`)
@@ -592,7 +617,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       // not a fault, and filing it as an error buries the faults in the error book. But a
       // run where no test turn completed (the model or its route is down) is a fault.
       const dead = results.length > 0 && results.every(r => r.status !== 'completed')
-      return { run, before, regressed: regressedIds(run, before), dead, message: `${reportText(run, before, broken, duplicates)}\nKept as ${kept}.` }
+      return { run, before, regressed: regressedIds(run, baseline(past)), notRun: notRun(run), dead, message: `${reportText(run, before, broken, duplicates)}\nKept as ${kept}.` }
     } finally {
       running = false
     }

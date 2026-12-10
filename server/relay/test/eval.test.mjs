@@ -188,3 +188,20 @@ test('the duplicate rule: only numbered ids share a number, and a shipped case b
   assert.deepEqual(cases.map(c => c.id).sort(), ['c07-play-live', 'my-news', 'my-weather'])
   assert.deepEqual(duplicates, ['c07-play-live-muted.json'])
 })
+
+test('M3/S2: a turn that did not complete is not a regression; the baseline is each case\'s last completed result', async () => {
+  const { baseline, regressedIds, notRun } = await import('../src/eval.ts')
+  const r = (id, pass, status = 'completed') => ({ id, pass, why: [], forHuman: [], tools: [], ms: 1, status, reply: '' })
+  const run = (at, results) => ({ at, results, passed: 0, failed: 0, human: 0, ms: 1 })
+  const night1 = run(1, [r('c01', true), r('c02', true)])
+  // A partial outage: c01 timed out. Not regressed; listed as not run.
+  const night2 = run(2, [r('c01', false, 'timed out'), r('c02', true)])
+  assert.deepEqual(regressedIds(night2, baseline([night1])), [])
+  assert.deepEqual(notRun(night2), ['c01'])
+  // A one-case user run in between does not hide a real failure the next night.
+  const user = run(3, [r('c06', true)])
+  const night3 = run(4, [r('c01', false), r('c02', true)])
+  assert.deepEqual(regressedIds(night3, baseline([night1, night2, user])), ['c01'])
+  // The old form (one run) still works and also ignores turns that did not complete.
+  assert.deepEqual(regressedIds(night3, night1), ['c01'])
+})
