@@ -636,6 +636,18 @@ await check('documents: indexes the library, finds a bill, and never indexes the
   assert.match((await turn(c, 'index the server root')).reply, /outside the folders the library may read/)
 })
 
+await check('verify: checks a claim in the library, refuses the server outside it and local addresses, logs the verdict', async () => {
+  const t = await turn(c, 'verify the electricity bill')
+  assert.match(t.reply, /VERIFIED: 2\/4 checks passed/)
+  assert.match(t.reply, /1\. ok \[file\].*electricity-march\.txt passed/)
+  assert.match(t.reply, /2\. ok \[search\] found 1 match for "BESCOM"/)
+  assert.match(t.reply, /3\. FAILED \[file\].*outside the folders verify may read/)
+  assert.match(t.reply, /4\. FAILED \[url\].*(private|local)/)
+  const log = await turn(c, 'did you check that')
+  assert.match(log.reply, /1 verdict in the last 1 day: 1 passed, 0 failed/)
+  return t.reply.split('\n')[0]
+})
+
 await check('performance: answers "am I slower" from the activity log', async () => {
   const t = await turn(c, 'am i slower than last week')
   assert.match(t.reply, /Performance, last 7 days/)

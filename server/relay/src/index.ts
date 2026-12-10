@@ -36,6 +36,7 @@ import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
 import { PERFORMANCE_RULES, registerPerformanceTool } from './performance.js'
+import { VERIFY_RULES, realRoots, registerVerifyTools } from './verify.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
@@ -975,6 +976,24 @@ export function apply(ctx: Context): void {
     process.stdout.write('jarvis-relay: documents off\n')
   }
 
+  // verify (docs/verify.md): Dan checks a claim against his own folders or a public page, and
+  // every verdict is logged. Reads only; no shell. Off with JARVIS_VERIFY=0.
+  const verifyOn = process.env.JARVIS_VERIFY !== '0'
+  if (verifyOn) {
+    const verifyDirs = [
+      settings.workspace,
+      process.env.JARVIS_ARTIFACTS_DIR ?? join(settings.dshHome, 'jarvis-artifacts'),
+      process.env.JARVIS_DOCUMENTS_DIR ?? join(settings.dshHome, 'jarvis-documents', 'library'),
+      ...(process.env.JARVIS_DOCUMENTS_ROOTS ?? '').split(':'),
+      ...(process.env.JARVIS_VERIFY_ROOTS ?? '').split(':'),
+    ]
+    registerVerifyTools(ctx, {
+      roots: () => realRoots(verifyDirs),
+      dir: process.env.JARVIS_VERIFY_DIR ?? join(settings.dshHome, 'verify'),
+    })
+  }
+  process.stdout.write(`jarvis-relay: verify ${verifyOn ? 'on' : 'off'}\n`)
+
   // ── todo: the user's list, one JSON file on the server (docs/todo.md) ──
   registerTodoTool(ctx, {
     isDan: agent => ownsAgent(agent),
@@ -1337,6 +1356,14 @@ export function apply(ctx: Context): void {
         name: 'deployment:documents',
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
         text: DOCUMENT_RULES,
+        interpolate: false,
+      })
+    }
+    if (verifyOn) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:verify',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+        text: VERIFY_RULES,
         interpolate: false,
       })
     }
