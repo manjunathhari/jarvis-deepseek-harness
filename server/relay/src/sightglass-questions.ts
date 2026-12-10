@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { redact } from './activity.ts'
 import { SCOPES, checklistText, runChecks, type HealthCheck } from './health.ts'
 import { MANIFEST, lookup, resolve, type Manifest, type Resolved } from './sightglass-capabilities.ts'
-import type { ClientRow, Refusal, RouteRow } from './surfaces.ts'
+import type { ClientPlugins, ClientRow, Refusal, RouteRow } from './surfaces.ts'
 
 export const KINDS = ['capability', 'tools', 'plugins', 'errors', 'config', 'model', 'logs', 'health', 'ui'] as const
 export type AskKind = typeof KINDS[number]
@@ -72,7 +72,9 @@ export interface UiFacts {
   /** Notification kinds the relay sends to the phone. */
   notifyKinds: readonly string[]
   /** The admin screen's client plugins (DSH's client module table); undefined when not known. */
-  clientPlugins?: { release?: { version: string; commit?: string }; entries: Array<{ id: string; version: string | null; from: 'dsh' | 'image' | 'runtime' }> }
+  clientPlugins?: ClientPlugins
+  /** The time "now", for skipping apps not seen lately. */
+  now?: number
 }
 
 export interface BookLike {
@@ -392,62 +394,83 @@ export function renderLogs(f: { pattern: string; since: number; lines: Array<{ a
 
 const appLabel = (c: { phone: boolean; device: string }) => `${c.phone ? 'Phone app' : 'PC app'} (${c.device})`
 const buildLabel = (h: { platform: string; build: string; commit: string }) => `build ${h.build} (${h.platform}, commit ${h.commit})`
+// "10 Dec 08:34 UTC": an all-digit date would read as a phone number to the redactor.
+const dayTime = (ms: number) => { const d = new Date(ms); return `${d.getUTCDate()} ${d.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' })} ${d.toISOString().slice(11, 16)} UTC` }
+/** Apps not connected for this long are listed but not checked: they may never come back. */
+export const STALE_CLIENT_MS = 7 * 24 * 3600_000
+/** The settings base package: settings pages are the client plugins that inject it. */
+export const SETTINGS_BASE = '@deepseek-ai/dsh-client-ui-settings'
+const FROM_TEXT = { dsh: 'from the DSH install', image: 'pinned in the image', profile: "installed in the profile, not in its bundles", unknown: 'where it lives is not known' } as const
 
-/** Surfaces registered but never reachable: a route not served, a kind an app's build does not list. */
-export function unreachable(f: UiFacts): string[] {
-  const out: string[] = []
-  for (const r of f.routes) if (!r.served) out.push(`route ${r.path}: registered by ${r.owner} but not served (${r.why ?? 'refused'})`)
+/**
+ * What the registrations say cannot be reached. `gaps` are faults (each a sightglass.finding);
+ * `notes` are normal skew worth knowing, such as an app newer than this relay.
+ */
+export function unreachable(f: UiFacts): { gaps: string[]; notes: string[] } {
+  const gaps: string[] = []
+  const notes: string[] = []
+  const now = f.now ?? Date.now()
+  for (const r of f.routes) if (!r.served) gaps.push(`route ${r.path}: registered by ${r.owner} but not served (${r.why ?? 'refused'})`)
   for (const c of f.clients) {
-    if (c.hello === undefined) continue
+    if (c.hello === undefined || now - c.seenAt > STALE_CLIENT_MS) continue
     const kinds = f.windowKinds.filter(k => !(c.phone && f.pcOnly.includes(k)))
-    for (const k of kinds) if (!c.hello.windowKinds.includes(k)) out.push(`window kind ${k}: the harness sends it, ${appLabel(c)} ${buildLabel(c.hello)} rejects it`)
-    if (c.phone) for (const k of f.notifyKinds) if (!c.hello.notifyKinds.includes(k)) out.push(`notification kind ${k}: the relay sends it, ${appLabel(c)} ${buildLabel(c.hello)} does not list it`)
-    for (const k of c.hello.windowKinds) if (!f.windowKinds.includes(k)) out.push(`window kind ${k}: ${appLabel(c)} can show it, but the harness never sends it`)
+    for (const k of kinds) if (!c.hello.windowKinds.includes(k)) gaps.push(`window kind ${k}: the harness sends it, ${appLabel(c)} ${buildLabel(c.hello)} does not list it`)
+    for (const k of c.hello.windowKinds) if (!f.windowKinds.includes(k)) notes.push(`window kind ${k}: ${appLabel(c)} can show it; this relay does not send it`)
   }
-  return out
+  return { gaps, notes }
 }
 
 export function renderUi(f: UiFacts): string {
+  const now = f.now ?? Date.now()
   const lines: string[] = []
   lines.push(`Web pages and routes on the admin web server, registered by jarvis-dsh-relay${f.relayBuild ? ` ${f.relayBuild}` : ''}:`)
   if (f.routes.length === 0) lines.push('  none registered')
-  for (const r of f.routes) lines.push(`  ${pad(r.path, 34)} ${pad(r.kind, 6)} ${r.served ? 'served' : 'NOT served'}  ${clip(r.what, 80)}`)
+  for (const r of f.routes) lines.push(`  ${pad(r.path, 34)} ${pad(r.kind, 6)} ${r.served ? 'served' : `NOT served (${r.why ?? 'refused'})`}  ${clip(r.what, 80)}`)
   lines.push("  Other plugins' routes: not known (the web server keeps no list it shares).")
   lines.push('')
   if (f.clientPlugins === undefined) {
     lines.push("Admin screen client plugins: not known (DSH's client module table is not available).")
     lines.push('Settings pages: not known.')
   } else {
-    const all = f.clientPlugins.entries
-    const rel = f.clientPlugins.release
-    const dsh = all.filter(e => e.from === 'dsh')
-    const ours = all.filter(e => e.from !== 'dsh')
-    lines.push(`Admin screen client plugins: ${all.length} (${dsh.length} from the DSH install${rel ? ` ${rel.version}${rel.commit ? `, commit ${rel.commit}` : ''}` : ''}, ${ours.length} from the profile).`)
-    for (const e of ours) lines.push(`  ${pad(e.id, 40)} ${pad(e.version ?? 'version not known', 18)} ${e.from === 'image' ? 'pinned in the image' : 'added at runtime'}`)
-    const settings = all.filter(e => /(^|[-/])settings([-/]|$)/.test(e.id))
-    lines.push(`Settings pages (client plugins named *settings*): ${settings.length === 0 ? 'none' : settings.map(e => e.id.replace(/^@deepseek-ai\/dsh-client-ui-settings-?/, '') || e.id).join(', ')}.`)
+    const cp = f.clientPlugins
+    const all = cp.entries
+    const count = (from: string) => all.filter(e => e.from === from).length
+    const shown = cp.total > all.length ? ` (the first ${all.length} are read)` : ''
+    lines.push(`Admin screen client plugins: ${cp.total}${shown}: ${count('dsh')} from the DSH install${cp.release ? ` ${cp.release.version}${cp.release.commit ? `, commit ${cp.release.commit}` : ''}` : ''}, ${count('image') + count('profile')} from the profile, ${count('unknown')} not known.`)
+    for (const e of all.filter(e => e.from !== 'dsh')) lines.push(`  ${pad(e.id, 40)} ${pad(e.version ?? 'version not known', 18)} ${FROM_TEXT[e.from]}`)
+    const pages = all.filter(e => e.id !== SETTINGS_BASE && e.inject.includes(SETTINGS_BASE))
+    if (pages.length > 0 || all.some(e => e.id === SETTINGS_BASE)) {
+      lines.push(`Settings pages (client plugins that plug into ${SETTINGS_BASE}): ${pages.length === 0 ? 'none' : pages.map(e => e.id.startsWith(`${SETTINGS_BASE}-`) ? e.id.slice(SETTINGS_BASE.length + 1) : e.id).join(', ')}.`)
+    } else {
+      lines.push('Settings pages: not known (no settings base in the table).')
+    }
   }
   lines.push('')
   lines.push(`Window kinds the harness sends: ${f.windowKinds.join(', ')}${f.pcOnly.length ? ` (${f.pcOnly.join(', ')} to the PC only)` : ''}.`)
-  lines.push(`Notification kinds sent to the phone: ${f.notifyKinds.join(', ')}.`)
+  lines.push(`Notification kinds sent to the phone: ${f.notifyKinds.join(', ')} (the phone shows any kind; it lists the ones it handles on their own).`)
   if (f.clients.length === 0) lines.push('Apps: none has connected since the board started keeping track.')
   for (const c of f.clients) {
+    const stale = now - c.seenAt > STALE_CLIENT_MS ? ' (not seen for over 7 days; not checked)' : ''
     if (c.hello === undefined) {
-      lines.push(`${appLabel(c)}, last connected ${hhmm(c.seenAt)}: build not known (this app does not report itself; it is older than the build that does).`)
+      lines.push(`${appLabel(c)}, last connected ${dayTime(c.seenAt)}: build not known (it did not report itself on this link: an older build, or its hello was not sent or refused)${stale}.`)
       continue
     }
     const h = c.hello
-    lines.push(`${appLabel(c)}, ${buildLabel(h)}, reported ${hhmm(h.at)}:`)
+    lines.push(`${appLabel(c)}, ${buildLabel(h)}, reported ${dayTime(h.at)}${stale}:`)
     lines.push(`  ${c.phone ? 'cards' : 'windows'}: ${h.windowKinds.length ? h.windowKinds.join(', ') : 'none'}`)
-    if (c.phone) lines.push(`  notifications: ${h.notifyKinds.length ? h.notifyKinds.join(', ') : 'none'}`)
+    if (c.phone) lines.push(`  notifications handled on their own: ${h.notifyKinds.length ? h.notifyKinds.join(', ') : 'none'}`)
   }
   lines.push('')
-  const gaps = unreachable(f)
+  const { gaps, notes } = unreachable(f)
   lines.push(gaps.length === 0 ? 'Registered but never reachable: none found.' : 'Registered but never reachable:')
   for (const g of gaps) lines.push(`  - ${g}`)
+  if (notes.length > 0) {
+    lines.push('Notes (not faults):')
+    for (const n of notes) lines.push(`  - ${n}`)
+  }
   if (f.refusals.length > 0) {
-    lines.push('Windows an app refused (newest last):')
-    for (const r of f.refusals.slice(-5)) lines.push(`  ${hhmm(r.at)} ${r.device}: ${clip(r.error, 120)}`)
+    lines.push('Windows an app refused (newest last, in the app\'s words):')
+    for (const r of f.refusals.slice(-5)) lines.push(`  ${dayTime(r.at)} ${r.device}: ${clip(r.error, 120)}`)
   }
   return fit(lines)
 }
@@ -598,9 +621,9 @@ async function answer(kind: AskKind, params: Record<string, unknown>, deps: Ques
     }
     case 'ui': {
       if (deps.ui === undefined) return unknown('the surface registries are not available')
-      const f = deps.ui()
-      const gaps = unreachable(f)
-      const facts = { ...f, unreachable: gaps }
+      const f = { ...deps.ui(), now: deps.now() }
+      const { gaps, notes } = unreachable(f)
+      const facts = { ...f, unreachable: gaps, notes }
       return { status: 'ok', text: renderUi(f), facts, findings: gaps.map(g => `ui: ${g}`) }
     }
   }

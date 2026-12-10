@@ -74,24 +74,31 @@ was simply older, and the board could not say why). Everything comes from a regi
 what an app says about itself, never from a guess:
 
 - **Web routes**: the relay notes each route as it registers it with the admin web server
-  (`server/relay/src/surfaces.ts`): path, exact or prefix, what it is and who opens it, served or
-  refused. The web server keeps no list it shares, so other plugins' routes are "not known".
-- **Admin screen client plugins**: DSH's `clientModules.graph()` (the same table the admin screen
-  boots from), each with its version and where it came from: the DSH install, pinned in the image,
-  or added at runtime. Settings pages are the client plugins named `*settings*`. Without the table:
-  "not known".
-- **Apps**: on every link the app sends `client.hello` (gate- and relay-checked): its platform, the
-  build number and commit CI stamped in (`DAN_BUILD` = the workflow run number, so build 281 is
-  `dan-windows-281`; `local` for a build made by hand), the window kinds it shows (the phone shows them
-  as cards and never gets `work`) and, on the phone, its notification kinds. An app older than this
-  never says hello: it is listed as "build not known (… older than the build that does)". The last
-  word from each device (at most 12) is kept in `$DSH_HOME/jarvis-surfaces.json`, so the board knows
-  builds before the apps reconnect after a restart.
-- **Refusals**: the newest 10 `window.ack` failures, in the app's own words, with device and time.
-- **Never reachable**: a route registered but not served; a window kind the harness sends that an
-  app's build does not list (`work` on the phone is by design and not counted); a notification kind
-  the relay sends that the phone does not list; a kind an app shows that the harness never sends.
-  Each is also a `sightglass.finding` line.
+  (`server/relay/src/surfaces.ts`): path, exact or prefix, what it is and who opens it, served,
+  refused, or unregistered since (its plugin stopped). The web server keeps no list it shares, so
+  other plugins' routes are "not known".
+- **Admin screen client plugins**: DSH's `clientModules` table (the one the admin screen boots
+  from): `graph()` for the entries and `clientPath(id)` for where each bundle lives. A bundle under
+  the profile's `node_modules` is "pinned in the image" (in the profile's bundles) or "installed in
+  the profile, not in its bundles"; any other path is "from the DSH install"; no path is "not known".
+  The version is the `package.json` that owns the bundle. At most 300 rows are read, and the total
+  is always given. **Settings pages** are the client plugins that inject the settings base
+  (`@deepseek-ai/dsh-client-ui-settings`), never the base itself. Without the table: "not known".
+- **Apps**: on every link the app sends `client.hello` (gate- and relay-checked), at most once per
+  link (a repeat is ignored and writes nothing): its platform, the build number and commit CI
+  stamped in (`DAN_BUILD` = the workflow run number, so build 281 is `dan-windows-281`; `local` for
+  a hand build), the window kinds it shows (the phone shows them as cards and never gets `work`)
+  and, on the phone, the notification kinds it handles on its own (it shows any kind). A new link
+  forgets the last hello, so a stale build is never shown: until the app says hello again it is
+  "build not known (it did not report itself on this link: an older build, or its hello was not
+  sent or refused)". While the board is on (never with `SIGHTGLASS=0`), the last word from each
+  device (at most 12, checked on load) is kept in `$DSH_HOME/jarvis-surfaces.json`.
+- **Refusals**: the newest 10 `window.ack` failures, in the app's own words, redacted before they
+  are kept, with device and time.
+- **Never reachable** (each also a `sightglass.finding` line): a route registered but not served;
+  a window kind the harness sends that an app's build does not list (`work` on the phone is by
+  design). Apps not seen for 7 days are listed but not checked. An app that shows a kind this relay
+  does not send is a **note**, not a fault (a newer app on an older relay).
 
 ### The config allowlist (day one, 9 Dec)
 

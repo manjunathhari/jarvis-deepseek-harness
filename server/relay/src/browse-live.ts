@@ -186,7 +186,10 @@ export function registerBrowseLive(ctx: Context, deps: LiveDeps): { address(): s
     web = (webCtx as unknown as { webServer: WebServerLike }).webServer
     const take = (path: string, resource: (request: Request) => Promise<Response>, what: string): boolean => {
       try {
-        webCtx.effect(() => web!.register({ kind: 'exact', path, resource }))
+        webCtx.effect(() => {
+          const off = web!.register({ kind: 'exact', path, resource })
+          return () => { off(); surfaces.unroute(path, 'exact') }
+        })
         surfaces.route({ path, kind: 'exact', owner: 'jarvis-dsh-relay', what, served: true })
         return true
       } catch (error) {

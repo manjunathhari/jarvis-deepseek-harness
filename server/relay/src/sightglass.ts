@@ -619,7 +619,10 @@ export function registerSightglassPage(ctx: Context, board: Board | undefined, e
   ctx.inject(['webServer'], (webCtx) => {
     web = (webCtx as unknown as { webServer: WebServerLike }).webServer
     try {
-      webCtx.effect(() => web!.register({ kind: 'prefix', path: BASE, handler: nodeHandler(() => board, address, allowed) }))
+      webCtx.effect(() => {
+        const off = web!.register({ kind: 'prefix', path: BASE, handler: nodeHandler(() => board, address, allowed) })
+        return () => { off(); surfaces.unroute(BASE, 'prefix') }
+      })
       served = true
       surfaces.route({ path: BASE, kind: 'prefix', owner: 'jarvis-dsh-relay', what: 'the Sightglass board (page, state, ask, close), opened by the user in a browser', served: true })
       ctx.logger.info(`jarvis-relay: sightglass at ${BASE}/`)

@@ -11,8 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { installModelSelection, type AgentHandle } from '@deepseek-ai/dsh-agent'
@@ -29,7 +28,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
 import { reportOldIdentity } from './diagnose.js'
 import { BrainStore, DEFAULT_CHOICES, HOUSE_RULES, isClaude, matchModel, ollamaChoices, parseChoices, routeOf, type Via } from './brain.js'
-import { WINDOW_KINDS, parseClientFrame, type Clock, type PendingItem, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
+import { PC_ONLY_KINDS, WINDOW_KINDS, parseClientFrame, type Clock, type PendingItem, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
 import { deviceLine, placesStatus, type Where } from './place.js'
 
 interface TurnContext { screen?: Screen; clock?: Clock; where?: Where }
@@ -72,7 +71,7 @@ import { LINK_RULES, LinkLog, endOf, registerLinkTool } from './links.js'
 import { registerErrorsPanel, registerErrorsPanelTool } from './errors-panel.js'
 import { Board, readSettings as readSightglassSettings, registerSightglassPage } from './sightglass.js'
 import { SIGHTGLASS_RULES, registerSightglassTools } from './sightglass-tools.js'
-import { clientPlugins, surfaces, type ClientGraph } from './surfaces.js'
+import { clientPlugins, surfaces, type ClientRegistry } from './surfaces.js'
 import { pinnedBundles } from './sightglass-questions.js'
 import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools } from './eval.js'
@@ -914,18 +913,15 @@ export function apply(ctx: Context): void {
   const sightglass = (() => {
     const sgSettings = readSightglassSettings(process.env, settings.dshHome)
     const profileDir = process.env.DSH_PROFILE_DIR || (process.env.DSH_HOME ? join(process.env.DSH_HOME, 'profiles', process.env.DSH_PROFILE || 'jarvis') : undefined)
-    // What the apps said about themselves survives a restart (surfaces.ts).
-    surfaces.load(join(settings.dshHome, 'jarvis-surfaces.json'))
+    // What the apps said about themselves survives a restart (surfaces.ts), only while the board is on.
+    if (sgSettings.on) surfaces.load(join(settings.dshHome, 'jarvis-surfaces.json'))
     // DSH's client module table: the admin screen's client plugins (absent → "not known").
-    let clientGraph: (() => ClientGraph) | undefined
+    let clientRegistry: ClientRegistry | undefined
     ctx.inject(['clientModules'], (c) => {
-      const registry = (c as unknown as { clientModules?: { graph(): ClientGraph } }).clientModules
-      if (registry !== undefined) clientGraph = () => registry.graph()
-      c.effect(() => () => { clientGraph = undefined })
+      const registry = (c as unknown as { clientModules?: ClientRegistry }).clientModules
+      if (registry !== undefined && typeof registry.graph === 'function' && typeof registry.clientPath === 'function') clientRegistry = registry
+      c.effect(() => () => { clientRegistry = undefined })
     })
-    let dshDir: string | undefined
-    // Resolved the way the relay already imports DSH's package.json (for dshVersion).
-    try { dshDir = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh/package.json'))) } catch { dshDir = undefined }
     let board: Board | undefined
     if (sgSettings.on) {
       try {
@@ -941,13 +937,12 @@ export function apply(ctx: Context): void {
             profileDir,
             dshVersion: () => dshVersion,
             ui: () => {
-              const graph = clientGraph?.()
               let relayBuild: string | null = null
               try { relayBuild = profileDir === undefined ? null : (JSON.parse(readFileSync(join(profileDir, 'node_modules', 'jarvis-dsh-relay', 'package.json'), 'utf8')) as { version?: string }).version ?? null } catch { relayBuild = null }
               return {
                 routes: surfaces.routes(), relayBuild, clients: surfaces.clients(), refusals: surfaces.refusals(),
-                windowKinds: WINDOW_KINDS, pcOnly: ['work'], notifyKinds: NOTIFY_KINDS,
-                ...(graph === undefined ? {} : { clientPlugins: clientPlugins(graph, { profileDir, dshDir, pinned: pinnedBundles(profileDir) }) }),
+                windowKinds: WINDOW_KINDS, pcOnly: PC_ONLY_KINDS, notifyKinds: NOTIFY_KINDS,
+                ...(clientRegistry === undefined ? {} : { clientPlugins: clientPlugins(clientRegistry, { profileDir, pinned: pinnedBundles(profileDir) }) }),
               }
             },
             model: () => {

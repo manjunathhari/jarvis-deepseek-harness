@@ -165,6 +165,8 @@ export type PendingItem =
 /** Every window kind the harness can send (the gate allows the same list). */
 export const WINDOW_KINDS = ['note', 'web', 'artifact', 'morning', 'work'] as const
 export type WindowKind = typeof WINDOW_KINDS[number]
+/** Kinds the harness sends to the PC only (the app's lib.rs keeps the same rule for the phone). */
+export const PC_ONLY_KINDS: readonly WindowKind[] = ['work']
 
 /** What an artifact can be (artifacts.ts; the app renders each in a sandboxed frame). */
 export const ARTIFACT_TYPES = ['html', 'react', 'markdown', 'svg', 'mermaid', 'code'] as const
