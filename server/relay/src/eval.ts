@@ -321,6 +321,37 @@ export function summarise(results: EvalResult[], ms: number, model?: string, at 
   }
 }
 
+/**
+ * Each case's last result from a turn that completed, newest run first: the baseline a run is
+ * compared with. A case missing from the newest run (a one-case run), or one whose turn failed or
+ * timed out there (a model outage), keeps its earlier result.
+ */
+export function baseline(runs: EvalRun[]): Map<string, boolean | 'human'> {
+  const out = new Map<string, boolean | 'human'>()
+  for (const run of [...runs].sort((a, b) => b.at - a.at)) {
+    for (const r of run.results) if (r.status === 'completed' && !out.has(r.id)) out.set(r.id, r.pass)
+  }
+  return out
+}
+
+/**
+ * The cases that passed (or passed for a human) last time they ran and fail now. A turn that did
+ * not complete (failed, timed out) is not a regression: it is listed by notRun().
+ */
+export function regressedIds(now: EvalRun, before: EvalRun | Map<string, boolean | 'human'> | undefined): string[] {
+  if (before === undefined) return []
+  const was = before instanceof Map ? before : baseline([before])
+  return now.results.filter(r => r.status === 'completed' && r.pass === false && (was.get(r.id) === true || was.get(r.id) === 'human')).map(r => r.id)
+}
+
+/** The cases whose test turn did not complete (the model failed or timed out). */
+export function notRun(now: EvalRun): string[] {
+  return now.results.filter(r => r.status !== 'completed').map(r => r.id)
+}
+
+/** Most cases one run takes (the nightly run takes them all, up to this). */
+export const MAX_RUN = 40
+
 /** What changed since the previous run: the ids that stopped or started passing. */
 export function compared(now: EvalRun, before: EvalRun | undefined): string[] {
   if (before === undefined) return []
@@ -530,10 +561,67 @@ const output = {
   render: (_a: unknown, v: { message: string }) => [{ type: 'text' as const, text: v.message }],
 } as const
 
+/** One finished eval run, as the tool and the nightly run (adversary.ts) both report it. */
+export interface EvalOutcome {
+  run: EvalRun
+  before: EvalRun | undefined
+  /** Ids that passed (or passed for a human) the last time they completed, and fail now. */
+  regressed: string[]
+  /** Ids whose test turn did not complete (not counted as regressed). */
+  notRun: string[]
+  /** No test turn completed: the model or its route is down, not Dan. */
+  dead: boolean
+  message: string
+}
+
+/** What registerEvalTools hands back: the same run the tool does, for the nightly run. */
+export interface EvalHandle {
+  /** Run the cases (or those matching `only`); undefined while another run is going. */
+  run(opts?: { only?: string; limit?: number; touch?: boolean }): Promise<EvalOutcome | { error: string } | undefined>
+}
+
 /** Dan's tools: run_eval and eval_cases. */
-export function registerEvalTools(ctx: Context, host: EvalHost): void {
+export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
   const store = new EvalStore(host.runsDir)
   let running = false
+
+  async function runCases(opts: { only?: string; limit?: number; touch?: boolean } = {}): Promise<EvalOutcome | { error: string } | undefined> {
+    if (running) return undefined
+    running = true
+    try {
+      seedCases(host.seed, host.dir)
+      const { cases, broken, duplicates } = loadCases(host.dir, host.seed.map(c => c.id))
+      if (cases.length === 0) return { error: 'There are no eval cases.' }
+      const only = opts.only?.trim().toLowerCase() ?? ''
+      const chosen = only === '' ? cases : cases.filter(c => c.id === only || c.id.startsWith(only))
+      if (chosen.length === 0) return { error: `No case matches "${only}".` }
+      const limit = Math.max(1, Math.min(MAX_RUN, Math.round(opts.limit ?? MAX_RUN)))
+      const list = chosen.slice(0, limit)
+      const started = Date.now()
+      const results: EvalResult[] = []
+      for (const c of list) {
+        try {
+          results.push(grade(c, await host.runCase(caseMessage(c)), host.hasTool))
+        } catch (error) {
+          results.push({ id: c.id, pass: false, why: [`the test turn failed: ${error instanceof Error ? error.message : String(error)}`], forHuman: [], tools: [], ms: 0, status: 'failed', reply: '' })
+        }
+        // The nightly run must not keep a stuck user turn alive (the turn guard would never fire).
+        if (opts.touch !== false) host.touch?.()
+      }
+      const before = store.last()
+      const past = listRuns(host.runsDir).slice(0, 30).flatMap(n => { const r = readRun(host.runsDir, n); return r === undefined ? [] : [r] })
+      const run = summarise(results, Date.now() - started, host.model?.())
+      const kept = store.save(run)
+      ctx.logger.info(`jarvis-relay: eval ${run.passed} passed, ${run.failed} failed, ${run.human} for a human (${kept})`)
+      // A run that finished is a success, whatever the score: a low score is a finding,
+      // not a fault, and filing it as an error buries the faults in the error book. But a
+      // run where no test turn completed (the model or its route is down) is a fault.
+      const dead = results.length > 0 && results.every(r => r.status !== 'completed')
+      return { run, before, regressed: regressedIds(run, baseline(past)), notRun: notRun(run), dead, message: `${reportText(run, before, broken, duplicates)}\nKept as ${kept}.` }
+    } finally {
+      running = false
+    }
+  }
 
   ctx.tools.register(defineTool({
     name: 'run_eval',
@@ -543,45 +631,15 @@ export function registerEvalTools(ctx: Context, host: EvalHost): void {
       + 'Slow: about one short reply per case. Use it only when the user asks for it.',
     parameters: {
       only: { type: 'string', description: 'Run one case by its id, or every case whose id starts with this.' },
-      limit: { type: 'integer', description: 'Run at most this many cases (default all, at most 20).' },
+      limit: { type: 'integer', description: `Run at most this many cases (default all, at most ${MAX_RUN}).` },
     },
     output,
     async execute(args: { only?: string; limit?: number }, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
-      if (running) return { ok: false, message: 'An eval run is already going.' }
-      running = true
-      try {
-        seedCases(host.seed, host.dir)
-        const { cases, broken, duplicates } = loadCases(host.dir, host.seed.map(c => c.id))
-        if (cases.length === 0) return { ok: false, message: 'There are no eval cases.' }
-        const only = args.only?.trim().toLowerCase() ?? ''
-        const chosen = only === '' ? cases : cases.filter(c => c.id === only || c.id.startsWith(only))
-        if (chosen.length === 0) return { ok: false, message: `No case matches "${only}".` }
-        const limit = Math.max(1, Math.min(20, Math.round(args.limit ?? 20)))
-        const list = chosen.slice(0, limit)
-        const started = Date.now()
-        const results: EvalResult[] = []
-        for (const c of list) {
-          try {
-            results.push(grade(c, await host.runCase(caseMessage(c)), host.hasTool))
-          } catch (error) {
-            results.push({ id: c.id, pass: false, why: [`the test turn failed: ${error instanceof Error ? error.message : String(error)}`], forHuman: [], tools: [], ms: 0, status: 'failed', reply: '' })
-          }
-          host.touch?.()
-        }
-        const before = store.last()
-        const run = summarise(results, Date.now() - started, host.model?.())
-        const kept = store.save(run)
-        ctx.logger.info(`jarvis-relay: eval ${run.passed} passed, ${run.failed} failed, ${run.human} for a human (${kept})`)
-        // A run that finished is a success, whatever the score: a low score is a finding,
-        // not a fault, and filing it as an error buries the faults in the error book. But a
-        // run where no test turn completed (the model or its route is down) is a fault.
-        const dead = results.length > 0 && results.every(r => r.status !== 'completed')
-        const message = `${reportText(run, before, broken, duplicates)}\nKept as ${kept}.`
-        return dead ? { ok: false, message: `No test turn completed (first: ${results[0].status}): the model or its route is not working.\n${message}` } : { ok: true, message }
-      } finally {
-        running = false
-      }
+      const r = await runCases(args)
+      if (r === undefined) return { ok: false, message: 'An eval run is already going.' }
+      if ('error' in r) return { ok: false, message: r.error }
+      return r.dead ? { ok: false, message: `No test turn completed (first: ${r.run.results[0]!.status}): the model or its route is not working.\n${r.message}` } : { ok: true, message: r.message }
     },
   }))
 
@@ -630,4 +688,6 @@ export function registerEvalTools(ctx: Context, host: EvalHost): void {
       return { ok: true, message: `${cases.length} cases${broken.length > 0 ? ` (unreadable: ${broken.join(', ')})` : ''}${duplicates.length > 0 ? ` (duplicates ignored: ${duplicates.join(', ')})` : ''}:\n${lines.join('\n')}` }
     },
   }))
+
+  return { run: runCases }
 }
