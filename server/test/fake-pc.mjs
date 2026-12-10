@@ -321,6 +321,127 @@ await check('approval: no on the orb blocks it', async () => {
   assert.match(t.reply, /left it alone/)
 })
 
+// ── a card outlives what is said while it waits (docs/approval-cards.md) ──
+/** Send a message the way an older app did: stop the running reply first, then say it. */
+function sayOver(c, running, text) {
+  const requestId = randomUUID()
+  if (running) c.send({ type: 'cancel', requestId: running })
+  c.send({ type: 'say', requestId, text, sentAt: Date.now() })
+  return requestId
+}
+/** Everything one request's reply said, up to its end. */
+async function replyOf(c, requestId, timeoutMs = 20_000) {
+  let reply = ''
+  for (;;) {
+    const f = await c.next(x => x.requestId === requestId, timeoutMs)
+    if (f.type === 'text') reply += f.delta
+    if (f.type === 'turn.end') return { status: f.status, reply }
+    if (f.type === 'busy' || f.type === 'error') throw new Error(`${f.type}: ${f.message ?? ''}`)
+  }
+}
+/** Raise a card nobody taps: the reply waiting on it, and the card. */
+async function raiseCard(c) {
+  c.setApprovalAnswer('none')
+  c.drain()
+  const asked = randomUUID()
+  c.send({ type: 'say', requestId: asked, text: 'test approval please', sentAt: Date.now() })
+  const card = await c.next(f => f.type === 'approval.request', 10_000)
+  return { asked, card }
+}
+
+await check('cards: three unrelated sentences are answered at once; the card is kept and stays answerable', async () => {
+  const { asked, card } = await raiseCard(c)
+  const first = sayOver(c, asked, 'first question')
+  // The reply the card came up in ends (completed, not stopped), saying the card is kept.
+  const parkedReply = await replyOf(c, asked)
+  assert.equal(parkedReply.status, 'completed')
+  assert.match(parkedReply.reply, /Card kept for later: Test: pretend to tidy the desktop\. Say yes or no/)
+  const answers = [await replyOf(c, first)]
+  for (const t of ['second question', 'third question']) answers.push(await replyOf(c, sayOver(c, undefined, t)))
+  answers.forEach((a, i) => {
+    assert.match(a.reply, /^\(Still waiting for your yes: Test: pretend to tidy the desktop\.\)/, 'Dan names the waiting card')
+    assert.match(a.reply, new RegExp(`You said: ${['first', 'second', 'third'][i]} question`))
+  })
+  assert.equal(await c.next(f => f.type === 'approval.closed', 200).catch(() => 'none'), 'none', 'nothing closed the card')
+  // A tap on the kept card, later: Dan carries it out now, without a second card.
+  c.drain()
+  c.send({ type: 'approval.answer', approvalId: card.approvalId, outcome: 'allowed-once' })
+  const closed = await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+  assert.equal(closed.outcome, 'allowed-once')
+  const start = await c.next(f => f.type === 'turn.start' && f.origin === 'helper', 10_000)
+  const done = await replyOf(c, start.requestId)
+  assert.match(done.reply, /Approved and done/)
+  assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none', 'no second card')
+  return answers[2].reply.slice(-30)
+})
+
+await check('cards: "yes" said aloud answers the card, and the action runs', async () => {
+  const { asked, card } = await raiseCard(c)
+  const yes = sayOver(c, asked, 'Yes, go ahead.')
+  assert.equal((await replyOf(c, yes)).reply, 'Approved.')
+  const closed = await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+  assert.equal(closed.outcome, 'allowed-once')
+  assert.match((await replyOf(c, asked)).reply, /Approved and done/)
+})
+
+await check('cards: "no" said aloud refuses it, and nothing runs', async () => {
+  const { asked, card } = await raiseCard(c)
+  const no = sayOver(c, asked, 'no thanks')
+  assert.match((await replyOf(c, no)).reply, /^Declined/)
+  const closed = await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+  assert.equal(closed.outcome, 'rejected')
+  assert.match((await replyOf(c, asked)).reply, /left it alone/)
+})
+
+await check('cards: "yes" and a question in the same breath: both work', async () => {
+  const { asked, card } = await raiseCard(c)
+  const both = sayOver(c, asked, "yes, and what's on the telly")
+  const closed = await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+  assert.equal(closed.outcome, 'allowed-once')
+  assert.match((await replyOf(c, asked)).reply, /Approved and done/)
+  assert.match((await replyOf(c, both)).reply, /You said: what's on the telly/)
+})
+
+await check('cards: two cards waiting are both listed, and each is answered by its number', async () => {
+  const one = await raiseCard(c)
+  // Another request while the first card waits: that card is kept, and the new one shows a second.
+  const two = { asked: sayOver(c, undefined, 'test approval once more') }
+  assert.match((await replyOf(c, one.asked)).reply, /Card kept for later/)
+  two.card = await c.next(f => f.type === 'approval.request', 10_000)
+  const which = await replyOf(c, sayOver(c, two.asked, 'yes'))
+  assert.match(which.reply, /^Which card\? 1\) Test: pretend to tidy the desktop; 2\) Test: pretend to tidy the desktop\./)
+  const no = await replyOf(c, sayOver(c, undefined, 'the first one, no'))
+  assert.equal(no.reply, 'Declined: it was not done.')
+  assert.equal((await c.next(f => f.type === 'approval.closed' && f.approvalId === one.card.approvalId, 5_000)).outcome, 'rejected')
+  // One card left: a plain yes is for it.
+  const yes = await replyOf(c, sayOver(c, undefined, 'yes'))
+  assert.equal(yes.reply, 'Approved.')
+  assert.equal((await c.next(f => f.type === 'approval.closed' && f.approvalId === two.card.approvalId, 5_000)).outcome, 'allowed-once')
+  assert.match((await replyOf(c, two.asked)).reply, /Approved and done/)
+})
+
+await check('cards: a card nobody answers runs out as a no, says so, and the Ledger says expired', async () => {
+  const { asked, card } = await raiseCard(c)
+  const r = await replyOf(c, asked, 30_000)
+  assert.match(r.reply, /left it alone/)
+  assert.match(r.reply, /The card ran out after \d+ s without an answer, so it was not done/)
+  const closed = await c.next(f => f.type === 'approval.closed' && f.approvalId === card.approvalId, 5_000)
+  assert.equal(closed.outcome, 'cancelled')
+  // A kept card runs out too, with a line of its own.
+  const kept = await raiseCard(c)
+  const other = sayOver(c, kept.asked, 'something else entirely')
+  await replyOf(c, kept.asked)
+  await replyOf(c, other)
+  const late = await c.next(f => f.type === 'text' && /The card ran out after/.test(f.delta), 15_000)
+  assert.match(late.delta, /so it was not done: Test: pretend to tidy the desktop/)
+  assert.equal((await c.next(f => f.type === 'approval.closed' && f.approvalId === kept.card.approvalId, 5_000)).outcome, 'cancelled')
+  c.setApprovalAnswer('allowed-once')
+  const t = await turn(c, 'what did you do today')
+  assert.match(t.reply, /protected_test_action · .*asked, nobody answered in time/)
+  assert.match(t.reply, /protected_test_action · .*asked, you said yes \(testpc \(said\)\)/)
+  assert.match(t.reply, /protected_test_action · .*asked, you said no \(testpc \(said\)\)/)
+})
+
 await check('Dan\'s folder: listing runs on the PC with no card', async () => {
   c.drain()
   const t = await turn(c, 'list my dan folder')
@@ -760,6 +881,24 @@ await check('Settings: the prompt changes live and resets to Dan', async () => {
   assert.match(after.reply, /You are Dan/)
 })
 
+await check('context budget: a request too long for the model starts a fresh conversation and is asked again', async () => {
+  c.drain()
+  const t = await turn(c, 'please overflow me')
+  assert.equal(t.status, 'completed', JSON.stringify(t.error))
+  assert.match(t.reply, /\(fresh conversation\) You said: please overflow me/)
+  const fresh = await turn(c, 'what did I say first')
+  assert.match(fresh.reply, /You first said: \[fresh conversation\]/, 'the retry opened a new conversation')
+  // A tool already ran: not asked again (nothing happens twice), but the next request works.
+  const w = await turn(c, 'overflow me after a window')
+  assert.equal(w.status, 'failed')
+  assert.match(w.error?.message ?? '', /memory of our conversation was full/)
+  const next = await turn(c, 'hello again')
+  assert.equal(next.status, 'completed', JSON.stringify(next.error))
+  assert.match(next.reply, /\(fresh conversation\) You said: hello again/)
+  c.drain()
+  return t.reply.trim().slice(0, 120)
+})
+
 await check('Dan\'s context never names Jarvis or George (typed and voice)', async () => {
   for (const via of ['text', 'voice']) {
     const t = await turn(c, 'who are you', { via })
@@ -788,11 +927,13 @@ if (process.env.EXPECT_MORNING) {
     assert.equal(t.status, 'completed')
     room = [...c.windows.values()].find(w => w.kind === 'morning')
     assert.ok(room, 'a morning window opened')
-    assert.equal(room.room.layout.tiles.length, 8)
+    assert.equal(room.room.layout.tiles.length, 9)
     assert.deepEqual(room.room.layout.tiles.filter(x => x.type === 'player').map(x => x.id), ['t-player', 't-player-2'])
+    const sport = room.room.layout.tiles.at(-1)
+    assert.deepEqual([sport.id, sport.type, sport.scope, sport.title], ['t-sport', 'headlines', 'sport', 'Sport'], 'a sport tile at the end')
     assert.equal(room.room.weather.place, 'Bengaluru')
     assert.ok(room.room.quota && typeof room.room.quota.cap === 'number', 'a current app gets the quota field')
-    assert.match(t.reply, /Opened the Morning Room on the PC \(8 tiles\)\. Weather in Bengaluru: 24°C/)
+    assert.match(t.reply, /Opened the Morning Room on the PC \(9 tiles\)\. Weather in Bengaluru: 24°C/)
     assert.match(t.reply, /Most covered: Magnitude 7\.1 earthquake strikes off Japan coast \(5 outlets\)/)
     assert.match(t.reply, /NDTV feed is down/)
     return `${room.windowId}, first word ${t.firstWordMs} ms`
@@ -848,6 +989,65 @@ if (process.env.EXPECT_MORNING) {
     assert.match(t.reply, /Cricket/)
     assert.match(t.reply, /Football/)
     assert.match(t.reply, /Tennis/)
+  })
+
+  await check('morning: the sport tile shows the sport feed and is added, moved, resized, folded, restored and removed', async () => {
+    c.drain()
+    const sportOf = (layout) => layout.tiles.filter(t => t.type === 'headlines' && t.scope === 'sport')
+    const savedLayout = () => get('/v1/layout?device=pc')
+    /** Wait until the saved layout says so (the service applies the change inside the turn). */
+    const until = async (what, ok) => {
+      let layout = await savedLayout()
+      for (let i = 0; i < 40 && !ok(layout); i++) {
+        await new Promise(r => setTimeout(r, 100))
+        layout = await savedLayout()
+      }
+      if (!ok(layout)) throw new Error(`${what}: the saved layout never changed (sport tiles: ${JSON.stringify(sportOf(layout).map(t => [t.id, t.scope, t.state]))})`)
+      return layout
+    }
+    const say = async (what, text) => { try { return await turn(c, text) } catch (e) { throw new Error(`${what}: ${e.message}`) } }
+    const redrawn = async (what, pred) => {
+      try { return await c.next(x => x.type === 'window.update' && x.windowId === room.windowId && x.room?.layout && pred(x.room.layout), 5_000) }
+      catch (e) { throw new Error(`the room was not redrawn after ${what}: ${e.message}`) }
+    }
+    // The room that opened already ends with the sport tile, and the snapshot carries its feed.
+    const initial = await savedLayout()
+    assert.deepEqual([initial.tiles.at(-1).id, initial.tiles.at(-1).title], ['t-sport', 'Sport'], 'the default board ends with the sport tile')
+    assert.deepEqual([sportOf(initial)[0].type, sportOf(initial)[0].scope, sportOf(initial)[0].w, sportOf(initial)[0].h], ['headlines', 'sport', 4, 4])
+    const feed = (await get('/v1/snapshot?device=pc')).feeds.find(f => f.scope === 'sport')
+    assert.ok(feed, 'the snapshot carries the sport feed')
+    assert.ok(room.room.feeds.some(f => f.scope === 'sport'), 'the open room on the PC carries the sport feed too')
+    assert.ok(feed.items.length >= 5, `expected at least five sport items, got ${feed.items.length}`)
+    assert.ok(feed.items.every(i => i.source && i.category && i.published > 0), 'every sport row has a source, a category and a time')
+    assert.match((await say('list', 'which tiles are out')).reply, /t-sport Sport at column/)
+    // Remove the default one, then add one through room_tile: type sport becomes a headlines tile.
+    await say('remove', 'remove the sports tile')
+    await until('removed', l => sportOf(l).length === 0)
+    // The feed is still in the snapshot with no sport tile: a room that is already open gets only
+    // the new layout when a tile is added, so the tile must fill in without being reopened.
+    const kept = (await get('/v1/snapshot?device=pc')).feeds.find(f => f.scope === 'sport')
+    assert.ok(kept && kept.items.length >= 5, 'the sport feed stays in the snapshot without its tile')
+    await say('add', 'add a sports tile')
+    const added = sportOf(await until('added', l => sportOf(l).length === 1))[0]
+    assert.equal(added.title, 'Sport')
+    await redrawn('add', l => sportOf(l).length === 1)
+    assert.match((await say('list again', 'which tiles are out')).reply, new RegExp(`${added.id} Sport at column`))
+    // Resize, fold, show again and move all act on it like any other tile.
+    await say('resize', 'make the sports tile wider')
+    assert.equal(sportOf(await until('resized', l => sportOf(l)[0]?.w === 6))[0].w, 6)
+    await say('fold', 'fold the sports tile')
+    assert.equal(sportOf(await until('folded', l => sportOf(l)[0]?.state === 'collapsed'))[0].state, 'collapsed')
+    await say('show again', 'show the sports tile again')
+    assert.equal(sportOf(await until('shown', l => sportOf(l)[0]?.state === 'normal'))[0].state, 'normal')
+    await say('move', 'move the sports tile to the top left')
+    const moved = sportOf(await until('moved', l => sportOf(l)[0]?.x === 0 && sportOf(l)[0]?.y === 0))[0]
+    assert.deepEqual([moved.x, moved.y], [0, 0])
+    // Removed for good, then added back so the room still ends with one.
+    await say('remove again', 'remove the sports tile')
+    await until('removed again', l => sportOf(l).length === 0)
+    await say('add back', 'add a sports tile')
+    await until('added back', l => sportOf(l).length === 1)
+    await redrawn('add back', l => sportOf(l).length === 1)
   })
 
   await check('morning: the most-covered story, with its outlets', async () => {

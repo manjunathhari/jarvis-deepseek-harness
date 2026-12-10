@@ -185,3 +185,9 @@ body.ptt .phone .mic { opacity: 1; box-shadow: 0 0 0 6px color-mix(in srgb, var(
 /* Alfred questions closed with the X, still unanswered: tap to show them again. */
 .phone .waiting-btn { font-size: 15px !important; color: #fbbf24; }
 .phone .waiting-btn span { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 2px; border-radius: 999px; background: rgba(251,191,36,.2); font-size: 12px; }
+
+/* Cards kept for later (docs/approval-cards.md): listed above the newest, each with its own answer. */
+.card-more-list { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px; max-height: 30vh; overflow-y: auto; }
+.card-more { display: flex; align-items: center; gap: 8px; font-size: 14px; opacity: 0.85; }
+.card-more span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone .card-more button.yes, .phone .card-more button.no { flex: 0 0 auto; min-height: 34px; padding: 4px 12px; font-size: 14px; }

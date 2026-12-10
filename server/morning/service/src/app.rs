@@ -522,7 +522,9 @@ impl App {
     pub fn snapshot(&self, device: Device, view: &str) -> Snapshot {
         let layout = self.layouts.get(device);
         let d = self.data.read().unwrap();
-        let mut scopes: Vec<String> = vec!["world".into(), "india".into(), "local".into()];
+        // Sport is always carried, tile or no tile: room_tile adds a tile to a room that is
+        // already open and sends it only the new layout, so its headlines must be here already.
+        let mut scopes: Vec<String> = vec!["world".into(), "india".into(), "local".into(), "sport".into()];
         for t in layout.tiles.iter().filter(|t| t.kind == TileKind::Headlines) {
             if !scopes.contains(&t.scope) && news::known_scope(&self.sources, &t.scope) {
                 scopes.push(t.scope.clone());

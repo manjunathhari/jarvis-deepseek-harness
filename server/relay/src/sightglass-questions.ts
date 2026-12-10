@@ -14,8 +14,9 @@ import { redact } from './activity.ts'
 import { SCOPES, checklistText, runChecks, type HealthCheck } from './health.ts'
 import { MANIFEST, lookup, resolve, type Manifest, type Resolved } from './sightglass-capabilities.ts'
 import type { ClientPlugins, ClientRow, Refusal, RouteRow } from './surfaces.ts'
+import { CODE_OPS, MORE_KINDS, answerMore, checkMore, moreQuestion, type MoreDeps, type MoreKind } from './sightglass-kinds.ts'
 
-export const KINDS = ['capability', 'tools', 'plugins', 'errors', 'config', 'model', 'logs', 'health', 'ui'] as const
+export const KINDS = ['capability', 'tools', 'plugins', 'errors', 'config', 'model', 'logs', 'health', 'ui', ...MORE_KINDS] as const
 export type AskKind = typeof KINDS[number]
 export type AskStatus = 'ok' | 'unknown' | 'refused' | 'closed'
 export const LOG_PATTERNS = ['startup', 'plugin', 'tool', 'model'] as const
@@ -33,7 +34,7 @@ export interface Answer {
 }
 
 /** What the questions read. Every part is optional: a missing source is an honest "unknown". */
-export interface QuestionDeps {
+export interface QuestionDeps extends Omit<MoreDeps, 'now' | 'health' | 'book'> {
   now(): number
   tool(name: string): boolean
   env: Record<string, string | undefined>
@@ -56,6 +57,8 @@ export interface QuestionDeps {
   board?: { on: boolean; idleSeconds: number; graceSeconds: number }
   /** The user-facing surfaces, from the registries (surfaces.ts and DSH's client module table). */
   ui?(): UiFacts
+  /** The deployment file shipped in the image, for "resources" (declared limits). */
+  composeFile?: string
 }
 
 /** What "ui" reads. Every list comes from a registration or from an app's own client.hello. */
@@ -78,7 +81,7 @@ export interface UiFacts {
 }
 
 export interface BookLike {
-  find(q: { hours?: number; limit?: number; kind?: string }): Array<{ at: number; severity: string; kind: string; message: string; source: string }>
+  find(q: { hours?: number; days?: number; limit?: number; kind?: string; severity?: 'fatal'; text?: string }): Array<{ at: number; severity: string; kind: string; message: string; source: string }>
   summary(days: number): { total: number; classes: Array<{ kind: string; sample: string; inPeriod: number }> }
 }
 
@@ -87,6 +90,7 @@ export interface BookLike {
 export interface AskParams {
   name?: unknown; group?: unknown; hours?: unknown; limit?: unknown; keys?: unknown
   since?: unknown; pattern?: unknown; scope?: unknown
+  op?: unknown; path?: unknown; text?: unknown; from?: unknown; to?: unknown; session?: unknown; item?: unknown
 }
 
 type Checked = { ok: true; params: Record<string, unknown> } | { ok: false; refusal: string }
@@ -100,14 +104,18 @@ export function check(kind: string, p: AskParams, manifest: Manifest = MANIFEST)
   const refuse = (refusal: string): Checked => ({ ok: false, refusal: `Refused: ${refusal}` })
   const extra = (allowed: string[]) => Object.entries(p).filter(([k, v]) => given(v) && !allowed.includes(k)).map(([k]) => k)
   if (!(KINDS as readonly string[]).includes(kind)) return refuse(`the board answers only these kinds: ${KINDS.join(', ')}.`)
+  // A request to write or run code is refused in one line, whatever else it carries.
+  if (kind === 'code' && !(CODE_OPS as readonly string[]).includes(String(p.op ?? ''))) return refuse('the board only reads code (op files, grep or read); it never writes or runs anything.')
   const allowed: Record<AskKind, string[]> = {
     capability: ['name'], tools: ['group'], plugins: [], errors: ['hours', 'limit'], config: ['keys'],
     model: [], logs: ['since', 'pattern'], health: ['scope'], ui: [],
+    now: [], resources: [], secrets: [], code: ['op', 'path', 'text', 'from', 'to'], changes: ['hours'], sessions: ['limit', 'session', 'text'], trace: ['item'],
   }
   const odd = extra(allowed[kind as AskKind])
   // Never echo the caller's input in a refusal: say what is allowed instead.
   if (odd.length > 0) return refuse(`"${kind}" takes ${allowed[kind as AskKind].length ? `only ${allowed[kind as AskKind].join(', ')}` : 'no parameters'}.`)
-  switch (kind as AskKind) {
+  if ((MORE_KINDS as readonly string[]).includes(kind)) return checkMore(kind as MoreKind, p as Record<string, unknown>)
+  switch (kind as Exclude<AskKind, MoreKind>) {
     case 'capability': {
       const name = typeof p.name === 'string' ? p.name.trim() : ''
       if (name === '' || name.length > 60 || !/^[\p{L}\p{N} ._-]+$/u.test(name)) return refuse('"capability" needs name: 1 to 60 letters, digits, spaces, dots, dashes or underscores.')
@@ -159,6 +167,7 @@ export function questionText(kind: string, params: Record<string, unknown>): str
     case 'logs': return `Logs: "${String(params.pattern)}" lines from the last ${String(params.since)} min`
     case 'health': return `Health: the checks for scope ${String(params.scope)}`
     case 'ui': return 'UI: the pages, windows, cards and settings each part registers, and what no client can reach'
+    case 'now': case 'resources': case 'code': case 'changes': case 'secrets': case 'sessions': case 'trace': return moreQuestion(kind, params)
     default: return `Unknown kind "${kind.slice(0, 40)}"`
   }
 }
@@ -618,6 +627,10 @@ async function answer(kind: AskKind, params: Record<string, unknown>, deps: Ques
       // The summary line, then only what is not ok (the same checklist health_check returns).
       const text = shown.length === 0 ? `${full[0]} Everything checked is ok.` : full.filter((l, i) => i === 0 || !l.startsWith('[ok]')).join('\n')
       return { status: 'ok', text, facts: { scope: params.scope, outcomes: outcomes.map(o => ({ id: o.id, status: o.status, detail: o.detail })) } }
+    }
+    case 'now': case 'resources': case 'code': case 'changes': case 'secrets': case 'sessions': case 'trace': {
+      const composeYaml = () => { if (deps.composeFile === undefined) return undefined; try { return readFileSync(deps.composeFile, 'utf8').slice(0, 200_000) } catch { return undefined } }
+      return await answerMore(kind, params, { ...deps, now: deps.now }, { composeYaml })
     }
     case 'ui': {
       if (deps.ui === undefined) return unknown('the surface registries are not available')

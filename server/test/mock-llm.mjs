@@ -52,6 +52,8 @@
 //   reminders             -> "remind me at HH:MM to X" calls reminder add (with "then run a health check": task);
 //                            "list my reminders", "cancel reminder N" (confirmed) call reminder; the reply repeats the result;
 //                            "[reminder] ..." lines make Dan say "Reminder: <the lines>", or run health_check first when one has that task
+//   context budget        -> "overflow me" fails as too long for the model until a fresh conversation;
+//                            "overflow me after a window" opens a window first, then fails
 //   anything else         -> "Hello, sir. You said: ..."
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -288,6 +290,21 @@ createServer((req, res) => {
     if (process.env.MOCK_LOG) console.log('MOCKREQ', request.model, JSON.stringify(request.messages?.at(-1)).slice(0, 300))
     const messages = request.messages ?? []
     const last = messages[messages.length - 1]
+    // A conversation too long for the model (context budget): any request whose history has
+    // "overflow me" fails as DeepSeek did on 10 Dec, until Dan starts a fresh conversation.
+    // "overflow me after a window" first opens a window, then fails (a tool ran: no retry).
+    // DSH's own overflow recovery (a summary request) fails the same way, so the relay's path runs.
+    const asked = lastUserText(messages)
+    const history = JSON.stringify(messages)
+    const summary = asked.startsWith('You are now acting as a compaction engine')
+    const tooLong = summary
+      ? /overflow me after a window/i.test(history) || (/overflow me/i.test(history) && !history.includes('[fresh conversation]'))
+      : /overflow me/i.test(asked) && !asked.includes('[fresh conversation]') && (!/after a window/i.test(asked) || last?.role === 'tool')
+    if (tooLong) {
+      res.writeHead(400, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: "This model's maximum context length is 128000 tokens. However, you requested 129001 tokens (1001 in the messages, 128000 in the completion). Please reduce the length of the messages or completion.", type: 'invalid_request_error', param: null, code: 'invalid_request_error' } }))
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
     await sleep(150) // pretend network + model latency
 
@@ -340,8 +357,14 @@ createServer((req, res) => {
       // The relay puts a device line ([device: phone, portrait 412x915]) in front of each request.
       const raw = lastUserText(messages)
       const device = /^\[device: ([^\]]*)\]\n?/.exec(raw)
-      const said = device ? raw.slice(device[0].length) : raw
+      // ...and, while cards are kept for later, a line naming them (docs/approval-cards.md).
+      const unboxed = (device ? raw.slice(device[0].length) : raw).replace(/^\[Cards waiting for the user's yes[^\n]*\]\n/, '')
+      // ...and, in a fresh conversation's first request, a handover note (docs/context-budget.md).
+      const fresh = unboxed.startsWith('[fresh conversation]')
+      const said = fresh ? unboxed.slice(unboxed.lastIndexOf('\n\n') + 2) : unboxed
       const lower = said.toLowerCase()
+      // A card kept for later got its yes: call the same tool again.
+      const rerun = /^\[A card you raised earlier was answered: [\s\S]*?calling (\w+) again/.exec(said)
       const desk = [
         ['open another window', 'open_window', { kind: 'note', title: 'Second window', content: 'Another note.', monospace: true, fontSize: 13 }],
         ['move the window to the top-right corner', 'move_window', { position: 'top-right' }],
@@ -364,6 +387,12 @@ createServer((req, res) => {
         ['what is on each player', 'yt_status', {}],
         ['swap the players', 'yt_control', { action: 'swap' }],
         ['add another player', 'room_tile', { action: 'add', type: 'player' }],
+        ['add a sports tile', 'room_tile', { action: 'add', type: 'sport' }],
+        ['move the sports tile to the top left', 'room_tile', { action: 'move', tile: 'sport', x: 0, y: 0 }],
+        ['make the sports tile wider', 'room_tile', { action: 'resize', tile: 'sport', w: 6, h: 4 }],
+        ['fold the sports tile', 'room_tile', { action: 'collapse', tile: 'sport' }],
+        ['show the sports tile again', 'room_tile', { action: 'restore', tile: 'sport' }],
+        ['remove the sports tile', 'room_tile', { action: 'remove', tile: 'sport' }],
         ['remove player three', 'room_tile', { action: 'remove', tile: 't-player-3' }],
         ['close the morning room', 'morning_close', {}],
         ['india headlines', 'news_digest', { scope: 'india', count: 3 }],
@@ -442,7 +471,12 @@ createServer((req, res) => {
         [/^put window (w-[a-z0-9-]+) in the bottom right/, 'move_window', m => ({ windowId: m[1], position: 'bottom-right' })],
         [/^pin window (w-[a-z0-9-]+) on top/, 'focus_window', m => ({ windowId: m[1], alwaysOnTop: true })],
       ].map(([re, tool, args]) => { const m = re.exec(said.trim()); return m ? [tool, typeof args === 'function' ? args(m) : args] : undefined }).find(Boolean)
-      if (mapLine) {
+      if (rerun) {
+        const given = /The arguments were: (\{[\s\S]*?\})\. It is approved/.exec(said)
+        const action = given ? JSON.parse(given[1]) : {}
+        if (rerun[1] === 'protected_test_action') streamToolCall(res, 'protected_test_action', { what: 'pretend to tidy the desktop' })
+        else streamToolCall(res, rerun[1], { path: action.path, ...(action.content === undefined ? {} : { content: action.content }) })
+      } else if (mapLine) {
         streamToolCall(res, ...mapLine)
       } else if (/^remind me at (\d{1,2}:\d{2}) to (.+?)( then run a health check)?$/.test(lower)) {
         const m = /^remind me at (\d{1,2}:\d{2}) to (.+?)( then run a health check)?$/.exec(lower)
@@ -607,6 +641,8 @@ createServer((req, res) => {
       } else if (lower.includes('make the calculator purple')) {
         const id = refFor(messages, /\b(art-[a-z0-9]+)\b/)
         streamToolCall(res, 'update_artifact', { artifactId: id, content: 'export default function App() { return <div className="p-4 bg-violet-500">calculator, purple</div> }' })
+      } else if (lower.includes('overflow me after a window')) {
+        streamToolCall(res, 'open_window', { kind: 'note', title: 'Before the overflow', content: 'A window opened before the conversation overflowed.' })
       } else if (lower.includes('open a test window')) {
         streamToolCall(res, 'open_window', { kind: 'note', title: 'Test window', content: 'Hello from the brain on the server.\nThis window was opened by a tool call.' })
       } else if (lower.includes('close it') || lower.includes('clear')) {
@@ -638,7 +674,7 @@ createServer((req, res) => {
       } else if (lower.includes('talk slowly')) {
         await streamText(res, 'Certainly sir. '.concat('This is a long and leisurely answer that goes on for quite some time. '.repeat(10)), 150)
       } else {
-        await streamText(res, `Hello, sir. You said: ${said}`)
+        await streamText(res, `Hello, sir. ${fresh ? '(fresh conversation) ' : ''}You said: ${said}`)
       }
     }
     res.write('data: [DONE]\n\n')

@@ -102,6 +102,91 @@ impl Mirror {
     }
 }
 
+/// The board's read-only look at the code (Sightglass `code`): the base branch as the mirror
+/// holds it. Only `ls-tree`, `grep` and `cat-file`/`show` run; nothing is checked out, written
+/// or executed from the repository.
+impl Mirror {
+    fn tree(&self) -> String {
+        format!("refs/heads/{}", self.base)
+    }
+
+    /// The commit the answers are read from (short).
+    pub async fn head(&self) -> anyhow::Result<String> {
+        Ok(self.run(Some(&self.dir), &["rev-parse", "--short=10", &self.tree()]).await?.trim().to_string())
+    }
+
+    /// Up to `max` file paths under `prefix` ("" for all), and how many there are in all.
+    pub async fn files(&self, prefix: &str, max: usize) -> anyhow::Result<(Vec<String>, usize)> {
+        let tree = self.tree();
+        let mut args = vec!["ls-tree", "-r", "--name-only", tree.as_str()];
+        if !prefix.is_empty() {
+            args.push("--");
+            args.push(prefix);
+        }
+        let out = self.run(Some(&self.dir), &args).await?;
+        let all: Vec<&str> = out.lines().filter(|l| !l.is_empty()).collect();
+        Ok((all.iter().take(max).map(|s| s.to_string()).collect(), all.len()))
+    }
+
+    /// Lines holding `text` (a fixed string, case-insensitive), as (path, line number, line),
+    /// at most `max`, plus how many matched in all.
+    pub async fn grep(&self, text: &str, path: &str, max: usize) -> anyhow::Result<(Vec<(String, u64, String)>, usize)> {
+        let tree = self.tree();
+        let mut args = vec!["grep", "-n", "-I", "-F", "-i", "--no-color", "-e", text, tree.as_str(), "--"];
+        if !path.is_empty() {
+            args.push(path);
+        }
+        let out = self.git(Some(&self.dir)).args(&args).output().await.context("could not run git")?;
+        // 1 = nothing matched; anything else non-zero is a failure.
+        match out.status.code() {
+            Some(0) => {}
+            Some(1) => return Ok((Vec::new(), 0)),
+            _ => bail!("git grep failed"),
+        }
+        let text_out = String::from_utf8_lossy(&out.stdout);
+        let prefix = format!("{tree}:");
+        let mut hits = Vec::new();
+        let mut total = 0usize;
+        for line in text_out.lines() {
+            let Some(rest) = line.strip_prefix(&prefix) else { continue };
+            let mut it = rest.splitn(3, ':');
+            let (Some(p), Some(n), Some(l)) = (it.next(), it.next(), it.next()) else { continue };
+            let Ok(n) = n.parse::<u64>() else { continue };
+            total += 1;
+            if hits.len() < max {
+                hits.push((p.to_string(), n, l.chars().take(240).collect()));
+            }
+        }
+        Ok((hits, total))
+    }
+
+    /// A file's lines `from..=to` (1-based), its line count, and its size; refused over `max_bytes`.
+    pub async fn read(&self, path: &str, from: usize, to: usize, max_bytes: u64) -> anyhow::Result<(Vec<String>, usize)> {
+        let spec = format!("{}:{}", self.tree(), path);
+        let kind = self.git(Some(&self.dir)).args(["cat-file", "-t", &spec]).output().await.context("could not run git")?;
+        if !kind.status.success() {
+            bail!("no such file on {}", self.base);
+        }
+        if String::from_utf8_lossy(&kind.stdout).trim() != "blob" {
+            bail!("that is a folder, not a file");
+        }
+        let size: u64 = self.run(Some(&self.dir), &["cat-file", "-s", &spec]).await?.trim().parse().unwrap_or(u64::MAX);
+        if size > max_bytes {
+            bail!("the file is {size} bytes, over the {max_bytes} the board reads");
+        }
+        let body = self.run(Some(&self.dir), &["cat-file", "blob", &spec]).await?;
+        if body.contains('\0') {
+            bail!("that is a binary file");
+        }
+        let lines: Vec<&str> = body.lines().collect();
+        let total = lines.len();
+        let start = from.max(1);
+        let end = to.min(total);
+        let shown = if start > end { Vec::new() } else { lines[start - 1..end].iter().map(|l| l.chars().take(300).collect()).collect() };
+        Ok((shown, total))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +258,43 @@ mod tests {
         sh(&work, &["commit", "--quiet", "--amend", "-m", "rewritten"]).await;
         sh(&work, &["bundle", "create", "--quiet", out.to_str().unwrap(), "alfred/j1-test"]).await;
         assert!(m.push_bundle("j1", "alfred/j1-test", &out).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn board_reads_files_grep_and_lines_only() {
+        let t = tempfile::tempdir().unwrap();
+        let origin = t.path().join("origin.git");
+        let seed = t.path().join("seed");
+        std::fs::create_dir_all(seed.join("server/morning")).unwrap();
+        sh(t.path(), &["init", "--bare", "--quiet", "-b", "main", origin.to_str().unwrap()]).await;
+        sh(&seed, &["init", "--quiet", "-b", "main"]).await;
+        std::fs::write(seed.join("server/morning/tiles.ts"), "const a = 1\nexport const SPORT = 't-sport'\nconst b = 2\n").unwrap();
+        std::fs::write(seed.join("README.md"), "hello\n").unwrap();
+        sh(&seed, &["add", "."]).await;
+        sh(&seed, &["commit", "--quiet", "-m", "one"]).await;
+        sh(&seed, &["push", "--quiet", origin.to_str().unwrap(), "main"]).await;
+
+        let m = Mirror::new(&t.path().join("gate"), origin.to_string_lossy().into_owned(), "main".into(), None);
+        m.refresh().await.unwrap();
+        let (files, total) = m.files("", 10).await.unwrap();
+        assert_eq!(total, 2);
+        assert!(files.contains(&"server/morning/tiles.ts".to_string()));
+        let (only, _) = m.files("server", 10).await.unwrap();
+        assert_eq!(only, vec!["server/morning/tiles.ts".to_string()]);
+        let (hits, n) = m.grep("T-SPORT", "", 10).await.unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(hits[0].0, "server/morning/tiles.ts");
+        assert_eq!(hits[0].1, 2);
+        assert!(hits[0].2.contains("'t-sport'"));
+        let (none, zero) = m.grep("not in it", "", 10).await.unwrap();
+        assert!(none.is_empty() && zero == 0);
+        let (lines, count) = m.read("server/morning/tiles.ts", 2, 3, 1000).await.unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(lines, vec!["export const SPORT = 't-sport'".to_string(), "const b = 2".to_string()]);
+        assert!(m.read("server/morning/tiles.ts", 1, 3, 10).await.is_err(), "over the byte cap");
+        assert!(m.read("server", 1, 3, 1000).await.is_err(), "a folder is not a file");
+        assert!(m.read("nope.md", 1, 3, 1000).await.is_err());
+        // Nothing was written: the mirror is bare and still at the same commit.
+        assert!(!t.path().join("gate/mirror.git/server").exists());
     }
 }

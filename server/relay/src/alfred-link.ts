@@ -59,6 +59,8 @@ export interface AlfredRuntime {
   ask(question: string, opts: { plugin?: string; context?: string; budgetUsd: number; timeoutMs?: number }): Promise<{ ok: boolean; id: string; answer: string }>
   /** One minimal model call through the gate (health_check's alfred.model). */
   probeModel(): Promise<ProbeResult>
+  /** A GET for the board (Sightglass): the worker's /resources, the gate's /board/* reads. */
+  read(which: 'worker' | 'gate', path: string, timeoutMs?: number): Promise<{ status: number; body: Record<string, unknown> }>
 }
 
 interface WorkerEvent {
@@ -797,5 +799,8 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   }))
 
   ctx.logger.info(`jarvis-relay: Alfred is on (worker ${s.workerUrl}, ${store.all().length} jobs on record)`)
-  return { store, settings: s, open: (request, context, owner) => openJob(request, context, false, owner), ask: askAlfred, probeModel: () => probeModel('health') }
+  return {
+    store, settings: s, open: (request, context, owner) => openJob(request, context, false, owner), ask: askAlfred, probeModel: () => probeModel('health'),
+    read: (which, path, timeoutMs = 15_000) => (which === 'gate' ? gate(path, { method: 'GET' }, timeoutMs) : worker(path, { method: 'GET' }, timeoutMs)),
+  }
 }

@@ -125,6 +125,52 @@ impl GitHub {
     }
 }
 
+impl GitHub {
+    pub fn token_set(&self) -> bool {
+        self.token.is_some()
+    }
+
+    /// One GET of this repository's API for the board, with the token's expiry as GitHub
+    /// states it (`github-authentication-token-expiration`; absent for tokens with no expiry).
+    async fn board_get(&self, path: &str) -> anyhow::Result<(u16, Value, Option<String>)> {
+        let res = self.req(reqwest::Method::GET, path)?.send().await.context("GitHub did not answer")?;
+        let status = res.status().as_u16();
+        let expiry = res.headers().get("github-authentication-token-expiration").and_then(|v| v.to_str().ok()).map(|v| v.chars().take(40).collect());
+        let body = res.json::<Value>().await.unwrap_or(Value::Null);
+        Ok((status, body, expiry))
+    }
+
+    /// The token's expiry, by asking GitHub for the repository (the cheapest read).
+    pub async fn token_expiry(&self) -> anyhow::Result<(u16, Option<String>)> {
+        let (status, _, expiry) = self.board_get("").await?;
+        Ok((status, expiry))
+    }
+
+    /// The latest workflow runs on the base branch: name, status, conclusion, start and end.
+    pub async fn recent_runs(&self) -> anyhow::Result<Vec<Value>> {
+        let (status, v, _) = self.board_get(&format!("/actions/runs?branch={}&per_page=40", self.base)).await?;
+        if status != 200 {
+            bail!("GitHub: workflow runs ({status}): {}", Self::message(&v));
+        }
+        Ok(runs_summary(&v))
+    }
+}
+
+/// The few fields the board shows of each workflow run; nothing else leaves the gate.
+pub fn runs_summary(v: &Value) -> Vec<Value> {
+    let s = |r: &Value, k: &str| r.get(k).and_then(|x| x.as_str()).map(|x| x.chars().take(80).collect::<String>());
+    v.get("workflow_runs").and_then(|a| a.as_array()).map(|a| a.iter().map(|r| json!({
+        "name": s(r, "name"),
+        "status": s(r, "status"),
+        "conclusion": s(r, "conclusion"),
+        "event": s(r, "event"),
+        "sha": s(r, "head_sha").map(|x| x.chars().take(7).collect::<String>()),
+        "started": s(r, "run_started_at"),
+        "updated": s(r, "updated_at"),
+        "number": r.get("run_number").and_then(|x| x.as_u64()),
+    })).collect()).unwrap_or_default()
+}
+
 /// What Alfred may read from GitHub (GET only, this repository only): pull requests and their
 /// comments, reviews, files and commits; issues and their comments; check runs, their
 /// annotations and commit statuses; workflow runs, jobs and job logs. Nothing else.

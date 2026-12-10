@@ -126,7 +126,13 @@ save button copies a plan or receipt into the Dan folder.
    Alfred wrote it is never built. Later, the gate refuses to push a plan that does
    not match, and the relay refuses to merge if `plan.vN.md` changed after approval.
 6. **Build.** The worker sets aside anything changed while discussing, checks out
-   `alfred/<job>-<name>` and waits for the warm setup (below). It then sets a **DSH
+   `alfred/<job>-<name>` and waits for the warm setup (below). The build runs in a
+   **fresh session** (`ALFRED_FRESH_BUILD`, on by default): the worker first asks the
+   discussion's Alfred for a short handoff note (files, facts the plan does not say,
+   quick checks, gotchas; at most 3 minutes, read-only), lets that session go, and starts
+   the builder with the request, the handoff note, the project notes and the plan. The
+   discussion can run to 150k+ tokens; every build step would re-send all of it (and a
+   switch to the plan's model starts with no cache). It then sets a **DSH
    goal** for the build, and DSH's goal round driver keeps giving Alfred rounds until he
    marks it complete, up to `ALFRED_GOAL_ROUNDS` (30). How he builds, tests and reviews
    is his judgment, as it would be for a developer on their own machine (or a Claude
@@ -225,11 +231,14 @@ no new version per refresh); a closed one stays closed. Sections:
   merge yes (or are waiting for GitHub's checks).
 - **Running:** for each job, the checklist Alfred keeps himself with `todo_write`
   (✓ done, ● in progress, ○ pending), what he is doing now and how long ago it started,
-  and every test run (PASS/FAIL, command, who ran it, time). A failing run shows the
+  and every test run (PASS/FAIL, command, who ran it, how long it took, time). A failing run shows the
   end of its output; so does the latest run. Under it, his **helpers**: each one's
   name, the task he gave it, what it is doing now, and whether it has finished. The
   Work window's job row says "Helpers: 2 (survey, reviewer)", and the receipt has a
-  Helpers line with each helper's task.
+  Helpers line with each helper's task. **Commands** (folded): the latest 25 shell
+  commands, each with how long it took (a minute or more is marked), and the totals
+  for the build, so the time between model steps is visible. Every command's duration
+  is also in the job's `audit.log` (`"event":"cmd"`).
 - **Recent:** the last 20 finished jobs. A stopped job shows the step it stopped at
   (the checklist item in progress, else the last action), the error, and the last
   log lines (the failing test run's output, else the last tool error).
@@ -253,7 +262,8 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   build time.
 - **The real test suites.** Node 24, Rust, git, Python and DSH are installed, so
   `bash server/test/run-e2e.sh` and `bash server/test/run-alfred-e2e.sh` run inside
-  his box, against the mock model, with no Docker and no secrets. The image sets other
+  his box (the worker runs them once, from the plan's ## Tests, after his receipt;
+  while building he runs the quick unit tests and typecheck), against the mock model, with no Docker and no secrets. The image sets other
   ports for the nested Alfred (`E2E_WORKER_PORT`, `E2E_ALFRED_DSH_PORT`), reuses the
   installed `dsh` (`E2E_DSH`), runs one suite at a time (`E2E_LOCK`), and skips the
   browser and MemPalace rows, which GitHub's checks run.
@@ -403,6 +413,7 @@ redeploys keep it. To renew the token, run the command again and redeploy.
 | `ALFRED_MAX_ROUNDS` | jarvis | 6 |
 | `ALFRED_AUTO_MERGE` | jarvis | 0; 1 allows trusted jobs to merge once all checks pass |
 | `ALFRED_GOAL_ROUNDS` | alfred | 30 DSH goal rounds per build |
+| `ALFRED_FRESH_BUILD` | alfred | 1: the build starts in a fresh session with a handoff note (0 keeps the discussion's session) |
 | `ALFRED_VERIFY` | alfred | 1: the worker runs the plan's checks before the push (0 turns it off) |
 | `ALFRED_VERIFY_TIMEOUT_S` | alfred | 600 per check |
 | `ALFRED_VERIFY_MINUTES` | alfred | 15 (at most 15): the worker's checks in one job, all rounds together |

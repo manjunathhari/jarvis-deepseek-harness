@@ -121,6 +121,11 @@ ENV DSH_HOME=/data/dsh \
     OLLAMA_API_KEY=ollama
 # No Chromium sandbox: Docker and Ubuntu 24.04 block the user namespaces it needs. It
 # only ever opens the page Archify just wrote from Dan's diagram, offline.
+# The deployment file as built, for Sightglass's "resources" (the limits each service declares),
+# and the commit the image came from (set by CI) for "changes". Last, so they bust no cache.
+COPY compose.yaml /opt/jarvis/compose.yaml
+ARG JARVIS_COMMIT=
+ENV JARVIS_COMMIT=${JARVIS_COMMIT}
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD node -e "fetch('http://127.0.0.1:8790/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/jarvis-entrypoint"]

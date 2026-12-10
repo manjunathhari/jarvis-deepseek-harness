@@ -1,0 +1,74 @@
+/**
+ * Dan's context budget (docs/context-budget.md): keeps his one long conversation from
+ * outgrowing the model.
+ *
+ * DSH's own compaction (dsh-compaction-basic, tuned in cordis.patch.yml) summarises old
+ * history as the conversation grows. This is the relay's safety net for when that does not
+ * happen or fails: before each turn the relay measures the conversation, and past a hard
+ * limit (or after the model refuses a request as too long) Dan starts a fresh conversation,
+ * carrying over a short note of the last few exchanges so he does not lose the thread.
+ */
+
+/** Past this many tokens Dan starts a fresh conversation before the next turn. */
+export const DEFAULT_RESET_TOKENS = 400_000
+/** Lines of recent chat carried into a fresh conversation, and the most text each keeps. */
+export const HANDOVER_LINES = 12
+export const HANDOVER_LINE_CHARS = 600
+/** Opens every handover note; also how a test (or the mock model) recognises one. */
+export const HANDOVER_MARK = '[fresh conversation]'
+
+export interface ContextBudget {
+  /** 0 turns the pre-turn check off (overflow recovery stays on). */
+  resetTokens: number
+}
+
+/** JARVIS_CONTEXT_RESET_TOKENS: a whole number of tokens, 0 for off; anything else keeps the default. */
+export function contextBudget(env: Record<string, string | undefined>): ContextBudget {
+  const raw = (env.JARVIS_CONTEXT_RESET_TOKENS ?? '').trim()
+  const n = /^\d{1,9}$/.test(raw) ? Number(raw) : NaN
+  return { resetTokens: Number.isSafeInteger(n) ? n : DEFAULT_RESET_TOKENS }
+}
+
+/** True when the measured conversation is over the limit (never when the check is off or unmeasured). */
+export function overBudget(tokens: number | undefined, budget: ContextBudget): boolean {
+  return budget.resetTokens > 0 && tokens !== undefined && Number.isFinite(tokens) && tokens >= budget.resetTokens
+}
+
+/**
+ * A turn that failed because the conversation no longer fits the model: DSH's code for a
+ * provider-confirmed overflow, a model switch whose compaction failed, or the provider's
+ * own wording when only the message survived.
+ */
+export function isContextOverflow(code: string | undefined, message: string | undefined): boolean {
+  if (code === 'CONTEXT_WINDOW_EXCEEDED' || code === 'MODEL_SWITCH_COMPACTION_FAILED') return true
+  const m = message ?? ''
+  return /\bmaximum context (?:length|window)\b/i.test(m)
+    || /\bcontext[ _-]?(?:length|window)[ _-]?exceeded\b/i.test(m)
+    || /\b(?:prompt|input|request) is too long\b/i.test(m)
+    || /\bcontext compaction failed\b/i.test(m)
+}
+
+export interface HandoverLine { who: 'me' | 'dan'; text: string; status?: string }
+
+/**
+ * The note that opens a fresh conversation: why it started, and the last few exchanges
+ * (oldest first) so Dan can carry on. Failed or empty replies are left out.
+ */
+export function handoverNote(lines: readonly HandoverLine[], why: 'size' | 'overflow'): string {
+  const kept = lines
+    .filter(l => l.text.trim() !== '' && !(l.who === 'dan' && l.status === 'failed'))
+    .slice(-HANDOVER_LINES)
+    .map(l => {
+      const text = l.text.replace(/\s+/g, ' ').trim()
+      const short = text.length > HANDOVER_LINE_CHARS ? `${text.slice(0, HANDOVER_LINE_CHARS)}...` : text
+      return `${l.who === 'me' ? 'User' : 'Dan'}: ${short}`
+    })
+  const reason = why === 'size'
+    ? 'Your earlier conversation grew too long to keep in mind, so it was set aside and this one started afresh.'
+    : 'Your earlier conversation became too long for the model, so it was set aside and this one started afresh.'
+  return [
+    `${HANDOVER_MARK} ${reason} Long-term memory and files are unaffected.`,
+    kept.length > 0 ? `The last exchanges before the change were:\n${kept.join('\n')}` : 'There were no recent exchanges to carry over.',
+    'Carry on naturally from them. Do not mention this note unless the user asks why you forgot something.',
+  ].join('\n')
+}

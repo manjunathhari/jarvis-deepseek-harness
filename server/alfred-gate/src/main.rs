@@ -14,6 +14,7 @@
 //! itself with ALFRED_SECRET (Alfred's container never has it). Every action is
 //! written to an audit log, tagged with the job id.
 
+mod board;
 mod git;
 mod github;
 mod memory;
@@ -73,6 +74,8 @@ struct AppState {
     http: reqwest::Client,
     /// One git operation at a time: they share the mirror.
     git_lock: tokio::sync::Mutex<()>,
+    /// When the board last refreshed the mirror (it reads at most this stale a base branch).
+    board_fresh: Mutex<Option<std::time::Instant>>,
 }
 
 type S = Arc<AppState>;
@@ -254,6 +257,81 @@ async fn checks(State(s): State<S>, Path(id): Path<String>, headers: HeaderMap) 
         Ok((summary, sha, failed)) => Json(json!({ "ok": true, "checks": summary, "sha": sha, "failed": failed })).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, e.to_string()),
     }
+}
+
+// ── Sightglass (the board), for Dan's relay only: read-only ────────────────────
+
+async fn board_code(State(s): State<S>, headers: HeaderMap, Query(q): Query<board::CodeQuery>) -> Response {
+    relay_only!(s, headers);
+    let code = match board::check(&q) {
+        Ok(c) => c,
+        Err(why) => return err(StatusCode::BAD_REQUEST, why),
+    };
+    let _g = s.git_lock.lock().await;
+    // A fresh base branch at most every ten minutes; a failed refresh reads the copy already held.
+    let due = s.board_fresh.lock().unwrap().map(|t| t.elapsed().as_secs() >= board::FRESH_SECS).unwrap_or(true);
+    let mut stale = false;
+    if due {
+        match s.mirror.refresh().await {
+            Ok(()) => *s.board_fresh.lock().unwrap() = Some(std::time::Instant::now()),
+            Err(e) => {
+                warn!("board: mirror refresh failed: {e}");
+                stale = true;
+            }
+        }
+    }
+    let head = match s.mirror.head().await {
+        Ok(h) => h,
+        Err(_) => return err(StatusCode::SERVICE_UNAVAILABLE, "the gate holds no copy of the code yet"),
+    };
+    let base = json!({ "ok": true, "commit": head, "branch": s.mirror.base, "stale": stale });
+    let mut v = base;
+    match code {
+        board::Code::Files { prefix } => match s.mirror.files(&prefix, board::MAX_LIST).await {
+            Ok((files, total)) => { v["files"] = json!(files); v["total"] = json!(total); }
+            Err(_) => return err(StatusCode::BAD_GATEWAY, "could not list the files"),
+        },
+        board::Code::Grep { text, path } => match s.mirror.grep(&text, &path, board::MAX_HITS).await {
+            Ok((hits, total)) => {
+                v["hits"] = json!(hits.into_iter().map(|(p, n, l)| json!({ "path": p, "line": n, "text": l })).collect::<Vec<_>>());
+                v["total"] = json!(total);
+            }
+            Err(_) => return err(StatusCode::BAD_GATEWAY, "could not search the code"),
+        },
+        board::Code::Read { path, from, to } => match s.mirror.read(&path, from, to, board::MAX_FILE_BYTES).await {
+            Ok((lines, total)) => { v["lines"] = json!(lines); v["from"] = json!(from); v["total"] = json!(total); v["path"] = json!(path); }
+            Err(e) => return err(StatusCode::NOT_FOUND, e.to_string()),
+        },
+    }
+    Json(v).into_response()
+}
+
+async fn board_ci(State(s): State<S>, headers: HeaderMap) -> Response {
+    relay_only!(s, headers);
+    match s.github.recent_runs().await {
+        Ok(runs) => Json(json!({ "ok": true, "branch": s.github.base, "runs": runs })).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+/// Which keys the gate holds (set or not), never a value; the GitHub token's expiry as GitHub states it.
+async fn board_secrets(State(s): State<S>, headers: HeaderMap) -> Response {
+    relay_only!(s, headers);
+    let github = if s.github.token_set() {
+        match s.github.token_expiry().await {
+            Ok((status, expiry)) => json!({ "set": true, "checked": status < 400, "status": status, "expires": expiry }),
+            Err(_) => json!({ "set": true, "checked": false }),
+        }
+    } else {
+        json!({ "set": false })
+    };
+    Json(json!({
+        "ok": true,
+        "github": github,
+        "model": { "set": s.cfg.llm_key.is_some(), "provider": s.cfg.llm_provider },
+        "relay_secret": { "set": !s.cfg.secret.is_empty() },
+        "memory": { "set": s.palace.is_some() },
+    })).into_response()
 }
 
 // ── Alfred: code in and out, pull requests ─────────────────────────────────
@@ -694,6 +772,7 @@ async fn main() -> anyhow::Result<()> {
         jobs: Mutex::new(jobs),
         http,
         git_lock: tokio::sync::Mutex::new(()),
+        board_fresh: Mutex::new(None),
         cfg,
     });
     let listen = state.cfg.listen;
@@ -712,6 +791,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/github", get(github_read))
         .route("/memory/recall", get(memory_recall))
         .route("/memory/save", post(memory_save))
+        .route("/board/code", get(board_code))
+        .route("/board/ci", get(board_ci))
+        .route("/board/secrets", get(board_secrets))
         .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(listen).await?;

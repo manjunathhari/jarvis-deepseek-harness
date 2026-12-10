@@ -83,3 +83,19 @@ test('helpers: parsed from the worker, shown under the checklist, and summed up 
   assert.equal(jobRow(job({ board })).helpers, '2 (survey, reviewer)')
   assert.equal(jobRow(job({ board: cleanBoard({ todos: [], runs: [] }) })).helpers, undefined)
 })
+
+test('the page shows how long each command took, with the slow ones marked', () => {
+  const b = cleanBoard({
+    todos: [], runs: [{ cmd: 'npm test', pass: true, by: 'alfred', at: '2026-12-10T11:00:00Z', ms: 65_000 }],
+    cmds: [{ cmd: 'npm test', ms: 65_000, ok: true, by: 'alfred', at: 't' }, { cmd: 'git status', ms: 120, ok: true, by: 'alfred', at: 't' },
+      { cmd: 'bash server/test/run-e2e.sh', ms: 336_000, ok: false, by: 'worker', at: 't' }, { cmd: 'bad', ms: -5, ok: true }],
+    cmdTotal: { count: 14, ms: 1_390_000 },
+  })
+  assert.equal(b.cmds.length, 3, 'a command without a sane duration is dropped')
+  assert.deepEqual(b.cmdTotal, { count: 14, ms: 1_390_000 })
+  const html = renderJobsBoard([job({ id: 'j15', state: 'building', board: b })], { now: NOW, timeZone: 'Asia/Kolkata' })
+  assert.match(html, /Commands <span class="dim">14 run, 23 min 10 s in all; slowest 5 min 36 s, 1 min 05 s<\/span>/)
+  assert.match(html, /<span class="slow">5 min 36 s<\/span> <span class="res failrun">error<\/span> <code>bash server\/test\/run-e2e\.sh<\/code> <span class="dim">\(worker\)<\/span>/)
+  assert.match(html, /<span class="dim">120 ms<\/span> <code>git status<\/code>/)
+  assert.match(html, /<code>npm test<\/code> <span class="slow">1 min 05 s<\/span>/)
+})

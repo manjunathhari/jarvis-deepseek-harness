@@ -19,10 +19,11 @@
   const STATES = { '-1': 'unstarted', 0: 'ended', 1: 'playing', 2: 'paused', 3: 'buffering', 5: 'cued' };
   const NO_EMBED = new Set([101, 150, 152, 153]);
   const KIND_NAMES = { weather: 'Weather', 'top-story': 'Most covered', headlines: 'Headlines', ticker: 'Ticker', player: 'Live TV', search: 'YouTube search' };
-  const SCOPE_NAMES = { world: 'World', india: 'India', local: 'Bengaluru & Karnataka' };
+  const SCOPE_NAMES = { world: 'World', india: 'India', local: 'Bengaluru & Karnataka', sport: 'Sport' };
   const ADD_CHOICES = [
     ['weather', '', 'Weather'], ['top-story', '', 'Most covered'], ['headlines', 'world', 'World headlines'],
-    ['headlines', 'india', 'India headlines'], ['headlines', 'local', 'Bengaluru & Karnataka'], ['ticker', '', 'Ticker'], ['player', '', 'Live TV (another player)'],
+    ['headlines', 'india', 'India headlines'], ['headlines', 'local', 'Bengaluru & Karnataka'], ['headlines', 'sport', 'Sport headlines'],
+    ['ticker', '', 'Ticker'], ['player', '', 'Live TV (another player)'],
     ['search', '', 'YouTube search'],
   ];
   /** "12:34" or "1:05:00". */
@@ -827,7 +828,10 @@
         li.append(this.link(h.title, h.url, 'mr-headline'));
         const meta = el('div', 'mr-meta');
         const f = flag(h.country);
-        meta.append(document.createTextNode(`${f ? `${f} ` : ''}${h.source} · `));
+        // Only the Sport tile shows the feed's own category ("Cricket", "Football"...): the other
+        // tiles keep exactly the shape they had (source and age), whatever their feeds carry.
+        const cat = scope === 'sport' && h.category ? ` · ${h.category}` : '';
+        meta.append(document.createTextNode(`${f ? `${f} ` : ''}${h.source}${cat} · `));
         const when = el('span', '', relative(h.published));
         when.dataset.asof = String(h.published ?? '');
         meta.append(when);

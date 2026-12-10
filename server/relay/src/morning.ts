@@ -300,7 +300,10 @@ export function openText(s: Snapshot, device: Device): string {
     parts.push(`Weather in ${plain(w.place, 40)}: ${Math.round(w.temp)}°C, ${plain(w.condition, 40)}, high ${Math.round(w.today.high)}°, ${w.today.rainChance}% chance of rain.`)
   }
   if (s.top) parts.push(`Most covered: ${plain(s.top.title)} (${s.top.outletCount} outlets). ${INFO_NOTE}`)
-  const stale = s.feeds.filter(f => f.stale && f.note).map(f => plain(f.note!, 80))
+  // The sport feed is always in the snapshot (so a sport tile added later fills at once), but
+  // its note belongs in the opening line only when the room actually shows a sport tile.
+  const sportTile = s.layout.tiles.some(t => t.type === 'headlines' && t.scope === 'sport')
+  const stale = s.feeds.filter(f => f.stale && f.note && (f.scope !== 'sport' || sportTile)).map(f => plain(f.note!, 80))
   if (stale.length) parts.push(`Note: ${stale.join('; ')}.`)
   return parts.join(' ')
 }
@@ -320,6 +323,12 @@ export function findTile(layout: Layout, name: string): Tile | undefined {
   return layout.tiles.find(t => t.type === kind)
     ?? layout.tiles.find(t => t.type === 'headlines' && t.scope === scope && (scope !== 'world' || /world|global/.test(n)))
     ?? layout.tiles.find(t => t.title.toLowerCase().includes(n))
+}
+
+/** The service op for room_tile add. "sport" is the headlines tile with the sport scope. */
+export function addTileOp(type: string, scope: string | undefined): { type: string; scope?: string } {
+  if (type === 'sport') return { type: 'headlines', scope: 'sport' }
+  return { type, ...(type === 'headlines' ? { scope: scopeOf(scope) } : {}) }
 }
 
 export function layoutText(layout: Layout): string {
@@ -413,7 +422,7 @@ const output = {
   render: (_args: unknown, value: { message: string }) => [{ type: 'text' as const, text: value.message }],
 }
 
-const TILE_TYPES = ['weather', 'top-story', 'headlines', 'ticker', 'player', 'search'] as const
+const TILE_TYPES = ['weather', 'top-story', 'headlines', 'ticker', 'player', 'search', 'sport'] as const
 const TILE_ACTIONS = ['add', 'remove', 'move', 'resize', 'expand', 'collapse', 'restore', 'reset'] as const
 /** Tiles out into their own windows on the PC, and back. */
 const WINDOW_TILE_ACTIONS = ['pop_out', 'pop_out_all', 'bring_back'] as const
@@ -768,7 +777,7 @@ export function registerMorningTools(ctx: Context, client: MorningClient, bridge
       action: { type: 'string', required: true, enum: [...TILE_ACTIONS, ...WINDOW_TILE_ACTIONS, 'list'], description: 'What to do.' },
       tile: { type: 'string', description: 'Which tile: its id, type or title (e.g. "player", "weather", "india", "Bengaluru"). Not for add, reset, pop_out_all or list; optional for bring_back.' },
       type: { type: 'string', enum: [...TILE_TYPES], description: 'For add: the tile type.' },
-      scope: { type: 'string', description: 'For add with type headlines: world, india or local (Bengaluru & Karnataka).' },
+      scope: { type: 'string', description: 'For add with type headlines: world, india, local (Bengaluru & Karnataka) or sport.' },
       title: { type: 'string', description: 'For add: a title, at most 40 characters.' },
       x: { type: 'integer', description: 'Column 0 to 11 (move, or add).' },
       y: { type: 'integer', description: 'Row from 0 (move, or add). On the phone, where tiles stack in one column, y for move is the place in the list: 0 = top.' },
@@ -789,10 +798,11 @@ export function registerMorningTools(ctx: Context, client: MorningClient, bridge
         let op: Record<string, unknown>
         if (args.action === 'reset') op = { action: 'reset' }
         else if (args.action === 'add') {
-          if (!args.type) return { ok: false, message: 'Say which type of tile to add: weather, top-story, headlines, ticker, player or search.' }
+          if (!args.type) return { ok: false, message: 'Say which type of tile to add: weather, top-story, headlines, ticker, player, search or sport.' }
+          const kind = addTileOp(args.type, args.scope)
           op = {
-            action: 'add', type: args.type,
-            ...(args.type === 'headlines' ? { scope: scopeOf(args.scope) } : {}),
+            action: 'add', type: kind.type,
+            ...(kind.scope ? { scope: kind.scope } : {}),
             ...(args.title ? { title: plain(args.title, 40) } : {}),
             ...(args.x === undefined ? {} : { x: args.x }), ...(args.y === undefined ? {} : { y: args.y }),
             ...(args.w === undefined ? {} : { w: args.w }), ...(args.h === undefined ? {} : { h: args.h }),
