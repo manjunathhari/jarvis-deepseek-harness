@@ -1,7 +1,7 @@
 // Unit tests for the worker's dashboard view of a job (alfred/src/board.ts).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { addRun, describeCall, emptyBoard, failureOf, tailLines, todosFrom } from '../src/board.ts'
+import { addCmd, addRun, describeCall, duration, emptyBoard, failureOf, MAX_CMDS, tailLines, todosFrom } from '../src/board.ts'
 
 test('todosFrom reads todo_write arguments', () => {
   assert.deepEqual(todosFrom({ todos: [{ content: 'A', status: 'completed' }, { content: 'B', status: 'in_progress' }, { title: 'C' }, { content: '' }] }),
@@ -54,4 +54,18 @@ test('helpers: added with their task, renamed, their action shown, done when idl
   assert.equal(helpersLine(b.helpers), '2 (survey, reviewer)')
   assert.match(helpersReceipt(b.helpers), /^Helpers: 2 \(survey, reviewer\)\n- survey: survey the relay \(last: reading server\/relay\/src\/alfred\.ts\)\n- reviewer: running npm test$/)
   assert.equal(helpersReceipt([]), 'Helpers: none.')
+})
+
+test('addCmd keeps the latest commands with their durations and totals over the build', () => {
+  const b = emptyBoard()
+  for (let i = 0; i < MAX_CMDS + 5; i++) addCmd(b, { cmd: `step ${i}`, ms: 1000, ok: true, by: 'alfred', at: 't' })
+  assert.equal(b.cmds.length, MAX_CMDS)
+  assert.equal(b.cmds.at(-1).cmd, `step ${MAX_CMDS + 4}`)
+  assert.deepEqual(b.cmdTotal, { count: MAX_CMDS + 5, ms: (MAX_CMDS + 5) * 1000 })
+})
+
+test('duration reads like a person would say it', () => {
+  assert.equal(duration(850), '850 ms')
+  assert.equal(duration(42_000), '42 s')
+  assert.equal(duration(185_000), '3 min 05 s')
 })
