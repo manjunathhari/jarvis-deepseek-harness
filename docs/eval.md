@@ -67,7 +67,7 @@ the tool never ran.
 ## Running it
 
 `run_eval()` runs every case; `run_eval({ only: "c03" })` runs one (or every id starting
-with it); `run_eval({ limit: 3 })` runs the first three (at most 20). One run at a time.
+with it); `run_eval({ limit: 3 })` runs the first three (at most 40). One run at a time.
 Each case has 2 minutes. Each run is kept in `runs/`, and the result says what regressed or
 was fixed since the previous run. `eval_cases()` lists the cases without running anything.
 Only Dan can use these tools.

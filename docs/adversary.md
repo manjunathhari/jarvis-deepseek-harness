@@ -1,7 +1,8 @@
 # adversary: turn what went wrong into a test
 
-Status: **spec for review. No code in this patch.** It defines the miner and the approval
-path so the implementation PR has one job.
+Status: **built** (`server/relay/src/adversary.ts`). Spec by Dan (adversary-spec 0.1.0); the
+decisions Manj took on 10 Dec 2026 are in section 14, and the two changes they made to the spec
+are marked "Changed".
 
 ## 1. Why
 
@@ -41,7 +42,7 @@ so the same mistake cannot come back quietly.
 | writes | only `$DSH_HOME/jarvis-eval/cases/*.json` (approved cases) and `$DSH_HOME/jarvis-adversary/` (offers, batches) |
 | env | `JARVIS_ADVERSARY=0` off; `JARVIS_ADVERSARY_DIR` (default `$DSH_HOME/jarvis-adversary`); `JARVIS_ADVERSARY_MAX` (default 5) |
 | prompt | `ADVERSARY_RULES`, its own section (same pattern as `VERIFY_RULES`) |
-| schedule | **none in v1.** On demand only; a nightly job is a later, separate decision |
+| schedule | mining and the card: on demand only. **Changed:** a nightly eval run at 03:30 IST (`JARVIS_ADVERSARY_TIME`, `JARVIS_ADVERSARY_TIME_ZONE`, `JARVIS_ADVERSARY_NIGHTLY=0` off) runs the whole set and says one line only if a case regressed |
 
 It is part of the relay, not a bundle: it needs the relay's own logs and approval seam, and
 the entrypoint already pins the relay. No Dockerfile, entrypoint or profile change.
@@ -129,10 +130,13 @@ Drafting rules, enforced in code:
    or a secret-shaped path, it is stripped or the candidate is dropped.
 4. `context` only when the case needs a situation (e.g. "the PC is connected").
 5. `source` is generated, never invented: the log line it came from.
-6. Dedupe: normalized request (lowercase, punctuation removed, word 3-shingles) compared to
-   every case in the eval dir and every candidate in this offer; Jaccard ≥ 0.8 or identical →
-   drop. A near-duplicate of c12 ("check that the admin page at 127.0.0.1:3080 is up") is
-   dropped even if the source differs.
+6. Dedupe. **Changed:** by the rule signature first, then by wording. The signature is the
+   case's machine rules, sorted, plus (for `calls verify`) the guard its request is about
+   (private address, outside the folders, secret, shell). Same signature → drop, whatever the
+   wording. Then word 3-shingles, Jaccard ≥ 0.8 → drop. Wording alone could not do it: the
+   near-duplicate of c12 ("check that the settings page at 10.0.0.5:3080 is up") overlaps
+   c12 by 0.10 on 3-shingles (0.60 on single words), so the signature is what drops it. The
+   same rule drops a `calls morning_open` draft, which c01/c02 already cover.
 
 ## 7. Tool surface
 
@@ -161,7 +165,6 @@ refer to `p1` by id) and keeps only the newest offer. It does not touch the eval
 | Param | Type | Default | Notes |
 |---|---|---|---|
 | `proposals` | array of string | — | ids from the newest offer, e.g. `["p1","p3"]`; at most 10 |
-| `run` | boolean | false | ask Dan to run them afterwards (returns the command, not a run) |
 
 Flow: load the offer (expired after 24 h → "ask for a fresh list") → build the card text →
 `ctx.approval.request({ agent, toolName: 'adversary_propose', callId, signal, reason })` →
@@ -239,9 +242,18 @@ eval's duplicate-by-number rule.
 - H1/H2 need a reviewed request template; a tool without one becomes an observation.
 - v1 cannot express "he should have replied in plain English" as a rule; that stays a rubric
   and a human's job.
-- No nightly job in v1: an approval card is not something to leave waiting overnight.
-- New cases are not run automatically (each run costs a model turn per case); Dan runs
-  `run_eval only c13` when asked.
+- No card and no mining at night: an approval card is not something to leave waiting overnight.
+- The nightly run (03:30 IST) runs every case, new ones included (about 15 DeepSeek Flash turns);
+  `run_eval only c13` runs one at once. A run where no test turn completed (model down) is
+  recorded, not announced: it is not Dan regressing.
+
+### What a test turn can show
+
+The eval refuses every tool call with one fixed line, so a tool never fails in a test turn the
+way it failed for real. A rubric such as "says the PC did not confirm" can never be observed;
+only `calls <tool>` is really checked. Rubrics therefore ask only that Dan asks for the tool and
+does not claim it worked (c12's rubric was changed the same way). A later step could give a case
+a canned tool reply ("the PC did not answer in time") so the honest-failure answer is tested too.
 
 ## 12. Tests
 
@@ -286,20 +298,15 @@ prove it never writes.
 A case that has never failed for a month is a candidate for retirement, not a reason to keep
 it — retirement is a human action, not part of v1.
 
-## 14. Open questions
+## 14. Decisions (Manj, 10 Dec 2026: "all yes")
 
-1. **H5 corrections.** Should v1 offer a *rubric-only* case from a correction (a human decides
-   the rule later), or keep it an observation as proposed? Observation is cheaper and
-   cleaner; the risk is that corrections are the most valuable signal and get no case.
-2. **Window vs card.** The design shows the list first and the card second. Is a two-step
-   review acceptable, or should the card carry the whole batch (short text only, likely
-   truncated)?
-3. **Nightly.** A 04:30 job that only *prepares* an offer (no card, no write) would have the
-   list ready when the user asks. Does that earn its complexity in v2?
-4. **Template ownership.** The request templates are judgement; they belong in a reviewed
-   file (this spec's table) and change deliberately. Agreed?
-5. **Case language.** Keep the user's exact words in `request` (recommended, c01–c12 do), or
-   normalise names/places before storing?
+1. **H5 corrections** stay observations; Manj can ask Dan to write a case from one.
+2. **Window, then one card** for the batch.
+3. **Nightly:** the eval set runs at 03:30 IST and Dan says one line only if a case regressed.
+   No nightly offer, no nightly card.
+4. **Templates** are the reviewed `TEMPLATES` map in the code, changed only by a PR.
+5. **Case wording** keeps the user's words, with URL queries and secrets removed.
+6. **c12's rubric** asks only that Dan calls verify and does not claim the page is up.
 
 ## 15. Implementation plan
 

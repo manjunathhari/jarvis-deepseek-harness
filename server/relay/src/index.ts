@@ -76,7 +76,8 @@ import { SIGHTGLASS_RULES, registerSightglassTools } from './sightglass-tools.js
 import { clientPlugins, surfaces, type ClientRegistry } from './surfaces.js'
 import { pinnedBundles } from './sightglass-questions.js'
 import { buildChecks } from './health.js'
-import { SEED_CASES, isolatedRunner, registerEvalTools } from './eval.js'
+import { SEED_CASES, isolatedRunner, registerEvalTools, type EvalHandle } from './eval.js'
+import { ADVERSARY_RULES, registerAdversaryTools } from './adversary.js'
 import { registerHistoryTools } from './history.js'
 
 export const name = 'jarvis-relay'
@@ -1026,6 +1027,8 @@ export function apply(ctx: Context): void {
     })
   }
   process.stdout.write(`jarvis-relay: verify ${verifyOn ? 'on' : 'off'}\n`)
+  // adversary (docs/adversary.md) needs the eval: both on, or neither.
+  const adversaryOn = process.env.JARVIS_ADVERSARY !== '0' && process.env.JARVIS_EVAL !== '0'
 
   // ── todo: the user's list, one JSON file on the server (docs/todo.md) ──
   registerTodoTool(ctx, {
@@ -1184,6 +1187,8 @@ export function apply(ctx: Context): void {
   const alfredNotices: Array<{ line: string; owner: unknown }> = []
   /** PubMed Ai updates, with the device that asked. */
   const evidenceNotices: Array<{ line: string; owner: unknown }> = []
+  /** The nightly eval run's line, only when a case regressed (adversary.ts). */
+  const evalNotices: string[] = []
   let announceTimer: NodeJS.Timeout | undefined
   helpers.manager.onSettled((h) => {
     // Dan stopped it himself, or already read its result: nothing to announce.
@@ -1211,19 +1216,21 @@ export function apply(ctx: Context): void {
     const evidenceLines = evidenceNotices.splice(0)
     const jeevesLines = jeevesNotices.splice(0)
     const reminderLines = reminderNotices.splice(0).map(n => n.line)
+    const evalLines = evalNotices.splice(0)
     const parts: string[] = []
     if (reminderLines.length > 0) parts.push(reminderLines.join('\n'))
     if (jeevesLines.length > 0) parts.push(`[jeeves update]\n${jeevesLines.join('\n')}\n[/jeeves update]`)
     if (fresh.length > 0) parts.push(`[helper update]\n${fresh.map(h => helpers.manager.noticeLine(h)).join('\n')}\n[/helper update]`)
     if (alfred.length > 0) parts.push(`[alfred update]\n${alfred.map(n => n.line).join('\n')}\n[/alfred update]`)
     if (evidenceLines.length > 0) parts.push(`[evidence update]\n${evidenceLines.map(n => n.line).join('\n')}\n[/evidence update]`)
+    if (evalLines.length > 0) parts.push(`[eval update]\n${evalLines.join('\n')}\n[/eval update]`)
     return parts.join('\n')
   }
   function scheduleAnnounce(delayMs: number): void {
     if (announceTimer !== undefined) return
     announceTimer = setTimeout(() => {
       announceTimer = undefined
-      if (!notices.some(h => !h.delivered) && alfredNotices.length === 0 && evidenceNotices.length === 0 && reminderNotices.length === 0) return
+      if (!notices.some(h => !h.delivered) && alfredNotices.length === 0 && evidenceNotices.length === 0 && reminderNotices.length === 0 && evalNotices.length === 0) return
       // Busy (a turn, a card on the orb, or no device): try again shortly; a user turn takes them first.
       if (turn !== undefined || approval !== undefined || rotating !== undefined) { scheduleAnnounce(1_500); return }
       const owner = [...reminderNotices.map(n => n.owner), ...notices.map(h => h.owner), ...alfredNotices.map(n => n.owner), ...evidenceNotices.map(n => n.owner)].map(o => o as Client | undefined).find(c => isOpen(c))
@@ -1400,6 +1407,14 @@ export function apply(ctx: Context): void {
         interpolate: false,
       })
     }
+    if (adversaryOn) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:adversary',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 7,
+        text: ADVERSARY_RULES,
+        interpolate: false,
+      })
+    }
     if (performanceOn) {
       agentCtx.systemPrompt.section({
         name: 'deployment:performance',
@@ -1495,6 +1510,8 @@ export function apply(ctx: Context): void {
   // A file change is always asked on the device that holds the folder (the PC's orb, or the phone
   // app), whoever asked: each device carries out only changes approved on its own screen.
   // With that device gone there is no card.
+  /** How the newest cards ended, by call id: adversary writes a case only on a person's yes. */
+  const cardOutcomes = new Map<string, string>()
   ctx.on('approval/request', async (req, next) => {
     // For the Ledger (docs/ledger.md): how this card ended, beyond the bare outcome.
     const note: { skip?: boolean; how?: ApprovalHow; on?: string; by?: string } = {}
@@ -1629,8 +1646,13 @@ export function apply(ctx: Context): void {
       // A logging fault must never change the answer.
       try {
         const call = shortCall(req.callId)
+        const how = approvalOutcome(outcome, note.how)
+        if (req.callId !== undefined) {
+          cardOutcomes.set(String(req.callId), how)
+          if (cardOutcomes.size > 200) cardOutcomes.delete(cardOutcomes.keys().next().value!)
+        }
         activity.record({
-          kind: 'approval', tool: req.toolName, outcome: approvalOutcome(outcome, note.how),
+          kind: 'approval', tool: req.toolName, outcome: how,
           ...(call === undefined ? {} : { call }),
           ...(note.on === undefined ? {} : { on: note.on }),
           ...(note.by === undefined ? {} : { by: note.by }),
@@ -1657,9 +1679,10 @@ export function apply(ctx: Context): void {
   // The yardstick (docs/eval.md): each case is a test turn in a session of its own with
   // Dan's prompt and typed-request model; its tool calls are recorded and refused, so a
   // case touches nothing (no window, file, memory, chat line or activity-log entry).
+  let evalHandle: EvalHandle | undefined
+  const evalHome = process.env.JARVIS_EVAL_DIR ?? join(settings.dshHome, 'jarvis-eval')
   if (process.env.JARVIS_EVAL !== '0') {
-    const evalHome = process.env.JARVIS_EVAL_DIR ?? join(settings.dshHome, 'jarvis-eval')
-    registerEvalTools(ctx, {
+    evalHandle = registerEvalTools(ctx, {
       dir: join(evalHome, 'cases'),
       runsDir: join(evalHome, 'runs'),
       seed: SEED_CASES,
@@ -1675,6 +1698,28 @@ export function apply(ctx: Context): void {
       model: () => brain.modelFor('text'),
     })
   }
+
+  // adversary (docs/adversary.md): draft eval cases from Dan's own failures, added only on a
+  // person's yes; and the nightly eval run, which speaks only when a case regressed.
+  if (adversaryOn && evalHandle !== undefined) {
+    const max = Number(process.env.JARVIS_ADVERSARY_MAX ?? 5)
+    registerAdversaryTools(ctx, {
+      dir: process.env.JARVIS_ADVERSARY_DIR ?? join(settings.dshHome, 'jarvis-adversary'),
+      casesDir: join(evalHome, 'cases'),
+      runsDir: join(evalHome, 'runs'),
+      seed: SEED_CASES,
+      ...(verifyOn ? { verifyDir: process.env.JARVIS_VERIFY_DIR ?? join(settings.dshHome, 'verify') } : {}),
+      activity: hours => activity.read(hours),
+      errorClasses: days => errorBook?.summary(days).classes ?? [],
+      chat: () => chat.since(undefined, 0, 300).lines,
+      isDan: agent => ownsAgent(agent),
+      personSaidYes: callId => cardOutcomes.get(callId) === 'allowed',
+      eval: evalHandle,
+      announce: (line) => { evalNotices.push(line); scheduleAnnounce(400) },
+      ...(Number.isFinite(max) ? { max } : {}),
+    })
+  }
+  process.stdout.write(`jarvis-relay: adversary ${adversaryOn && evalHandle !== undefined ? 'on' : 'off'}\n`)
 
   // A reply that never ends must not block Dan for good (see turn-guard.ts).
   const guard = guardSettings()
@@ -1896,7 +1941,7 @@ export function apply(ctx: Context): void {
       // Notifications held by quiet hours, or waiting for a phone: they go out with the link up.
       flushNotifications(client.phone)
       // Helpers that finished while no device was connected.
-      if (notices.length > 0 || alfredNotices.length > 0 || reminderNotices.length > 0) scheduleAnnounce(1_500)
+      if (notices.length > 0 || alfredNotices.length > 0 || reminderNotices.length > 0 || evalNotices.length > 0) scheduleAnnounce(1_500)
     })().catch((error) => {
       send({ v: 1, type: 'error', code: 'SESSION_UNAVAILABLE', message: errorText(error) })
     })

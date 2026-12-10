@@ -311,6 +311,7 @@ createServer((req, res) => {
       else if (lastCall.startsWith('jeeves_')) await streamText(res, `Jeeves tool said: ${text}`)
       else if (lastCall === 'todo') await streamText(res, `Todo: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'ledger_read') await streamText(res, `Ledger: ${text.replace(/\n/g, ' | ')}`)
+      else if (lastCall.startsWith('adversary_')) await streamText(res, `Adversary: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'reminder') await streamText(res, `Reminder tool: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('map_')) await streamText(res, `Map: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('work_')) await streamText(res, `Work: ${text.replace(/\n/g, ' | ')}`)
@@ -562,6 +563,12 @@ createServer((req, res) => {
         streamToolCall(res, 'verify_log', { days: 1 })
       } else if (lower.includes('am i slower than last week')) {
         streamToolCall(res, 'performance', { days: 7 })
+      } else if (lower.includes('what did i get wrong this week')) {
+        streamToolCall(res, 'adversary_candidates', { days: 7 })
+      } else if (lower.includes('add candidate p1 to the eval')) {
+        streamToolCall(res, 'adversary_propose', { proposals: ['p1'] })
+      } else if (lower.includes('what has adversary added')) {
+        streamToolCall(res, 'adversary_report', {})
       } else if (lower.includes('what did you do today')) {
         streamToolCall(res, 'ledger_read', { hours: 24, asked: true })
       } else if (lower.includes('show me the page')) {

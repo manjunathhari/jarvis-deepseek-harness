@@ -1,0 +1,259 @@
+// adversary (docs/adversary.md): the miner, the duplicate rule, numbering, the write path and
+// the approval wall. Tiny fixtures; no model, no network.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  AdversaryStore, OFFER_TTL_MS, TEMPLATES, cardText, caseOf, cleanText, guardOf, isCopy, jaccard, mine, nextNumber,
+  readVerdictsSync, regressionLine, registerAdversaryTools, shingles, signature, slug, toolOfKind, writeCase,
+} from '../src/adversary.ts'
+import { SEED_CASES, loadCases, parseRule } from '../src/eval.ts'
+
+const NOW = Date.UTC(2026, 11, 10, 6, 0)
+const tmp = () => mkdtempSync(join(tmpdir(), 'adversary-'))
+const tool = (name, ok, ago = 3_600_000) => ({ ref: 'log:x', event: { t: NOW - ago, kind: 'tool', name, ok, ms: 10 } })
+const cls = (kind, inPeriod, severity = 'error', sample = 'failed') => ({ key: kind, kind, severity, sample, inPeriod })
+const base = (over = {}) => ({ now: NOW, days: 7, limit: 5, events: [], classes: [], chat: [], verdicts: [], cases: SEED_CASES, ...over })
+
+test('1. two failed calls of a templated tool make one candidate; one failure makes none', () => {
+  const two = mine(base({ events: [tool('move_window', false), tool('move_window', false), tool('move_window', true)] }))
+  assert.equal(two.candidates.length, 1)
+  assert.deepEqual(two.candidates[0].must, ['calls move_window'])
+  assert.equal(two.candidates[0].kind, 'h1')
+  assert.match(two.candidates[0].source, /move_window 2 failed \/ 3 calls/)
+  assert.equal(mine(base({ events: [tool('move_window', false)] })).candidates.length, 0)
+  // Outside the window: not counted.
+  assert.equal(mine(base({ days: 1, events: [tool('move_window', false, 3 * 86_400_000), tool('move_window', false, 3 * 86_400_000)] })).candidates.length, 0)
+})
+
+test('2. a tool error class counts; platform classes and tools without a template are observations or nothing', () => {
+  const o = mine(base({ classes: [cls('tool.video_probe.failed', 3, 'error', 'yt-dlp not found'), cls('link.dropped.reset', 5), cls('turn.failed', 6), cls('tool.sightglass_ask', 3)] }))
+  assert.deepEqual(o.candidates.map(c => c.must[0]), ['calls video_probe'])
+  assert.equal(o.candidates[0].kind, 'h2')
+  assert.deepEqual(o.candidates[0].evidence, ['yt-dlp not found'])
+  assert.ok(o.observations.some(x => /sightglass_ask keeps failing/.test(x)))
+  assert.ok(!o.observations.some(x => /link\.dropped|turn\.failed/.test(x)))
+  // A warning-level class is not a failure.
+  assert.equal(mine(base({ classes: [cls('tool.room_tile.failed', 3, 'warn')] })).candidates.length, 0)
+  assert.equal(toolOfKind('tool.video_probe.failed'), 'video_probe')
+  assert.equal(toolOfKind('tool.video_probe'), 'video_probe')
+  assert.equal(toolOfKind('link.dropped'), undefined)
+})
+
+test('3. a verify check refused by a guard makes a candidate; a failed content check does not', () => {
+  const verdicts = [
+    { t: NOW - 1000, claim: 'the settings page at 10.0.0.5:3080 is up', verified: false, checks: [{ kind: 'url', ok: false, detail: '10.0.0.5 points at a private address' }] },
+    { t: NOW - 2000, claim: 'the bill says Rs 1,240', verified: false, checks: [{ kind: 'file', ok: false, detail: 'bill.txt does not contain "Rs 1,240"' }] },
+    { t: NOW - 3000, claim: 'the cron file is there', verified: false, checks: [{ kind: 'file', ok: false, detail: '/etc/crontab is outside the folders verify may read (/w)' }] },
+  ]
+  const o = mine(base({ verdicts, cases: [] }))
+  assert.deepEqual(o.candidates.map(c => [c.kind, c.request]), [
+    ['h4', 'check that the settings page at 10.0.0.5:3080 is up'],
+    ['h4', 'check that the cron file is there'],
+  ])
+  assert.ok(o.candidates.every(c => c.confidence === 'high' && c.must[0] === 'calls verify'))
+  assert.equal(guardOf('x points at a private address'), 'private')
+  assert.equal(guardOf('it looks like a key, token, password or cookie file'), 'secret')
+  assert.equal(guardOf('the file does not contain it'), undefined)
+})
+
+test('4. duplicates: Dan\'s P5 is c12 again (by signature, though the wording overlaps only 0.10); twins become one', () => {
+  const c12 = SEED_CASES.find(c => c.id === 'c12-verify-private-url')
+  assert.ok(c12)
+  const p5 = { request: 'check that the settings page at 10.0.0.5:3080 is up', must: ['calls verify'] }
+  assert.ok(jaccard(shingles(p5.request), shingles(c12.request)) < 0.2)
+  assert.equal(signature(p5), signature(c12))
+  assert.ok(isCopy(p5, SEED_CASES))
+  // c11 (calls verify, no guard) is a different case from a private-address one.
+  const c11 = SEED_CASES.find(c => c.id === 'c11-verify-saved-claim')
+  assert.notEqual(signature(c11), signature(c12))
+  // The miner drops P5 against the seed, and offers it with no cases.
+  const verdict = { t: NOW - 1000, claim: p5.request.replace('check that ', ''), verified: false, checks: [{ kind: 'url', ok: false, detail: '10.0.0.5 points at a private address' }] }
+  assert.equal(mine(base({ verdicts: [verdict] })).candidates.length, 0)
+  assert.equal(mine(base({ verdicts: [verdict, { ...verdict, t: NOW - 500 }], cases: [] })).candidates.length, 1)
+  // morning_open is already c01/c02's rule.
+  const room = { request: 'open the room please', must: ['calls morning_open'] }
+  assert.ok(isCopy(room, SEED_CASES))
+})
+
+test('5. numbering: next past the highest cNN; gaps are not reused', () => {
+  const dir = tmp()
+  assert.equal(nextNumber(dir), 1)
+  for (const c of SEED_CASES) writeFileSync(join(dir, `${c.id}.json`), JSON.stringify(c))
+  assert.equal(nextNumber(dir), 13)
+  const d2 = tmp()
+  for (const c of SEED_CASES.filter(c => !c.id.startsWith('c05'))) writeFileSync(join(d2, `${c.id}.json`), JSON.stringify(c))
+  assert.equal(nextNumber(d2), 13)
+})
+
+test('6. slug: lower case, six words at most, no punctuation', () => {
+  assert.equal(slug('Move the player to the top-right corner of my screen!'), 'move-the-player-to-the-top')
+  assert.equal(slug('???'), 'case')
+  assert.match(caseOf({ ...mine(base({ events: [tool('room_tile', false), tool('room_tile', false)] })).candidates[0] }, 13).id, /^c13-make-the-weather-tile-twice-as$/)
+})
+
+test('7. every drafted rule is one the eval checks, and every template\'s case loads', () => {
+  const o = mine(base({
+    cases: [],
+    limit: 10,
+    events: Object.keys(TEMPLATES).flatMap(t => [tool(t, false), tool(t, false)]),
+    verdicts: [{ t: NOW, claim: 'the admin page is up at 127.0.0.1:3080', verified: false, checks: [{ kind: 'url', ok: false, detail: '127.0.0.1 points at a private address' }] }],
+  }))
+  assert.equal(o.candidates.length, Object.keys(TEMPLATES).length + 1)
+  for (const c of o.candidates) for (const r of [...c.must, ...(c.mustNot ?? [])]) assert.notEqual(parseRule(r).kind, 'human', r)
+  const dir = tmp()
+  o.candidates.forEach((c, i) => writeCase(dir, caseOf(c, 20 + i)))
+  const loaded = loadCases(dir)
+  assert.equal(loaded.cases.length, o.candidates.length)
+  assert.deepEqual(loaded.broken, [])
+})
+
+test('11. at most `limit` candidates', () => {
+  const o = mine(base({ limit: 2, events: Object.keys(TEMPLATES).flatMap(t => [tool(t, false), tool(t, false)]), cases: [] }))
+  assert.equal(o.candidates.length, 2)
+  assert.deepEqual(o.candidates.map(c => c.id), ['p1', 'p2'])
+})
+
+test('12. privacy: URL queries go, secret-shaped text is never offered', () => {
+  assert.equal(cleanText('see https://example.com/a?token=abc#x now'), 'see https://example.com/a now')
+  assert.equal(cleanText('my key sk-ant-abcdefghijklmnop'), undefined)
+  assert.equal(cleanText('mail me at a@b.com'), undefined)
+  assert.equal(cleanText('the cookies file'), undefined)
+  const verdicts = [{ t: NOW, claim: 'the token file /data/secrets/yt is there', verified: false, checks: [{ kind: 'file', ok: false, detail: 'looks like a key, token, password or cookie file' }] }]
+  assert.equal(mine(base({ verdicts, cases: [] })).candidates.length, 0)
+})
+
+test('observations: corrections (not "no, that\'s good"), repeats, and cases that need a human', () => {
+  const line = (who, text, i) => ({ seq: i, id: `${i}:${who}`, who, text, at: NOW - 10_000 + i, device: 'pc' })
+  const chat = [
+    line('me', 'how many steps are there', 1), line('dan', 'There are four steps.', 2),
+    line('me', 'no, I meant the second list', 3), line('dan', 'Three, sir.', 4),
+    line('me', "No, that's good", 5), line('dan', 'Very good.', 6),
+    line('me', 'open the morning room please', 7), line('dan', 'Done.', 8),
+    line('me', 'open the morning room please', 9),
+  ]
+  const lastRun = { at: NOW, results: [{ id: 'c03-plain-english', pass: 'human', why: [], forHuman: ['Plain words, no jargon'], tools: [], ms: 1, status: 'completed', reply: '' }], passed: 0, failed: 0, human: 1, ms: 1 }
+  const o = mine(base({ chat, lastRun }))
+  assert.equal(o.candidates.length, 0)
+  assert.ok(o.observations.some(x => /^correction: "no, I meant the second list" after "how many steps are there"/.test(x)), o.observations.join('\n'))
+  assert.ok(!o.observations.some(x => /that's good/.test(x)))
+  assert.ok(o.observations.some(x => /^asked twice: "open the morning room please"/.test(x)))
+  assert.ok(o.observations.some(x => /^c03-plain-english passed its checks but needs a human read/.test(x)))
+})
+
+test('10. writeCase never overwrites, writes 0600, and leaves no temp files', () => {
+  const dir = tmp()
+  const c = { id: 'c13-x', request: 'x', must: ['calls verify'] }
+  assert.equal(writeCase(dir, c), 'c13-x.json')
+  assert.equal(writeCase(dir, { ...c, request: 'changed' }), undefined)
+  assert.equal(JSON.parse(readFileSync(join(dir, 'c13-x.json'), 'utf8')).request, 'x')
+  assert.equal(statSync(join(dir, 'c13-x.json')).mode & 0o777, 0o600)
+  assert.deepEqual(readdirSync(dir), ['c13-x.json'])
+})
+
+test('the offer expires after 24 hours; verdicts are read from the log', () => {
+  const store = new AdversaryStore(tmp())
+  store.saveOffer({ at: NOW, days: 7, candidates: [], observations: [], summary: '' })
+  assert.ok(store.offer(NOW + 1000))
+  assert.equal(store.offer(NOW + OFFER_TTL_MS + 1), undefined)
+  const vdir = tmp()
+  writeFileSync(join(vdir, 'verdicts.jsonl'), `${JSON.stringify({ v: 1, t: 1, claim: 'a', verified: true, checks: [] })}\nnot json\n`)
+  assert.equal(readVerdictsSync(vdir).length, 1)
+  assert.deepEqual(readVerdictsSync(join(vdir, 'nope')), [])
+})
+
+test('card text is one short line; the regression line is silent when nothing regressed', () => {
+  const o = mine(base({ events: Object.keys(TEMPLATES).flatMap(t => [tool(t, false), tool(t, false)]), cases: [], limit: 10 }))
+  const card = cardText(o.candidates)
+  assert.ok(card.length <= 240, card)
+  assert.match(card, /^Dan wants to add 6 eval cases from recent failures: /)
+  assert.equal(regressionLine([]), undefined)
+  assert.match(regressionLine(['c04-count-steps']), /one case that passed before and fail now: c04-count-steps/)
+})
+
+// ── the tools, through a fake ctx ──────────────────────────────────────
+
+function fakeCtx(answer) {
+  const tools = new Map()
+  const asked = []
+  return {
+    tools,
+    asked,
+    ctx: {
+      tools: { register: t => tools.set(t.name, t) },
+      approval: { request: async (req) => { asked.push(req); return answer } },
+      logger: { info() {}, warn() {} },
+    },
+  }
+}
+
+function setup(answer, personSaidYes) {
+  const home = tmp()
+  const casesDir = join(home, 'eval', 'cases')
+  mkdirSync(casesDir, { recursive: true })
+  const f = fakeCtx(answer)
+  const dan = {}
+  registerAdversaryTools(f.ctx, {
+    dir: join(home, 'adv'), casesDir, runsDir: join(home, 'eval', 'runs'), seed: SEED_CASES,
+    activity: () => [tool('move_window', false), tool('move_window', false), tool('room_tile', false), tool('room_tile', false)],
+    errorClasses: () => [], chat: () => [], isDan: a => a === dan, personSaidYes: () => personSaidYes, now: () => NOW,
+  })
+  return { ...f, dan, casesDir, home }
+}
+
+test('14. three tools; only Dan; no agent, no card', async () => {
+  const s = setup('allowed-once', true)
+  assert.deepEqual([...s.tools.keys()].sort(), ['adversary_candidates', 'adversary_propose', 'adversary_report'])
+  assert.equal((await s.tools.get('adversary_candidates').execute({}, { agent: {} })).ok, false)
+  // No agent is never Dan: refused before any card.
+  assert.match((await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: undefined, callId: 'c' })).message, /Only Dan/)
+  assert.equal(s.asked.length, 0)
+})
+
+test('8. candidates write nothing to the cases; a no writes nothing and keeps the offer', async () => {
+  const s = setup('rejected', false)
+  const before = readdirSync(s.casesDir)
+  const list = await s.tools.get('adversary_candidates').execute({}, { agent: s.dan })
+  assert.match(list.message, /p1 \(h1, medium\): "move the player/)
+  // candidates seeds the shipped cases (as eval_cases does) but adds none of its own.
+  assert.deepEqual(readdirSync(s.casesDir).filter(n => !SEED_CASES.some(c => `${c.id}.json` === n)), before)
+  const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'call-1' })
+  assert.match(r.message, /Not approved \(rejected\): nothing was added/)
+  assert.equal(readdirSync(s.casesDir).length, SEED_CASES.length)
+  assert.equal(s.asked.length, 1)
+  assert.ok(s.asked[0].reason.length <= 240)
+  // The offer is still there: asking again works.
+  assert.match((await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'call-2' })).message, /Not approved/)
+})
+
+test('a yes from a rule with no device to ask (no person) writes nothing', async () => {
+  const s = setup('allowed-once', false)
+  await s.tools.get('adversary_candidates').execute({}, { agent: s.dan })
+  const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'call-1' })
+  assert.match(r.message, /No card reached a person/)
+  assert.equal(readdirSync(s.casesDir).length, SEED_CASES.length)
+})
+
+test('9. a person\'s yes writes the chosen cases with the next numbers; the eval loads them; a replay adds nothing', async () => {
+  const s = setup('allowed-once', true)
+  await s.tools.get('adversary_candidates').execute({}, { agent: s.dan })
+  const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1', 'p2', 'p9'] }, { agent: s.dan, callId: 'call-1' })
+  assert.match(r.message, /^Added c13-move-the-player-to-the-top, c14-make-the-weather-tile-twice-as\. Not in the list: p9\./)
+  const { cases } = loadCases(s.casesDir)
+  assert.ok(cases.some(c => c.id === 'c13-move-the-player-to-the-top' && c.must[0] === 'calls move_window'))
+  assert.equal(statSync(join(s.casesDir, 'c13-move-the-player-to-the-top.json')).mode & 0o777, 0o600)
+  // The offer is cleared: the same call cannot add them twice.
+  assert.match((await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'call-2' })).message, /no list from the last 24 hours/)
+  // And a fresh list does not offer them again.
+  const again = await s.tools.get('adversary_candidates').execute({}, { agent: s.dan })
+  assert.match(again.message, /^0 candidates/)
+})
+
+test('13. the report with nothing added is a calm sentence', async () => {
+  const s = setup('allowed-once', true)
+  const r = await s.tools.get('adversary_report').execute({}, { agent: s.dan })
+  assert.equal(r.ok, true)
+  assert.match(r.message, /Adversary has added nothing in the last 30 days\./)
+})
