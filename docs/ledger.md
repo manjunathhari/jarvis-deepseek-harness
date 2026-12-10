@@ -58,7 +58,14 @@ Ledger, last 1 day (with a card): 2 entries, 2 asked you, 0 failed. Times in Asi
 10 Dec, 08:32  forget · asked, you said no (pc) · did not run  [log:2026-12-10#4]
 ```
 
-One prompt line tells Dan to answer "what did you do" questions from the Ledger, not from memory.
+Tool lines written before the Ledger went live (10 Dec 2026, 10:02 IST) have no call id, so the
+Ledger can't know whether a card was shown for them. Each one is marked "card not recorded (before
+the Ledger)", and the report's first line says how many there are and not to count them as "no card".
+This was added after Dan read his first Ledger, over 11 hours of older lines, as "0 cards for 5 file
+writes".
+
+One prompt line tells Dan to answer "what did you do" questions from the Ledger, not from memory,
+and never to read a "card not recorded" line as a call made without a card.
 `JARVIS_LEDGER=0` turns the tool and its prompt line off; the log lines are still written.
 
 ## Not in this step

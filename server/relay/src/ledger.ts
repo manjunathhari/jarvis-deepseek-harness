@@ -23,6 +23,11 @@ export interface LedgerRow {
   asked?: { outcome: ApprovalOutcome; on?: string; by?: string }
   /** Undefined for a card whose tool never ran (a no, or a card asked outside a tool call). */
   ok?: boolean
+  /**
+   * Logged before the Ledger existed (10 Dec 2026): the line has no call id, so whether a card
+   * was shown for it is not known. Never read "no card" into such a row.
+   */
+  unrecorded?: true
   error?: string
   ms?: number
 }
@@ -58,6 +63,7 @@ export function ledgerRows(events: LoggedEvent[], f: LedgerFilter): LedgerRow[] 
     if (card !== undefined) used.add(e.call!)
     rows.push({
       t: e.t, ref, tool: e.name, ok: e.ok, ms: e.ms,
+      ...(e.call === undefined ? { unrecorded: true as const } : {}),
       ...(e.target === undefined ? {} : { target: e.target }),
       ...(e.error === undefined ? {} : { error: e.error }),
       ...(card === undefined ? {} : { asked: askedOf(card.e) }),
@@ -102,6 +108,7 @@ function hhmm(t: number, zone: string): string {
 export function ledgerLine(r: LedgerRow, zone: string): string {
   const parts = [`${hhmm(r.t, zone)}  ${r.tool}`]
   if (r.target) parts.push(r.target)
+  if (r.unrecorded) parts.push('card not recorded (before the Ledger)')
   if (r.asked) parts.push(`${OUTCOME_WORDS[r.asked.outcome]}${r.asked.on && (r.asked.outcome === 'allowed' || r.asked.outcome === 'denied') ? ` (${r.asked.on})` : ''}${r.asked.by ? ` [${r.asked.by}]` : ''}`)
   if (r.ok === true) parts.push('ok')
   else if (r.ok === false) parts.push(`failed: ${r.error ?? 'no detail'}`)
@@ -119,14 +126,18 @@ export function ledgerReport(rows: LedgerRow[], f: LedgerFilter, zone: string, l
   if (rows.length === 0) return `Ledger, last ${span}${which ? ` (${which})` : ''}: nothing.`
   const asked = rows.filter(r => r.asked !== undefined && SHOWN_OUTCOMES.includes(r.asked.outcome)).length
   const failed = rows.filter(r => r.ok === false).length
+  const unrecorded = rows.filter(r => r.unrecorded).length
   const head = `Ledger, last ${span}${which ? ` (${which})` : ''}: ${rows.length} entr${rows.length === 1 ? 'y' : 'ies'}, ${asked} asked you, ${failed} failed. Times in ${zone}.`
+    + (unrecorded === 0 ? ''
+      : ` ${unrecorded === rows.length ? (unrecorded === 1 ? 'It is' : 'All of them are') : `${unrecorded} of these ${unrecorded === 1 ? 'is' : 'are'}`} from before the Ledger started, so whether a card was shown for ${unrecorded === 1 ? 'it' : 'them'} is not recorded: do not count ${unrecorded === 1 ? 'it' : 'them'} as "no card".`)
   const shown = rows.slice(-n)
   const more = rows.length > shown.length ? [`(${rows.length - shown.length} earlier not shown; narrow it with tool, asked or failed.)`] : []
   return [head, ...more, ...shown.map(r => ledgerLine(r, zone))].join('\n')
 }
 
 export const LEDGER_RULES = 'When the user asks what you did, touched or were allowed to do (today, this week, with a site, file or tool), '
-  + 'call ledger_read and answer from it rather than from memory. Say plainly when the Ledger shows nothing.'
+  + 'call ledger_read and answer from it rather than from memory. Say plainly when the Ledger shows nothing. '
+  + 'A line marked "card not recorded" says nothing about approvals: never count it as a call made without a card.'
 
 export function registerLedgerTool(ctx: Context, read: (hours: number) => LoggedEvent[], zone: () => string): void {
   ctx.tools.register(defineTool({
