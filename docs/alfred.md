@@ -181,9 +181,10 @@ orb. It keeps the same approved plan, branch and money budget, so nothing is pai
 for twice, and it's refused once the money is spent. A job can carry on twice at most.
 
 The worker records a command as a test run when it runs a test runner or one of the
-plan's checks directly, after any edits in the same command. A piped run (`| tail`) is
-allowed but not recorded as a pass unless it sets `-o pipefail`, since the pipe hides
-the exit code. The text of a here-document (`python3 - <<EOF`) is never read as a
+plan's checks directly, after any edits in the same command. A piped run (`| tail`),
+a runner's or a plan check's, is allowed but not recorded unless it sets `-o pipefail`,
+since the pipe hides the exit code (unless the approved check itself contains that pipe).
+`2>&1` keeps the exit code, so it is fine. The text of a here-document (`python3 - <<EOF`) is never read as a
 command.
 
 **The worker runs the plan's checks itself.** After Alfred marks the goal complete and
@@ -196,8 +197,11 @@ worker`) on the Jobs board and in the developer loop, and the receipt gets a
 end of a failure's output. If a check fails, Alfred gets the failing output once and
 may fix it within the plan (or say it is not about his change); the worker then runs
 the failing checks once more and pushes either way, with any failure named in the
-receipt. It is evidence, not a second gate. The worker's checks never take more than
-`ALFRED_VERIFY_MINUTES` (15) in one job; checks that do not fit are named as skipped.
+receipt. Alfred gets that round only when the build has at least 5 minutes and 10% of
+its money left; otherwise the worker pushes at once with the failure named. The round
+keeps his receipt, so if it stops (time, money, the model) with the code untouched, the
+finished build is still pushed. It is evidence, not a second gate. The worker's checks never take more than
+`ALFRED_VERIFY_MINUTES` (15) in one job; checks that do not fit, or beyond the first 10, are named as not run.
 
 **Every build brief starts with the budget**: "Budget: $2.10 of $5.53 spent; 12 of 50
 minutes used." (from the gate; left out if the gate does not answer). The goal is the
@@ -207,7 +211,9 @@ worker's: `create_goal` is refused, and Alfred only marks it complete or blocked
 `ALFRED_STALE_HOURS` (12) is closed ("closed: no activity for 12 hours"), so it does not
 hold one of the three places. A job that is working, waiting for the user (a plan to
 approve, a question, a pull request and its checks) or a question for Jeeves is never
-closed this way. Its files stay on disk.
+closed this way. A plan that has waited for the user's yes longer than
+`ALFRED_STALE_REVIEW_HOURS` (72) is not closed either, but it stops holding one of the
+three places; it can still be approved. Files stay on disk.
 
 ## Jobs dashboard
 
@@ -402,6 +408,7 @@ redeploys keep it. To renew the token, run the command again and redeploy.
 | `ALFRED_VERIFY_MINUTES` | alfred | 15 (at most 15): the worker's checks in one job, all rounds together |
 | `ALFRED_VERIFY_FIX_ROUNDS` | alfred | 1 (at most 2) round back to Alfred after a failed worker check |
 | `ALFRED_STALE_HOURS` | alfred | 12: a discussion idle this long is closed when a new job starts |
+| `ALFRED_STALE_REVIEW_HOURS` | alfred | 72: a plan waiting this long for a yes stops holding one of the three places |
 | `ALFRED_CHECK_FIX_ROUNDS` | jarvis | 2 rounds of fixing failed GitHub checks |
 | `ALFRED_CHECK_POLL_MS` / `ALFRED_NO_CHECKS_MS` / `ALFRED_CHECK_WAIT_MINUTES` | jarvis | 20000 / 180000 / 30 |
 | `ALFRED_PRICES` | alfred-gate | dollars per million tokens, `model=in:out,...`; defaults are in `rules.rs` |

@@ -128,11 +128,9 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
   } else if (/^<goal_round>/.test(said)) {
     await run(finishGoal, 'Still working.')
   } else if (/^The worker ran the plan's checks/.test(said)) {
-    // The check `false` is not about his change: he says so and finishes, changing nothing.
-    await run([
-      ['write_receipt', { markdown: `${RECEIPT()}\n\nThe check \`false\` fails whatever the code is: not about this change.` }],
-      ...finishGoal,
-    ], 'The failing check is not about my change; noted in the receipt.')
+    // The check `false` is not about his change: he finishes without a new receipt, changing nothing
+    // (the round keeps the finished build's receipt).
+    await run(finishGoal, 'The failing check `false` is not about my change.')
   } else if (/^GitHub's checks failed/.test(said)) {
     await run([
       ['bash', { command: 'echo "// checked" >> sketch.js && git commit -qam "Add the checked marker for lint"', description: 'Fix the lint check' }],
@@ -153,6 +151,7 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
         ['write', { file_path: 'sketch.js', content: DARK }],
         ['bash', { command: 'git add -A && git commit -q -m "Dark palette"', description: 'Commit' }],
         ['bash', { command: 'set -o pipefail; true 2>&1 | tail -5', description: 'Run the first check' }],
+        ['bash', { command: 'false 2>&1 | tail -3', description: 'Run the last check, piped without pipefail' }],
         ['write_receipt', { markdown: RECEIPT() }],
         ...finishGoal,
       ], 'Done.')

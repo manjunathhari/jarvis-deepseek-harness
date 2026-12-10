@@ -34,12 +34,12 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
-  ALFRED_PROMPT, DEFAULT_MODELS, DENIED_TOOLS, describeError, isStale, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planModel, planTestCommands, missingSections, refusal, sha256,
+  ALFRED_PROMPT, DEFAULT_MODELS, DENIED_TOOLS, describeError, holdsSlot, isStale, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planModel, planTestCommands, missingSections, refusal, sha256,
   type Mode,
 } from './rules.js'
 import { warm, type WarmResult } from './warm.js'
 import { addHelper, addRun, describeCall, emptyBoard, failureOf, helperAction, helperDone, helpersReceipt, renameHelper, tailLines, todosFrom, type Board } from './board.js'
-import { checksToRun, fixBrief, receiptSection, sameCheck, verdict, type CheckRun } from './verify.js'
+import { checksToRun, fixBrief, MAX_CHECKS, receiptSection, sameCheck, verdict, type CheckRun } from './verify.js'
 
 export const name = 'jarvis-alfred-worker'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'systemPrompt']
@@ -104,6 +104,8 @@ interface Job {
   verifyMs?: number
   /** Round trips to Alfred after a failed worker check. */
   verifyRounds?: number
+  /** Why a failed worker check got no fix round, or how that round ended (for the receipt). */
+  verifyNote?: string
   /** When anyone last did anything on the job (for closing stale ones). */
   lastActivity?: number
 }
@@ -123,6 +125,8 @@ interface Settings {
   verify: boolean; verifyTimeoutS: number; verifyMinutes: number; verifyFixRounds: number
   /** A job with no activity for this long is closed, unless it is building or waiting on someone (ALFRED_STALE_HOURS, 12). */
   staleHours: number
+  /** A plan waiting this long for the user's yes stops holding one of the three places (ALFRED_STALE_REVIEW_HOURS, 72); it is not closed. */
+  staleReviewHours: number
 }
 
 const num = (v: string | undefined, fallback: number) => (v !== undefined && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : fallback)
@@ -144,6 +148,7 @@ function readSettings(): Settings {
     verifyMinutes: Math.min(Math.max(1, num(process.env.ALFRED_VERIFY_MINUTES, 15)), 15),
     verifyFixRounds: Math.min(Math.max(0, num(process.env.ALFRED_VERIFY_FIX_ROUNDS, 1)), 2),
     staleHours: Math.max(1, num(process.env.ALFRED_STALE_HOURS, 12)),
+    staleReviewHours: Math.max(1, num(process.env.ALFRED_STALE_REVIEW_HOURS, 72)),
   }
 }
 
@@ -382,6 +387,8 @@ export function apply(ctx: Context): void {
     if (result.isError && exec.name !== 'create_goal') {
       boardOf(j).lastError = { what: `${who === 'alfred' ? '' : `${who}: `}${describeCall(exec.name, argsOf(exec), repoOf(j.id))}`, at: new Date().toISOString(), lines: tailLines(out, 15) }
     }
+    // A subagent call that failed started no helper: its task must not label the next one.
+    if (exec.name === 'subagent' && result.isError) helperTasks.get(j.id)?.pop()
     if (exec.name !== 'bash') return
     const cmd = String(argsOf(exec).command ?? '')
     if (!isTestRun(cmd, planChecks(j))) return
@@ -700,12 +707,13 @@ export function apply(ctx: Context): void {
     const plan = j.plans.find(p => p.version === a.version)!.text
     j.mode = 'build'
     j.error = undefined
-    j.receiptDraft = undefined
+    // A verify round keeps the finished build's receipt: any real change clears it (guardCall).
+    if (kind !== 'verify') j.receiptDraft = undefined
     if (kind === 'plan') {
       j.loop = undefined
       // Helpers from the discussion (a survey) stay on the board.
       j.board = { ...emptyBoard(), ...(j.board?.helpers?.length ? { helpers: j.board.helpers } : {}) }
-      j.verify = undefined; j.verifyMs = 0; j.verifyRounds = 0
+      j.verify = undefined; j.verifyMs = 0; j.verifyRounds = 0; j.verifyNote = undefined
     } else if (j.board) delete j.board.failure
     if (kind === 'checks') loopOf(j).fails = 0
     // The warm setup (started with the checkout) is usually ready by now; it does not count as build time.
@@ -771,6 +779,14 @@ export function apply(ctx: Context): void {
     if (modeOf(j) === 'waiting') { clearTimeout(timers.get(j.id)); return } // an amendment: wait for approval
     if (out.end === 'error' || j.error) {
       const why = j.error ?? (await overBudget(j)) ?? `Alfred's model call failed: ${out.error ?? 'unknown'}`
+      // A fix round after the worker's checks that stops (time, money, model) with the finished
+      // build untouched: push that build, with the failure named. Only a changed build stops here.
+      if (kind === 'verify' && j.receiptDraft !== undefined) {
+        j.verifyNote = `The fix round stopped (${why}), so the finished build was pushed as it was.`
+        j.error = undefined
+        audit(j.id, { event: 'verify.fix.stopped', why })
+        return push(j, plan)
+      }
       return stopWithPartial(j, why)
     }
     if (j.receiptDraft === undefined) {
@@ -783,14 +799,30 @@ export function apply(ctx: Context): void {
     }
     // The worker runs the plan's checks itself: evidence for the receipt, not a second gate.
     if (s.verify) {
-      const failed = await verifyChecks(j, plan).catch(e => { audit(j.id, { event: 'verify', ok: false, error: errorText(e) }); return false })
+      const failed = await verifyChecks(j, plan).catch(e => {
+        const error = errorText(e)
+        audit(j.id, { event: 'verify', ok: false, error })
+        j.verify = { runs: [{ cmd: 'the worker could not run the checks', pass: false, code: null, ms: 0, timedOut: false, tail: [error.slice(0, 300)] }], alreadyPassed: [] }
+        return false
+      })
       if (stateOf(j) === 'cancelled') return
       if (failed && (j.verifyRounds ?? 0) < s.verifyFixRounds && verifyLeftMs(j) > 0 && !j.error) {
-        j.verifyRounds = (j.verifyRounds ?? 0) + 1
-        audit(j.id, { event: 'verify.fix', round: j.verifyRounds })
-        return build(j, 'verify', fixBrief(j.verify?.runs ?? []))
+        // A round for Alfred only when the build has the time and money for one; otherwise push with the failure named.
+        const room = await roomForRound(j)
+        if (room === undefined) {
+          j.verifyRounds = (j.verifyRounds ?? 0) + 1
+          audit(j.id, { event: 'verify.fix', round: j.verifyRounds })
+          return build(j, 'verify', fixBrief(j.verify?.runs ?? []))
+        }
+        j.verifyNote = `No round to fix it: ${room}.`
+        audit(j.id, { event: 'verify.fix.skipped', why: room })
       }
     }
+    return push(j, plan)
+  }
+
+  /** Push the finished build and open the pull request. */
+  async function push(j: Job, plan: string): Promise<void> {
     clearTimeout(timers.get(j.id))
     j.mode = 'closed'
     try {
@@ -813,6 +845,20 @@ export function apply(ctx: Context): void {
     } catch { return '' }
   }
 
+  /** Why the build has no room for another round (under 5 minutes or 10% of the money left), or undefined when it has. */
+  async function roomForRound(j: Job): Promise<string | undefined> {
+    const leftMs = j.maxMinutes * 60_000 - (Date.now() - (j.buildStarted ?? Date.now()) - (j.pausedMs ?? 0))
+    if (leftMs < 5 * 60_000) return `under 5 minutes of the build's time left`
+    try {
+      const r = await gate(`/jobs/${j.id}`, { signal: AbortSignal.timeout(5_000) })
+      const v = await r.json() as { spent_usd?: number; budget_usd?: number }
+      if (typeof v.spent_usd !== 'number' || typeof v.budget_usd !== 'number' || v.budget_usd <= 0) return 'the gate did not say how much money is left'
+      const left = v.budget_usd - v.spent_usd
+      if (left < Math.max(0.25, v.budget_usd * 0.1)) return `only $${left.toFixed(2)} of the build's $${v.budget_usd.toFixed(2)} left`
+      return undefined
+    } catch { return 'the gate did not say how much money is left' }
+  }
+
   const verifyLeftMs = (j: Job) => s.verifyMinutes * 60_000 - (j.verifyMs ?? 0)
 
   /** One plan check in the checkout, with the same environment as Alfred's shell; the whole process group is stopped on a timeout. */
@@ -829,15 +875,26 @@ export function apply(ctx: Context): void {
       child.stdout?.on('data', keep)
       child.stderr?.on('data', keep)
       let timedOut = false
-      const kill = () => { try { process.kill(-child.pid!, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* gone */ } } }
+      let settled = false
+      let hard: NodeJS.Timeout | undefined
+      // A daemon that left the process group can hold the pipes open: never wait on them for ever.
+      const kill = () => {
+        try { process.kill(-child.pid!, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* gone */ } }
+        hard ??= setTimeout(() => done(null), 2_000)
+      }
       const t = setTimeout(() => { timedOut = true; kill() }, timeoutMs)
       const stop = setInterval(() => { if (stateOf(j) === 'cancelled') kill() }, 2_000)
-      const done = (code: number | null) => {
-        clearTimeout(t); clearInterval(stop)
+      function done(code: number | null): void {
+        if (settled) return
+        settled = true
+        clearTimeout(t); clearInterval(stop); clearTimeout(hard)
+        child.stdout?.destroy(); child.stderr?.destroy()
         resolve({ cmd, pass: verdict(code, timedOut).pass, code, ms: Date.now() - started, timedOut, tail: tailLines(out, 25) })
       }
       child.on('error', e => { out += `\n${errorText(e)}`; done(null) })
       child.on('close', code => done(code))
+      // The shell has exited: a short drain for its output, then done even if a grandchild holds the pipes.
+      child.on('exit', code => { setTimeout(() => done(code), 250).unref?.() })
     })
   }
 
@@ -850,7 +907,9 @@ export function apply(ctx: Context): void {
     const checks = planTestCommands(plan)
     const l = loopOf(j)
     const current = l.runs.filter(r => (r.step ?? 0) > l.lastChange)
-    const toRun = checksToRun(checks, current)
+    j.verify = undefined
+    const wanted = checksToRun(checks, current, checks.length)
+    const toRun = wanted.slice(0, MAX_CHECKS)
     const alreadyPassed = checks.filter(c => !toRun.includes(c)).flatMap(c => {
       const r = [...current].reverse().find(x => x.pass && sameCheck(x.cmd, c))
       return r === undefined ? [] : [{ cmd: c, by: r.by }]
@@ -860,7 +919,7 @@ export function apply(ctx: Context): void {
     for (const cmd of toRun) {
       if (stateOf(j) === 'cancelled') break
       const left = verifyLeftMs(j)
-      if (left < 5_000) { runs.push({ cmd, pass: false, code: null, ms: 0, timedOut: false, skipped: true, tail: [] }); continue }
+      if (left < 5_000) { runs.push({ cmd, pass: false, code: null, ms: 0, timedOut: false, skipped: 'time', tail: [] }); continue }
       const b = boardOf(j)
       b.action = `worker: running ${cmd.slice(0, 90)}`
       b.actionAt = new Date().toISOString()
@@ -877,9 +936,10 @@ export function apply(ctx: Context): void {
       audit(j.id, { event: 'tests', by: 'worker', cmd: cmd.slice(0, 120), pass: r.pass, ms: r.ms, ...(r.timedOut ? { timedOut: true } : {}) })
       progress(j, true)
     }
+    for (const cmd of wanted.slice(MAX_CHECKS)) runs.push({ cmd, pass: false, code: null, ms: 0, timedOut: false, skipped: 'limit', tail: [] })
     j.verify = { runs, alreadyPassed }
     if (stateOf(j) === 'testing') setState(j, 'building', '')
-    return runs.some(r => !r.pass)
+    return runs.some(r => !r.pass && !r.skipped)
   }
 
   function loopText(j: Job): string {
@@ -912,7 +972,7 @@ export function apply(ctx: Context): void {
       j.receiptDraft ?? '## Steps\nAlfred did not report his steps.\n\n## Tests\nNot reported.\n\n## Review\nNot reported.\n\n## Agents used\nNot reported.',
       `## Developer loop\n${loopText(j)}`,
       helpersReceipt(j.board?.helpers),
-      s.verify ? receiptSection(j.verify?.runs ?? [], j.verify?.alreadyPassed ?? []) : '',
+      s.verify ? `${receiptSection(j.verify?.runs ?? [], j.verify?.alreadyPassed ?? [])}${j.verifyNote ? `\n\n${j.verifyNote}` : ''}` : '',
       `## Files changed\n\`\`\`\n${f.files || '(none)'}\n\`\`\``,
       `## Commits\n${f.commits ? f.commits.split('\n').map(l => `- ${l}`).join('\n') : '(none)'}`,
       f.dirty ? `Uncommitted changes left in the checkout:\n\`\`\`\n${f.dirty.slice(0, 2000)}\n\`\`\`` : '',
@@ -1019,6 +1079,7 @@ export function apply(ctx: Context): void {
       if (!isStale({ ...j, lastEventAt: j.events.at(-1)?.at }, now, s.staleHours, answers.has(j.id))) continue
       const note = `closed: no activity for ${s.staleHours} hours`
       j.mode = 'closed'
+      clearTimeout(timers.get(j.id))
       try { agents.get(j.id)?.agent.cancel({ kind: 'user' }) } catch { /* idle */ }
       setState(j, 'cancelled', note)
       audit(j.id, { event: 'stale', note })
@@ -1034,7 +1095,7 @@ export function apply(ctx: Context): void {
     const plugin = typeof body.plugin === 'string' && body.plugin ? body.plugin : undefined
     if (plugin !== undefined && (!ask || !PINNED_PLUGIN.test(plugin))) throw new Error('a plugin to look at must be github:owner/repo#<40-character commit>, on a question only')
     closeStale()
-    const busy = [...jobs.values()].filter(j => !j.ask && !['done', 'failed', 'cancelled'].includes(j.state))
+    const busy = [...jobs.values()].filter(j => holdsSlot({ ...j, lastEventAt: j.events.at(-1)?.at }, Date.now(), s.staleReviewHours))
     if (!ask && busy.length >= 3) throw new Error(`Alfred already has ${busy.length} open jobs (${busy.map(j => j.id).join(', ')}); finish or cancel one first`)
     const asking = [...jobs.values()].filter(j => j.ask && !['done', 'failed', 'cancelled'].includes(j.state))
     if (ask && asking.length >= 2) throw new Error('Alfred is already answering two questions; try again in a minute')
@@ -1237,7 +1298,7 @@ export function apply(ctx: Context): void {
           j.resumes = (j.resumes ?? 0) + 1
           j.buildStarted = Date.now()
           audit(j.id, { event: 'resume', after: why, resumes: j.resumes })
-          void build(j, 'resume', why)
+          void build(j, 'resume', why).catch(e => stopWithPartial(j, `resume stopped: ${errorText(e)}`))
           return send(res, 200, view(j))
         }
         if (req.method === 'POST' && action === 'cancel') {

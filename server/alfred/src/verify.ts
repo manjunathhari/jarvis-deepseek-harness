@@ -5,7 +5,8 @@
  * It is evidence, not another gate: a check that still fails is pushed with the failure named.
  */
 
-export interface CheckRun { cmd: string; pass: boolean; code: number | null; ms: number; timedOut: boolean; skipped?: boolean; tail: string[] }
+/** skipped: 'time' when the worker's time for checks ran out, 'limit' when the plan names more than MAX_CHECKS. */
+export interface CheckRun { cmd: string; pass: boolean; code: number | null; ms: number; timedOut: boolean; skipped?: 'time' | 'limit'; tail: string[] }
 
 /** Most commands the worker runs for one build. */
 export const MAX_CHECKS = 10
@@ -37,7 +38,7 @@ export function receiptSection(runs: readonly CheckRun[], alreadyPassed: readonl
   }
   for (const c of alreadyPassed) lines.push(`- pass (${c.by === 'worker' ? 'the worker\'s earlier run' : `${c.by === 'alfred' ? 'Alfred' : c.by}'s run`} after the last change, not repeated): \`${c.cmd}\``)
   for (const r of runs) {
-    if (r.skipped) { lines.push(`- skipped (out of the worker's time for checks): \`${r.cmd}\``); continue }
+    if (r.skipped) { lines.push(`- not run (${r.skipped === 'limit' ? `over the limit of ${MAX_CHECKS} checks` : 'out of the worker\'s time for checks'}): \`${r.cmd}\``); continue }
     const v = verdict(r.code, r.timedOut)
     lines.push(`- ${v.pass ? 'pass' : 'FAIL'}: \`${r.cmd}\` (${time(r.ms)}${v.note ? `, ${v.note}` : ''})`)
     if (!v.pass && r.tail.length) lines.push('  ```', ...r.tail.slice(-15).map(l => `  ${l}`), '  ```')
@@ -48,6 +49,7 @@ export function receiptSection(runs: readonly CheckRun[], alreadyPassed: readonl
 /** What Alfred is told when the worker's run of the plan's checks fails. */
 export function fixBrief(runs: readonly CheckRun[]): string {
   const failed = runs.filter(r => !r.skipped && !r.pass)
+  if (failed.length === 0) return 'The worker ran out of its time for the plan\'s checks before it could run them all; nothing failed. Mark the goal complete: the worker pushes and names what was not run.'
   return `The worker ran the plan's checks before pushing, and ${failed.length === 1 ? 'this one' : 'these'} failed:\n\n`
     + failed.map(r => `$ ${r.cmd}\n${r.tail.slice(-25).join('\n')}`).join('\n\n')
     + '\n\nFix the cause within the approved plan, run the check again yourself, update the receipt (write_receipt) and mark the goal complete. If the failure is not about your change (a live website, a flaky external service), say so in the receipt and mark the goal complete without changing the code. The worker runs the checks once more and then pushes, with any failure named in the receipt.'

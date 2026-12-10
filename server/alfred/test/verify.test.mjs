@@ -38,14 +38,16 @@ test('the receipt section names every command, its result and time, and the tail
     { cmd: 'grep -n x README.md', pass: true, code: 0, ms: 1500, timedOut: false, tail: ['1:x'] },
     { cmd: 'false', pass: false, code: 1, ms: 5, timedOut: false, tail: ['boom'] },
     { cmd: 'sleep 999', pass: false, code: null, ms: 600000, timedOut: true, tail: [] },
-    { cmd: 'npm test', pass: false, code: null, ms: 0, timedOut: false, skipped: true, tail: [] },
+    { cmd: 'npm test', pass: false, code: null, ms: 0, timedOut: false, skipped: 'time', tail: [] },
+    { cmd: 'npm run e2e', pass: false, code: null, ms: 0, timedOut: false, skipped: 'limit', tail: [] },
   ], [{ cmd: 'cd server/alfred && npm test', by: 'alfred' }, { cmd: 'npm run lint', by: 'worker' }])
   assert.match(text, /^## Checks run by the worker/)
   assert.match(text, /- pass: `true` \(12 ms\)/)
   assert.match(text, /- pass: `grep -n x README.md` \(1\.5 s\)/)
   assert.match(text, /- FAIL: `false` \(5 ms, exit code 1\)\n {2}```\n {2}boom/)
   assert.match(text, /- FAIL: `sleep 999` \(10\.0 min, timed out\)/)
-  assert.match(text, /- skipped .*`npm test`/)
+  assert.match(text, /- not run \(out of the worker's time for checks\): `npm test`/)
+  assert.match(text, /- not run \(over the limit of 10 checks\): `npm run e2e`/)
   assert.match(text, /- pass \(Alfred's run after the last change, not repeated\): `cd server\/alfred && npm test`/)
   assert.match(text, /- pass \(the worker's earlier run after the last change, not repeated\): `npm run lint`/)
   assert.match(receiptSection([]), /\(none: the plan names no command to run\)/)
@@ -59,4 +61,10 @@ test('the fix brief carries only the failing checks and their tails', () => {
   assert.match(b, /\$ false\nit broke/)
   assert.doesNotMatch(b, /fine/)
   assert.match(b, /not about your change/)
+})
+
+test('a fix brief with only skipped checks says the worker ran out of time, never an empty list', () => {
+  const b = fixBrief([{ cmd: 'npm test', pass: false, code: null, ms: 0, timedOut: false, skipped: 'time', tail: [] }])
+  assert.match(b, /ran out of its time/)
+  assert.doesNotMatch(b, /these failed/)
 })

@@ -150,7 +150,9 @@ test('the plan\'s own checks count as test runs (a docs-only job, a repo with no
   const checks = planTestCommands(docs)
   assert.equal(isTestRun('grep -n "went live on 6 December" docs/alfred.md', checks), true)
   assert.equal(isTestRun('cd /work/repo && git diff --stat', checks), true)
-  assert.equal(isTestRun('git diff  --stat | head -5', checks), true)
+  // A pipe hides the check's exit code: it counts only with pipefail.
+  assert.equal(isTestRun('git diff  --stat | head -5', checks), false)
+  assert.equal(isTestRun('set -o pipefail; git diff  --stat | head -5', checks), true)
   assert.equal(isTestRun('grep -n "something else" docs/alfred.md', checks), false)
   assert.equal(isTestRun('git diff --stat', []), false)
   assert.equal(isTestRun('cargo test -p dan-files', []), true)
@@ -249,4 +251,26 @@ test('stale jobs: only a discussion idle past the limit; never a plan waiting fo
   assert.equal(isStale({ ...old, pr: { number: 1 } }, now, 12), false)
   assert.equal(isStale({ ...old, ask: true }, now, 12), false)
   assert.equal(isStale(old, now, 12, true), false, 'an open question')
+})
+
+test('DeepSeek review #1: a plan check piped to tail is not a pass without pipefail; 2>&1 alone is fine', () => {
+  const checks = ['cargo test --locked']
+  assert.equal(isTestRun('cd server/morning && cargo test --locked 2>&1 | tail -30', checks), false)
+  assert.equal(isTestRun('set -o pipefail; cd server/morning && cargo test --locked 2>&1 | tail -30', checks), true)
+  assert.equal(isTestRun('cd server/morning && cargo test --locked 2>&1', checks), true)
+  assert.equal(isTestRun('cargo test --locked | tail', checks), false)
+  // A pipe that is part of the approved check itself is the check.
+  assert.equal(isTestRun('git log --oneline | head -3', ['git log --oneline | head -3']), true)
+})
+
+test('slots: a plan waiting long for a yes stops holding one of the three places (and is not closed)', async () => {
+  const { holdsSlot } = await import('../src/rules.ts')
+  const H = 3_600_000
+  const now = Date.parse('2026-12-09T12:00:00Z')
+  assert.equal(holdsSlot({ state: 'awaiting_review', createdAt: now - 53 * H }, now, 72), true)
+  assert.equal(holdsSlot({ state: 'awaiting_review', createdAt: now - 80 * H }, now, 72), false)
+  assert.equal(holdsSlot({ state: 'awaiting_review', createdAt: now - 80 * H, lastEventAt: new Date(now - H).toISOString() }, now, 72), true)
+  for (const state of ['discussing', 'building', 'testing', 'checking']) assert.equal(holdsSlot({ state, createdAt: now - 200 * H }, now, 72), true, state)
+  for (const state of ['done', 'failed', 'cancelled']) assert.equal(holdsSlot({ state, createdAt: now }, now, 72), false, state)
+  assert.equal(holdsSlot({ state: 'discussing', ask: true, createdAt: now }, now, 72), false)
 })
