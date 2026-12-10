@@ -109,6 +109,9 @@ jobs:
           CARGO_PROFILE_DEV_OPT_LEVEL: 3
           CARGO_PROFILE_DEV_DEBUG: 0
           CARGO_PROFILE_DEV_STRIP: symbols
+          # Stamped into the app; it tells the brain which build it is (Sightglass "ui").
+          DAN_BUILD: ${{ github.run_number }}
+          DAN_COMMIT: ${{ github.sha }}
         run: npx tauri android build --debug --apk --target ${{ matrix.rust }} --ci
       - name: Check what is inside the app file
         run: |

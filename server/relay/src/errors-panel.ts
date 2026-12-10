@@ -15,6 +15,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ErrorBook, Severity } from './errors.js'
 import { liveAddress } from './browse-live.ts'
 import type { DeviceDay, LinkLog } from './links.ts'
+import { surfaces } from './surfaces.ts'
 
 export const PANEL_PATH = '/jarvis-errors/panel'
 const SEVERITIES: Severity[] = ['debug', 'info', 'warn', 'error', 'fatal']
@@ -344,16 +345,21 @@ export function registerErrorsPanel(ctx: Context, book: () => ErrorBook | undefi
   let served = false
   ctx.inject(['webServer'], (webCtx) => {
     web = (webCtx as unknown as { webServer: WebServerLike }).webServer
-    const take = (path: string, resource: (request: Request) => Promise<Response>): boolean => {
+    const take = (path: string, resource: (request: Request) => Promise<Response>, what: string): boolean => {
       try {
-        webCtx.effect(() => web!.register({ kind: 'exact', path, resource }))
+        webCtx.effect(() => {
+          const off = web!.register({ kind: 'exact', path, resource })
+          return () => { off(); surfaces.unroute(path, 'exact') }
+        })
+        surfaces.route({ path, kind: 'exact', owner: 'jarvis-dsh-relay', what, served: true })
         return true
       } catch (error) {
+        surfaces.route({ path, kind: 'exact', owner: 'jarvis-dsh-relay', what, served: false, why: 'the web server refused it (path already taken)' })
         ctx.logger.warn(`jarvis-relay: errors panel not served at ${path} (${error instanceof Error ? error.message : String(error)})`)
         return false
       }
     }
-    const page = take(PANEL_PATH, async () => new Response(PANEL_HTML, { headers: { ...HEADERS, 'content-type': 'text/html; charset=utf-8' } }))
+    const page = take(PANEL_PATH, async () => new Response(PANEL_HTML, { headers: { ...HEADERS, 'content-type': 'text/html; charset=utf-8' } }), "the Errors panel, opened in a browser from Dan's link")
     const data = take(`${PANEL_PATH}/panel.json`, async (request) => {
       const current = book()
       if (current === undefined) {
@@ -361,7 +367,7 @@ export function registerErrorsPanel(ctx: Context, book: () => ErrorBook | undefi
       }
       const url = new URL(request.url, 'http://localhost')
       return new Response(JSON.stringify(panelData(current, url.searchParams, links())), { headers: { ...HEADERS, 'content-type': 'application/json' } })
-    })
+    }, "the Errors panel's data, read by that page")
     served = page && data
     if (served) ctx.logger.info(`jarvis-relay: errors panel at ${PANEL_PATH}`)
     webCtx.effect(() => () => { served = false; web = undefined })

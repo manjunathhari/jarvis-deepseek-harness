@@ -66,6 +66,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `approval.answer` | `approvalId`, `outcome` (`allowed-once` \| `rejected`) | The user's answer on the orb's approval card. |
 | `window.ack` | `windowId`, `ok`, `error?` | The PC opened, updated or closed the window. |
 | `notify.ack` | `id` | The phone app showed this `notify` (or its card is on screen); the relay stops holding it for a resend ([notifications.md](notifications.md)). Accepted only from a phone. |
+| `client.hello` | `platform`, `build`, `commit`, `windowKinds` (≤ 16), `notifyKinds` (optional, ≤ 16) | Sent by the app once per link, after `ready`: which build it is (CI's run number and commit; `local` and `unknown` for a hand build) and which window kinds it shows (phone: as cards) and notification kinds it handles. Short names only (letters, digits, `._-`). Read by Sightglass's `ui` question ([sightglass.md](sightglass.md)). |
 | `window.closed` | `windowId` | The user closed a window by hand. |
 | `desk.result` | `requestId`, `ok`, `error?`, `data?` | Answer to a `desk.command`. `data` is an object (see below). |
 | `fs.result` | `requestId`, `ok`, `error?`, `data?` | Answer to an `fs.command` (Dan's folder). Only accepted from the device the command went to. |

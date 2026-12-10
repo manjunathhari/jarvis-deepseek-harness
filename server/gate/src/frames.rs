@@ -51,6 +51,7 @@ pub enum ClientFrame {
     HistoryGet,
     ErrorsReport,
     NotifyAck,
+    ClientHello,
 }
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
@@ -356,6 +357,23 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
                 }
             }
             Ok(ClientFrame::WindowAck)
+        }
+        // The app says which build it is and what it can show, once per link (docs/sightglass.md, "ui").
+        "client.hello" => {
+            only_keys(obj, &["v", "type", "platform", "build", "commit", "windowKinds", "notifyKinds"])?;
+            for (key, max) in [("platform", 20), ("build", 40), ("commit", 40)] {
+                if !obj.get(key).and_then(Value::as_str).is_some_and(|s| hello_name(s, max)) {
+                    return Err(format!("{key} must be 1 to {max} letters, digits, dots, dashes or underscores"));
+                }
+            }
+            for key in ["windowKinds", "notifyKinds"] {
+                match obj.get(key) {
+                    None if key == "notifyKinds" => {}
+                    Some(Value::Array(list)) if list.len() <= 16 && list.iter().all(|k| k.as_str().is_some_and(|k| hello_name(k, 32))) => {}
+                    _ => return Err(format!("{key} must be a list of at most 16 short names")),
+                }
+            }
+            Ok(ClientFrame::ClientHello)
         }
         "window.closed" => {
             only_keys(obj, &["v", "type", "windowId"])?;
@@ -714,6 +732,10 @@ const MAX_ERROR_DETAIL: usize = 1_000;
 /// An error kind is a short dotted name: "panic", "page.error", "link.refused".
 fn error_kind(k: &str) -> bool {
     !k.is_empty() && k.len() <= 64 && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+}
+
+fn hello_name(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }
 
 fn check_error_entries(obj: &Map<String, Value>) -> Result<(), String> {
@@ -1322,6 +1344,12 @@ mod tests {
         let emoji = format!(r#"{{"v":1,"type":"notify","id":"n-1","kind":"helper","title":"x","lines":["{}"],"at":1,"urgent":false}}"#, "\u{1F600}".repeat(300));
         assert_eq!(check_server(&emoji), Ok(ServerFrame::Other));
         assert_eq!(check_client(r#"{"v":1,"type":"notify.ack","id":"n-1"}"#), Ok(ClientFrame::NotifyAck));
+        assert_eq!(check_client(r#"{"v":1,"type":"client.hello","platform":"windows","build":"281","commit":"abc1234","windowKinds":["note","web","work"]}"#), Ok(ClientFrame::ClientHello));
+        assert_eq!(check_client(r#"{"v":1,"type":"client.hello","platform":"android","build":"local","commit":"unknown","windowKinds":[],"notifyKinds":["approval"]}"#), Ok(ClientFrame::ClientHello));
+        assert!(check_client(r#"{"v":1,"type":"client.hello","platform":"win dows","build":"1","commit":"a","windowKinds":[]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"client.hello","platform":"windows","build":"1","commit":"a"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"client.hello","platform":"windows","build":"1","commit":"a","windowKinds":["<b>"]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"client.hello","platform":"windows","build":"1","commit":"a","windowKinds":[],"secret":"x"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"notify.ack","id":""}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"notify.ack","id":"n-1","x":1}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"morning.set","removeChannel":"Bad Key"}"#).is_err());
