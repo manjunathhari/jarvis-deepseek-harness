@@ -525,9 +525,27 @@ export function isOfflineRefusal(message: string): boolean {
   return /^(?:the )?(?:pc|phone(?: app)?) is (?:offline|not connected)\b/i.test(message.trim())
 }
 
-/** A tool call that ended because its reply was cancelled or stopped (not a fault of the tool). */
+/**
+ * Whether an error message repeats what the user said (some providers quote the prompt back):
+ * the whole request, or any 6 words of it in a row, compared without case or spacing.
+ */
+export function echoes(message: string, said: string): boolean {
+  const norm = (x: string) => x.toLowerCase().replace(/\s+/g, ' ').trim()
+  const m = norm(message)
+  const words = norm(said).split(' ').filter(w => w !== '')
+  if (words.length === 0) return false
+  if (words.length <= 6) return words.join(' ').length >= 12 && m.includes(words.join(' '))
+  for (let i = 0; i + 6 <= words.length; i++) if (m.includes(words.slice(i, i + 6).join(' '))) return true
+  return false
+}
+
+/**
+ * An activity line from before the `aborted` flag (10 Dec 2026) whose message is exactly what a
+ * cancelled call says. Only these two wordings: "... was aborted by the software in your host
+ * machine" (os error 10053) or "the download was aborted: disk full" are real faults.
+ */
 export function isAbortedCall(message: string): boolean {
-  return /^(?:tool call )?abort(?:ed)?\b|\bwas aborted\b|^the operation was aborted/i.test(message.trim())
+  return /^(?:tool call aborted|the operation was aborted)\.?$/i.test(message.trim())
 }
 
 /** A failed tool call or a failed reply from one activity log line, or undefined. */
@@ -538,9 +556,12 @@ export function activityError(line: string, id: string): ErrorInput | undefined 
   const at = typeof e.t === 'number' ? e.t : undefined
   if (e.kind === 'tool' && e.ok === false) {
     const message = typeof e.error === 'string' && e.error.trim() ? e.error : 'failed'
-    // A reply that was cancelled (a new request, Esc, Force stop) takes its running tool with it.
-    if (e.aborted === true || isAbortedCall(message)) return undefined
     const device = typeof e.by === 'string' ? e.by : 'dan'
+    // A reply that was cancelled (a new request, Esc, Force stop) takes its running tool with it:
+    // info, not a fault, but kept, since a stopped file or Alfred call may have done half its work.
+    if (e.aborted === true || isAbortedCall(message)) {
+      return { id, ...(at === undefined ? {} : { at }), source: 'relay', device, severity: 'info', kind: `tool.${cleanKind(e.name)}.aborted`, message: `stopped with its reply: ${message}` }
+    }
     if (isOfflineRefusal(message)) {
       return { id, ...(at === undefined ? {} : { at }), source: 'relay', device, severity: 'info', kind: `tool.${cleanKind(e.name)}.offline`, message }
     }

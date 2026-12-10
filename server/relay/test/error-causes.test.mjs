@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ErrorBook, activityError, isAbortedCall, isOfflineRefusal, takeReport } from '../src/errors.ts'
+import { ErrorBook, activityError, echoes, isAbortedCall, isOfflineRefusal, takeReport } from '../src/errors.ts'
 import { LinkLog } from '../src/links.ts'
 import { unreachable } from '../src/files.ts'
 
@@ -25,13 +25,24 @@ test('an old turn line without a cause still reads as before', () => {
   assert.equal(e.message, 'a reply failed on the pc')
 })
 
-test('a tool call cut off by a cancelled reply is not an error', () => {
-  assert.equal(activityError(line({ kind: 'tool', name: 'fs_write', ok: false, ms: 5, error: 'tool call aborted' }), 'a3'), undefined)
-  assert.equal(activityError(line({ kind: 'tool', name: 'morning_open', ok: false, ms: 5, error: 'anything', aborted: true }), 'a4'), undefined)
-  assert.equal(isAbortedCall('The operation was aborted'), true)
-  assert.equal(isAbortedCall('the PC refused: not aborted here'), false)
-  // A real failure stays an error.
-  assert.equal(activityError(line({ kind: 'tool', name: 'fs_write', ok: false, ms: 5, error: 'disk full' }), 'a5').severity, 'error')
+test('a tool call cut off by a cancelled reply is info, not an error, and real aborts stay errors', () => {
+  const a = activityError(line({ kind: 'tool', name: 'fs_write', ok: false, ms: 5, error: 'tool call aborted' }), 'a3')
+  assert.equal(a.severity, 'info')
+  assert.equal(a.kind, 'tool.fs_write.aborted')
+  assert.equal(activityError(line({ kind: 'tool', name: 'morning_open', ok: false, ms: 5, error: 'anything', aborted: true }), 'a4').kind, 'tool.morning_open.aborted')
+  assert.equal(isAbortedCall('The operation was aborted.'), true)
+  // Faults that only mention aborting are faults (DeepSeek review of PR 118).
+  for (const msg of ['An established connection was aborted by the software in your host machine. (os error 10053)', 'the download was aborted: disk full', 'the PC refused: not aborted here']) {
+    assert.equal(isAbortedCall(msg), false, msg)
+    assert.equal(activityError(line({ kind: 'tool', name: 'video_probe', ok: false, ms: 5, error: msg }), 'x').severity, 'error', msg)
+  }
+})
+
+test("a provider error that repeats the user's words is not copied into the book", () => {
+  const said = 'remind me to call the clinic about the biopsy results tomorrow at nine'
+  assert.equal(echoes('400 invalid request: "call the clinic about the biopsy results" is too long', said), true)
+  assert.equal(echoes('maximum context length is 1048576 tokens', said), false)
+  assert.equal(echoes('error: hello', 'hello'), false) // too short to tell
 })
 
 test("a device that is offline is info, not an error, for every wording files.ts uses", () => {
@@ -69,11 +80,22 @@ test('an app give-up while the server restarted is filed as the restart', () => 
   assert.equal(kinds['mypc:g1'], 'link.gave_up.restart')
   assert.equal(kinds['mypc:g2'], 'link.gave_up.socket')
   assert.equal(kinds['mypc:p1'], 'page.error')
+  // A drop the device had already come back from is not relabelled by a later restart.
+  clock.set(T0 + 3_600_000)
+  const a = log.up('phone', true)
+  clock.set(T0 + 3_600_000 + 5 * 60_000)
+  log.down(a, { end: 'reset' })
+  clock.set(T0 + 3_600_000 + 10 * 60_000)
+  const b = log.up('phone', true)
+  clock.set(T0 + 3_600_000 + 13 * 60_000)
+  log.down(b, { end: 'restart' })
+  assert.equal(log.restartNear('phone', T0 + 3_600_000 + 5 * 60_000), false)
+  assert.equal(log.restartNear('phone', T0 + 3_600_000 + 13 * 60_000 + 1_000), true)
   // A crash closes open links at the next boot, minutes later: still the restart.
-  const id2 = log.up('phone', true)
-  clock.set(T0 + 5 * 60_000)
+  clock.set(T0 + 7_200_000)
+  log.up('tablet', false)
+  clock.set(T0 + 7_200_000 + 5 * 60_000)
   const again = new LinkLog(book.path, { now: clock.now })
-  assert.equal(again.restartNear('phone', T0 + 10_000), true)
-  assert.equal(again.restartNear('phone', T0 + 20 * 60_000), false)
-  void id2
+  assert.equal(again.restartNear('tablet', T0 + 7_200_000 + 10_000), true)
+  assert.equal(again.restartNear('tablet', T0 + 7_200_000 + 20 * 60_000), false)
 })

@@ -21,15 +21,20 @@ same store folder, same tools, plus the PC and phone halves.
 A check of the first 14 days (141 entries) found the book was padded with the right answers filed as
 faults. Since then:
 
-- A tool call that ended because its reply was cancelled or stopped (a new request, Esc, Force stop) is not
-  booked: the activity line carries `aborted: true`, and "tool call aborted" is recognised in older lines.
+- A tool call that ended because its reply was cancelled or stopped (a new request, Esc, Force stop) is
+  `tool.<name>.aborted`, info: kept, since a stopped file or Alfred call may have done half its work. The
+  activity line carries `aborted: true`; in older lines only the exact wordings "tool call aborted" and "The
+  operation was aborted" count (a "connection was aborted" (10053) or "download was aborted" stays an error).
 - A tool's answer that the device it needs is not connected ("The PC is offline, so ...", "The phone app is
   not connected, ...") is `tool.<name>.offline`, info.
-- An app's `link.gave_up.*` within 30 s before to 10 min after one of its links was closed by a server
-  restart is filed as `link.gave_up.restart` ("... (the server was restarting)"): every deploy used to
-  show as a network fault on each device.
-- `turn.failed` says why. A dropped link never fails a reply (the reply moves to the device's new link),
-  so a failed reply is the model call failing; the message shows which.
+- An app's `link.gave_up.*` is filed as `link.gave_up.restart` ("... (the server was restarting)") when a
+  link of that device that was already up at the give-up was closed by a server restart from 30 s before
+  to 10 min after it (the 10 min covers a crash closed at the next boot; 30 s allows for the app's and the
+  server's clocks differing). A drop the device had come back from before the restart keeps its kind.
+- `turn.failed` says why: the code, the model's error (left out when it repeats the user's request), the
+  model and how many tools ran. A dropped text link does not end a reply (it moves to the device's new
+  link); whether voice replies fail around drops is not settled yet: the cause in these entries is what
+  will show it.
 
 ## The device queue (PC and phone)
 

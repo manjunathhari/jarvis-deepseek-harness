@@ -73,12 +73,22 @@ youtube.com cookies is ignored. The log says `video cookies: N youtube.com cooki
 `health_check video` shows `video.cookies`: none = warn, signed in until a date = ok, expired = fail.
 When YouTube ends the session (it can, any time), make a new file the same way.
 
-A daily check (`cookie-check.ts`, 10 min after start, then every `JARVIS_YT_COOKIE_CHECK_HOURS`, default
-24, 0 = off) asks yt-dlp with the cookies for the id of one long-lived public video (`--simulate`, nothing
-downloaded). YouTube refusing ("Sign in to confirm you're not a bot", "cookies are no longer valid", "token
-rejected") books `video.cookies` as an error, buzzes the phone once per bad spell ("YouTube cookies
-stopped working"), and makes `video.cookies` in health_check fail with the reason. A check that cannot tell
-(no network, timeout) is info only, no buzz.
+A daily check (`cookie-check.ts`) asks yt-dlp, with the cookies, for the id of one long-lived public video
+(`--simulate`, nothing downloaded). It runs only while the video tools are registered, every
+`JARVIS_YT_COOKIE_CHECK_HOURS` (default 24, 0 = off, anything unreadable = 24), never sooner than 10 min
+after a start; the last result is kept in `$DSH_HOME/jarvis-video/cookie-check.json`, so a restart keeps the
+daily rhythm and the bad spell. It waits while a video tool is running.
+
+- yt-dlp says the account cookies are no longer valid, or the token was rejected: `video.cookies` error,
+  one phone buzz per bad spell ("YouTube cookies stopped working"), `video.cookies` in health_check fails.
+- "Sign in to confirm you're not a bot": dead cookies and a flagged server IP both look like this, so it is
+  a warn (`video.cookies.botcheck`); two checks in a row buzz once ("YouTube is refusing the server").
+- No network or a timeout: info only.
+
+yt-dlp writes refreshed cookies back to the file it is given. The check gives it a copy; a whole, valid
+refreshed copy then replaces the file by rename, with the old file kept as `youtube-cookies.txt.bak`. A
+missing or broken cookies file (for example a video tool killed while writing it) is put back from `.bak`
+at the next check (`video.cookies.restored`, warn).
 
 The file is a login: never in git, the project files or a chat log once deployed.
 

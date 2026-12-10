@@ -71,7 +71,7 @@ import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handle
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
 import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from './evidence.js'
-import { ERROR_RULES, ErrorBook, registerErrorTools, takeReport } from './errors.js'
+import { ERROR_RULES, ErrorBook, echoes, registerErrorTools, takeReport } from './errors.js'
 import { LINK_RULES, LinkLog, endOf, registerLinkTool } from './links.js'
 import { registerErrorsPanel, registerErrorsPanelTool } from './errors-panel.js'
 import { Board, readSettings as readSightglassSettings, registerSightglassPage } from './sightglass.js'
@@ -869,12 +869,20 @@ export function apply(ctx: Context): void {
     process.stdout.write('jarvis-relay: error book off\n')
   }
   // A daily check that YouTube still takes the server's cookies (cookie-check.ts, docs/video-tools.md).
+  /** Dan's video tools running now: the cookie check waits for them (they share the cookies file). */
+  let videoRunning = 0
   const cookieCheck = new CookieCheck({
+    stateFile: join(settings.dshHome, 'jarvis-video', 'cookie-check.json'),
+    enabled: () => VIDEO_TOOLS.some(name => ctx.tools.get(name) !== undefined),
+    busy: () => videoRunning > 0,
     book: e => { try { errorBook?.add([{ source: 'relay', device: 'server', ...e }]) } catch (error) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(error)}`) } },
-    buzz: why => {
+    buzz: (why, sure) => {
       notifications.post({
-        kind: 'error', key: `video:cookies:${new Date().toISOString().slice(0, 10)}`, title: 'YouTube cookies stopped working',
-        lines: [`YouTube refused the server's cookies (${why.slice(0, 160)}). Dan cannot fetch YouTube videos until JARVIS_YT_COOKIES has a new cookies.txt from the spare account (docs/video-tools.md).`],
+        kind: 'error', key: `video:cookies:${Date.now()}`,
+        title: sure ? 'YouTube cookies stopped working' : 'YouTube is refusing the server',
+        lines: [sure
+          ? `YouTube refused the server's cookies (${why.slice(0, 160)}). Dan cannot fetch YouTube videos until JARVIS_YT_COOKIES has a new cookies.txt from the spare account (docs/video-tools.md).`
+          : `Two checks in a row YouTube asked the server to sign in (${why.slice(0, 160)}). Either the cookies have died or YouTube has flagged the server; a new cookies.txt from the spare account is the first thing to try (docs/video-tools.md).`],
       })
       flushNotifications()
     },
@@ -995,11 +1003,14 @@ export function apply(ctx: Context): void {
   ctx.on('tools/execute', async (exec, next) => {
     if (!ownsAgent(exec.agent)) return next()
     const t = Date.now()
+    const video = (VIDEO_TOOLS as readonly string[]).includes(exec.name)
+    if (video) videoRunning++
     // Each tool call in the log, so a reply that hangs shows where it stopped.
     const active = turn
     if (active !== undefined) { active.lastActivity = t; active.tool = exec.name; active.tools = (active.tools ?? 0) + 1 }
     ctx.logger.info(`jarvis-relay: tool ${exec.name} started${active ? ` (turn ${active.requestId})` : ''}`)
-    const result = await next()
+    let result: Awaited<ReturnType<typeof next>>
+    try { result = await next() } finally { if (video) videoRunning-- }
     if (active !== undefined) { active.lastActivity = Date.now(); if (active.tool === exec.name) active.tool = undefined }
     ctx.logger.info(`jarvis-relay: tool ${exec.name} ${result.isError ? 'threw' : 'returned'} in ${Date.now() - t} ms`)
     const value = result.isError ? undefined : result.value as { ok?: unknown; message?: unknown } | null
@@ -1971,9 +1982,15 @@ export function apply(ctx: Context): void {
     })
   }
 
-  /** Why a reply failed, for the activity log and so the error book (errors.ts activityError). */
-  function failureOf(t: ActiveTurn, code: string, message: string): { code: string; error: string; model?: string; tools: number } {
-    return { code: code.slice(0, 60), error: message.replace(/\s+/g, ' ').trim().slice(0, 300), ...(model ? { model } : {}), tools: t.tools ?? 0 }
+  /**
+   * Why a reply failed, for the activity log and so the error book (errors.ts activityError).
+   * A provider error that echoes the request would put the user's words in the book (Jeeves
+   * and Sightglass read it): then only the code is kept.
+   */
+  function failureOf(t: ActiveTurn, code: string, message: string, said?: string): { code: string; error: string; model?: string; tools: number } {
+    let error = message.replace(/\s+/g, ' ').trim()
+    if (said !== undefined && echoes(error, said)) error = '(the error repeated the request, so it is left out)'
+    return { code: code.slice(0, 60), error: error.slice(0, 300), ...(model ? { model } : {}), tools: t.tools ?? 0 }
   }
   // A reply that never ends must not block Dan for good (see turn-guard.ts).
   const guard = guardSettings()
@@ -2106,7 +2123,7 @@ export function apply(ctx: Context): void {
     activity.record({
       kind: 'turn', device: client.device, via, status, totalMs: now - active.received,
       firstTextMs: active.firstText === null ? null : active.firstText - active.received, ...(origin === 'user' ? {} : { origin }),
-      ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`) : {}),
+      ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`, text) : {}),
     })
     if (origin === 'user' && isCorrection(text)) activity.record({ kind: 'correction', text, device: client.device })
     if (origin === 'user') turnLog.record({ device: client.device, via, status, said: text, reply: active.reply })
