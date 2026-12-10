@@ -193,7 +193,7 @@ export function shellParts(cmd: string): string[] {
 /** A test runner at the start of a command part (after any NAME=value settings). */
 const RUNNER = /^(\w+=\S*\s+)*(npx\s+)?(cargo\s+(test|nextest)|npm\s+(run\s+)?test|pnpm\s+(run\s+)?test|yarn\s+(run\s+)?test|node\b[^|]*\s--test\b|pytest|python3?\s+-m\s+pytest|vitest|jest|go\s+test|(bash\s+|sh\s+)?\S*run-[\w-]*e2e\S*)/
 /** Commands that only look, move around or record work: they never change the code. */
-const QUIET = /^(set\s+[-+][a-z]*o?\s*\w*|set\s+-[a-z]+|cd|pwd|ls|cat|head|tail|wc|tree|find|rg|grep|egrep|file|du|diff|cmp|stat|echo|printf|true|sleep|which|type|env|date|sort|uniq|cut|tr|jq|test|\[|git\s+(add|commit|status|log|diff|show|rev-parse|branch|ls-files|blame|grep)|sed(?![^|]*\s-i\b)|node\s+(--version|-v)\b|npm\s+(ls|--version)|cargo\s+(--version|metadata))(\s|$)/
+const QUIET = /^(set\s+[-+][a-z]*o?\s*\w*|set\s+-[a-z]+|cd|pwd|ls|cat|head|tail|wc|tree|find|rg|grep|egrep|file|du|diff|cmp|stat|echo|printf|true|false|sleep|which|type|env|date|sort|uniq|cut|tr|jq|test|\[|git\s+(add|commit|status|log|diff|show|rev-parse|branch|ls-files|blame|grep)|sed(?![^|]*\s-i\b)|node\s+(--version|-v)\b|npm\s+(ls|--version)|cargo\s+(--version|metadata))(\s|$)/
 
 function writesFiles(part: string): boolean {
   const p = part.replace(/\d?>&\d/g, '').replace(/\d?>\s*\/dev\/null/g, '')
