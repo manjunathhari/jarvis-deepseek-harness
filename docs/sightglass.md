@@ -27,11 +27,23 @@ tab on the tailnet, on the PC or the phone (a browser tab is the phone's v1; the
 | Who | Can | Cannot |
 |---|---|---|
 | The user | open the board (the page's **Open the board** button), watch, approve or reject proposals, close it | — |
-| Dan | `sightglass_status`, `sightglass_ask`, `sightglass_propose` while it is open | open it, close it, apply anything, ask free text |
+| Dan | `sightglass_status`, `sightglass_ask` freely (several kinds in one turn), `sightglass_propose` only after asking the user | open it, close it, apply anything, ask free text |
 | The platform | answer from its own state, in fixed shapes | call a model, write anywhere but its own session log and summary |
 
 There is **no tool that opens the board**. Only `POST /jarvis-sightglass/session` from the page (a
 user action on a tailnet device) creates a session.
+
+## Dan's access (policy, 10 Dec 2026)
+
+Dan may call `sightglass_ask` freely: start with `now`, then ask whichever kinds answer the
+question — `capability`, `tools`, `plugins`, `errors`, `config`, `model`, `logs`, `health`, `ui`,
+`resources`, `code`, `changes`, `secrets`, `sessions`, `trace` — several in one turn. He quotes each
+answer as given.
+
+The permission is read-only. Dan never proposes a change to the board, and never acts on a proposal,
+without asking the user in conversation first; a proposal remains a record for the user's decision.
+If the board is closed, he says so plainly and gives the address instead of guessing what it would
+have said. Findings may be used in Dan's answers and shared with Alfred's jobs and Jeeves's brief.
 
 ## Presence: it closes when you go
 
