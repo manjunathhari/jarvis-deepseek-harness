@@ -23,14 +23,31 @@ and to say "unchecked" when a claim can't be turned into a check.
 ## What it may read
 
 - **Files:** only Dan's own folders: the workspace, the artifacts folder, the document
-  library and `JARVIS_DOCUMENTS_ROOTS`, plus `JARVIS_VERIFY_ROOTS` (colon-separated). Real
-  paths are compared, so a symlink can't lead out. Names that look like keys, tokens or
-  cookies (`.env`, `*.pem`, `*.key`, `id_rsa`, `.credentials*`, `*cookies*`, `secrets/`,
-  `*token*`) are never read, even inside those folders. Search does not follow symlinks.
+  library and `JARVIS_DOCUMENTS_ROOTS`, plus `JARVIS_VERIFY_ROOTS` (colon-separated). `/` is
+  never a root. The first three are created if missing, so relative paths always start in the
+  workspace. Real paths are compared, so a symlink can't lead out; files are opened with
+  `O_NOFOLLOW` and the real path is checked again on the open handle, and search re-checks each
+  folder before listing it and does not follow symlinks.
+- **Never read, inside those folders too** (checked on the path as written and on its real
+  path): `.env*`, `*.pem/.key/.p12/.pfx/.kdbx/.jks/.keystore/.ppk/.asc/.gpg`, `id_rsa/dsa/ed25519/ecdsa`,
+  `.netrc/.npmrc/.pypirc/.pgpass/.git-credentials/.credentials*`, `.ssh/.gnupg/.aws/.docker`,
+  names with a `credential(s)`, `password(s)`/`passwd`, `api/access/private/secret key` or
+  `token(s)` part (`my-token.txt`, `tokens.md`; not `tokenizer.ts`), `*cookie*`, `secrets/`.
+- **Hard links** can't be told apart by any path rule. They need a process on the server to
+  make them, and Dan has no shell.
 - **Web:** public addresses only, using the browser's rules (`browse-policy.ts`): no
   localhost, private, link-local, tailnet (`*.ts.net`, 100.64/10) or Docker names. Every name
-  is resolved first and refused if it points at a private address, and every redirect is
-  checked again (at most 5). GET only.
+  is resolved once (5 s limit) and refused if any answer is private, IPv6 included (parsed to
+  bytes: `::1`, `fc00::/7`, `fe80::/10`, multicast, and IPv4 inside mapped, NAT64, 6to4 and
+  Teredo forms). The connection then goes to exactly those checked addresses (Node's http(s)
+  with a pinned lookup; the name stays for Host and TLS), so DNS rebinding can't swap in
+  127.0.0.1. Every redirect is checked and pinned again (at most 5). GET only; the body is
+  streamed and cut at 200,000 characters.
+- **Quoted text is fenced:** evidence lines from pages and files go through Lookout's
+  injection guard (`lookout/guard.ts`). Instructions aimed at an AI are marked FLAGGED, and the
+  report says the quoted lines are information, not instructions.
+- **No query strings in messages or the log:** a URL is shown as origin + path, with
+  "(query left out)", so a signed link's token isn't stored.
 - **Not the PC folder:** verify runs on the server; files Dan wrote with `fs_write` live on
   the PC or phone. Use `fs_info` / `fs_read` for those.
 
@@ -71,8 +88,11 @@ is still a judgement.
 
 ## Tests
 
-`server/relay/test/verify.test.mjs`: every check kind, folder and symlink escapes, secret
-names, private addresses (also after DNS and after a redirect), command/git refused, all vs
-any, the log (mode, no evidence, filters), and registration through a fake ctx. End to end:
+`server/relay/test/verify.test.mjs` (16): every check kind, folder and symlink escapes,
+secret names on the real path, roots (`/` refused, folders created), private addresses (also
+after DNS, after a redirect, IPv6 forms), the pinned connection, the resolver timeout, the
+body cap, query stripping, flagged evidence, command/git refused, all vs any, the log, and
+registration through a fake ctx. DeepSeek reviewed the first version (10 Dec); its 12
+findings are fixed. End to end:
 `verify: checks a claim in the library, refuses the server outside it and local addresses,
 logs the verdict` in `server/test/fake-pc.mjs`.

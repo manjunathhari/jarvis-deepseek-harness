@@ -36,7 +36,7 @@ import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
 import { PERFORMANCE_RULES, registerPerformanceTool } from './performance.js'
-import { VERIFY_RULES, realRoots, registerVerifyTools } from './verify.js'
+import { VERIFY_RULES, prepareRoots, registerVerifyTools } from './verify.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
@@ -988,7 +988,8 @@ export function apply(ctx: Context): void {
       ...(process.env.JARVIS_VERIFY_ROOTS ?? '').split(':'),
     ]
     registerVerifyTools(ctx, {
-      roots: () => realRoots(verifyDirs),
+      // Workspace first: it is the base for relative paths. The first three folders are created if missing.
+      roots: () => prepareRoots(verifyDirs),
       dir: process.env.JARVIS_VERIFY_DIR ?? join(settings.dshHome, 'verify'),
     })
   }
