@@ -371,3 +371,21 @@ test('a read-back skill is wrapped, and says whether the user approved it', asyn
     await rm(skills, { recursive: true, force: true })
   }
 })
+
+test('reading: a long hand-written name is visible, and Dan gets the procedure without frontmatter or mark', async () => {
+  const { skills } = await scratch()
+  try {
+    const long = `long-${'n'.repeat(60)}`
+    await mkdir(join(skills, long), { recursive: true })
+    await writeFile(join(skills, long, 'SKILL.md'), renderSkill({ name: long, description: 'A long name.', body: '# L' }))
+    assert.ok(listSkills(skills).some(s => s.name === long))
+    assert.ok('text' in readSkill(skills, long))
+    writeSkill(skills, { name: 'clean-one', description: 'Clean read.', body: '# Clean\n\n1. step' })
+    const r = readSkill(skills, 'clean-one')
+    assert.doesNotMatch(r.text, /description:|saved by apprentice/)
+    assert.match(r.text, /# Clean\n\n1\. step\n<\/skill_instructions>$/)
+    assert.ok('error' in checkDraft({ ...GOOD, body: 'Authorization: Basic dXNlcjpwYXNzd29yZDEyMzQ=' }))
+  } finally {
+    await rm(skills, { recursive: true, force: true })
+  }
+})

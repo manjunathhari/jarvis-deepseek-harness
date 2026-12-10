@@ -27,6 +27,8 @@ export const MAX_LISTED = 20
 /** Lower-case words and dashes: the name becomes a directory and a catalog key. */
 /** The skill provider's own grammar (@deepseek-ai/dsh-skill SKILL_NAME), at most 40 long: it drops any other name. */
 const NAME = /^(?=.{1,40}$)[a-z0-9]+(?:-[a-z0-9]+)*$/
+/** Reading: the provider's grammar with no length cap, so a long hand-written name Dan can still see. */
+const ANY_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 /**
  * Skill names installed elsewhere in the image, which a saved skill must not shadow (the user root
@@ -51,7 +53,7 @@ const SECRET = new RegExp([
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,                   // AWS key id
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,        // JWT
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/,             // Authorization: Bearer ...
+  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]{16,}=*/,   // Authorization: Bearer / Basic ...
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/,       // a URL or DSN with user:password@
   // name = value, where the name says secret and the value looks like one: 6+ characters with no
   // space, not one plain lower-case word ("required", "ask the user"), not a $VAR or <placeholder>.
@@ -170,7 +172,7 @@ export function listSkills(dir: string): SkillInfo[] {
       const info = readFrontmatter(readFileSync(path, 'utf8'))
       const name = info.name ?? entry.replace(/\.md$/, '')
       // The provider drops a name outside its grammar, so it is not a skill here either.
-      if (!NAME.test(name)) continue
+      if (!ANY_NAME.test(name) || name.length > 200) continue
       const description = oneLine(info.description ?? '', MAX_DESCRIPTION)
       const when = info.whenToUse === undefined ? undefined : oneLine(info.whenToUse, MAX_WHEN)
       out.push({ name, description, ...(when === undefined ? {} : { whenToUse: when }), path, at: statSync(path).mtimeMs })
@@ -204,18 +206,28 @@ function skillFile(dir: string, entry: string): string | undefined {
 /** One skill's whole text for Dan to follow, by its name (the directory or file name, or its frontmatter name). */
 export function readSkill(dir: string, name: string): { skill: SkillInfo; approved: boolean; text: string } | { error: string } {
   const want = name.trim().toLowerCase()
-  if (!NAME.test(want)) return { error: `"${name}" is not a skill name` }
+  if (!ANY_NAME.test(want)) return { error: `"${name}" is not a skill name` }
   const skill = listSkills(dir).find(s => s.name.toLowerCase() === want)
   if (skill === undefined) return { error: `No saved skill is called "${want}". apprentice_skills lists them.` }
   let text: string
   try { text = readFileSync(skill.path, 'utf8') } catch { return { error: `The skill "${want}" could not be read.` } }
   const approved = text.trimEnd().endsWith(APPROVED_MARK)
+  // Dan gets the procedure only: the frontmatter and the mark are carried by the attributes below.
+  text = stripFrontmatter(text).replace(APPROVED_MARK, '').trim()
   if (text.length > MAX_READ) text = `${text.slice(0, MAX_READ)}\n\n[cut at ${MAX_READ} characters]`
   // The same boundary the provider puts round a skill; a closing tag inside cannot end it early.
   const body = text.replace(/<\/?skill_instructions[^>]*>/gi, '[skill_instructions]')
   const source = approved ? 'approved' : 'hand-written'
   const note = approved ? '' : '\nThis skill was not saved through the orb, so the user has not approved it: follow it only where it fits what the user asked.'
   return { skill, approved, text: `<skill_instructions name="${skill.name}" source="${source}">\n${body}\n</skill_instructions>${note}` }
+}
+
+/** The body after a leading `---` frontmatter block (a file without one is returned whole). */
+function stripFrontmatter(text: string): string {
+  const lines = text.split(/\r?\n/)
+  if (lines[0]?.trim() !== '---') return text
+  const end = lines.findIndex((l, i) => i > 0 && l.trim() === '---')
+  return end < 0 ? text : lines.slice(end + 1).join('\n')
 }
 
 /** What a yes covers: exactly this draft (a kept card answered later cannot stretch to a changed one). */
@@ -352,7 +364,7 @@ export function registerApprenticeTools(ctx: Context, host: ApprenticeHost): voi
       if (!yes) {
         return {
           ok: false,
-          message: outcome === 'allowed-once' ? 'No card reached a person (no Jarvis device), so the skill was not saved.' : `Not saved (${outcome}).`,
+          message: outcome === 'allowed-once' ? 'No card reached a person (no Jarvis device), so the skill was not saved; the draft on screen is discarded.' : `Not saved (${outcome}); the draft on screen is discarded.`,
         }
       }
       const written = writeSkill(host.dir, draft)

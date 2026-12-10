@@ -197,3 +197,16 @@ read back).
 6. Module-written files end with `APPROVED_MARK`; `apprentice_skills({name})` wraps the text in
    `<skill_instructions name source="approved|hand-written">` (a closing tag inside is defused) and
    tells Dan when a skill was not approved on the orb.
+
+### Second pass (Manj, 10 Dec 2026): no must-fix; low should-fixes done
+
+- Reading uses the provider's grammar with no 40 cap (writing keeps 40), so a long hand-written
+  name is visible to Dan as it is in the admin chat.
+- `readSkill` gives Dan the procedure only: frontmatter and the approval mark are stripped (the
+  `source` attribute and note carry provenance).
+- `Basic …` joins the `Bearer …` rule.
+- A refused or unanswered card says the draft on screen is discarded.
+- Kept as is: INSTALLED_SKILLS stays a reviewed list with its sources and a test; the e2e's
+  "no second card" check runs after the re-run turn has ended (a card would block that turn, so
+  the window is only a margin); card-voice's rerunText wording is shared with every tool and
+  errs on the safe side.
