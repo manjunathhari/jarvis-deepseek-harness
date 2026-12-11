@@ -255,6 +255,10 @@ pub struct BriefStory {
     pub outlets: u32,
     /// The outlet's own summary of this article, or empty (never another outlet's words).
     pub summary: String,
+    /// The tile the story's own address files it under ("world", "india", "local", "sport"), or empty.
+    pub section: String,
+    /// The tile whose feed brought it, when its section moved it to another; else empty.
+    pub arrived_in: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -277,41 +281,128 @@ pub struct BriefSource {
     pub tiles: Vec<BriefTile>,
 }
 
+/// The tile a story's own address files it under ("news/international" is world), or None when
+/// the address names no section. Only the folders count, never the story's own slug.
+pub fn url_section(url: &str) -> Option<&'static str> {
+    let path = url.split("://").nth(1).unwrap_or(url);
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let mut parts: Vec<&str> = path.split('/').skip(1).filter(|p| !p.is_empty()).collect();
+    // The last part is the article itself (a slug or an id), unless the address ends in "/".
+    if !path.ends_with('/') {
+        parts.pop();
+    }
+    // A folder with many hyphens is a slug ("war-in-the-region"), not a section.
+    let folders: Vec<String> = parts.iter().filter(|p| p.matches('-').count() <= 2).map(|p| p.to_ascii_lowercase()).collect();
+    let has = |names: &[&str]| folders.iter().any(|f| names.iter().any(|n| f == n || f.split('-').any(|w| w == *n)));
+    if has(&["sport", "sports", "cricket", "football", "tennis", "hockey", "olympics", "ipl"]) {
+        return Some("sport");
+    }
+    if has(&["bengaluru", "bangalore", "karnataka", "mysuru", "mysore", "mangaluru", "hubballi"]) {
+        return Some("local");
+    }
+    if has(&["india", "national", "nation"]) {
+        return Some("india");
+    }
+    if has(&["world", "international", "global", "asia", "europe", "africa", "americas", "us", "uk", "middle-east", "middleeast"]) {
+        return Some("world");
+    }
+    None
+}
+
+/// Pieces the brief never reads: lifestyle and travel, "best places" and listicles,
+/// horoscopes, photo galleries, live blogs, and a headline that asks a question.
+pub fn brief_excluded(title: &str, url: &str) -> Option<&'static str> {
+    let t = title.trim();
+    let lower = t.to_lowercase();
+    let path = url.split("://").nth(1).unwrap_or(url).to_ascii_lowercase();
+    let folders: Vec<&str> = path.split(['?', '#']).next().unwrap_or("").split('/').skip(1).collect();
+    let folder_has = |names: &[&str]| folders.iter().take(folders.len().saturating_sub(1)).filter(|f| f.matches('-').count() <= 2).any(|f| names.iter().any(|n| f == n || f.split('-').any(|w| w == *n)));
+    if folder_has(&["lifestyle", "life-and-style", "life", "travel", "food", "fashion", "wellness", "relationships"]) {
+        return Some("lifestyle or travel");
+    }
+    if folder_has(&["horoscope", "horoscopes", "astrology", "zodiac"]) || lower.contains("horoscope") || lower.contains("zodiac sign") {
+        return Some("horoscope");
+    }
+    if folder_has(&["photos", "photo", "gallery", "galleries", "pictures", "in-pictures", "picture-gallery", "slideshow", "web-stories", "webstories"])
+        || lower.starts_with("in pictures") || lower.starts_with("photos:") || lower.contains("in photos")
+    {
+        return Some("photo gallery");
+    }
+    if folder_has(&["live", "liveblog", "live-updates", "live-news"]) || lower.contains("live updates") || lower.contains("live blog") || lower.starts_with("live:") || lower.contains("as it happened") || lower.contains("live news") {
+        return Some("live blog");
+    }
+    if lower.contains("best places") || lower.contains("places to visit") || lower.contains("things to do") {
+        return Some("best places");
+    }
+    let mut w = lower.split_whitespace();
+    if let (Some(first), Some(second)) = (w.next(), w.next()) {
+        let number = first.chars().all(|c| c.is_ascii_digit()) || ["five", "six", "seven", "eight", "nine", "ten", "top"].contains(&first);
+        let listy = ["best", "things", "ways", "places", "reasons", "tips", "foods", "dishes", "destinations", "signs", "habits", "secrets", "facts", "must-visit", "must-try"];
+        if number && (listy.contains(&second) || lower.split_whitespace().nth(2).is_some_and(|x| listy.contains(&x))) {
+            return Some("listicle");
+        }
+    }
+    if t.ends_with('?') {
+        return Some("a question for a headline");
+    }
+    None
+}
+
 /// The stories for the written brief: the most-covered story, then each tile's top three
-/// by coverage and then freshness. A story is used once in the whole brief.
+/// by coverage and then freshness. A story is used once in the whole brief. Tile membership
+/// is checked, not trusted: a story whose own address files it under another tile's section
+/// moves to that tile (foreign news in the India feed goes to world). Lifestyle, listicles,
+/// horoscopes, galleries, live blogs and question headlines are left out.
 pub fn brief_source(sources: &Sources, states: &HashMap<String, FeedState>, top: Option<&TopStory>, now: i64) -> BriefSource {
     let summary_of = |h: &Headline| -> String {
         states
             .values()
             .flat_map(|s| s.items.iter())
             .find(|i| i.headline.url == h.url && i.headline.source == h.source)
-            .map(|i| clean_text(&i.summary, 400))
+            .map(|i| clean_text(&i.summary, 600))
             .unwrap_or_default()
     };
     let mut used: Vec<BTreeSet<String>> = Vec::new();
     let top_story = top.filter(|t| !t.title.is_empty()).map(|t| {
         used.push(words(&t.title));
         let first = t.outlets.first();
+        let url = first.map(|o| o.url.clone()).unwrap_or_default();
         BriefStory {
             title: clean_text(&t.title, 200),
             source: first.map(|o| clean_text(&o.name, 60)).unwrap_or_default(),
-            url: first.map(|o| o.url.clone()).unwrap_or_default(),
+            section: url_section(&url).unwrap_or("").into(),
+            url,
             published: t.as_of,
             outlets: t.outlet_count,
-            summary: clean_text(&t.summary, 400),
+            summary: clean_text(&t.summary, 600),
+            arrived_in: String::new(),
         }
     });
-    let mut tiles = Vec::new();
-    for (scope, label) in BRIEF_TILES {
-        if !known_scope(sources, scope) {
-            continue;
-        }
+    // Every tile's candidates first, so a story can move to the tile its section names.
+    let scopes: Vec<(&str, &str)> = BRIEF_TILES.iter().copied().filter(|(scope, _)| known_scope(sources, scope)).collect();
+    let mut pools: HashMap<&str, Vec<(Headline, &str)>> = HashMap::new();
+    let mut feeds = Vec::new();
+    for (scope, _) in &scopes {
         let feed = build_feed(sources, states, scope, 20);
-        let mut leads: Vec<Headline> = feed.items.into_iter().filter(|h| h.published == 0 || now - h.published <= BRIEF_MAX_AGE).collect();
+        for h in feed.items.iter().filter(|h| h.published == 0 || now - h.published <= BRIEF_MAX_AGE) {
+            if brief_excluded(&h.title, &h.url).is_some() {
+                continue;
+            }
+            let home: &str = match url_section(&h.url) {
+                Some(section) if scopes.iter().any(|(s, _)| *s == section) => scopes.iter().find(|(s, _)| *s == section).map(|(s, _)| *s).unwrap_or(scope),
+                _ => scope,
+            };
+            pools.entry(home).or_default().push((h.clone(), *scope));
+        }
+        feeds.push((*scope, feed.as_of, feed.stale));
+    }
+    let mut tiles = Vec::new();
+    for (scope, label) in scopes {
+        let mut leads = pools.remove(scope).unwrap_or_default();
         // Most covered first, then newest (sort is stable).
-        leads.sort_by(|a, b| b.outlets.cmp(&a.outlets).then(b.published.cmp(&a.published)));
+        leads.sort_by(|a, b| b.0.outlets.cmp(&a.0.outlets).then(b.0.published.cmp(&a.0.published)));
         let mut stories = Vec::new();
-        for h in leads {
+        for (h, arrived) in leads {
             if stories.len() == BRIEF_PER_TILE {
                 break;
             }
@@ -321,9 +412,19 @@ pub fn brief_source(sources: &Sources, states: &HashMap<String, FeedState>, top:
             }
             used.push(w);
             let summary = summary_of(&h);
-            stories.push(BriefStory { title: clean_text(&h.title, 200), source: clean_text(&h.source, 60), url: h.url.clone(), published: h.published, outlets: h.outlets.max(1), summary });
+            stories.push(BriefStory {
+                title: clean_text(&h.title, 200),
+                source: clean_text(&h.source, 60),
+                url: h.url.clone(),
+                published: h.published,
+                outlets: h.outlets.max(1),
+                summary,
+                section: url_section(&h.url).unwrap_or("").into(),
+                arrived_in: if arrived == scope { String::new() } else { arrived.into() },
+            });
         }
-        tiles.push(BriefTile { scope: scope.into(), label: label.into(), as_of: feed.as_of, stale: feed.stale, stories });
+        let (as_of, stale) = feeds.iter().find(|f| f.0 == scope).map(|f| (f.1, f.2)).unwrap_or((0, true));
+        tiles.push(BriefTile { scope: scope.into(), label: label.into(), as_of, stale, stories });
     }
     BriefSource { as_of: now, top: top_story, top_as_of: top.map(|t| t.as_of).unwrap_or(0), tiles }
 }
@@ -398,6 +499,54 @@ mod tests {
         assert_eq!(i.len(), 1, "the Portugal storm was already used in World: {i:?}");
         assert_eq!(i[0].title, "Parliament passes the new data bill");
         assert_eq!(b.tiles.iter().map(|t| t.scope.as_str()).collect::<Vec<_>>(), ["world", "india", "local", "sport"]);
+    }
+
+    #[test]
+    fn sections_come_from_the_folders_not_the_slug() {
+        assert_eq!(url_section("https://www.thehindu.com/news/international/war-in-india-region/article1.ece"), Some("world"));
+        assert_eq!(url_section("https://www.thehindu.com/news/national/karnataka/bills-adopted/article2.ece"), Some("local"));
+        assert_eq!(url_section("https://www.thehindu.com/news/national/some-story/article3.ece"), Some("india"));
+        assert_eq!(url_section("https://www.ndtv.com/world-news/some-story-123"), Some("world"));
+        assert_eq!(url_section("https://www.thehindu.com/sport/cricket/india-win/article4.ece"), Some("sport"));
+        assert_eq!(url_section("https://www.theguardian.com/world/2026/dec/11/india-floods"), Some("world"));
+        assert_eq!(url_section("https://www.bbc.com/news/articles/c0abc"), None);
+        assert_eq!(url_section("https://news.google.com/rss/articles/CBMi"), None);
+    }
+
+    #[test]
+    fn the_brief_leaves_out_soft_pieces() {
+        assert!(brief_excluded("Ten best places to visit in Coorg this winter", "https://x.example/travel/coorg").is_some());
+        assert!(brief_excluded("7 things to do in Mysuru", "https://x.example/news/a").is_some());
+        assert!(brief_excluded("Horoscope today: what the stars say", "https://x.example/news/b").is_some());
+        assert!(brief_excluded("In pictures: Hornbill festival", "https://x.example/news/c").is_some());
+        assert!(brief_excluded("Parliament session live updates", "https://x.example/news/d").is_some());
+        assert!(brief_excluded("Is the monsoon over for good?", "https://x.example/news/e").is_some());
+        assert!(brief_excluded("Fashion week opens", "https://x.example/lifestyle/fashion/f").is_some());
+        assert_eq!(brief_excluded("3 killed as bus overturns near Hassan", "https://x.example/news/g"), None);
+        assert_eq!(brief_excluded("Parliament passes the new data bill", "https://www.thehindu.com/news/national/data-bill/article5.ece"), None);
+    }
+
+    #[test]
+    fn a_story_filed_under_world_leaves_the_india_tile() {
+        let sources = Sources::load().unwrap();
+        let now = now_s();
+        let india = feeds_for(&sources, "india");
+        let mut foreign = item("Ceasefire talks resume in Cairo", &india[0].source, now - 10);
+        foreign.headline.url = "https://www.thehindu.com/news/international/ceasefire-talks/article9.ece".into();
+        let mut home = item("Parliament passes the new data bill", &india[0].source, now - 20);
+        home.headline.url = "https://www.thehindu.com/news/national/data-bill/article8.ece".into();
+        let gallery = item("In pictures: the Republic Day rehearsal", &india[0].source, now - 5);
+        let mut states = HashMap::new();
+        states.insert(india[0].url.clone(), FeedState { items: vec![foreign, home, gallery], ok_at: now, error: None });
+        let b = brief_source(&sources, &states, None, now);
+        let tile = |s: &str| b.tiles.iter().find(|t| t.scope == s).unwrap().stories.clone();
+        let i = tile("india");
+        assert_eq!(i.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Parliament passes the new data bill"], "the gallery is out, the Cairo story moved");
+        let w = tile("world");
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].title, "Ceasefire talks resume in Cairo");
+        assert_eq!(w[0].section, "world");
+        assert_eq!(w[0].arrived_in, "india");
     }
 
     #[test]

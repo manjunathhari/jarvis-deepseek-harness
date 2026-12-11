@@ -121,6 +121,45 @@ test('more on that asks Dan about the headline being read, then carries on', asy
   assert.equal(runner.phase, 'reading')
 })
 
+test('the written brief: a pause after each held part until "carry on"; late additions come before the close', async () => {
+  const held = structuredClone(REVIEW)
+  held.segments[1].hold = true
+  let asked = 0
+  const { runner, said, cmds, clock: c, lastId } = setup({
+    fetch: async () => structuredClone(held),
+    late: () => { asked++; return [{ kind: 'since', label: 'Since the brief', tile: '', channel: '', lines: [line('Since six forty — something new.')] }] },
+  })
+  await runner.start('pc', 5)
+  for (let i = 0; i < 3; i++) { runner.spoken(lastId()); await c.advance(GAP_MS) }
+  assert.equal(said.at(-1), 'Story B, from NPR.')
+  runner.spoken(lastId()); await c.advance(GAP_MS)
+  assert.equal(runner.phase, 'paused', 'stands before India')
+  assert.equal(said.at(-1), 'Story B, from NPR.')
+  assert.match(cmds.at(-1).title, /Next: India/)
+  await c.advance(60_000)
+  assert.equal(said.at(-1), 'Story B, from NPR.', 'waits as long as it takes')
+  assert.match(await runner.command('resume'), /Carrying on/)
+  assert.equal(said.at(-1), 'Here in India.')
+  runner.spoken(lastId()); await c.advance(GAP_MS)
+  runner.spoken(lastId()); await c.advance(GAP_MS)
+  assert.equal(said.at(-1), 'Since six forty — something new.')
+  assert.equal(asked, 1)
+  runner.spoken(lastId()); await c.advance(GAP_MS)
+  assert.equal(said.at(-1), 'That is the morning. Shall I put on NDTV 24x7 live?')
+  assert.equal(asked, 1, 'asked once per review')
+})
+
+test('"skip" at a held pause reads the part ahead rather than skipping it', async () => {
+  const held = structuredClone(REVIEW)
+  held.segments[1].hold = true
+  const { runner, said, clock: c, lastId } = setup({ fetch: async () => structuredClone(held) })
+  await runner.start('pc', 5)
+  for (let i = 0; i < 4; i++) { runner.spoken(lastId()); await c.advance(GAP_MS) }
+  assert.equal(runner.phase, 'paused')
+  assert.match(await runner.command('next'), /On to India/)
+  assert.equal(said.at(-1), 'Here in India.')
+})
+
 test('the closing offer plays the channel on yes, or ends quietly', async () => {
   const a = setup()
   await a.runner.start('phone', 5)

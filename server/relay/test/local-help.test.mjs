@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  ARCHIVE_DAYS, BriefArchive, BriefStore, Busy, CLOSINGS, DanCheck, MAX_SINCE, OllamaWriter, SINCE_OPTIONS, TEST_STORY,
-  briefName, briefReview, checkPassage, closingOf, due, healthCheck, parseNumbered, parseVerdicts, passageOptions,
-  sentences, spokenTime, startMinute, tidy, writeBrief, writeSince, writerRequest,
+  ARCHIVE_DAYS, BriefArchive, BriefStore, Busy, DanCheck, MAX_SINCE, OllamaWriter, SINCE_OPTIONS, TEST_STORY,
+  briefName, briefReview, checkPassage, due, findPassage, gather, healthCheck, lateLines, parseNumbered, parseParagraph, parseVerdicts,
+  passageOptions, sentences, sourceText, spokenTime, startMinute, storyRequest, tidy, writeBrief, writeSince, writerRequest,
 } from '../src/local-help.ts'
 import { MorningSettingsStore, checkChange } from '../src/morning-schedule.ts'
 import { parseClientFrame } from '../src/protocol.ts'
@@ -20,8 +20,28 @@ const ist = (hh, mm = 0) => Date.UTC(2026, 11, 11, hh, mm) - 330 * 60_000
 const sec = ms => Math.floor(ms / 1000)
 
 const STORM = { title: 'Storm hits Kerala coast, 12 dead', source: 'The Hindu', url: 'https://thehindu.com/storm', published: sec(ist(6)), outlets: 3, summary: 'Cyclone Asha made landfall near Kochi. Officials said 12 people died and 3,400 were moved to relief camps.' }
-const STORM_OK = 'Cyclone Asha has hit the Kerala coast near Kochi, The Hindu reports. Officials said 12 people died, and 3,400 were moved to relief camps.'
+const STORM_OK = 'The Hindu reports that Cyclone Asha has made landfall near Kochi on the Kerala coast. Officials said 12 people died, and 3,400 people were moved to relief camps.'
 const LOOSE = { ...passageOptions(STORM), words: [10, 70] }
+
+/** An article's opening, as read at gather time: enough for the full length. */
+const ARTICLE_TEXT = [
+  'The Karnataka Cabinet on Thursday approved a plan to build 120 new primary health centres across the State at a cost of Rs 1,450 crore.',
+  'Health Minister Dinesh Gundu Rao said the centres would be built in taluks where the nearest clinic is more than 15 km away.',
+  'Each centre will have two doctors, four nurses and a pharmacy that stays open until 10 pm.',
+  'The first 40 centres are to open in Kalaburagi, Raichur and Yadgir, where the State has the fewest doctors for every thousand people.',
+  'The Minister said the money would come from the State budget and from the National Health Mission in equal parts.',
+  'Opposition leader R. Ashoka welcomed the plan but asked the government to fill the 2,300 vacant posts in existing centres first.',
+  'Work on the first centres is to begin within three months, the Minister said, and the government will publish a list of sites next week.',
+].join(' ')
+const CLINICS = { title: 'Karnataka to build 120 primary health centres', source: 'The Hindu', url: 'https://www.thehindu.com/news/national/karnataka/clinics/article1.ece', published: sec(ist(6)), outlets: 2, summary: 'The State will build 120 primary health centres.', section: 'local', text: ARTICLE_TEXT }
+const CLINICS_OK = [
+  'The Hindu reports that the Karnataka Cabinet has approved a plan to build 120 new primary health centres across the State at a cost of Rs 1,450 crore.',
+  'Health Minister Dinesh Gundu Rao said the centres would be built in taluks where the nearest clinic is more than 15 km away.',
+  'Each centre will have two doctors, four nurses and a pharmacy that stays open until 10 pm.',
+  'The first 40 centres are to open in Kalaburagi, Raichur and Yadgir, where the State has the fewest doctors for every thousand people.',
+  'The Minister said the money would come from the State budget and from the National Health Mission in equal parts.',
+  'Opposition leader R. Ashoka welcomed the plan but asked the government to fill the 2,300 vacant posts in existing centres first.',
+].join(' ')
 
 // ── the code check (rules 2 to 4) ──────────────────────────────────────
 
@@ -29,52 +49,63 @@ test('a passage that keeps to the source passes', () => {
   assert.equal(checkPassage(STORM_OK, STORM, LOOSE), undefined)
 })
 
+test('with the article read, a story gets 130 to 170 words in four to six sentences; with a short summary, a shorter honest range', () => {
+  assert.deepEqual(passageOptions(CLINICS), { words: [130, 170], sentences: [4, 6], outletEarly: true })
+  assert.equal(checkPassage(CLINICS_OK, CLINICS, passageOptions(CLINICS)), undefined)
+  assert.match(checkPassage(CLINICS_OK.split('. ').slice(0, 3).join('. ') + '.', CLINICS, passageOptions(CLINICS)), /too short/)
+  const short = passageOptions(STORM)
+  assert.ok(short.words[0] < 130 && short.words[1] < 130, `a two-sentence summary cannot honestly fill 150 words: ${short.words}`)
+  assert.equal(checkPassage(STORM_OK, STORM, short), undefined)
+  assert.equal(sourceText(CLINICS), ARTICLE_TEXT)
+  assert.equal(sourceText(STORM), STORM.summary)
+})
+
 test('the code check refuses invented numbers, rounding, number words, dates and names', () => {
-  assert.match(checkPassage('Cyclone Asha has hit the Kerala coast near Kochi, The Hindu reports. Officials said 12 people died, and 3,500 were moved.', STORM, LOOSE), /number 3,500/)
-  assert.match(checkPassage('Cyclone Asha has hit the Kerala coast near Kochi, The Hindu reports. Officials said 12 people died, and about three thousand were moved.', STORM, LOOSE), /number word "three"/)
-  assert.match(checkPassage('Cyclone Asha hit the Kerala coast near Kochi on Tuesday, The Hindu reports. Officials said 12 people died.', STORM, LOOSE), /date "tuesday"/)
-  assert.match(checkPassage('Cyclone Asha hit the Kerala coast near Kochi last night, The Hindu reports. Officials said 12 people died.', STORM, LOOSE), /date "last night"/)
-  assert.match(checkPassage('Cyclone Asha hit the Kerala coast near Kochi, The Hindu reports. Chief Minister Vijayan said 12 people died.', STORM, LOOSE), /name "Minister"|name "Vijayan"/)
-  assert.match(checkPassage('Cyclone Asha hit the Kerala coast near Kochi and Mangalore, The Hindu reports. Officials said 12 people died.', STORM, LOOSE), /name "Mangalore"/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha has hit the Kerala coast near Kochi. Officials said 12 people died, and 3,500 were moved.', STORM, LOOSE), /number 3,500/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha has hit the Kerala coast near Kochi. Officials said 12 people died, and about three thousand were moved.', STORM, LOOSE), /number word "three"/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha hit the Kerala coast near Kochi on Tuesday. Officials said 12 people died.', STORM, LOOSE), /date "tuesday"/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha hit the Kerala coast near Kochi last night. Officials said 12 people died.', STORM, LOOSE), /date "last night"/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha hit the Kerala coast near Kochi. Chief Minister Vijayan said 12 people died.', STORM, LOOSE), /name "Minister"|name "Vijayan"/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha hit the Kerala coast near Kochi and Mangalore. Officials said 12 people died.', STORM, LOOSE), /name "Mangalore/)
 })
 
-test('the code check refuses "according to", the outlet twice or late, chatter, links and odd lengths', () => {
+test('the outlet: once, early, as a tag; never trailing, never "according to"', () => {
+  assert.equal(checkPassage("The Hindu's report from Kochi says Cyclone Asha has hit the Kerala coast. Officials said 12 people died.", STORM, LOOSE), undefined)
+  assert.match(checkPassage('Cyclone Asha has made landfall near Kochi, reports The Hindu. Officials said 12 people died.', STORM, LOOSE), /trails/)
+  assert.match(checkPassage('Cyclone Asha has made landfall near Kochi and officials said that 12 people died there, The Hindu says, in the town. Relief camps are open.', STORM, LOOSE), /not named early/)
   assert.match(checkPassage('According to The Hindu, Cyclone Asha has hit the Kerala coast near Kochi. Officials said 12 people died.', STORM, LOOSE), /banned phrase/i)
-  assert.match(checkPassage('Cyclone Asha has hit the Kerala coast near Kochi, the report says. Officials said 12 people died, The Hindu adds.', STORM, LOOSE), /banned phrase/)
-  assert.match(checkPassage('Cyclone Asha has hit the Kerala coast near Kochi, The Hindu reports. Officials told The Hindu that 12 people died.', STORM, LOOSE), /more than once/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha has hit the Kerala coast near Kochi. Officials told The Hindu that 12 people died.', STORM, LOOSE), /more than once/)
   assert.match(checkPassage('Cyclone Asha has hit the Kerala coast near Kochi. Officials told The Hindu that 12 people died.', STORM, LOOSE), /not named in the first sentence/)
-  assert.match(checkPassage('The Hindu says Cyclone Asha has hit the Kerala coast near Kochi with great force. Officials said 12 people died.', STORM, LOOSE), /not at the end of the first sentence/)
   assert.match(checkPassage('Cyclone Asha has hit the Kerala coast near Kochi. Officials said 12 people died.', STORM, LOOSE), /not named/)
-  assert.match(checkPassage('Sure! Cyclone Asha has hit the Kerala coast near Kochi, The Hindu reports. Officials said 12 died.', STORM, LOOSE), /not a news passage/)
-  assert.match(checkPassage('See https://thehindu.com for Cyclone Asha, The Hindu reports. Officials said 12 people died.', STORM, LOOSE), /link/)
-  assert.match(checkPassage(STORM_OK, STORM, passageOptions(STORM)), /too short/, 'a story with a summary needs 35 words')
-  assert.match(checkPassage('Cyclone Asha has hit Kochi, The Hindu reports. Officials said 12 people died. Camps opened. Roads closed.', STORM, LOOSE), /4 sentences/)
 })
 
-test('the closing phrase never repeats twice in a row', () => {
-  assert.equal(closingOf(STORM_OK, 'The Hindu'), 'reports')
-  assert.equal(closingOf('A thing happened, the BBC has the story. More.', 'BBC'), 'has the story')
-  const o = { ...passageOptions(STORM, 'reports'), words: [10, 70] }
-  assert.match(checkPassage(STORM_OK, STORM, o), /same closing phrase/)
-  assert.equal(checkPassage(STORM_OK.replace('reports', 'has the story'), STORM, o), undefined)
+test('no shrugs, no padding by saying it again, no chatter, no links, no odd lengths', () => {
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha has hit Kochi. The storm has been described as severe, and 12 people died.', STORM, LOOSE), /banned phrase "has been described as"/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha has hit Kochi. People are advised to stay away, and 12 people died.', STORM, LOOSE), /banned phrase/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha has reportedly hit Kochi, and 12 people died.', STORM, LOOSE), /banned phrase/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha made landfall near Kochi on the Kerala coast. Cyclone Asha made landfall near Kochi, on the coast of Kerala.', STORM, LOOSE), /repeats sentence 1/)
+  assert.match(checkPassage('Sure! The Hindu reports that Cyclone Asha has hit Kochi. Officials said 12 died.', STORM, LOOSE), /not a news passage/)
+  assert.match(checkPassage('The Hindu reports, at https://thehindu.com, that Cyclone Asha hit Kochi. Officials said 12 people died.', STORM, LOOSE), /link/)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha has hit Kochi. Officials said 12 people died.', STORM, passageOptions(STORM)), /too short/)
 })
 
-test('a story with no summary gets a shorter passage from the headline alone', () => {
+test('a story with no summary gets a short passage from the headline alone', () => {
   const bare = { ...STORM, summary: '' }
-  assert.equal(checkPassage('A storm has hit the Kerala coast, and 12 people are dead, The Hindu reports.', bare, passageOptions(bare)), undefined)
-  assert.match(checkPassage('Cyclone Asha has hit the Kerala coast, and 12 people are dead, The Hindu reports.', bare, passageOptions(bare)), /name "Asha"/)
+  assert.equal(checkPassage('The Hindu reports that a storm has hit the Kerala coast, and 12 people are dead.', bare, passageOptions(bare)), undefined)
+  assert.match(checkPassage('The Hindu reports that Cyclone Asha has hit the Kerala coast, and 12 people are dead.', bare, passageOptions(bare)), /name "(Cyclone|Asha)"/)
 })
 
 test('since lines: one sentence, the outlet once anywhere', () => {
-  assert.equal(checkPassage('The Hindu reports that Cyclone Asha has hit the Kerala coast near Kochi, and 12 people died.', STORM, SINCE_OPTIONS), undefined)
+  assert.equal(checkPassage('Cyclone Asha has hit the Kerala coast near Kochi and 12 people died, The Hindu reports.', STORM, SINCE_OPTIONS), undefined)
   assert.match(checkPassage('Cyclone Asha hit Kochi. Officials said 12 people died. Camps opened, The Hindu reports.', STORM, SINCE_OPTIONS), /3 sentences/)
 })
 
 test('sentences split on full stops followed by a capital, not inside figures', () => {
   assert.deepEqual(sentences('It rose 3.5 percent, the BBC reports. Markets were calm.'), ['It rose 3.5 percent, the BBC reports.', 'Markets were calm.'])
+  assert.equal(sentences('Opposition leader R. Ashoka spoke. Dr. Rao replied.').length, 2, 'initials and titles do not end a sentence')
 })
 
-// ── times in words (rules 9 and 11) ────────────────────────────────────
+// ── times in words (rules 11 and 13) ───────────────────────────────────
 
 test('times are said the way people say them', () => {
   assert.equal(spokenTime(7, 0), "seven o'clock")
@@ -88,17 +119,20 @@ test('times are said the way people say them', () => {
 
 // ── the writer and Dan's check ─────────────────────────────────────────
 
-test('numbered answers parse, run-on lines join, thinking is dropped, text is tidied', () => {
+test('answers parse: numbered lines for additions, one paragraph for a story; thinking dropped, text tidied', () => {
   const m = parseNumbered('<think>hmm</think>\n1. "First passage, the BBC reports.\nIt goes on"\n2) Second\n1. duplicate\nnoise')
   assert.equal(m.get(1), 'First passage, the BBC reports. It goes on.')
   assert.equal(m.get(2), 'Second.')
+  assert.equal(parseParagraph('<think>x</think>\nParagraph: "The BBC reports that it rained.\nIt stopped"'), 'The BBC reports that it rained. It stopped.')
   assert.equal(tidy('  "Hello"  '), 'Hello.')
 })
 
-test('the writer request gives headline, summary, outlet and ending as data', () => {
-  const r = writerRequest('World', [{ title: STORM.title, source: STORM.source, summary: STORM.summary, ending: 'reports' }, { title: 'X', source: 'BBC', summary: '' }])
-  assert.match(r, /1\. HEADLINE: Storm hits Kerala coast, 12 dead\n {3}SUMMARY: Cyclone Asha[^\n]*\n {3}OUTLET: The Hindu\n {3}ENDING: reports/)
-  assert.match(r, /2\. HEADLINE: X\n {3}SUMMARY: \(none\)\n {3}OUTLET: BBC\nAnswer:$/)
+test('the writer request gives the headline, outlet, the gathered text and the length, as data', () => {
+  const r = storyRequest(CLINICS, passageOptions(CLINICS))
+  assert.match(r, /^HEADLINE: Karnataka to build 120 primary health centres\nOUTLET: The Hindu\nTEXT: The Karnataka Cabinet[^\n]*\nLENGTH: 130 to 170 words, 4 to 6 sentences\nParagraph:$/)
+  assert.match(storyRequest({ ...STORM, summary: '' }, passageOptions({ ...STORM, summary: '' })), /TEXT: \(none\)\nLENGTH: 8 to 70 words, 1 to 3 sentences/)
+  const since = writerRequest('Since', [{ title: 'X', source: 'BBC', summary: '' }])
+  assert.match(since, /1\. HEADLINE: X\n {3}SUMMARY: \(none\)\n {3}OUTLET: BBC\nAnswer:$/)
 })
 
 test("Dan's verdicts: ok, fix, garbage and missing items all handled", () => {
@@ -107,48 +141,52 @@ test("Dan's verdicts: ok, fix, garbage and missing items all handled", () => {
   assert.deepEqual(parseVerdicts('```json\n{"items":[{"i":0,"ok":true}]}\n```', 1), [{ ok: true }])
 })
 
-test('the writer asks Ollama with thinking off and limited threads, and downloads the model once', async () => {
+test('the writer asks Ollama one story at a time, thinking off, limited threads, and downloads the model once', async () => {
   const calls = []
   const fetch = async (url, init) => {
     calls.push({ url, body: JSON.parse(init.body) })
     if (url.endsWith('/api/show')) return new Response('{}', { status: calls.filter(c => c.url.endsWith('/api/show')).length === 1 ? 404 : 200 })
     if (url.endsWith('/api/pull')) return new Response('{"status":"success"}')
-    return new Response(JSON.stringify({ message: { content: `1. ${STORM_OK}` } }))
+    return new Response(JSON.stringify({ message: { content: CLINICS_OK } }))
   }
   const w = new OllamaWriter({ url: 'http://ollama:11434', model: 'qwen3.5:4b', threads: 2, fetch })
   await w.ensure()
   assert.ok(calls.some(c => c.url.endsWith('/api/pull') && c.body.model === 'qwen3.5:4b'))
-  const out = await w.write('World', [{ title: STORM.title, source: STORM.source, summary: STORM.summary, ending: 'reports' }])
+  const out = await w.writeStory(CLINICS, passageOptions(CLINICS))
   const chat = calls.find(c => c.url.endsWith('/api/chat')).body
   assert.equal(chat.think, false)
   assert.equal(chat.options.num_thread, 2)
-  assert.match(chat.messages[0].content, /35 to 70 words/)
-  assert.match(chat.messages[1].content, /SUMMARY: Cyclone Asha/)
-  assert.equal(out.get(1), STORM_OK)
-  await w.write('Since', [{ title: STORM.title, source: STORM.source, summary: '' }], true)
+  assert.ok(chat.options.num_predict >= 170 * 1.5, 'room for a full passage')
+  assert.match(chat.messages[0].content, /early, in a short tag/)
+  assert.match(chat.messages[0].content, /never fill the length/)
+  assert.match(chat.messages[1].content, /LENGTH: 130 to 170 words/)
+  assert.equal(out, CLINICS_OK)
+  await w.write('Since', [{ title: STORM.title, source: STORM.source, summary: '' }])
   assert.match(calls.filter(c => c.url.endsWith('/api/chat')).at(-1).body.messages[0].content, /ONE spoken sentence/)
 })
 
-test("Dan's check calls DeepSeek with the key, JSON mode, and the summary", async () => {
+test("Dan's check calls DeepSeek with the key, JSON mode, the tile, the section and the text", async () => {
   let seen
   const fetch = async (url, init) => { seen = { url, init, body: JSON.parse(init.body) }; return new Response(JSON.stringify({ choices: [{ message: { content: '{"items":[{"i":0,"ok":true}]}' } }] })) }
   const c = new DanCheck({ url: 'https://api.deepseek.com', key: 'sk-x', model: 'deepseek-v4-flash', fetch })
-  assert.deepEqual(await c.check([{ headline: 'H', summary: 'S1', source: 'S', passage: 'P', note: 'n' }]), [{ ok: true }])
+  assert.deepEqual(await c.check([{ headline: 'H', summary: 'S1', source: 'S', passage: 'P', note: 'n', tile: 'India', section: 'world' }]), [{ ok: true }])
   assert.equal(seen.url, 'https://api.deepseek.com/chat/completions')
   assert.equal(seen.init.headers.authorization, 'Bearer sk-x')
   assert.equal(seen.body.response_format.type, 'json_object')
-  assert.match(seen.body.messages[1].content, /"HEADLINE":"H","SUMMARY":"S1","OUTLET":"S","PASSAGE":"P"/)
+  assert.match(seen.body.messages[1].content, /"TILE":"India","SECTION":"world","HEADLINE":"H","TEXT":"S1","OUTLET":"S","PASSAGE":"P"/)
   assert.match(seen.body.messages[0].content, /motive/)
+  assert.match(seen.body.messages[0].content, /another tile/)
+  assert.match(seen.body.messages[0].content, /saying something again/)
 })
 
-// ── writing the brief (rules 1 to 8) ───────────────────────────────────
+// ── writing the brief (rules 1 to 10) ──────────────────────────────────
 
 const story = (title, source, summary, extra = {}) => ({ title, source, url: `https://example.com/${encodeURIComponent(title)}`, published: sec(ist(6, 10)), outlets: 1, summary, ...extra })
-const long = (lead, source, ending, tail) => `${lead}, ${source} ${ending}. ${tail}`
 
 const WORLD1 = story('Ceasefire agreed in Gaza after Cairo talks', 'BBC', 'Israel and Hamas agreed a ceasefire after talks in Cairo. The truce is to start at noon and last for 72 hours while aid lorries move in.', { outlets: 4 })
 const WORLD2 = story('Storm batters Portugal coast', 'NPR', 'Storm Bruno hit the coast of Portugal. Thousands of homes lost power and the airport in Lisbon closed for six hours.')
 const INDIA1 = story('Parliament passes the data protection bill', 'NDTV', 'The Lok Sabha passed the data protection bill by voice vote. The bill sets fines for companies that leak personal data and creates a new board to hear complaints.')
+const LOCAL1 = { ...CLINICS, text: undefined }
 const SPORT1 = story('India win the series in Perth', 'The Hindu', '')
 const SOURCE = {
   asOf: sec(ist(6, 40)),
@@ -157,33 +195,38 @@ const SOURCE = {
   tiles: [
     { scope: 'world', label: 'World', asOf: sec(ist(6, 35)), stale: false, stories: [WORLD2] },
     { scope: 'india', label: 'India', asOf: sec(ist(6, 36)), stale: false, stories: [INDIA1] },
-    { scope: 'local', label: 'Bengaluru and Karnataka', asOf: sec(ist(6, 37)), stale: false, stories: [] },
+    { scope: 'local', label: 'Bengaluru and Karnataka', asOf: sec(ist(6, 37)), stale: false, stories: [LOCAL1] },
     { scope: 'sport', label: 'Sport', asOf: sec(ist(6, 39)), stale: false, stories: [SPORT1] },
   ],
 }
 const GOOD = {
-  'Gaza ceasefire agreed after Cairo talks': e => long('Israel and Hamas have agreed a ceasefire after talks in Cairo', 'the BBC', e, 'The truce is to start at noon and last for 72 hours, and aid lorries are to move in while it holds, which is why so much rests on it.'),
-  'Storm batters Portugal coast': e => long('Storm Bruno has battered the coast of Portugal', 'NPR', e, 'Thousands of homes lost power, and the airport in Lisbon closed for six hours, which left many travellers stranded for much of the day across the region.'),
-  'Parliament passes the data protection bill': e => long('The Lok Sabha has passed the data protection bill by voice vote', 'NDTV', e, 'The bill sets fines for companies that leak personal data, and it creates a new board to hear complaints from people.'),
-  'India win the series in Perth': e => `India have won the series in Perth, The Hindu ${e}.`,
+  'Gaza ceasefire agreed after Cairo talks': 'The BBC reports that Israel and Hamas have agreed a ceasefire after talks in Cairo. The truce is to start at noon and last for 72 hours, while aid lorries move in.',
+  'Storm batters Portugal coast': 'NPR reports that Storm Bruno has battered the coast of Portugal. Thousands of homes lost power there, and the airport in Lisbon closed for six hours.',
+  'Parliament passes the data protection bill': 'NDTV reports that the Lok Sabha has passed the data protection bill by voice vote. The bill sets fines for companies that leak personal data, and it creates a new board to hear complaints.',
+  'Karnataka to build 120 primary health centres': CLINICS_OK,
+  'India win the series in Perth': 'The Hindu reports that India have won the series in Perth.',
 }
 
-function fakeHost({ verdict = () => ({ ok: true }), drafts = (st, ending) => GOOD[st.title](ending), busyAfter = Infinity, source = SOURCE } = {}) {
+function fakeHost({ verdict = () => ({ ok: true }), drafts = st => GOOD[st.title], busyAfter = Infinity, source = SOURCE, read = async url => (url === CLINICS.url ? ARTICLE_TEXT : undefined) } = {}) {
   const log = []
   const archived = []
+  const checked = []
+  const reads = []
   let writes = 0
   let t = ist(6, 40)
   return {
-    log, archived,
+    log, archived, checked, reads,
     host: {
       source: async () => structuredClone(source),
       writer: {
         model: 'qwen3.5:4b',
         ensure: async () => {},
-        write: async (_label, items, since) => { writes++; return new Map(items.map((it, i) => [i + 1, since ? `${it.source} reports that ${it.title.toLowerCase()}.` : drafts(it, it.ending)])) },
+        writeStory: async st => { writes++; return drafts(st) },
+        write: async (_label, items) => { writes++; return new Map(items.map((it, i) => [i + 1, `${it.source} reports that ${it.title.toLowerCase()}.`])) },
       },
-      checker: { model: 'deepseek-v4-flash', check: async items => items.map(verdict) },
+      checker: { model: 'deepseek-v4-flash', check: async items => { checked.push(...items); return items.map(verdict) } },
       busy: () => writes >= busyAfter,
+      read: async url => { reads.push(url); return read(url) },
       now: () => (t += 1000),
       zone: () => ZONE,
       log: m => log.push(m),
@@ -192,27 +235,41 @@ function fakeHost({ verdict = () => ({ ok: true }), drafts = (st, ending) => GOO
   }
 }
 
-test('the brief: most covered first, then each tile; outlets named once; closings never repeat; all stamped and counted', async () => {
+test('the brief: articles read once at gather time, most covered first, then each tile; stamped and counted', async () => {
   const f = fakeHost()
   const b = await writeBrief(f.host)
   assert.equal(b.date, '2026-12-11')
   assert.ok(b.startedAt >= ist(6, 40) && b.writtenAt > b.startedAt)
   assert.equal(b.topGatheredAt, sec(ist(6, 38)))
   assert.ok(b.top, f.log.join('\n'))
-  assert.match(b.top.text, /^Israel and Hamas/)
-  assert.deepEqual(b.tiles.map(t => [t.scope, t.passages.length, t.gatheredAt]), [['world', 1, sec(ist(6, 35))], ['india', 1, sec(ist(6, 36))], ['local', 0, sec(ist(6, 37))], ['sport', 1, sec(ist(6, 39))]], f.log.join('\n'))
-  assert.deepEqual(b.counts, { written: 4, corrected: 0, dropped: 0 })
-  const all = [b.top, ...b.tiles.flatMap(t => t.passages)]
-  assert.deepEqual(all.map(p => closingOf(p.text, p.source)), CLOSINGS.slice(0, 4))
-  assert.equal(f.archived.length, 4)
+  assert.match(b.top.text, /^The BBC reports that Israel and Hamas/)
+  assert.deepEqual(b.tiles.map(t => [t.scope, t.passages.length, t.gatheredAt]), [['world', 1, sec(ist(6, 35))], ['india', 1, sec(ist(6, 36))], ['local', 1, sec(ist(6, 37))], ['sport', 1, sec(ist(6, 39))]], f.log.join('\n'))
+  assert.deepEqual(b.counts, { written: 5, corrected: 0, dropped: 0 })
+  assert.deepEqual(b.articles, { read: 1, of: 5 })
+  assert.equal(f.reads.length, 5, 'each story read once, at gather time')
+  const local = b.tiles.find(t => t.scope === 'local').passages[0]
+  assert.equal(local.article, ARTICLE_TEXT, 'kept for "more on that"')
+  assert.equal(findPassage(b, CLINICS.url), local)
+  assert.equal(f.checked.find(c => c.headline === CLINICS.title).summary, ARTICLE_TEXT, 'Dan checks against what it was written from')
+  assert.equal(f.checked.find(c => c.headline === CLINICS.title).tile, 'Bengaluru and Karnataka')
+  assert.equal(f.archived.length, 5)
   assert.equal(f.archived[0].section, 'Most covered')
+})
+
+test('gathering skips Google News links and keeps the summary when a page cannot be read or says too little', async () => {
+  const stories = [story('A', 'X', 'short.', { url: 'https://news.google.com/rss/articles/abc' }), story('B', 'Y', 'short summary.'), story('C', 'Z', 'short summary.')]
+  const reads = []
+  const host = { read: async url => { reads.push(url); if (url.includes('B')) return 'Cookie notice. Accept all.'; throw new Error('HTTP 403') }, log: () => {} }
+  assert.deepEqual(await gather(host, stories), { read: 0, of: 2 })
+  assert.equal(reads.length, 2)
+  assert.ok(stories.every(s => s.text === undefined))
 })
 
 test("Dan's rewrite replaces a wrong passage; a rewrite that breaks the rules, or no rewrite, drops it", async () => {
   const f = fakeHost({
-    drafts: (st, e) => st.title.includes('Portugal') ? GOOD[st.title](e).replace('six hours', 'many hours') : GOOD[st.title](e),
-    verdict: it => it.headline.includes('Portugal') ? { ok: false, fix: GOOD['Storm batters Portugal coast']('has the story') }
-      : it.headline.includes('Parliament') ? { ok: false, fix: 'The Lok Sabha has passed the data protection bill on Monday, NDTV says. The bill sets fines for companies that leak personal data, and it creates a new board to hear complaints.' }
+    drafts: st => st.title.includes('Portugal') ? GOOD[st.title].replace('six hours', 'many hours') : GOOD[st.title],
+    verdict: it => it.headline.includes('Portugal') ? { ok: false, fix: GOOD['Storm batters Portugal coast'] }
+      : it.headline.includes('Parliament') ? { ok: false, fix: 'NDTV reports that the Lok Sabha passed the data protection bill on Monday by voice vote. The bill sets fines for companies that leak personal data, and it creates a new board.' }
       : it.headline.includes('Perth') ? { ok: false } : { ok: true },
   })
   const b = await writeBrief(f.host)
@@ -221,13 +278,13 @@ test("Dan's rewrite replaces a wrong passage; a rewrite that breaks the rules, o
   assert.equal(world.fixed, true)
   assert.match(world.text, /six hours/)
   assert.equal(b.tiles.find(t => t.scope === 'india').passages.length, 0, 'the rewrite adds a day: dropped')
-  assert.equal(b.tiles.find(t => t.scope === 'sport').passages.length, 0, 'Dan refused without a rewrite: dropped')
-  assert.deepEqual(b.counts, { written: 4, corrected: 1, dropped: 2 })
+  assert.equal(b.tiles.find(t => t.scope === 'sport').passages.length, 0, 'Dan refused without a rewrite (a wrong tile, say): dropped')
+  assert.deepEqual(b.counts, { written: 5, corrected: 1, dropped: 2 })
   assert.ok(f.log.some(l => /dropped "Parliament/.test(l)))
 })
 
 test('a draft Dan passes but the code check refuses is never read', async () => {
-  const f = fakeHost({ drafts: (st, e) => st.title.includes('Perth') ? `India have won the series in Perth on Sunday, The Hindu ${e}.` : GOOD[st.title](e) })
+  const f = fakeHost({ drafts: st => st.title.includes('Perth') ? 'The Hindu reports that India have won the series in Perth on Sunday.' : GOOD[st.title] })
   const b = await writeBrief(f.host)
   assert.equal(b.tiles.find(t => t.scope === 'sport').passages.length, 0)
   assert.equal(b.counts.dropped, 1)
@@ -240,7 +297,7 @@ test('the brief gives way when Dan gets busy, and needs Dan\'s check', async () 
   await assert.rejects(writeBrief(f.host), /DEEPSEEK_API_KEY/)
 })
 
-// ── since and corrections (rules 11 and 12) ────────────────────────────
+// ── since and corrections (rules 13 and 14) ────────────────────────────
 
 test('new stories since the brief: one line each, checked; old and already-used stories are not', async () => {
   const b = await writeBrief(fakeHost().host)
@@ -252,13 +309,14 @@ test('new stories since the brief: one line each, checked; old and already-used 
   const r = await writeSince(g.host, b)
   assert.deepEqual(r, { added: 1, corrected: 0 }, g.log.join('\n'))
   assert.equal(b.since[0].text, 'Deccan Herald reports that namma metro pink line opens to passengers in bengaluru.')
-  assert.equal(b.counts.written, 5)
+  assert.equal(g.reads.length, 0, 'additions are written from what was already gathered')
+  assert.equal(b.counts.written, 6)
   assert.ok(b.lastSinceAt > 0)
   assert.deepEqual(await writeSince(g.host, b), { added: 0, corrected: 0 }, 'a story is never used twice')
   assert.ok(MAX_SINCE >= 1)
 })
 
-test('reading: "the seven o\'clock brief", weather, most covered, tiles in order, since lines, close; read text never changes, a correction is said once', async () => {
+test('reading: "the seven o\'clock brief", weather, most covered, then tile by tile with a pause between; additions and a correction at the end, said once', async () => {
   const b = await writeBrief(fakeHost().host)
   b.since.push({ title: 'Metro line opens', source: 'Deccan Herald', url: 'u', summary: '', text: 'The pink line has opened, Deccan Herald reports.', fixed: false, at: ist(7, 5) })
   const line = text => ({ text, item: null, title: '', url: '', source: '' })
@@ -271,16 +329,21 @@ test('reading: "the seven o\'clock brief", weather, most covered, tiles in order
       { kind: 'close', label: 'Live TV', tile: 't-player', channel: 'ndtv', lines: [line('That is the morning. Shall I put on NDTV live?')] },
     ],
   }
-  const r = briefReview(plain, b, briefName('07:00'), ZONE, ist(7, 20))
-  assert.deepEqual(r.segments.map(s => s.kind), ['weather', 'top', 'world', 'india', 'sport', 'since', 'close'])
+  const r = briefReview(plain, b, briefName('07:00'), ist(7, 20))
+  assert.deepEqual(r.segments.map(s => s.kind), ['weather', 'top', 'world', 'india', 'local', 'sport', 'close'])
   assert.equal(r.segments[0].lines[0].text, "Good morning. This is the seven o'clock brief.")
   assert.equal(r.segments[0].lines[1].text, 'In Bengaluru it is 21 degrees.')
   assert.equal(r.segments[1].tile, 't-top')
-  assert.equal(r.segments[4].tile, 't-sport')
-  assert.match(r.segments[5].lines[0].text, /^Since six forty — The pink line has opened/)
+  assert.equal(r.segments[5].tile, 't-sport')
+  assert.deepEqual(r.segments.map(s => !!s.hold), [false, true, true, true, true, false, false], 'a pause after each part but the last')
+  assert.equal(r.segments[2].lines.at(-1).text, 'Next is India. Say carry on when you are ready.')
   assert.equal(r.segments[6].channel, 'ndtv')
+  assert.ok(r.seconds > 60)
   assert.ok(!JSON.stringify(r).includes('plain world'), 'the brief replaces the plain headlines')
   assert.equal(b.readAt, ist(7, 20))
+  const late = lateLines(b, ZONE)
+  assert.equal(late.length, 1)
+  assert.match(late[0].lines[0].text, /^Since six forty — The pink line has opened/)
 
   // The storm story changes at its source after it was read: one correction, said once, the passage itself untouched.
   const read = b.tiles.find(t => t.scope === 'world').passages[0].text
@@ -291,10 +354,9 @@ test('reading: "the seven o\'clock brief", weather, most covered, tiles in order
   const c = await writeSince(g.host, b)
   assert.equal(c.corrected, 1, g.log.join('\n'))
   assert.equal(b.tiles.find(t => t.scope === 'world').passages[0].text, read, 'what was read is never revised')
-  const r2 = briefReview(plain, b, briefName('07:00'), ZONE, ist(8))
-  assert.ok(r2.segments.find(s => s.kind === 'since').lines.some(l => l.text === `Correction — ${fixText}`))
-  const r3 = briefReview(plain, b, briefName('07:00'), ZONE, ist(9))
-  assert.ok(!JSON.stringify(r3).includes('Correction'), 'said once')
+  assert.ok(lateLines(b, ZONE)[0].lines.some(l => l.text === `Correction — ${fixText}`))
+  assert.ok(!JSON.stringify(lateLines(b, ZONE)).includes('Correction'), 'said once')
+  briefReview(plain, b, briefName('07:00'), ist(9))
   assert.equal(b.readAt, ist(7, 20), 'first read time kept')
   assert.equal((await writeSince(g.host, b)).corrected, 0, 'never corrected twice')
 })
@@ -339,7 +401,7 @@ test('the archive keeps 90 days, keeps each whole brief, and finds old passages 
   arc.add({ text: 'The metro fare goes up, Deccan Herald reports.', title: 'Metro fare hike', source: 'Deccan Herald', section: 'Bengaluru', url: '' }, now)
   arc.add({ text: 'A metro strike in Paris, the BBC reports.', title: 'Paris strike', source: 'BBC', section: 'World', url: '' }, now - 100 * day)
   arc.keepBrief(await writeBrief(fakeHost().host))
-  assert.equal(JSON.parse(readFileSync(join(dir, '2026-12-11.brief.json'), 'utf8')).counts.written, 4)
+  assert.equal(JSON.parse(readFileSync(join(dir, '2026-12-11.brief.json'), 'utf8')).counts.written, 5)
   const found = arc.search('metro', 30, now)
   assert.deepEqual(found.map(f => f.source), ['Deccan Herald', 'The Hindu'])
   assert.equal(found[1].date, '2026-12-08')
@@ -365,8 +427,8 @@ test('the Settings switch: on by default, saved, and checked in the frame', () =
 test('the health check: awake and helping, or says what is wrong', async () => {
   let t = 0
   const now = () => (t += 1500)
-  const writer = (probe, answer) => ({ model: 'qwen3.5:4b', probe: async () => probe, write: async () => new Map(answer === undefined ? [] : [[1, answer]]) })
-  const good = 'A new public library with 50,000 books has opened in the old town hall, the Test Desk reports. It has a children\'s room, and the city council says it will open seven days a week for everyone.'
+  const writer = (probe, answer) => ({ model: 'qwen3.5:4b', probe: async () => probe, writeStory: async () => answer })
+  const good = 'The Test Desk reports that a new public library with 50,000 books has opened in the old town hall. It has a children\'s room, and the city council says it will open seven days a week.'
   assert.equal(checkPassage(good, TEST_STORY, passageOptions(TEST_STORY)), undefined)
   const checker = { model: 'deepseek-v4-flash', check: async items => { assert.equal(items[0].headline, TEST_STORY.title); assert.equal(items[0].summary, TEST_STORY.summary); return [{ ok: true }] } }
   const ok = await healthCheck({ writer: writer({ up: true, present: true, loaded: true }, good), checker, now })
