@@ -301,7 +301,7 @@ fn morning_settings(app: AppHandle, change: Value) -> Result<(), String> {
 }
 
 pub(crate) fn morning_frame(change: &Value) -> Result<Value, String> {
-    const KEYS: &[&str] = &["time", "days", "length", "mode", "device", "removeChannel"];
+    const KEYS: &[&str] = &["time", "days", "length", "mode", "device", "removeChannel", "localHelp"];
     let obj = change.as_object().ok_or("That is not a settings change.")?;
     let mut frame = json!({ "v": 1, "type": "morning.set" });
     for (k, v) in obj {
@@ -1237,6 +1237,7 @@ mod jeeves_tests {
         assert_eq!(f["length"], 5);
         assert!(super::morning_frame(&json!({ "script": "x" })).is_err());
         assert_eq!(super::morning_frame(&json!({ "removeChannel": "timestest" })).unwrap()["removeChannel"], "timestest");
+        assert_eq!(super::morning_frame(&json!({ "localHelp": false })).unwrap()["localHelp"], false);
         assert!(super::review_line_id("room-1b2c-3d"));
         assert!(!super::review_line_id("r-1"));
         assert!(!super::review_line_id("room-<x>"));

@@ -250,7 +250,10 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         }
         // The morning review's schedule from the Settings panel; the relay checks it again.
         "morning.set" => {
-            only_keys(obj, &["v", "type", "time", "days", "length", "mode", "device", "removeChannel"])?;
+            only_keys(obj, &["v", "type", "time", "days", "length", "mode", "device", "removeChannel", "localHelp"])?;
+            if obj.get("localHelp").is_some_and(|b| !b.is_boolean()) {
+                return Err("localHelp must be true or false".into());
+            }
             if let Some(k) = obj.get("removeChannel") {
                 let ok = k
                     .as_str()
@@ -1311,6 +1314,9 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"morning.set","mode":"loud"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"morning.set","script":"x"}"#).is_err());
         assert_eq!(check_client(r#"{"v":1,"type":"morning.set","removeChannel":"timestest"}"#), Ok(ClientFrame::MorningSet));
+        // Local LLM help switch (Settings > Morning review).
+        assert_eq!(check_client(r#"{"v":1,"type":"morning.set","localHelp":false}"#), Ok(ClientFrame::MorningSet));
+        assert!(check_client(r#"{"v":1,"type":"morning.set","localHelp":"off"}"#).is_err());
     }
 
     #[test]

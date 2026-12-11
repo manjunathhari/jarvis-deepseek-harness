@@ -59,6 +59,8 @@ export interface MorningChange {
   /** speak: Dan asks and starts after 10 s; quiet: the room opens with a Start button; off: nothing. */
   mode?: 'speak' | 'quiet' | 'off'
   device?: 'auto' | 'pc' | 'phone'
+  /** Local LLM help on or off (the review's headline lines written ahead by the server's small model). */
+  localHelp?: boolean
 }
 
 /** Reminder settings from the Settings panel. */
@@ -297,6 +299,8 @@ export type ServerFrame =
   | {
     v: 1; type: 'morning'; time: string; days: number[]; length: number; mode: 'speak' | 'quiet' | 'off'
     device: 'auto' | 'pc' | 'phone'; zone: string; next?: string; active: boolean
+    /** Local LLM help: the switch, and one plain line on how it is doing. */
+    localHelp: boolean; localHelpNote?: string
     /** The room's YouTube channels, for Settings (the user's own can be removed, built-ins hidden). */
     channels?: Array<{ key: string; name: string; mine: boolean }>
   }
@@ -421,7 +425,7 @@ export function parseClientFrame(raw: string): ClientFrame {
     case 'morning.set': {
       const out: { v: 1; type: 'morning.set'; removeChannel?: string } & MorningChange = { v: 1, type: 'morning.set' }
       const bad = () => { throw new Error('invalid morning.set') }
-      for (const k of Object.keys(f)) if (!['v', 'type', 'time', 'days', 'length', 'mode', 'device', 'removeChannel'].includes(k)) bad()
+      for (const k of Object.keys(f)) if (!['v', 'type', 'time', 'days', 'length', 'mode', 'device', 'removeChannel', 'localHelp'].includes(k)) bad()
       if (f.removeChannel !== undefined) { if (typeof f.removeChannel !== 'string' || !/^[a-z0-9:-]{1,32}$/.test(f.removeChannel)) bad(); out.removeChannel = f.removeChannel as string }
       if (f.time !== undefined) { if (typeof f.time !== 'string' || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(f.time)) bad(); out.time = f.time as string }
       if (f.days !== undefined) {
@@ -431,6 +435,7 @@ export function parseClientFrame(raw: string): ClientFrame {
       if (f.length !== undefined) { if (![3, 5, 10].includes(f.length as number)) bad(); out.length = f.length as number }
       if (f.mode !== undefined) { if (!(MORNING_MODES as readonly unknown[]).includes(f.mode)) bad(); out.mode = f.mode as MorningChange['mode'] }
       if (f.device !== undefined) { if (!['auto', 'pc', 'phone'].includes(f.device as string)) bad(); out.device = f.device as MorningChange['device'] }
+      if (f.localHelp !== undefined) { if (typeof f.localHelp !== 'boolean') bad(); out.localHelp = f.localHelp as boolean }
       return out
     }
     case 'reminders.set': {

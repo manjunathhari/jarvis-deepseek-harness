@@ -31,6 +31,13 @@
     el('morning-length').value = String(f.length);
     el('morning-mode').value = f.mode;
     el('morning-device').value = f.device;
+    // Local LLM help: missing on an older server, so the switch hides.
+    const help = el('morning-local-help');
+    if (help) {
+      help.closest('label').hidden = typeof f.localHelp !== 'boolean';
+      help.checked = f.localHelp === true;
+      el('morning-local-help-note').textContent = f.localHelpNote ?? '';
+    }
     el('morning-when').textContent = f.mode === 'off' ? 'Off: Dan reads it only when you ask ("morning review").'
       : f.next ? `Next: ${f.next} (${f.zone}).` : 'No days chosen.';
     drawChannels(f.channels);
@@ -70,5 +77,9 @@
   el('morning-length').addEventListener('change', () => change({ length: Number(el('morning-length').value) }, 'Length saved.'));
   el('morning-mode').addEventListener('change', () => change({ mode: el('morning-mode').value }, el('morning-mode').value === 'off' ? 'The morning review is off.' : 'Saved.'));
   el('morning-device').addEventListener('change', () => change({ device: el('morning-device').value }, 'Saved.'));
+  el('morning-local-help')?.addEventListener('change', () => {
+    const on = el('morning-local-help').checked;
+    change({ localHelp: on }, on ? 'Local LLM help is on.' : 'Local LLM help is off: plain headlines.');
+  });
   listen('jarvis-frame', ({ payload: f }) => { if (f.type === 'morning') show(f); });
 })();
