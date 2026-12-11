@@ -15,9 +15,11 @@
 
   // ── tuning ───────────────────────────────────────────────────────────────
   const Filler = window.DanFiller;   // filler.js: when a filler may play, and which one
-  // From the user's last word to the heard text arriving: the server's 600 ms pause
-  // (JARVIS_END_OF_TURN_MS) plus the speech detector's lag, measured at about 750 ms.
-  const HEARD_AFTER_MS = 750;
+  const Tone = window.DanTone;       // wait-tone.js: the waiting tone
+  // From the user's last word to the heard text arriving: the quiet the server waited
+  // (heard.final ms.quiet: 800 ms, or 1.6 s after a word like "and") plus the link's lag.
+  const HEARD_LAG_MS = 150;
+  const QUIET_GUESS_MS = 800;     // an older server that does not say
   const DUCK = 0.3;               // George's volume while someone talks over him
   // Piece sizes grow: a short first piece so George starts at once, then each one a little
   // longer, so the next piece is made while this one plays (web-assistant widget.js).
@@ -43,6 +45,7 @@
   const pending = new Map();    // piece id -> { chunks: [] } while it arrives
   const fillerBufs = [];        // decoded filler AudioBuffers
   let fillerTimer = null, fillerLast = -1;
+  let tone = null;              // the waiting tone while it plays ({ stop(fadeMs) })
   let awaitingReply = false;    // the user asked by voice and George has not spoken yet
   let replyTextSeen = false;    // this reply's first words have arrived: no filler may start now
   let playing = new Set();      // AudioBufferSourceNodes scheduled
@@ -89,7 +92,8 @@
       linked = true;
       retryMs = 2000;
       showHeard('');
-      control({ type: 'listen', on: true });
+      ptt.open = false;
+      control({ type: 'listen', on: true });   // push-to-talk opens the gate once ready says it may
     } catch (error) {
       showHeard(String(error), 'error');
       scheduleRetry();
@@ -110,12 +114,14 @@
     switch (f.type) {
       case 'ready':
         ready = f;
+        if (ptt.held) openGate(true);
         if (!f.hearing) showHeard('I can speak, but my hearing is off on the server.', 'error');
         prepareFillers();
         break;
       case 'speech.start':
         check.speech++;
         if (isSpeaking()) duck(true);
+        stopTone(300);            // the user is talking again: the room should be quiet
         showHeard('…');
         break;
       case 'heard.partial':
@@ -128,7 +134,7 @@
         showHeard('');
         break;
       case 'heard.final':
-        onHeard(f.text);
+        onHeard(f.text, f.ms);
         if (ptt.releasedAt) endPtt();
         break;
       case 'audio.start':
@@ -173,7 +179,7 @@
     return heard.filter((w) => said.has(w)).length / heard.length >= 0.8;
   }
 
-  function onHeard(text) {
+  function onHeard(text, ms) {
     duck(false);
     const cleaned = norm(text).join(' ');
     if (STOP_WORDS.test(cleaned)) {
@@ -192,10 +198,11 @@
     awaitingReply = true;
     replyTextSeen = false;
     orb.say(text, { via: 'voice' });
-    // A filler covers a long wait only (Settings > Fillers, filler.js). The user stopped
-    // talking about HEARD_AFTER_MS before the heard text arrived.
+    // The tone or a filler covers a long wait only (Settings > While Dan thinks, filler.js).
+    // The user stopped talking the server's quiet (plus the link's lag) before the text came.
     clearTimeout(fillerTimer);
-    const wait = Filler.delayMs(Filler.settings(localStorage), HEARD_AFTER_MS + (performance.now() - heardAt));
+    const quiet = Number.isFinite(ms?.quiet) ? ms.quiet : QUIET_GUESS_MS;
+    const wait = Filler.delayMs(Filler.settings(localStorage), quiet + HEARD_LAG_MS + (performance.now() - heardAt));
     if (wait !== null) fillerTimer = setTimeout(playFiller, wait);
   }
 
@@ -331,6 +338,7 @@
     clearTimeout(fillerTimer);
     awaitingReply = false;
     cutFillers();
+    stopTone();                 // fades out slowly while Dan's first words begin
     schedule(buf);
     turn.got++;
     roomDone();
@@ -340,6 +348,9 @@
   }
   function playFiller() {
     if (!Filler.mayStart({ on: enabled, awaitingReply, speaking: isSpeaking(), replyTextSeen })) return;
+    const { mode } = Filler.settings(localStorage);
+    if (mode === 'tone') { if (!tone) tone = Tone.start(out(), outGain); return; }
+    if (mode !== 'words') return;
     const k = Filler.pick(FILLERS.map((_, i) => !!fillerBufs[i]), fillerLast);
     if (k < 0) return;
     fillerLast = k;
@@ -363,6 +374,12 @@
     if (!cut) return;
     playEnd = Math.max(t, ...[...playing].map((src) => src.endAt));
   }
+  // The waiting tone fades out (Dan's voice is starting, or the wait is over).
+  function stopTone(fadeMs) {
+    if (!tone) return;
+    tone.stop(fadeMs);
+    tone = null;
+  }
   function duck(on) {
     if (!outGain) return;
     const t = outCtx.currentTime;
@@ -373,6 +390,7 @@
   function hush() {
     clearTimeout(fillerTimer);
     awaitingReply = false;
+    stopTone(150);
     control({ type: 'hush' });
     for (const src of playing) { try { src.onended = null; src.stop(); } catch (e) { /* already ended */ } }
     playing.clear();
@@ -497,26 +515,26 @@
     } else if ((f.type === 'turn.end' || (f.type === 'error' && f.requestId)) && turn && f.requestId === turn.requestId) {
       if (f.type === 'turn.end' && f.status === 'completed') flushPieces(true);
       turn.ended = true;
-      if (!turn.pieces) { clearTimeout(fillerTimer); awaitingReply = false; }
+      if (!turn.pieces) { clearTimeout(fillerTimer); awaitingReply = false; stopTone(); }
       roomDone();
       refreshState();
     }
   });
 
-  // ── Settings > Fillers (on this device; read again at every request) ────────
-  (function fillerSettings() {
-    const box = $('filler-on'), after = $('filler-after');
-    if (!box || !after) return;
+  // ── Settings > While Dan thinks (on this device; read again at every request) ──
+  (function waitSettings() {
+    const mode = $('wait-sound'), after = $('filler-after');
+    if (!mode || !after) return;
     for (const v of Filler.CHOICES_S) after.add(new Option(`${v} s`, String(v)));
     const show = () => {
       const s = Filler.settings(localStorage);
-      box.checked = s.on;
+      mode.value = s.mode;
       after.value = String(Filler.CHOICES_S.includes(s.afterS) ? s.afterS : Filler.DEFAULT_AFTER_S);
       after.disabled = !s.on;
     };
-    box.addEventListener('change', () => {
-      localStorage.setItem('dan.fillers', box.checked ? 'on' : 'off');
-      if (box.checked && localStorage.getItem('dan.fillerAfter') === '0') localStorage.removeItem('dan.fillerAfter');
+    mode.addEventListener('change', () => {
+      localStorage.setItem('dan.waitSound', mode.value);
+      if (mode.value !== 'off' && localStorage.getItem('dan.fillerAfter') === '0') localStorage.removeItem('dan.fillerAfter');
       show();
     });
     after.addEventListener('change', () => { localStorage.setItem('dan.fillerAfter', after.value); show(); });
@@ -555,10 +573,19 @@
   // The mic button lives in the middle of the voice line under the orb (orb.html).
   // Tap: hands-free on or off (or, while Dan is talking, stop him). Hold: push-to-talk,
   // listening only while held; what was said is sent when you let go.
-  const ptt = { timer: null, held: false, started: false, releasedAt: 0, endTimer: null };
+  const ptt = { timer: null, held: false, started: false, releasedAt: 0, endTimer: null, open: false };
+  // While the mic is held, any speech starts a turn, however loud the room (the server's
+  // loudness bar is for hands-free listening). Only servers that say so in ready (gate)
+  // know the open flag; an older gate would refuse the frame.
+  function openGate(on) {
+    if (!linked || !ready?.gate || ptt.open === on) return;
+    ptt.open = on;
+    control({ type: 'listen', on: true, open: on });
+  }
   function endPtt() {
     clearTimeout(ptt.endTimer); ptt.endTimer = null;
     ptt.releasedAt = 0;
+    if (!ptt.started && enabled) openGate(false);   // hands-free carries on, with the bar back
     if (ptt.started) { ptt.started = false; setEnabled(false); }
     document.body.classList.remove('ptt');
   }
@@ -581,16 +608,17 @@
         endPtt();
         document.body.classList.add('ptt');
         showHeard('Listening while you hold…');
-        if (!enabled) { ptt.started = true; setEnabled(true); }
+        if (!enabled) { ptt.started = true; setEnabled(true); } else openGate(true);
       }, 350);
     });
     const release = () => {
       if (ptt.timer) { clearTimeout(ptt.timer); ptt.timer = null; return; }
       if (!ptt.held) return;
       document.body.classList.remove('ptt');
-      if (!ptt.started) return;           // hands-free was already on: leave it on
+      if (!ptt.started && !ptt.open) return;   // hands-free was already on: leave it on
       ptt.releasedAt = performance.now();
-      // Wait for the end of what was said (heard.final), at most 4 s.
+      // Wait for the end of what was said (heard.final), at most 4 s; then hands-free (if it
+      // was on before) carries on with the room's loudness bar back, or the mic closes.
       ptt.endTimer = setTimeout(endPtt, 4000);
     };
     b.addEventListener('pointerup', release);

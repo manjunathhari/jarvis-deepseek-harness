@@ -125,7 +125,9 @@ services:
       JARVIS_UPSTREAM_TOKEN: ${JARVIS_UPSTREAM_TOKEN}
       JARVIS_VOICE_NAME: ${JARVIS_VOICE_NAME:-bm_daniel}
       JARVIS_VOICE_SPEED: ${JARVIS_VOICE_SPEED:-1.0}
-      JARVIS_END_OF_TURN_MS: ${JARVIS_END_OF_TURN_MS:-600}
+      JARVIS_END_OF_TURN_MS: ${JARVIS_END_OF_TURN_MS:-800}
+      JARVIS_HOLD_MS: ${JARVIS_HOLD_MS:-1600}
+      JARVIS_SPEECH_MARGIN_DB: ${JARVIS_SPEECH_MARGIN_DB:-6}
       JARVIS_VOICE_THREADS: "3"
     # George may use three of the server's four CPUs while he makes a piece (a second or so),
     # leaving one for the brain and the other sites. Threads must match this limit.

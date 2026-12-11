@@ -17,12 +17,16 @@ test('the phrases: no "Certainly" or "Right", which sound like answers', () => {
   assert.deepEqual(F.PHRASES, ['One moment.', 'Let me see.', 'Just a second.'])
 })
 
-test('settings: on at 1.5 s by default; off by switch or by 0 s', () => {
-  assert.deepEqual(F.settings(store()), { on: true, afterS: 1.5 })
-  assert.deepEqual(F.settings(store({ 'dan.fillerAfter': '3' })), { on: true, afterS: 3 })
-  assert.equal(F.settings(store({ 'dan.fillers': 'off' })).on, false)
-  assert.equal(F.settings(store({ 'dan.fillerAfter': '0' })).on, false)
-  assert.deepEqual(F.settings(store({ 'dan.fillerAfter': 'junk' })), { on: true, afterS: 1.5 })
+test('settings: the tone at 1.5 s by default; words, nothing, or 0 s by choice', () => {
+  assert.deepEqual(F.settings(store()), { on: true, mode: 'tone', afterS: 1.5 })
+  assert.deepEqual(F.settings(store({ 'dan.fillerAfter': '3' })), { on: true, mode: 'tone', afterS: 3 })
+  assert.deepEqual(F.settings(store({ 'dan.waitSound': 'words' })), { on: true, mode: 'words', afterS: 1.5 })
+  assert.deepEqual(F.settings(store({ 'dan.waitSound': 'off' })), { on: false, mode: 'off', afterS: 1.5 })
+  assert.equal(F.settings(store({ 'dan.fillerAfter': '0' })).mode, 'off')
+  assert.equal(F.settings(store({ 'dan.waitSound': 'junk' })).mode, 'tone')
+  // The old lines switch no longer counts: the tone is everyone's default now.
+  assert.equal(F.settings(store({ 'dan.fillers': 'off' })).mode, 'tone')
+  assert.deepEqual(F.settings(store({ 'dan.fillerAfter': 'junk' })), { on: true, mode: 'tone', afterS: 1.5 })
 })
 
 test('threshold: counted from when the user stopped talking', () => {
@@ -30,7 +34,7 @@ test('threshold: counted from when the user stopped talking', () => {
   assert.equal(F.delayMs(s, 750), 750)
   assert.equal(F.delayMs(s, 0), 1500)
   assert.equal(F.delayMs(s, 2000), 0)
-  assert.equal(F.delayMs(F.settings(store({ 'dan.fillers': 'off' })), 750), null)
+  assert.equal(F.delayMs(F.settings(store({ 'dan.waitSound': 'off' })), 750), null)
   assert.equal(F.delayMs(F.settings(store({ 'dan.fillerAfter': '0' })), 750), null)
 })
 

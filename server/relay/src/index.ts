@@ -31,7 +31,8 @@ import { BrainStore, DEFAULT_CHOICES, HOUSE_RULES, isClaude, matchModel, ollamaC
 import { PC_ONLY_KINDS, WINDOW_KINDS, parseClientFrame, type Clock, type PendingItem, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
 import { deviceLine, placesStatus, type Where } from './place.js'
 
-interface TurnContext { screen?: Screen; clock?: Clock; where?: Where }
+/** chatText: what the chat shows as the user's words, when the request itself is a note for Dan. */
+interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string }
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
@@ -89,6 +90,7 @@ import { ADVERSARY_RULES, registerAdversaryTools } from './adversary.js'
 import { apprenticePrompt, registerApprenticeTools } from './apprentice.js'
 import { registerHistoryTools } from './history.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
+import { LIST_OPEN_LINE, Listing, NOTED_MARK, VOICE_TURN_RULES, finishNow, readBackRequest } from './listing.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -236,6 +238,7 @@ export function apply(ctx: Context): void {
   let draining = false
   /** A stop pressed (or sent by an older app just before a new message) while a card waits. */
   const cancelGrace = new Map<string, NodeJS.Timeout>()
+  const listing = new Listing()   // listing mode (listing.ts), per device
   async function drainHeld(): Promise<void> {
     if (draining) return
     draining = true
@@ -1602,6 +1605,14 @@ export function apply(ctx: Context): void {
       text: FILE_RULES,
       interpolate: false,
     })
+    // Spoken requests may be misheard fragments (docs/turn-taking.md): their own section, so
+    // adding it does not start a fresh conversation.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:voice-turns',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 1,
+      text: VOICE_TURN_RULES,
+      interpolate: false,
+    })
     // Artifacts: their own section too, so adding them does not start a fresh conversation.
     agentCtx.systemPrompt.section({
       name: 'deployment:artifacts',
@@ -2187,7 +2198,7 @@ export function apply(ctx: Context): void {
       active.reply += line
       sendTo(client, { v: 1, type: 'text', requestId, delta: line })
     }
-    if (origin === 'user') chat.add({ id: `${requestId}:me`, who: 'me', text, device: client.device })
+    if (origin === 'user') chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? text, device: client.device })
     try {
       // Dan sees which device each request comes from, so he can fit replies and windows to it,
       // and hears about helpers that finished since his last turn.
@@ -2411,7 +2422,8 @@ export function apply(ctx: Context): void {
           }
           /** What is asked: the message, or what follows a yes or a no to a card. */
           let asked = frame.text
-          const start = () => runTurn(client, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where }).catch((error) => {
+          let chatText: string | undefined
+          const start = () => runTurn(client, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where, ...(chatText === undefined ? {} : { chatText }) }).catch((error) => {
             send({ v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
           })
           const quick = (line: string) => {
@@ -2420,6 +2432,28 @@ export function apply(ctx: Context): void {
             send({ v: 1, type: 'turn.end', requestId, status: 'completed', timings: { received: Date.now(), firstText: 0, total: 0 } })
             chat.add({ id: `${requestId}:me`, who: 'me', text: frame.text, device: client.device })
             chat.add({ id: `${requestId}:dan`, who: 'dan', text: line, device: client.device })
+          }
+          // Listing mode (docs/turn-taking.md): "I'm going to list some problems" ... "that's all".
+          // Each item is noted here with no model call and nothing spoken; the finished list
+          // goes to Dan in one turn, to be read back. Not while a reply is running.
+          if (turn === undefined && !userWaiting) {
+            const step = listing.active(client.device) && isStopRequest(frame.text)
+              ? finishNow(listing, client.device)
+              : listing.step(client.device, frame.text)
+            if (step.kind === 'started') {
+              ctx.logger.info(`jarvis-relay: ${client.device} started a list${step.first ? ' (with its first item)' : ''}`)
+              quick(LIST_OPEN_LINE)
+              return
+            }
+            if (step.kind === 'noted') { quick(NOTED_MARK); return }
+            if (step.kind === 'finished') {
+              ctx.logger.info(`jarvis-relay: ${client.device} finished a list of ${step.items.length}`)
+              asked = readBackRequest(step.items)
+              if (step.rest) asked += `\n\n[After reading it back, answer what the user has just said:]\n${step.rest}`
+              chatText = frame.text
+              void start()
+              return
+            }
           }
           // Cards waiting (docs/approval-cards.md): what is said never cancels one. A yes or a no
           // answers it ("the second one, no", "yes to both"); anything else is answered at once,
