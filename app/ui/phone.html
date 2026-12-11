@@ -6,6 +6,7 @@
   <title>Dan</title>
   <link rel="stylesheet" href="orb.css">
   <link rel="stylesheet" href="phone.css">
+  <link rel="stylesheet" href="tray.css">
   <link rel="stylesheet" href="morning/morning.css">
 </head>
 <body>
@@ -13,12 +14,16 @@
        message box at the bottom. Notes and Settings open as full-screen sheets. -->
   <main class="app phone offline" id="app">
     <header class="topbar">
+      <!-- The tray (tray.js): this conversation's artefacts, earlier conversations, New conversation. -->
+      <button class="tray-btn" id="tray-btn" title="Tray" aria-label="Tray: what this conversation made"><svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span class="badge" id="tray-count" hidden>0</span></button>
       <div class="brand"><span class="dot"></span>Dan<span class="loc-pin" id="loc-pin" hidden title="Your town goes with each request" aria-label="Location shared">📍</span></div>
       <div class="link-state" id="link-state"></div>
       <button class="icon waiting-btn" id="waiting-btn" hidden title="Alfred questions you closed" aria-label="Closed questions waiting for you">Waiting <span id="waiting-count">0</span></button>
       <button class="icon notes-btn" id="notes-btn" hidden aria-label="Windows Dan opened">Windows <span id="notes-count">0</span></button>
       <button class="icon gear-top" id="gear" title="Settings" aria-label="Settings">⚙</button>
     </header>
+    <!-- This conversation's title (its first request); tap to rename. -->
+    <div class="conv-strip" id="conv-title" role="button" tabindex="0" aria-label="Conversation name, tap to rename"></div>
 
     <section class="hero" id="hero">
       <button class="orb" id="orb" aria-label="Dan. Tap to stop him talking"><canvas id="nebula"></canvas></button>
@@ -284,6 +289,7 @@
   <script src="morning/room.js"></script>
   <script src="chat-store.js"></script>
   <script src="card-voice.js"></script>
+  <script src="tray.js"></script>
   <script src="phone.js"></script>
   <script src="jeeves.js"></script>
   <script src="morning-settings.js"></script>

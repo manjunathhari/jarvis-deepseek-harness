@@ -351,10 +351,49 @@ fn review_spoken(app: AppHandle, request_id: String) -> Result<(), String> {
 /// Ask the server for this device's chat after the last line the page already has
 /// (`afterSeq`), so a reopened app shows the conversation again. Answered by a `history` frame.
 #[tauri::command]
-fn chat_history(app: AppHandle, after_seq: Option<u64>, limit: Option<u64>) -> Result<(), String> {
+fn chat_history(app: AppHandle, after_seq: Option<u64>, limit: Option<u64>, conversation_id: Option<String>) -> Result<(), String> {
     let mut frame = json!({ "v": 1, "type": "history.get" });
+    if let Some(c) = conversation_id.filter(|c| conversation_id_ok(c)) { frame["conversationId"] = json!(c); }
     if let Some(n) = after_seq.filter(|n| *n <= 9_007_199_254_740_991) { frame["afterSeq"] = json!(n); }
     if let Some(n) = limit { frame["limit"] = json!(n.clamp(1, 300)); }
+    if !send_frame(&app, frame) {
+        return Err("I can't reach the server right now.".into());
+    }
+    Ok(())
+}
+
+/// c-YYYYMMDD-<1..16 lowercase letters or digits> (the gate checks the same).
+fn conversation_id_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 12 && b.len() <= 27 && s.starts_with("c-") && b[2..10].iter().all(u8::is_ascii_digit) && b[10] == b'-'
+        && b[11..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+fn artifact_id_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() > 4 && b.len() <= 44 && s.starts_with("art-") && b[4..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// The artefact tray (docs/conversations.md): what the user tapped, sent as one `tray.do` frame.
+/// Answered by a `tray` frame (and, for show, a window.open for this device).
+#[tauri::command]
+fn tray_action(app: AppHandle, action: String, conversation_id: Option<String>, artifact_id: Option<String>, title: Option<String>) -> Result<(), String> {
+    const ACTIONS: &[&str] = &["get", "new", "open", "rename", "delete", "restore", "show"];
+    if !ACTIONS.contains(&action.as_str()) {
+        return Err("not a tray action".into());
+    }
+    let mut frame = json!({ "v": 1, "type": "tray.do", "action": action });
+    if let Some(c) = conversation_id {
+        if !conversation_id_ok(&c) { return Err("not a conversation".into()); }
+        frame["conversationId"] = json!(c);
+    }
+    if let Some(a) = artifact_id {
+        if !artifact_id_ok(&a) { return Err("not an artefact".into()); }
+        frame["artifactId"] = json!(a);
+    }
+    if let Some(t) = title {
+        frame["title"] = json!(t.chars().take(200).collect::<String>());
+    }
     if !send_frame(&app, frame) {
         return Err("I can't reach the server right now.".into());
     }
@@ -766,7 +805,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -1042,6 +1081,7 @@ fn run_phone() {
             reminder_settings,
             review_spoken,
             chat_history,
+            tray_action,
             open_admin,
             errlog::report_error,
             phone::note_closed,
@@ -1189,6 +1229,7 @@ fn run_desktop() {
             reminder_settings,
             review_spoken,
             chat_history,
+            tray_action,
             open_admin,
             errlog::report_error,
             open_window_url,

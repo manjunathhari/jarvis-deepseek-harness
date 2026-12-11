@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <title>Jarvis</title>
   <link rel="stylesheet" href="orb.css">
+  <link rel="stylesheet" href="tray.css">
 </head>
 <body>
   <main class="app mode-normal idle" id="app">
@@ -238,7 +239,9 @@
         <div class="splitter" id="splitter" title="Drag to resize"></div>
         <button class="chat-tab" id="chat-tab" data-action="chat-open" title="Open the chat">Chat</button>
         <header class="chat-head" id="chat-head" title="Drag to an edge to dock">
-          <span class="chat-title">Chat</span>
+          <!-- The tray (tray.js): this conversation's artefacts, earlier conversations, New conversation. -->
+          <button class="tray-btn" id="tray-btn" title="Tray (Ctrl+B)" aria-label="Tray: what this conversation made"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span class="badge" id="tray-count" hidden>0</span></button>
+          <span class="chat-title conv-title" id="conv-title" role="button" tabindex="0" aria-label="Conversation name, click to rename">Chat</span>
           <button class="waiting-btn" id="waiting-btn" hidden title="Alfred questions you closed: show them again" aria-label="Closed questions waiting for you">Waiting <span id="waiting-count">0</span></button>
           <div class="chat-tools">
             <button id="dock-btn" title="Dock side" aria-label="Dock side" aria-haspopup="menu">&#x21C4;</button>
@@ -288,6 +291,7 @@
   <script src="place.js"></script>
   <script src="chat-store.js"></script>
   <script src="card-voice.js"></script>
+  <script src="tray.js"></script>
   <script src="orb.js"></script>
   <script src="jeeves.js"></script>
   <script src="morning-settings.js"></script>

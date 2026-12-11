@@ -105,3 +105,9 @@ orb's height, resizable. It is a normal Jarvis task window, so `snap_window`,
 - `server/gate`: `cargo test` (artifact frames). `server/relay`: `npm test` (store, frames).
 - `server/test/run-e2e.sh`: Dan makes a calculator, revises it to v2 in the same panel, and a
   panel closed by hand reopens at v3 with v1 and v2.
+
+## The tray (11 Dec 2026)
+
+Every artefact now belongs to the conversation that made it, and each device has a tray
+listing this conversation's artefacts, earlier conversations and "+ New conversation". See
+[conversations.md](conversations.md).

@@ -39,7 +39,8 @@
     return out;
   }
 
-  function empty() { return { v: 1, lastSeq: 0, clearedSeq: 0, clearedAt: 0, messages: [] }; }
+  function empty() { return { v: 1, lastSeq: 0, clearedSeq: 0, clearedAt: 0, conversationId: null, messages: [] }; }
+  const CONVERSATION_ID = /^c-\d{8}-[a-z0-9]{1,16}$/;
 
   /** One message as kept: only these fields, text capped. */
   function clean(m) {
@@ -88,6 +89,7 @@
       state.lastSeq = Number.isInteger(s.lastSeq) && s.lastSeq > 0 ? s.lastSeq : 0;
       state.clearedSeq = Number.isInteger(s.clearedSeq) && s.clearedSeq > 0 ? s.clearedSeq : 0;
       state.clearedAt = Number(s.clearedAt) > 0 ? Number(s.clearedAt) : 0;
+      state.conversationId = typeof s.conversationId === 'string' && CONVERSATION_ID.test(s.conversationId) ? s.conversationId : null;
       state.messages = merge([], Array.isArray(s.messages) ? s.messages : []);
       return state;
     } catch {
@@ -97,7 +99,7 @@
 
   function save(state, storage = root.localStorage, key = KEY) {
     const out = {
-      v: 1, lastSeq: state.lastSeq, clearedSeq: state.clearedSeq, clearedAt: state.clearedAt,
+      v: 1, lastSeq: state.lastSeq, clearedSeq: state.clearedSeq, clearedAt: state.clearedAt, conversationId: state.conversationId ?? null,
       messages: merge([], state.messages).map((m) => ({ ...m, text: redact(m.text) })),
     };
     try { storage?.setItem(key, JSON.stringify(out)); return true; }
@@ -127,5 +129,20 @@
     state.clearedAt = now;
   }
 
-  root.DanChat = { KEY, MAX, redact, merge, load, save, applyHistory, clear, empty, hidden };
+  /**
+   * The conversation changed (New conversation, or an earlier one reopened, on this device or
+   * the other): this device's copy starts over, and the next sync fetches that conversation whole.
+   * Returns true when it was a change.
+   */
+  function switchTo(state, conversationId) {
+    if (typeof conversationId !== 'string' || !CONVERSATION_ID.test(conversationId) || state.conversationId === conversationId) return false;
+    state.conversationId = conversationId;
+    state.messages = [];
+    state.lastSeq = 0;
+    state.clearedSeq = 0;
+    state.clearedAt = 0;
+    return true;
+  }
+
+  root.DanChat = { KEY, MAX, redact, merge, load, save, applyHistory, clear, empty, hidden, switchTo };
 })(typeof window !== 'undefined' ? window : globalThis);

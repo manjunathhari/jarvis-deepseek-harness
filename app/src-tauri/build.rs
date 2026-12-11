@@ -26,6 +26,7 @@ fn main() {
             "reminder_settings",
             "review_spoken",
             "chat_history",
+            "tray_action",
             "report_error",
             "net_changed",
             "open_admin",

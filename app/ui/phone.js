@@ -229,9 +229,22 @@ function showOffline() {
 let syncingWith = undefined;
 function syncChat() {
   syncingWith = currentRequest;
-  invoke('chat_history', chat.lastSeq > 0 ? { afterSeq: chat.lastSeq } : {}).catch(() => {});
+  invoke('chat_history', { ...(chat.lastSeq > 0 ? { afterSeq: chat.lastSeq } : {}), ...(chat.conversationId ? { conversationId: chat.conversationId } : {}) }).catch(() => {});
+}
+/** The conversation changed (here or on the PC): this phone's chat starts over and fetches it whole. */
+function switchConversation(id) {
+  if (!DanChat.switchTo(chat, id)) return false;
+  renderChat();
+  DanChat.save(chat);
+  return true;
 }
 function onHistory(f) {
+  if (f.conversationId && f.conversationId !== chat.conversationId) {
+    const fresh = chat.conversationId === null && chat.messages.length === 0;
+    switchConversation(f.conversationId);
+    // An answer about the conversation this phone had: ask again for the current one, whole.
+    if (!f.reset && !fresh) { syncChat(); return; }
+  }
   const changed = DanChat.applyHistory(chat, f);
   const reply = (f.pending ?? []).find((p) => p.kind === 'reply');
   let redraw = changed.length > 0;
@@ -257,6 +270,18 @@ function onHistory(f) {
   DanChat.save(chat);
   refreshActivity();
 }
+
+// ── the tray (tray.js, docs/conversations.md) ──────────────────────────
+const tray = window.DanTray.create({
+  host: app, button: $('tray-btn'), titleEl: $('conv-title'), invoke, edgeSwipe: true,
+  toast: (t) => toast(t),
+  onConversation: (id) => { if (switchConversation(id)) syncChat(); },
+  // A card already on this phone comes forward; the server brings it (or a new card) to the latest version.
+  openArtifact: (item) => {
+    for (const [id, n] of notes) if (n.kind === 'artifact' && n.view?.info?.artifactId === item.artifactId) { openSheet(id); break; }
+    invoke('tray_action', { action: 'show', artifactId: item.artifactId }).catch((e) => toast(String(e)));
+  },
+});
 
 $('chat-clear').addEventListener('click', () => {
   DanChat.clear(chat);
@@ -407,6 +432,9 @@ listen('jarvis-frame', ({ payload: f }) => {
       break;
     case 'history':
       onHistory(f);
+      break;
+    case 'tray':
+      tray.onFrame(f);
       break;
     case 'settings':
       showBrain(f);

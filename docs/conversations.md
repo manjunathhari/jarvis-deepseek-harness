@@ -1,0 +1,103 @@
+# Conversations and the artefact tray
+
+Asked for by Manj on 11 Dec 2026 (mock board approved the same day, with one current
+conversation shared by the PC and the phone).
+
+The tray answers one question: **what came out of this conversation?** Never "what has Dan
+ever made?".
+
+## What a conversation is
+
+An id (`c-YYYYMMDD-xxxxxxxx`), a title (its first request, cut to 40 characters, which the
+user may rename), when it started, its chat lines and the artefacts made in it. There is one
+**current** conversation, shared by the PC and the phone, because Dan has one brain. Each
+device still shows only its own lines of it ([history.md](history.md), PR 54).
+
+Every artefact records the conversation that made it, and optionally a **parent** (Dan's
+`open_artifact` takes `parentId` for something built inside another artefact, such as a
+journal shortlist for a draft). The tray nests a child one level under its parent.
+
+## On the devices
+
+- **Phone**: the tray button at the far left of the header (its badge counts this
+  conversation's artefacts), or a swipe in from the left edge. The drawer covers the page
+  over a dim backdrop and never sits beside a card. The backdrop, ✕, Esc or a swipe left
+  closes it. The title strip under the header shows the conversation's name; tap it to
+  rename.
+- **PC orb**, maximized view: the tray button at the left of the chat header (Ctrl+B). The
+  drawer covers the chat panel only, never the orb or an artefact window. The header shows
+  the conversation's name in place of "Chat"; click it to rename.
+
+The drawer lists, in order:
+
+1. this conversation's artefacts: kind, when made, latest version; children under their
+   parent. The user's deletions are folded under "Deleted by you (n)", each with Restore;
+2. earlier conversations, newest first, each with its artefact count;
+3. one **+ New conversation** button.
+
+Tapping an artefact closes the drawer and opens it on that device at its latest version
+(the existing card on the phone, the artefact panel on the PC); its earlier versions are on
+the card as before. An artefact already open on that device comes to the front. Long-press
+(phone) or right-click / ⋯ (PC) gives Open and Delete.
+
+**New conversation** asks nothing: the chat on both devices clears, the tray is empty, and
+Dan starts a fresh brain conversation (`jarvis-main-N+1`) at his next turn, told only that
+the user started afresh. Long-term memory (MemPalace) and files are untouched. Pressed on an
+empty conversation it reuses it, and a blank conversation left behind is dropped.
+
+**Reopening** an earlier conversation makes it current again on both devices: its lines and
+its tray come back as they were. Dan also starts a fresh brain conversation, handed a note
+with that conversation's last 12 exchanges and the ids of its artefacts, so he can carry on
+and revise them.
+
+## Rules
+
+- Only the user changes the tray. Dan has no tool to delete, move or rename a tray item, and
+  his rules say never to do it on his own (`ARTIFACT_RULES`). A `tray.do` frame comes only
+  from a device, through the gate.
+- A delete is a mark (`deletedAt`): the artefact's file and all its versions stay, it is still
+  listed under "Deleted by you" in the conversation that made it, and Restore brings it back.
+- `list_artifacts` lists this conversation's artefacts (deleted ones flagged); with `all` true,
+  the 20 most recent from every conversation, as before.
+
+## Where it is kept
+
+`$DSH_HOME/jarvis-conversations/` (`JARVIS_CONVERSATIONS_DIR` moves it):
+
+- `index.json`: the conversations, which one is current, and for each artefact id its
+  conversation, parent and deleted time. The artefact files in `jarvis-artifacts/` are never
+  changed by this.
+- `<id>.jsonl`: the chat lines of one conversation (every device), up to 2,000.
+
+The chat log (`jarvis-chat/chat.jsonl`) is still written as before (history search reads it).
+
+### The first start: grouping what was already there
+
+With no `index.json`, the relay groups the existing chat lines and artefacts once:
+
+- the chat lines kept so far are split into conversations wherever nothing was said for
+  **3 hours**, each titled from its first request;
+- each artefact joins the conversation that was running when its first kept version was
+  made;
+- artefacts older than the oldest chat line go into one "Earlier work · <date>"
+  conversation per day.
+
+Nothing is deleted and no artefact file is touched. The most recent part becomes the
+current conversation, so Dan carries on where he was. A broken `index.json` is never
+silently replaced: it is kept aside as `index.broken-<time>.json` and the warning is
+logged.
+
+## Speed
+
+The tray frame carries titles, kinds, versions and times only. The relay reads every
+artefact file once (on the first tray), then keeps those summaries in memory. Twenty
+artefacts are drawn in a few milliseconds on both pages (`app/ui-check/tray.mjs`).
+
+## Tests
+
+- `server/relay/test/conversations.test.mjs`: the store, the first-start grouping, delete,
+  rename, restart, speed.
+- `server/gate` `tray_frames`: what the gate lets through.
+- `app/ui-check/tray.mjs`: both pages in Chromium (drawer, nesting, delete/restore, rename,
+  new, reopen, 20 artefacts, edge swipe, light theme).
+- `server/test/fake-pc.mjs` "tray": end to end through DSH, the relay and the gate.

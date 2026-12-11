@@ -55,3 +55,13 @@ test('handover note: at most the last lines, each cut short', () => {
   assert.match(kept[0], /^User: line 28 /)
   assert.ok(kept.every(l => l.length < 700))
 })
+
+test('handover notes for a new and a reopened conversation', () => {
+  const fresh = handoverNote([{ who: 'me', text: 'old stuff' }], 'new')
+  assert.ok(fresh.startsWith(HANDOVER_MARK))
+  assert.doesNotMatch(fresh, /old stuff/)
+  const back = handoverNote([{ who: 'me', text: 'draft the paper' }, { who: 'dan', text: 'Done.' }], 'reopen', { title: 'Hernia case report', artifacts: ['art-1 "Draft"'] })
+  assert.match(back, /reopened an earlier conversation, "Hernia case report"/)
+  assert.match(back, /User: draft the paper/)
+  assert.match(back, /art-1 "Draft"/)
+})

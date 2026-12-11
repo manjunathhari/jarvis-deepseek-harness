@@ -54,7 +54,7 @@ export interface HandoverLine { who: 'me' | 'dan'; text: string; status?: string
  * The note that opens a fresh conversation: why it started, and the last few exchanges
  * (oldest first) so Dan can carry on. Failed or empty replies are left out.
  */
-export function handoverNote(lines: readonly HandoverLine[], why: 'size' | 'overflow'): string {
+export function handoverNote(lines: readonly HandoverLine[], why: 'size' | 'overflow' | 'new' | 'reopen', about?: { title?: string; artifacts?: string[] }): string {
   const kept = lines
     .filter(l => l.text.trim() !== '' && !(l.who === 'dan' && l.status === 'failed'))
     .slice(-HANDOVER_LINES)
@@ -63,6 +63,21 @@ export function handoverNote(lines: readonly HandoverLine[], why: 'size' | 'over
       const short = text.length > HANDOVER_LINE_CHARS ? `${text.slice(0, HANDOVER_LINE_CHARS)}...` : text
       return `${l.who === 'me' ? 'User' : 'Dan'}: ${short}`
     })
+  if (why === 'new') {
+    return [
+      `${HANDOVER_MARK} The user started a new conversation: the earlier one is set aside (they can reopen it from the tray). Long-term memory and files are unaffected.`,
+      'Start afresh on whatever they ask next; do not bring up the earlier conversation unless they do. Do not mention this note.',
+    ].join('\n')
+  }
+  if (why === 'reopen') {
+    const made = about?.artifacts?.length ? `Artifacts made in it (update these with their ids): ${about.artifacts.join('; ')}.` : 'Nothing was made in it.'
+    return [
+      `${HANDOVER_MARK} The user reopened an earlier conversation${about?.title ? `, "${about.title}"` : ''}. Long-term memory and files are unaffected.`,
+      kept.length > 0 ? `Its last exchanges were:\n${kept.join('\n')}` : 'It had no exchanges to carry over.',
+      made,
+      'Carry on naturally from there. Do not mention this note.',
+    ].join('\n')
+  }
   const reason = why === 'size'
     ? 'Your earlier conversation grew too long to keep in mind, so it was set aside and this one started afresh.'
     : 'Your earlier conversation became too long for the model, so it was set aside and this one started afresh.'

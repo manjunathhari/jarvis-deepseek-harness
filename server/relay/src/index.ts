@@ -28,7 +28,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
 import { reportOldIdentity } from './diagnose.js'
 import { BrainStore, DEFAULT_CHOICES, HOUSE_RULES, isClaude, matchModel, ollamaChoices, parseChoices, routeOf, type Via } from './brain.js'
-import { PC_ONLY_KINDS, WINDOW_KINDS, parseClientFrame, type Clock, type PendingItem, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
+import { PC_ONLY_KINDS, WINDOW_KINDS, parseClientFrame, type ClientFrame, type Clock, type PendingItem, type Screen, type ServerFrame, type TurnStatus } from './protocol.js'
 import { deviceLine, placesStatus, type Where } from './place.js'
 
 /** chatText: what the chat shows as the user's words, when the request itself is a note for Dan. */
@@ -42,7 +42,8 @@ import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
-import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, refuse, registerArtifactTools, showArtifact } from './artifacts.js'
+import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, openFrame, refuse, registerArtifactTools, showArtifact, updateFrame } from './artifacts.js'
+import { ConversationStore } from './conversations.js'
 import { ARCHIFY_RULES, findArchify, registerArchifyTools } from './archify.js'
 import { SERVIER_RULES, registerServierTools } from './servier.js'
 import { SCHOLAR_SKILLS, findArs, scholarTools } from './scholar.js'
@@ -495,7 +496,25 @@ export function apply(ctx: Context): void {
     process.env.JARVIS_ARTIFACTS_DIR ?? join(settings.dshHome, 'jarvis-artifacts'),
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
-  registerArtifactTools(ctx, bridge, artifacts, settings.workspace)
+  // Conversations and the artefact tray (docs/conversations.md): every chat line and every new
+  // artefact is filed under the conversation it belongs to; the first start groups what came before.
+  const conversations = new ConversationStore(
+    process.env.JARVIS_CONVERSATIONS_DIR ?? join(settings.dshHome, 'jarvis-conversations'),
+    () => ({ lines: chat.all(), artifacts: [...artifacts.allSummaries().values()] }),
+    message => ctx.logger.warn(`jarvis-relay: ${message}`),
+  )
+  chat.onAdd = line => conversations.addLine(line)
+  let trayTimer: NodeJS.Timeout | undefined
+  const trayFrame = (): ServerFrame => ({ v: 1, type: 'tray', ...conversations.tray(id => artifacts.summary(id)) })
+  /** Every device's tray again, soon (a burst of changes sends one frame). */
+  const trayChanged = (): void => {
+    if (trayTimer) return
+    trayTimer = setTimeout(() => { trayTimer = undefined; broadcast(trayFrame()) }, 150)
+  }
+  artifacts.onCreate = (r, parentId, conversationId) => { conversations.addArtifact(r.artifactId, parentId, turn?.requestId, conversationId); trayChanged() }
+  registerArtifactTools(ctx, bridge, artifacts, settings.workspace, {
+    current: () => ({ title: conversations.current().title, ids: conversations.artifactsOf(), deleted: conversations.artifactsOf(undefined, true).filter(id => conversations.link(id)?.d !== undefined) }),
+  })
   // Archify diagrams (docs/archify.md), only when the bundle is installed in this profile.
   const archifyDir = process.env.JARVIS_ARCHIFY === '0' ? undefined : findArchify(settings.dshHome)
   if (archifyDir) registerArchifyTools(ctx, { store: artifacts, show: r => showArtifact(bridge, artifacts, r), refuse: c => refuse(c, MAX_FILE_ARTIFACT_CHARS) }, settings.workspace, archifyDir)
@@ -733,6 +752,7 @@ export function apply(ctx: Context): void {
     isDan: agent => ownsAgent(agent),
     asker: () => turn?.client,
     artifacts,
+    conversation: () => conversations.currentId,
     auditFile: process.env.JARVIS_HELPER_AUDIT ?? join(settings.dshHome, 'jarvis-helpers', 'audit.log'),
     ...(scholarDefs ? { scholarTools: () => scholarDefs } : {}),
   })
@@ -1543,7 +1563,7 @@ export function apply(ctx: Context): void {
    * Set the current conversation aside and open the next one (jarvis-main-N+1). Only while
    * Dan is idle. Returns the note that tells Dan why, with the last few exchanges.
    */
-  async function freshConversation(why: 'size' | 'overflow', detail: string): Promise<string> {
+  async function freshConversation(why: 'size' | 'overflow' | 'new' | 'reopen', detail: string, note?: string): Promise<string> {
     const old = handle
     handle = undefined
     brain.newConversation()
@@ -1560,7 +1580,75 @@ export function apply(ctx: Context): void {
     rotating = switching.catch(() => undefined).finally(() => { if (rotating === guarded) rotating = undefined })
     const guarded = rotating
     await switching
-    return handoverNote(chat.since(undefined, undefined, HANDOVER_LINES * 2).lines, why)
+    return note ?? handoverNote(conversations.currentLines().slice(-HANDOVER_LINES * 2), why)
+  }
+
+  // ── conversations and the tray (docs/conversations.md) ──────────────────
+  /** Set by the user's "New conversation" or a reopen; applied when Dan's next turn starts. */
+  let pendingSwitch: { why: 'new' | 'reopen'; title: string; note: string } | undefined
+  /** Open an artefact on the device that tapped it, at its latest version (earlier ones go along). */
+  async function showOnDevice(client: Client, artifactId: string): Promise<boolean> {
+    const r = artifacts.get(artifactId)
+    if (!r) return false
+    const open = r.windowId !== undefined ? openWindows.get(r.windowId) : undefined
+    if (r.windowId !== undefined && open !== undefined && open.owner === client.ws) {
+      const res = await bridge.command(updateFrame(r, r.windowId), 8_000)
+      if (res.ok) return true
+    }
+    const windowId = `w-${randomUUID().slice(0, 8)}`
+    const ack = windowAcks.wait(windowId, 10_000)
+    const frame = openFrame(r, windowId)
+    if (!sendTo(client, frame)) { ack.drop(); return false }
+    const result = await ack.done
+    if (result.ok) {
+      openWindows.set(windowId, { kind: 'artifact', title: r.title, owner: client.ws })
+      artifacts.setWindow(r.artifactId, windowId)
+    }
+    surfaces.window({ kind: 'artifact', windowId, device: client.device, event: result.ok ? 'opened' : 'refused', ...(result.ok || result.error === undefined ? {} : { detail: result.error }) })
+    return result.ok
+  }
+  async function onTray(client: Client, frame: Extract<ClientFrame, { type: 'tray.do' }>): Promise<void> {
+    // Whatever changes is broadcast at once below; a change already waiting goes out with it.
+    if (frame.action !== 'get' && frame.action !== 'show' && trayTimer) { clearTimeout(trayTimer); trayTimer = undefined }
+    const reply = (message: string) => sendTo(client, { v: 1, type: 'error', code: 'TRAY', message })
+    switch (frame.action) {
+      case 'get':
+        sendTo(client, trayFrame())
+        return
+      case 'new': {
+        const before = conversations.currentId
+        const c = conversations.start()
+        if (c.id !== before || conversations.currentLines().length > 0) {
+          pendingSwitch = { why: 'new', title: c.title, note: handoverNote([], 'new') }
+        }
+        ctx.logger.info(`jarvis-relay: ${client.device} started a new conversation (${c.id})`)
+        broadcast(trayFrame())
+        return
+      }
+      case 'open': {
+        if (frame.conversationId === conversations.currentId) { sendTo(client, trayFrame()); return }
+        const c = conversations.open(frame.conversationId!)
+        if (!c) { reply('That conversation is no longer here.'); sendTo(client, trayFrame()); return }
+        const made = conversations.artifactsOf(c.id).map(id => artifacts.summary(id)).filter(a => a !== undefined).map(a => `${a.artifactId} "${a.title}"`)
+        pendingSwitch = { why: 'reopen', title: c.title, note: handoverNote(conversations.currentLines().slice(-HANDOVER_LINES * 2), 'reopen', { title: c.title, artifacts: made }) }
+        ctx.logger.info(`jarvis-relay: ${client.device} reopened conversation ${c.id}`)
+        broadcast(trayFrame())
+        return
+      }
+      case 'rename':
+        if (!conversations.rename(frame.conversationId!, frame.title)) reply('That name was empty, or the conversation is gone.')
+        broadcast(trayFrame())
+        return
+      case 'delete':
+      case 'restore':
+        if (!conversations.setDeleted(frame.artifactId!, frame.action === 'delete')) reply('That artefact is not in any conversation.')
+        else ctx.logger.info(`jarvis-relay: ${client.device} ${frame.action === 'delete' ? 'deleted' : 'restored'} ${frame.artifactId} in the tray`)
+        broadcast(trayFrame())
+        return
+      case 'show':
+        if (!await showOnDevice(client, frame.artifactId!)) reply('That artefact could not be opened.')
+        return
+    }
   }
 
   // Dan's prompt sections: his session, and the eval's test sessions (eval.ts), get the same ones.
@@ -2134,6 +2222,7 @@ export function apply(ctx: Context): void {
   }, Math.min(30_000, guard.limitMs)).unref()
 
   async function runTurnInner(client: Client, requestId: string, text: string, via: Via, context: TurnContext, origin: 'user' | 'helper' | 'card'): Promise<void> {
+    conversations.beginRequest(requestId)
     rotateIfNeeded()
     if (context.clock !== undefined) jeeves?.settings.sawZone(context.clock.tz)
     if (rotating !== undefined) await rotating
@@ -2151,6 +2240,13 @@ export function apply(ctx: Context): void {
     // The note for a fresh conversation started after the last reply failed (see below).
     let handover = pendingHandover
     pendingHandover = ''
+    // The user started a new conversation, or reopened an earlier one: Dan's brain follows.
+    if (pendingSwitch !== undefined) {
+      const sw = pendingSwitch
+      pendingSwitch = undefined
+      handover = await freshConversation(sw.why, `the user ${sw.why === 'new' ? 'started a new conversation' : `reopened "${sw.title}"`}`, sw.note)
+      agent = handle!.agent
+    }
     const size = conversationTokens(agent)
     if (overBudget(size, budget)) {
       handover = await freshConversation('size', `conversation ${sessionName} is ~${size} tokens (limit ${budget.resetTokens})`)
@@ -2348,6 +2444,7 @@ export function apply(ctx: Context): void {
       sendJeeves(client)
       sendMorning(client)
       sendReminders(client)
+      send(trayFrame())
       // Reminders that came due while no device was connected go out now, marked late.
       void reminderClock.check(true)
       // An approval card still open for this device (it went away while the card was up), and
@@ -2595,8 +2692,12 @@ export function apply(ctx: Context): void {
           return
         }
         case 'history.get': {
-          const { lines, reset } = chat.since(client.device, frame.afterSeq, frame.limit)
-          send({ v: 1, type: 'history', lines, latestSeq: chat.latestSeq, reset, pending: pendingFor(client) })
+          const { lines, reset } = conversations.since(client.device, frame.afterSeq, chat.latestSeq, frame.limit, frame.conversationId)
+          send({ v: 1, type: 'history', lines, latestSeq: chat.latestSeq, reset, pending: pendingFor(client), conversationId: conversations.currentId })
+          return
+        }
+        case 'tray.do': {
+          void onTray(client, frame).catch(error => ctx.logger.warn(`jarvis-relay: tray ${frame.action}: ${errorText(error)}`))
           return
         }
         case 'morning.set': {
