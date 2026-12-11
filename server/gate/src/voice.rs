@@ -56,9 +56,13 @@ pub fn check_voice_client(raw: &str) -> Result<VoiceFrame, String> {
     }
     match obj.get("type").and_then(Value::as_str).ok_or("missing type")? {
         "listen" => {
-            only_keys(obj, &["v", "type", "on"])?;
+            only_keys(obj, &["v", "type", "on", "open"])?;
             if !obj.get("on").is_some_and(Value::is_boolean) {
                 return Err("on must be true or false".into());
+            }
+            // open: push-to-talk, any speech starts a turn however loud the room is.
+            if obj.get("open").is_some_and(|v| !v.is_boolean()) {
+                return Err("open must be true or false".into());
             }
             Ok(VoiceFrame::Listen)
         }
@@ -250,6 +254,8 @@ mod tests {
         assert_eq!(check_voice_client(r#"{"v":1,"type":"speak","id":"p1","text":"Good evening.","voice":"bm_george","speed":1.0}"#), Ok(VoiceFrame::Speak));
         assert_eq!(check_voice_client(r#"{"v":1,"type":"hush"}"#), Ok(VoiceFrame::Hush));
         assert!(check_voice_client(r#"{"v":1,"type":"listen","on":"yes"}"#).is_err());
+        assert_eq!(check_voice_client(r#"{"v":1,"type":"listen","on":true,"open":true}"#), Ok(VoiceFrame::Listen));
+        assert!(check_voice_client(r#"{"v":1,"type":"listen","on":true,"open":1}"#).is_err());
         assert!(check_voice_client(r#"{"v":1,"type":"speak","id":"p1","text":""}"#).is_err());
         assert!(check_voice_client(&format!(r#"{{"v":1,"type":"speak","id":"p1","text":"{}"}}"#, "a".repeat(601))).is_err());
         assert!(check_voice_client(r#"{"v":1,"type":"speak","id":"p1","text":"hi","voice":"../etc"}"#).is_err());

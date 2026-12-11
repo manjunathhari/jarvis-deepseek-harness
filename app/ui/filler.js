@@ -1,4 +1,6 @@
-// Dan's filler lines ("One moment."): when one may play, and which one.
+// What plays while Dan thinks (Settings > While Dan thinks): the waiting tone (wait-tone.js),
+// a filler line ("One moment."), or nothing. This file holds when one may play, and which
+// filler line.
 //
 // A filler covers a long wait after the user stops talking. It never plays when Dan's
 // first words arrive in time, never starts once his reply text has begun, is cut short
@@ -7,8 +9,10 @@
 // so they can be tested without a browser.
 //
 // Settings, kept on each device (localStorage):
-//   dan.fillers      'on' (default) / 'off'
+//   dan.waitSound    'tone' (default) / 'words' / 'off'
 //   dan.fillerAfter  seconds after the user stops talking (default 1.5; 0 = never)
+// (dan.fillers, the old on/off switch for the lines, is no longer read: Manj chose the
+// tone as the default for every device.)
 (function (root) {
   // "Certainly" and "Right" are gone: they sound like answers, not like a pause.
   const PHRASES = ['One moment.', 'Let me see.', 'Just a second.'];
@@ -16,12 +20,16 @@
   const CHOICES_S = [1, 1.5, 2, 3];
   const FADE_MS = 80;            // a filler cut short fades out over this long
 
+  const MODES = ['tone', 'words', 'off'];
+
   function settings(store) {
-    const on = store.getItem('dan.fillers') !== 'off';
+    const stored = store.getItem('dan.waitSound');
+    const mode = MODES.includes(stored) ? stored : 'tone';
     const raw = store.getItem('dan.fillerAfter');
     const n = raw === null || raw === '' ? DEFAULT_AFTER_S : Number(raw);
     const afterS = Number.isFinite(n) && n >= 0 ? Math.min(n, 10) : DEFAULT_AFTER_S;
-    return { on: on && afterS > 0, afterS };
+    const on = mode !== 'off' && afterS > 0;
+    return { on, mode: on ? mode : 'off', afterS };
   }
 
   /**
@@ -52,5 +60,5 @@
     return from[Math.min(from.length - 1, Math.floor(rand() * from.length))];
   }
 
-  root.DanFiller = { PHRASES, DEFAULT_AFTER_S, CHOICES_S, FADE_MS, settings, delayMs, mayStart, pick };
+  root.DanFiller = { PHRASES, MODES, DEFAULT_AFTER_S, CHOICES_S, FADE_MS, settings, delayMs, mayStart, pick };
 })(typeof window !== 'undefined' ? window : globalThis);

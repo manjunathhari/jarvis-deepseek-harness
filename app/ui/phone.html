@@ -163,11 +163,17 @@
         <div class="card-buttons"><button type="button" class="no" id="chat-clear">Clear chat on this phone</button></div>
         <div class="setup-note" id="chat-clear-note"></div>
 
-        <div class="card-title sub">Fillers</div>
-        <div class="setup-note">When Dan is slow to start, he can say "One moment.", "Let me see." or "Just a second." first. He never says one once his answer has begun.</div>
-        <label class="check"><input type="checkbox" id="filler-on"> Say a filler while Dan thinks</label>
-        <label class="field">Filler after
-          <select id="filler-after" aria-label="Filler after"></select>
+        <div class="card-title sub">While Dan thinks</div>
+        <div class="setup-note">When Dan is slow to start, a low tone can play until he speaks, or he can say "One moment.", "Let me see." or "Just a second." first. Neither starts once his answer has begun; the tone fades out as he speaks.</div>
+        <label class="field">Play
+          <select id="wait-sound" aria-label="What plays while Dan thinks">
+            <option value="tone">A low tone</option>
+            <option value="words">A filler line</option>
+            <option value="off">Nothing</option>
+          </select>
+        </label>
+        <label class="field">Start after
+          <select id="filler-after" aria-label="Start after"></select>
         </label>
 
         <fieldset class="brain" id="brain" disabled>
@@ -284,6 +290,7 @@
   <script src="reminder-settings.js"></script>
   <script src="notify.js"></script>
   <script src="filler.js"></script>
+  <script src="wait-tone.js"></script>
   <script src="voice.js"></script>
   <script src="awake.js"></script>
 </body>

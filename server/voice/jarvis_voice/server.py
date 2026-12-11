@@ -6,7 +6,8 @@ The PC's orb reaches it only through the gate (`/v1/voice`), which checks the de
 every frame. The protocol is in docs/voice-protocol.md. In short, on one WebSocket:
 
     PC -> here   binary: microphone, 16 kHz 16-bit mono PCM
-                 {"type":"listen","on":true|false}
+                 {"type":"listen","on":true|false,"open"?:true|false}   open: push-to-talk,
+                                                       any speech starts a turn
                  {"type":"speak","id":"p1","text":"...","voice"?,"speed"?}
                  {"type":"hush"}                       drop queued and playing pieces
     here -> PC   {"type":"ready",...}
@@ -21,7 +22,9 @@ Settings (environment):
     JARVIS_VOICE_MODELS     folder with the model files (/models)
     JARVIS_VOICE_NAME       Kokoro voice (bm_daniel, Dan)
     JARVIS_VOICE_SPEED      0.7 to 1.3 (1.0)
-    JARVIS_END_OF_TURN_MS   quiet that ends a turn, 300 to 2000 (600)
+    JARVIS_END_OF_TURN_MS   quiet that ends a finished-sounding turn, 300 to 2000 (800)
+    JARVIS_HOLD_MS          quiet that ends a turn stopping on "and", "the"..., 300 to 4000 (1600)
+    JARVIS_SPEECH_MARGIN_DB how far above the room's background speech must be, 0 to 30 (6; 0 off)
     JARVIS_VOICE_THREADS    CPU threads for George's voice; match the container's CPU limit (3)
 """
 
@@ -114,6 +117,8 @@ def parse(raw: str) -> dict[str, Any]:
     elif kind == "listen":
         if not isinstance(frame.get("on"), bool):
             raise ValueError("listen needs on: true or false")
+        if "open" in frame and not isinstance(frame["open"], bool):
+            raise ValueError("open must be true or false")
     elif kind not in ("hush", "ping"):
         raise ValueError("unknown frame type")
     return frame
@@ -142,6 +147,7 @@ class Session:
             "type": "ready", "voice": speaker.default_voice, "speed": speaker.default_speed,
             "voices": speaker.engine.voices, "rate": SAMPLE_RATE, "micRate": 16000,
             "hearing": self.listener is not None,
+            "gate": True,   # listen may carry open (push-to-talk skips the room's loudness bar)
         })
         speaking = asyncio.create_task(self.speak_loop())
         try:
@@ -163,8 +169,9 @@ class Session:
         events = await loop.run_in_executor(self.hear_pool, self.listener.feed, data)
         for event in events:
             if event["type"] == "heard.final":
-                log.info("heard: words=%d speech_ms=%d flush_ms=%d",
-                         len(event["text"].split()), event["ms"]["speech"], event["ms"]["flush"])
+                log.info("heard: words=%d speech_ms=%d quiet_ms=%d flush_ms=%d floor_db=%.0f",
+                         len(event["text"].split()), event["ms"]["speech"], event["ms"]["quiet"],
+                         event["ms"]["flush"], self.listener.floor_db())
             await self.send(event)
 
     async def on_control(self, raw: str) -> None:
@@ -178,6 +185,7 @@ class Session:
             self.listening = frame["on"] and self.listener is not None
             if self.listener is not None:
                 await asyncio.get_running_loop().run_in_executor(self.hear_pool, self.listener.reset)
+                self.listener.open_gate = bool(frame.get("open", False))
             if frame["on"] and self.listener is None:
                 await self.send({"type": "error", "code": "NO_HEARING", "message": "Hearing is not available."})
         elif kind == "speak":
@@ -238,8 +246,11 @@ async def main() -> None:
     except FileNotFoundError as e:
         log.error("hearing off: %s", e)
         models = None
-    end_ms = min(2000, max(300, int(env("JARVIS_END_OF_TURN_MS", "600"))))
-    service = Service(speaker, models, token, HearingSettings(end_of_turn_ms=end_ms))
+    end_ms = min(2000, max(300, int(env("JARVIS_END_OF_TURN_MS", "800"))))
+    hold_ms = min(4000, max(end_ms, int(env("JARVIS_HOLD_MS", "1600"))))
+    margin = min(30.0, max(0.0, float(env("JARVIS_SPEECH_MARGIN_DB", "6"))))
+    hearing = HearingSettings(end_of_turn_ms=end_ms, hold_ms=hold_ms, margin_db=margin)
+    service = Service(speaker, models, token, hearing)
     # Warm up so the first real piece and the first turn are not the slow ones.
     loop = asyncio.get_running_loop()
     await loop.run_in_executor(service.speech_pool, speaker.speak, "Ready.")
@@ -254,8 +265,8 @@ async def main() -> None:
 
     async with serve(handler, host, int(port), process_request=make_process_request(service),
                      max_size=64 * 1024, ping_interval=20, ping_timeout=20):
-        log.info("jarvis-voice ready on %s:%s (voice %s, hearing %s)", host, port,
-                 speaker.default_voice, "on" if models else "off")
+        log.info("jarvis-voice ready on %s:%s (voice %s, hearing %s, end %d ms, hold %d ms, margin %.0f dB)",
+                 host, port, speaker.default_voice, "on" if models else "off", end_ms, hold_ms, margin)
         await asyncio.Future()
 
 

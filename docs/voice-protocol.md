@@ -20,20 +20,27 @@ stored or logged (counts and timings only).
 
 - **Mic and speaker in the same web view.** WebView2's echo cancellation hears George, so his
   voice does not come back through the microphone and Jarvis can be talked over.
-- **Streaming hearing.** Words are recognised while the user talks. When the speech detector has
-  heard 600 ms of quiet, the stream is flushed (about 40 ms) and the text is final: about 0.75 s
-  after the last word. (Tauri's web view has no browser speech recognition, which is what made
+- **Streaming hearing.** Words are recognised while the user talks. The turn ends after 800 ms
+  of quiet when the words so far sound finished, or 1.6 s when they stop on a word a sentence
+  cannot end on ("and", "the", "to"); then the stream is flushed (about 40 ms) and the text is
+  final. A turn opens only on speech that lasts 300 ms and is 6 dB louder than the room's
+  background. Details: [turn-taking.md](turn-taking.md). (Tauri's web view has no browser speech recognition, which is what made
   web-assistant fast.)
 - **Pieces and a filler** (from web-assistant's widget.js). The first piece is the first
   sentence (or its first clause), later pieces grow (8, 10, 14, 18, 24, 32 words) so each is made
   while the one before plays.
+- **While Dan thinks** (Settings on each device, `dan.waitSound`): a low **tone** (the default,
+  `app/ui/wait-tone.js`), a **filler line**, or nothing. The tone fades in over 1.5 s from the
+  same moment a filler would play, and fades out over 600 ms as Dan's first sound starts under
+  it; it also stops when the user talks again, when the reply has nothing to say aloud, and
+  after 45 s.
 - **Fillers** (`app/ui/filler.js`, played by `voice.js`, the same on the PC orb and the phone).
   If Dan has not started 1.5 s after the user stopped talking, one short filler plays: "One
   moment.", "Let me see." or "Just a second.", never the same one twice in a row. No filler
   starts once the reply's first words (text) have arrived, since his sound follows within about
   a second. If a filler is playing when the answer's first sound is ready, it fades out over
-  80 ms and the answer starts there. Settings > Fillers on each device: on/off (`dan.fillers`)
-  and "Filler after" 1, 1.5, 2 or 3 s (`dan.fillerAfter`, 0 = never). With Opus, Dan's first
+  80 ms and the answer starts there. "Start after" 1, 1.5, 2 or 3 s (`dan.fillerAfter`, 0 =
+  never) counts from when the user stopped, using the quiet the server waited (`ms.quiet`). With Opus, Dan's first
   text usually takes 2.7 to 3.2 s, so most spoken replies still get a filler at 1.5 s; set 3 s
   or Off for fewer.
 
@@ -67,7 +74,7 @@ a 10-word piece in about 1 s.
 | frame | meaning |
 |---|---|
 | binary | microphone audio: 16 kHz 16-bit mono little-endian PCM, at most 16 KiB a frame, at most about real time (the gate drops faster audio) |
-| `{"v":1,"type":"listen","on":true}` | start or stop hearing (also resets it) |
+| `{"v":1,"type":"listen","on":true,"open"?:true}` | start or stop hearing (also resets it). `open` (push-to-talk, only to a server whose `ready` has `gate`): any speech starts a turn, however loud the room |
 | `{"v":1,"type":"speak","id":"t3-1","text":"Good evening, sir."}` | say one piece (1 to 600 characters); optional `voice` (a Kokoro name) and `speed` (0.5 to 2.0, the service clamps to 0.7 to 1.3) |
 | `{"v":1,"type":"hush"}` | drop every piece not yet sent and stop sending the current one |
 | `{"v":1,"type":"ping","at":0}` | answered with `pong` |
@@ -78,10 +85,10 @@ The gate allows at most 240 `speak` frames a minute.
 
 | frame | meaning |
 |---|---|
-| `ready` | `voice`, `speed`, `voices`, `rate` (24000), `micRate` (16000), `hearing` (false if the hearing models are missing) |
+| `ready` | `voice`, `speed`, `voices`, `rate` (24000), `micRate` (16000), `hearing` (false if the hearing models are missing), `gate` (listen takes `open`) |
 | `speech.start` | someone started talking (the orb dips George's volume) |
 | `heard.partial` | `text` so far |
-| `heard.final` | `text` of the finished turn, `ms` (`speech`, `flush`) |
+| `heard.final` | `text` of the finished turn, `ms` (`speech`, `quiet` waited before ending, `flush`) |
 | `heard.none` | the turn was only noise ("hmm") |
 | `audio.start` | `id`, `rate`, `bytes`, `makeMs`; then binary frames of 16-bit PCM (at most 64 KiB each) |
 | `audio.end` | `id`: the piece is complete |
