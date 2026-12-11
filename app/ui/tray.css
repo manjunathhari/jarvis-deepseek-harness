@@ -1,5 +1,6 @@
-/* The artefact tray (tray.js, docs/conversations.md): a drawer from the left edge, navy satin
-   like Dan's windows in both themes. Phone: over the whole page. PC: over the chat panel only. */
+/* The artefact tray (tray.js, docs/conversations.md): navy satin like Dan's windows in both themes.
+   Phone: a drawer from the left edge over the whole page. PC: docked at the right in the full view,
+   pulled out beside the orb in the normal view. */
 .tray-btn { flex: none; width: 36px; height: 36px; display: inline-grid; place-items: center; border-radius: 10px;
   border: 1px solid var(--line); background: transparent; color: var(--jarvis); position: relative; }
 .tray-btn { cursor: pointer; }
@@ -24,7 +25,7 @@
 .tray.on { transform: none; }
 .tray-head { display: flex; align-items: center; gap: 8px; padding: 16px 14px 8px 16px; }
 .tray-head .t { flex: 1; font-size: 17px; font-weight: 700; letter-spacing: .2px; }
-.tray-head .x { width: 34px; height: 34px; border: 0; border-radius: 9px; background: rgba(255,255,255,.06); color: rgba(222,226,255,.7); font-size: 15px; }
+.tray-head .x { width: 34px; height: 34px; display: inline-grid; place-items: center; border: 0; border-radius: 9px; background: rgba(255,255,255,.06); color: rgba(222,226,255,.7); font-size: 15px; }
 .tray-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 0 10px 10px; contain: content; }
 .tray-sec { margin: 14px 6px 6px; font-size: 11px; font-weight: 700; letter-spacing: .9px; text-transform: uppercase; color: rgba(210,216,255,.45); display: flex; gap: 6px; }
 .tray-sec .n { color: #38BDF8; }
@@ -62,7 +63,50 @@
 .row-menu button:hover { background: rgba(165, 180, 252, .1); }
 .row-menu button.del { color: #fca5a5; }
 .row-menu .hint { padding: 6px 12px 8px; font-size: 12px; color: rgba(222,226,255,.5); }
-/* PC: the tray covers the chat panel only, from its left edge. */
-.chat .tray { width: min(92%, 340px); border-radius: 0; }
-.chat .tray-backdrop { z-index: 40; }
-.chat-head .tray-btn { width: 30px; height: 30px; border-radius: 8px; margin-right: 8px; }
+/* Glass look, as Dan's other windows (glass.css): hairline edge, quiet line icons, and no
+   scrollbar track or arrows. A small red pill rides the thumb, only while the pointer is over
+   the list. (Chromium ignores these rules if scrollbar-width or scrollbar-color is set.) */
+.tray { border-color: rgba(190, 200, 255, .14); }
+.app:not(.phone) .tray-head .x { width: 30px; height: 28px; display: inline-grid; place-items: center; padding: 0; border-radius: 6px;
+  background: transparent; color: rgba(230, 233, 255, .58); cursor: pointer; }
+.app:not(.phone) .tray-head .x:hover { background: rgba(255, 255, 255, .06); color: #fff; }
+.tray-foot { border-top-color: rgba(255, 255, 255, .07); }
+.tray-body::-webkit-scrollbar { width: 8px; background: transparent; }
+.tray-body::-webkit-scrollbar-track { background: transparent; }
+.tray-body::-webkit-scrollbar-button { display: none; }
+.tray-body::-webkit-scrollbar-thumb { background: transparent; }
+/* Chromium repaints a scrollbar on hover only if the hovered element's own style changes. */
+.tray-body:hover { --tray-hovered: 1; }
+.tray-body:hover::-webkit-scrollbar-thumb:vertical { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 28'%3E%3Crect width='4' height='28' rx='2' fill='%23ef4444' fill-opacity='.9'/%3E%3C/svg%3E") center / 4px 28px no-repeat; }
+
+/* PC, full view: docked at the right edge under the title bar, beside (never over) the rest. */
+.tray.dock { position: absolute; top: var(--tray-top, 0px); bottom: 0; left: auto; right: 0; width: 320px; z-index: 30;
+  transform: translateX(102%); border-right: 0; border-left: 1px solid rgba(190, 200, 255, .14); box-shadow: -10px 0 30px rgba(0, 0, 0, .35); }
+.tray.dock.on { transform: none; }
+.tray-rail { position: absolute; z-index: 30; top: var(--tray-top, 0px); bottom: 0; right: 0; width: 44px; padding: 14px 0 0; border: 0;
+  border-left: 1px solid rgba(190, 200, 255, .14); display: flex; flex-direction: column; align-items: center; gap: 10px; cursor: pointer;
+  background: radial-gradient(ellipse at 35% 0%, #0a0d40 0, #06072c 55%, #05031e 100%); color: #7dd3fc; font: 600 11px system-ui, sans-serif; }
+.tray-rail[hidden] { display: none; }
+.tray-rail:hover { background: radial-gradient(ellipse at 35% 0%, #10145a 0, #080a38 55%, #06042a 100%); }
+.tray-rail .b { position: relative; width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; border: 1px solid rgba(56, 189, 248, .35); }
+.tray-rail .badge { position: absolute; top: -6px; right: -7px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px;
+  background: #38BDF8; color: #04203a; font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center; }
+.tray-rail .badge[hidden] { display: none; }
+.tray-rail .v { writing-mode: vertical-rl; letter-spacing: .14em; text-transform: uppercase; color: rgba(210, 216, 255, .55); }
+.app.mode-max.tray-docked > .body { margin-right: 320px; }
+.app.mode-max.tray-folded > .body { margin-right: 44px; }
+.app.mode-max .chat-head .tray-btn { display: none; }
+
+/* PC, normal view: pulled out beside the orb. The app has already made the window wider by the
+   tray's width (orb_side_tray), so the orb stays where it was on screen. */
+.tray.side { width: 340px; z-index: 30; border-radius: 12px 0 0 12px; }
+.tray.side.right { left: auto; right: 0; border-right: 0; border-left: 1px solid rgba(190, 200, 255, .14); border-radius: 0 12px 12px 0;
+  transform: translateX(102%); box-shadow: -12px 0 40px rgba(0, 0, 0, .45); }
+.tray.side.right.on { transform: none; }
+.app.mode-normal.tray-side-left { padding-left: 340px; }
+.app.mode-normal.tray-side-right { padding-right: 340px; }
+.app.mode-normal.tray-side-left, .app.mode-normal.tray-side-right { box-sizing: border-box; }
+.orb-tray-btn { display: none; }
+.mode-normal .orb-tray-btn { display: inline-grid; position: absolute; z-index: 20; left: 9px; top: 46px; width: 30px; height: 30px; border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, .4); background: rgba(6, 8, 40, .6); }
+.mode-normal .orb-tray-btn.on { border-color: #38BDF8; background: rgba(56, 189, 248, .18); }

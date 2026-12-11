@@ -30,6 +30,8 @@
           <button data-action="close" class="x" title="Close" aria-label="Close">&#x2715;</button>
         </div>
         <button class="icon gear" data-action="settings" title="Settings" aria-label="Settings">⚙</button>
+        <!-- Normal view: pulls the tray (tray.js) out beside the orb. -->
+        <button class="tray-btn orb-tray-btn" id="orb-tray-btn" title="Tray (Ctrl+B)" aria-label="Tray: what this conversation made"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span class="badge" id="orb-tray-count" hidden>0</span></button>
 
         <button class="orb" id="orb" aria-label="Jarvis. Drag to move, double-click to maximize, right-click for the menu"><canvas id="nebula"></canvas></button>
         <!-- The voice line under the orb, with the mic in its middle. In the orb-only view

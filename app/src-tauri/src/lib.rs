@@ -1241,6 +1241,7 @@ fn run_desktop() {
             orb::orb_menu,
             orb::orb_save_prefs,
             orb::orb_reply_size,
+            orb::orb_side_tray,
             orb::orb_close,
             orb::orb_focus_window,
             files::files_settings,

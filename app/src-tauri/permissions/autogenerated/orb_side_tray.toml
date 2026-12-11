@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-orb-side-tray"
+description = "Enables the orb_side_tray command without any pre-configured scope."
+commands.allow = ["orb_side_tray"]
+
+[[permission]]
+identifier = "deny-orb-side-tray"
+description = "Denies the orb_side_tray command without any pre-configured scope."
+commands.deny = ["orb_side_tray"]

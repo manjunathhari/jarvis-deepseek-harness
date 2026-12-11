@@ -24,9 +24,18 @@ journal shortlist for a draft). The tray nests a child one level under its paren
   over a dim backdrop and never sits beside a card. The backdrop, ✕, Esc or a swipe left
   closes it. The title strip under the header shows the conversation's name; tap it to
   rename.
-- **PC orb**, maximized view: the tray button at the left of the chat header (Ctrl+B). The
-  drawer covers the chat panel only, never the orb or an artefact window. The header shows
-  the conversation's name in place of "Chat"; click it to rename.
+- **PC orb, full (maximized) view**: the tray is docked at the right edge under the title bar,
+  open by default, beside the orb and chat (it covers nothing and has no backdrop). Opening an
+  artefact leaves it open. » or Ctrl+B folds it to a thin rail with the count; the rail or
+  Ctrl+B brings it back. Open or folded is remembered on the PC (`dan.trayDock`). The chat
+  header shows the conversation's name in place of "Chat"; click it to rename.
+- **PC orb, normal view**: the tray button under ⚙ (with the count), or Ctrl+B, pulls the tray
+  out beside the orb. The app first asks Rust (`orb_side_tray`) to make the window 340 px wider:
+  on the left when there is room, so the orb stays where it was on screen, else on the right.
+  ✕, the button, Ctrl+B or Esc pushes it back and the window narrows. Any change of view pushes
+  it back too.
+- The tray has the glass look of Dan's other windows: hairline edges, quiet line icons, and no
+  scrollbar track; a small red handle rides the list only while the pointer is over it.
 
 The drawer lists, in order:
 

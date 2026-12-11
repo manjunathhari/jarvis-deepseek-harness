@@ -3,8 +3,12 @@
 // A drawer from the left edge that answers "what came out of this conversation?": this
 // conversation's artefacts (children one level under their parent, the user's deletions in a
 // fold of their own), then the earlier conversations, newest first, then one
-// "+ New conversation" button. On the phone it covers the page; on the PC it covers the chat
-// panel only, never the orb or an artefact window.
+// "+ New conversation" button. Three layouts (setLayout):
+//   overlay  the phone: a drawer from the left edge over the page, with a dim backdrop.
+//   dock     the PC's full view: a column docked at the right edge, open by default; closing
+//            folds it to a thin rail that opens it again. Opening an artefact leaves it open.
+//   side     the PC's normal view: pulled out beside the orb (the app widens the window first,
+//            through opts.beforeOpen, and narrows it again in opts.afterClose).
 //
 // Everything here is the user's own action: the server's `tray` frame is drawn as it comes,
 // and taps go back as `tray.do` (the app's tray_action command). Nothing asks "are you sure":
@@ -46,14 +50,20 @@
    * opts: host (where the drawer is drawn), button (opens it; holds a .badge), titleEl (the
    * conversation's title; tap to rename), invoke, openArtifact(item) (the page opens or brings
    * forward the card/window), onConversation(id) (the conversation changed), toast(text),
-   * edgeSwipe (phone: a swipe in from the left edge opens it).
+   * edgeSwipe (phone: a swipe in from the left edge opens it). `button` may be a list (each
+   * one toggles it and carries a badge). beforeOpen() (async; false cancels) runs before it
+   * opens, afterClose() once it has closed, onState({ layout, side, open }) after any change.
    */
   function create(opts) {
-    const { host, button, titleEl, invoke } = opts;
+    const { host, titleEl, invoke } = opts;
+    const buttons = [].concat(opts.button ?? []).filter(Boolean);
     let tray = null;
     let showDeleted = false;
     let isOpen = false;
     let menu = null;
+    let layout = 'overlay';
+    let side = 'left';
+    let opening = null;
 
     const backdrop = el('div', 'tray-backdrop');
     backdrop.hidden = true;
@@ -63,38 +73,92 @@
     drawer.setAttribute('aria-label', 'Tray');
     const head = el('div', 'tray-head');
     const h = el('div', 't', 'Tray');
-    const x = el('button', 'x', '✕');
+    const x = el('button', 'x');
     x.type = 'button';
-    x.setAttribute('aria-label', 'Close the tray');
     head.append(h, x);
+    // The folded tray in the docked layout: a thin rail with the tray icon and the count.
+    const rail = el('button', 'tray-rail');
+    rail.type = 'button';
+    rail.hidden = true;
+    rail.title = 'Tray (Ctrl+B)';
+    rail.setAttribute('aria-label', 'Open the tray');
+    rail.innerHTML = '<span class="b"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span class="badge" hidden>0</span></span><span class="v">Tray</span>';
+    // Quiet line icons, as on Dan's other windows: ✕ closes, » folds the docked tray.
+    const X_ICON = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+    const FOLD_ICON = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 2.5L6 6l-3.5 3.5M6.5 2.5L10 6l-3.5 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    function showX() {
+      x.innerHTML = layout === 'dock' ? FOLD_ICON : X_ICON;
+      x.setAttribute('aria-label', layout === 'dock' ? 'Fold the tray' : 'Close the tray');
+      x.title = layout === 'dock' ? 'Fold (Ctrl+B)' : 'Close (Esc)';
+    }
+    showX();
     const body = el('div', 'tray-body');
     const foot = el('div', 'tray-foot');
     const newBtn = el('button', 'new-conv', '+ New conversation');
     newBtn.type = 'button';
     foot.append(newBtn);
     drawer.append(head, body, foot);
-    host.append(backdrop, drawer);
+    host.append(backdrop, drawer, rail);
 
     const act = (action, args = {}) => invoke('tray_action', { action, ...args }).catch((e) => opts.toast?.(String(e)));
 
-    function open() {
-      if (isOpen) return;
+    const persistent = () => layout !== 'overlay';
+    const state = () => opts.onState?.({ layout, side, open: isOpen });
+
+    async function open() {
+      if (isOpen || opening) return;
+      if (opts.beforeOpen) {
+        opening = Promise.resolve(opts.beforeOpen()).catch(() => false);
+        const ok = await opening;
+        opening = null;
+        if (ok === false) return;
+      }
       isOpen = true;
-      backdrop.hidden = false;
+      backdrop.hidden = layout !== 'overlay';
       drawer.hidden = false;
+      rail.hidden = true;
       render();
+      state();
       requestAnimationFrame(() => { backdrop.classList.add('on'); drawer.classList.add('on'); });
       act('get');
     }
-    function close() {
+    function close(quiet = false) {
       if (!isOpen) return;
       isOpen = false;
       closeMenu();
       backdrop.classList.remove('on');
       drawer.classList.remove('on');
-      setTimeout(() => { if (!isOpen) { backdrop.hidden = true; drawer.hidden = true; } }, 200);
+      rail.hidden = layout !== 'dock';
+      state();
+      setTimeout(() => {
+        if (isOpen) return;
+        backdrop.hidden = true;
+        drawer.hidden = true;
+        if (!quiet) opts.afterClose?.();
+      }, layout === 'dock' ? 0 : 200);
     }
     const toggle = () => (isOpen ? close() : open());
+
+    /** Change layout: 'overlay', 'dock' or 'side' (with side 'left' or 'right'). Closes it quietly first. */
+    function setLayout(next, nextSide = side) {
+      if (next === layout && nextSide === side && !isOpen) return;
+      if (isOpen) {
+        isOpen = false;
+        closeMenu();
+        backdrop.classList.remove('on');
+        drawer.classList.remove('on');
+        backdrop.hidden = true;
+        drawer.hidden = true;
+      }
+      layout = next;
+      side = nextSide === 'right' ? 'right' : 'left';
+      drawer.classList.toggle('dock', layout === 'dock');
+      drawer.classList.toggle('side', layout === 'side');
+      drawer.classList.toggle('right', layout === 'side' && side === 'right');
+      rail.hidden = layout !== 'dock';
+      showX();
+      state();
+    }
 
     function closeMenu() { menu?.remove(); menu = null; }
     function showMenu(item, row) {
@@ -125,7 +189,7 @@
     }
 
     function openItem(item) {
-      close();
+      if (!persistent()) close();
       opts.openArtifact(item);
     }
 
@@ -179,7 +243,7 @@
       const sub = el('div', 'sub', `${when(c.updated)} · `);
       sub.append(el('b', null, String(c.count)), document.createTextNode(c.count === 1 ? ' artefact' : ' artefacts'));
       b.append(el('div', 'ti', c.title), sub);
-      b.addEventListener('click', () => { close(); act('open', { conversationId: c.id }); });
+      b.addEventListener('click', () => { if (!persistent()) close(); act('open', { conversationId: c.id }); });
       return b;
     }
 
@@ -252,21 +316,23 @@
       const before = tray?.conversation.id;
       tray = f;
       const live = f.artifacts.filter((a) => !a.deletedAt).length;
-      const badge = button?.querySelector('.badge');
-      if (badge) { badge.textContent = String(live); badge.hidden = live === 0; }
+      for (const badge of [...buttons.map((b) => b.querySelector('.badge')), rail.querySelector('.badge')]) {
+        if (badge) { badge.textContent = String(live); badge.hidden = live === 0; }
+      }
       showTitle();
       render();
       if (f.conversation.id !== before) opts.onConversation?.(f.conversation.id, f.conversation.title);
     }
 
-    button?.addEventListener('click', toggle);
-    x.addEventListener('click', close);
-    backdrop.addEventListener('click', close);
-    newBtn.addEventListener('click', () => { close(); act('new'); });
+    for (const b of buttons) b.addEventListener('click', toggle);
+    rail.addEventListener('click', () => open());
+    x.addEventListener('click', () => close());
+    backdrop.addEventListener('click', () => close());
+    newBtn.addEventListener('click', () => { if (!persistent()) close(); act('new'); });
     titleEl?.addEventListener('click', rename);
     drawer.addEventListener('click', (e) => { if (menu && !menu.contains(e.target) && !e.target.classList?.contains('more')) closeMenu(); });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && isOpen) { e.preventDefault(); if (menu) closeMenu(); else close(); }
+      if (e.key === 'Escape' && isOpen && (menu || layout !== 'dock')) { e.preventDefault(); if (menu) closeMenu(); else close(); }
       if (opts.shortcut && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); toggle(); }
     });
 
@@ -284,7 +350,7 @@
     host.addEventListener('touchstart', start, { passive: true });
     host.addEventListener('touchend', end, { passive: true });
 
-    return { onFrame, open, close, toggle, get isOpen() { return isOpen; }, get tray() { return tray; } };
+    return { onFrame, open, close, toggle, setLayout, get isOpen() { return isOpen; }, get layout() { return layout; }, get side() { return side; }, get tray() { return tray; } };
   }
 
   root.DanTray = { create, when, nest, KIND_ICON };
