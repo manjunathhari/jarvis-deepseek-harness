@@ -32,7 +32,7 @@ import { PC_ONLY_KINDS, WINDOW_KINDS, parseClientFrame, type ClientFrame, type C
 import { deviceLine, placesStatus, type Where } from './place.js'
 
 /** chatText: what the chat shows as the user's words, when the request itself is a note for Dan. */
-interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string }
+interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string; rerunOf?: string }
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
@@ -153,6 +153,8 @@ interface ActiveTurn {
   /** user: the device asked; helper: Dan speaks up because a helper finished. */
   /** 'card': Dan carrying out a card the user said yes to after it was kept for later. */
   origin: 'user' | 'helper' | 'card'
+  /** For a 'card' turn: the request that raised the kept card (activity log `rerunOf`). */
+  rerunOf?: string
   /** The device that asked: the reply, approvals and windows go to it. */
   client: Client
   received: number
@@ -204,6 +206,8 @@ interface PendingApproval {
   binding?: string
   /** Kept for later: the user moved on, the reply ended, the card stays on screen. */
   parked?: boolean
+  /** The request whose reply raised the card, carried into a kept card for the activity log. */
+  req?: string
   resolve: (outcome: 'allowed-once' | 'rejected' | 'cancelled') => void
 }
 
@@ -274,6 +278,8 @@ export function apply(ctx: Context): void {
     device: string
     others: Set<string>
     timer: NodeJS.Timeout
+    /** The request whose reply raised the card, for the activity log. */
+    req?: string
   }
   const parked: ParkedCard[] = []
   /** A yes to a kept card: the one call Dan makes to carry it out runs without a new card. */
@@ -306,9 +312,9 @@ export function apply(ctx: Context): void {
     }
     chat.add({ id: `${id}:dan`, who: 'dan', text: line, device, origin: 'helper' })
   }
-  function recordCard(toolName: string, outcome: 'allowed' | 'denied' | 'expired', on?: string): void {
+  function recordCard(toolName: string, outcome: 'allowed' | 'denied' | 'expired', on?: string, req?: string): void {
     try {
-      activity.record({ kind: 'approval', tool: toolName, outcome, ...(on === undefined ? {} : { on }) })
+      activity.record({ kind: 'approval', tool: toolName, outcome, ...(on === undefined ? {} : { on }), ...(req === undefined ? {} : { req }) })
     } catch (error) {
       ctx.logger.warn(`jarvis-relay: ledger: ${errorText(error)}`)
     }
@@ -323,6 +329,7 @@ export function apply(ctx: Context): void {
       approvalId: card.approvalId, frame: card.frame, reason: card.reason, toolName: card.toolName, fileAction: card.fileAction,
       ...(card.binding === undefined ? {} : { binding: card.binding }),
       device: card.client.device, others: card.others,
+      ...(card.req === undefined ? {} : { req: card.req }),
       timer: setTimeout(() => expireParked(card.approvalId), Math.max(0, expiresAt - Date.now())),
     }
     kept.timer.unref()
@@ -351,7 +358,7 @@ export function apply(ctx: Context): void {
     const p = takeParked(approvalId)
     if (p === undefined) return
     closeCard(p, 'cancelled')
-    recordCard(p.toolName, 'expired')
+    recordCard(p.toolName, 'expired', undefined, p.req)
     const seconds = Math.round(settings.approvalTimeoutMs / 1000)
     lineTo(p.device, expiredLine(p.reason, seconds))
     notifications.post({
@@ -364,7 +371,7 @@ export function apply(ctx: Context): void {
   function answerParked(p: ParkedCard, yes: boolean, on: string, device: string): void {
     if (takeParked(p.approvalId) === undefined) return
     closeCard(p, yes ? 'allowed-once' : 'rejected')
-    recordCard(p.toolName, yes ? 'allowed' : 'denied', on)
+    recordCard(p.toolName, yes ? 'allowed' : 'denied', on, p.req)
     ctx.logger.info(`jarvis-relay: kept card ${p.approvalId} answered ${yes ? 'yes' : 'no'} on ${on}`)
     if (!yes) return
     const requestId = randomUUID()
@@ -374,7 +381,7 @@ export function apply(ctx: Context): void {
         if (c === undefined) { ctx.logger.warn(`jarvis-relay: kept card ${p.approvalId}: no device to carry it out for`); return }
         preApproved = { toolName: p.toolName, fileAction: p.fileAction, ...(p.binding === undefined ? {} : { binding: p.binding }), approvalId: p.approvalId }
         try {
-          await runTurn(c, requestId, rerunText(p.toolName, p.reason, p.fileAction), 'text', {}, 'card')
+          await runTurn(c, requestId, rerunText(p.toolName, p.reason, p.fileAction), 'text', p.req === undefined ? {} : { rerunOf: p.req }, 'card')
         } finally {
           preApproved = undefined
         }
@@ -1107,6 +1114,8 @@ export function apply(ctx: Context): void {
       ...(target === undefined ? {} : { target }),
       ...(failed ? { error: result.isError ? result.error.message : String(value?.message ?? 'failed') } : {}),
       ...(aborted ? { aborted: true } : {}),
+      ...(active === undefined ? {} : { req: active.requestId }),
+      ...(active?.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
     })
     return result
   }, { global: true })
@@ -1989,6 +1998,9 @@ export function apply(ctx: Context): void {
   ctx.on('approval/request', async (req, next) => {
     // For the Ledger (docs/ledger.md): how this card ended, beyond the bare outcome.
     const note: { skip?: boolean; how?: ApprovalHow; on?: string; by?: string } = {}
+    // The request this card belongs to (Dan's own cards; a helper's or Jeeves' has none).
+    // An allowlist: Dan's own agent only (helpers and Jeeves are excluded as well, belt and braces).
+    const cardReq = ownsAgent(req.agent) && helpers.helperOf(req.agent) === undefined && !jeeves?.owns(req.agent) ? turn?.requestId : undefined
     const outcome = await (async () => {
       const callId = req.callId === undefined ? undefined : String(req.callId)
       const fileAction = fileApprovals.actionFor(callId)
@@ -2069,7 +2081,7 @@ export function apply(ctx: Context): void {
           ...(fileAction === undefined ? {} : { action: fileAction }),
           ...(helper === undefined ? {} : { helperId: helper.id }),
         }
-        pending = { approvalId, client: asker, frame, others: new Set(), reason: shownReason, fileCard: fileAction !== undefined, toolName: req.toolName, ...(fileAction === undefined ? {} : { fileAction }), ...(binding === undefined ? {} : { binding }), resolve }
+        pending = { approvalId, client: asker, frame, others: new Set(), reason: shownReason, fileCard: fileAction !== undefined, toolName: req.toolName, ...(fileAction === undefined ? {} : { fileAction }), ...(binding === undefined ? {} : { binding }), ...(cardReq === undefined ? {} : { req: cardReq }), resolve }
         if (turn !== undefined && helper === undefined) turn.hadCard = true
         approval = pending
         const timer = setTimeout(() => { expired = true; resolve('cancelled') }, settings.approvalTimeoutMs)
@@ -2153,6 +2165,7 @@ export function apply(ctx: Context): void {
           ...(call === undefined ? {} : { call }),
           ...(note.on === undefined ? {} : { on: note.on }),
           ...(note.by === undefined ? {} : { by: note.by }),
+          ...(cardReq === undefined ? {} : { req: cardReq }),
         })
       } catch (error) {
         ctx.logger.warn(`jarvis-relay: ledger: ${errorText(error)}`)
@@ -2290,7 +2303,7 @@ export function apply(ctx: Context): void {
       timings: { received: t.received, firstText: t.firstText === null ? null : t.firstText - t.received, total: now - t.received },
     })
     chat.add({ id: `${t.requestId}:dan`, who: 'dan', text: t.reply, device: t.client.device, status: 'failed' })
-    activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received, ...failureOf(t, 'TURN_STUCK', `stuck and stopped (${why})`) })
+    activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received, ...failureOf(t, 'TURN_STUCK', `stuck and stopped (${why})`), req: t.requestId, ...(t.rerunOf === undefined ? {} : { rerunOf: t.rerunOf }) })
   }
   setInterval(() => {
     if (turn !== undefined && overLimit(life(turn), guard)) void stopTurn(`no sign of life for ${Math.round(guard.limitMs / 60_000)} min`)
@@ -2332,7 +2345,7 @@ export function apply(ctx: Context): void {
     const route = routeOf(chosen, fallback.provider)
     agent.model.select(route)
     model = `${route.provider}/${route.model}`
-    turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}) }
+    turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
     const active = turn
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started${size === undefined ? '' : ` (~${size} tokens before)`}: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
@@ -2402,8 +2415,11 @@ export function apply(ctx: Context): void {
       kind: 'turn', device: client.device, via, status, totalMs: now - active.received,
       firstTextMs: active.firstText === null ? null : active.firstText - active.received, ...(origin === 'user' ? {} : { origin }),
       ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`, text) : {}),
+      req: requestId,
+      ...(active.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
     })
-    if (origin === 'user' && isCorrection(text)) activity.record({ kind: 'correction', text, device: client.device })
+    // The correction's own request: the turns before it in the log are what it corrects.
+    if (origin === 'user' && isCorrection(text)) activity.record({ kind: 'correction', text, device: client.device, req: requestId })
     if (origin === 'user') turnLog.record({ device: client.device, via, status, said: text, reply: active.reply })
     // The reply as the device showed it (after the turn.end, off the live path).
     if (active.reply.trim() !== '' || status !== 'completed') {

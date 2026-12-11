@@ -53,3 +53,24 @@ test('old days are pruned', () => {
   log.prune()
   assert.deepEqual(readdirSync(dir), ['2026-12-06.jsonl'])
 })
+
+test('the request id is kept on every kind of line, and lines without one stay as they were', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'act-req-'))
+  const now = Date.parse('2026-12-11T15:00:00Z')
+  const log = new ActivityLog(dir, () => now)
+  const req = 'b6f1c2d0-1111-4222-8333-944455556666'
+  log.record({ kind: 'tool', name: 'fs_write', ok: true, ms: 12, call: 'c1', req })
+  log.record({ kind: 'approval', tool: 'fs_write', outcome: 'allowed', call: 'c1', on: 'pc', req })
+  log.record({ kind: 'turn', device: 'pc', via: 'text', firstTextMs: 800, totalMs: 2000, status: 'completed', req })
+  log.record({ kind: 'correction', text: 'no, I meant the notes folder', device: 'pc', req: 'next-request' })
+  log.record({ kind: 'tool', name: 'fs_write', ok: true, ms: 9, req: 'rerun-b', rerunOf: req })
+  log.record({ kind: 'turn', device: 'pc', via: 'text', firstTextMs: 100, totalMs: 300, status: 'completed', origin: 'card', req: 'rerun-b', rerunOf: req })
+  log.record({ kind: 'tool', name: 'news_digest', ok: true, ms: 5 })
+  const events = log.read(1, now)
+  assert.deepEqual(events.filter(e => e.event.req === req).map(e => e.event.kind), ['tool', 'approval', 'turn'])
+  assert.equal(events.find(e => e.event.kind === 'correction').event.req, 'next-request')
+  assert.equal('req' in events.at(-1).event, false)
+  // A kept card's re-run: its own request, joined to the card's by rerunOf.
+  const rerun = events.filter(e => e.event.rerunOf === req).map(e => `${e.event.kind}:${e.event.req}`)
+  assert.deepEqual(rerun, ['tool:rerun-b', 'turn:rerun-b'])
+})

@@ -8,6 +8,14 @@
  *   approval    a yes/no card for one of Dan's tool calls: the tool, the outcome, which device
  *               answered (the Ledger, docs/ledger.md)
  *
+ * Every line made during one of Dan's requests carries `req`, that request's id (the one the
+ * devices, the chat log and the artefact tray use), so a tool call, its card, a correction and the
+ * turn they belong to can be joined exactly rather than by time. A card kept for later keeps the
+ * request that raised it; its yes runs the tool again as a new request (origin "card"), whose turn
+ * and tool lines carry `rerunOf`, the raising request, so the approved action joins its card.
+ * Only Dan's own tool calls are logged at all (helpers' and Jeeves' are not); a helper's card
+ * gets an approval line without `req`. Lines from before this field have none.
+ *
  * A tool line also carries a short call id and a short target (a site's host, a path, a window,
  * an id; see toolTarget), so the Ledger can say what each call touched and join it to its card.
  * Secrets are redacted before anything is written. File contents, replies, and the text a tool
@@ -21,10 +29,10 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from 'node:path'
 
 export type ActivityEvent =
-  | { t: number; kind: 'tool'; name: string; ok: boolean; ms: number; error?: string; by?: string; call?: string; target?: string; aborted?: boolean }
-  | { t: number; kind: 'approval'; tool: string; outcome: ApprovalOutcome; call?: string; on?: string; by?: string }
-  | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; totalMs: number; status: string; origin?: string; code?: string; error?: string; model?: string; tools?: number }
-  | { t: number; kind: 'correction'; text: string; device: string }
+  | { t: number; kind: 'tool'; name: string; ok: boolean; ms: number; error?: string; by?: string; call?: string; target?: string; aborted?: boolean; req?: string; rerunOf?: string }
+  | { t: number; kind: 'approval'; tool: string; outcome: ApprovalOutcome; call?: string; on?: string; by?: string; req?: string }
+  | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; totalMs: number; status: string; origin?: string; code?: string; error?: string; model?: string; tools?: number; req?: string; rerunOf?: string }
+  | { t: number; kind: 'correction'; text: string; device: string; req?: string }
 
 /**
  * How a card for one of Dan's tool calls ended. Shown to a person: allowed / denied (answered on

@@ -198,6 +198,18 @@ async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) 
   }
 }
 
+/** Today's activity-log lines, once `until` holds for them (the log flushes off the live path). */
+async function activityLines(until = () => true) {
+  const file = join(process.env.DSH_HOME, 'jarvis-activity', `${new Date().toISOString().slice(0, 10)}.jsonl`)
+  let lines = []
+  for (let i = 0; i < 40; i += 1) {
+    lines = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : []
+    if (until(lines)) break
+    await new Promise(r => setTimeout(r, 100))
+  }
+  return lines
+}
+
 async function check(name, fn) {
   try {
     const detail = await fn()
@@ -372,6 +384,13 @@ await check('cards: three unrelated sentences are answered at once; the card is 
   const done = await replyOf(c, start.requestId)
   assert.match(done.reply, /Approved and done/)
   assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none', 'no second card')
+  // Activity log: the card is under the request that raised it; the re-run is its own request,
+  // joined to the card's by rerunOf.
+  const log = await activityLines(ls => ls.some(e => e.kind === 'turn' && e.req === start.requestId))
+  assert.ok(log.some(e => e.kind === 'approval' && e.outcome === 'allowed' && e.req === asked), 'the card line names the raising request')
+  const rerun = log.filter(e => e.req === start.requestId)
+  assert.ok(rerun.some(e => e.kind === 'tool' && e.name === 'protected_test_action' && e.rerunOf === asked), JSON.stringify(rerun))
+  assert.ok(rerun.some(e => e.kind === 'turn' && e.origin === 'card' && e.rerunOf === asked), JSON.stringify(rerun))
   return answers[2].reply.slice(-30)
 })
 
@@ -783,6 +802,21 @@ await check('ledger: lists the cards Dan showed and how they were answered', asy
   assert.match(t.reply, /protected_test_action · .*asked, you said yes \(/)
   assert.match(t.reply, /protected_test_action · .*asked, you said no \(/)
   return t.reply.split('\n')[0]
+})
+
+await check('activity log: a tool call, its card and the turn all carry the id of their request', async () => {
+  c.setApprovalAnswer('allowed-once')
+  const t = await turn(c, 'test approval')
+  assert.equal(t.status, 'completed')
+  const fix = await turn(c, 'no, I meant the other folder')
+  const lines = await activityLines(ls => ls.some(e => e.kind === 'correction' && e.req === fix.requestId))
+  const mine = lines.filter(e => e.req === t.requestId)
+  const kinds = mine.map(e => `${e.kind}:${e.name ?? e.tool ?? e.status}`)
+  assert.ok(kinds.includes('tool:protected_test_action'), kinds.join(' '))
+  assert.ok(kinds.includes('approval:protected_test_action'), kinds.join(' '))
+  assert.ok(kinds.includes('turn:completed'), kinds.join(' '))
+  assert.ok(lines.some(e => e.kind === 'correction' && e.req === fix.requestId), 'the correction carries its own request id')
+  return kinds.join(' ')
 })
 
 await check('adversary: drafts a case from failures, a no adds nothing, a yes adds it and the eval loads it', async () => {
@@ -1616,6 +1650,9 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.ok(ended.status === 'cancelled' || ended.status === 'failed', ended.status)
     const after = await turn(c, 'Are you back')
     assert.equal(after.status, 'completed')
+    // The stopped reply's turn line carries its own request id.
+    const log = await activityLines(ls => ls.some(e => e.kind === 'turn' && e.req === hung))
+    assert.ok(log.some(e => e.kind === 'turn' && e.req === hung && e.status !== 'completed'), 'the stopped turn is logged under its request')
     return `PC's stuck reply ended ${ended.status}`
   })
 
