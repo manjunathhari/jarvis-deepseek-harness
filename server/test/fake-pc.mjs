@@ -2020,6 +2020,78 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     const h = await history(after, { limit: 2 })
     assert.match(h.lines.find(l => l.id === `${requestId}:dan`)?.text ?? '', /Approved/)
   })
+
+  // The artefact tray and conversations (docs/conversations.md).
+  await check('tray: only this conversation\'s artefacts; New conversation empties the tray and starts Dan afresh; reopening brings lines and artefacts back; delete is a mark', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await p.next(x => x.type === 'ready')
+    // A tray change is also broadcast a moment later; wait for the frame that shows this action.
+    const trayNow = async (action, extra = {}, ok = () => true) => {
+      p.drain()
+      p.send({ type: 'tray.do', action, ...extra })
+      return p.next(f => f.type === 'tray' && ok(f), 5_000)
+    }
+    p.send({ type: 'tray.do', action: 'get' })
+    const before = (await p.next(f => f.type === 'tray', 5_000)).conversation.id
+    // A fresh conversation to start from, so earlier checks' artefacts are not in it.
+    const start = await trayNow('new', {}, f => f.conversation.id !== before)
+    const first = start.conversation.id
+    assert.deepEqual(start.artifacts, [])
+    const made = await turn(p, 'make me a calculator')
+    assert.equal(made.status, 'completed')
+    const t1 = await trayNow('get', {}, f => f.artifacts.length > 0)
+    assert.equal(t1.conversation.id, first)
+    assert.equal(t1.conversation.title, 'make me a calculator')
+    assert.deepEqual(t1.artifacts.map(a => [a.title, a.kind, a.version]), [['Calculator', 'app', 1]])
+    const calc = t1.artifacts[0].artifactId
+    assert.ok(!t1.artifacts.some(a => a.title === 'Voice path'), 'artefacts from earlier work are not here')
+
+    // New conversation: empty tray, the earlier one listed with its count, Dan's brain starts afresh.
+    const t2 = await trayNow('new', {}, f => f.conversation.id !== first)
+    const second = t2.conversation.id
+    assert.notEqual(second, first)
+    assert.deepEqual(t2.artifacts, [])
+    assert.equal(t2.conversations.find(c => c.id === first)?.count, 1)
+    const fresh = await turn(p, 'hello tray')
+    assert.match(fresh.reply, /\(fresh conversation\) You said: hello tray/)
+    // A device still showing the first conversation gets this one whole.
+    const h2 = await history(p, { conversationId: first })
+    assert.equal(h2.reset, true)
+    assert.equal(h2.conversationId, second)
+    assert.deepEqual(h2.lines.map(l => l.who), ['me', 'dan'])
+    assert.match(h2.lines[0].text, /hello tray/)
+
+    // Reopen the first: its lines and tray are back, unchanged.
+    const t3 = await trayNow('open', { conversationId: first }, f => f.conversation.id === first)
+    assert.equal(t3.conversation.id, first)
+    assert.deepEqual(t3.artifacts.map(a => [a.artifactId, a.version]), [[calc, 1]])
+    const h3 = await history(p, { conversationId: second })
+    assert.equal(h3.reset, true)
+    assert.match(h3.lines[0].text, /make me a calculator/)
+    const back = await turn(p, 'hello again')
+    assert.match(back.reply, /\(fresh conversation\)/, 'Dan was handed the reopened conversation')
+
+    // Show it on this phone from the tray: an artifact window at its latest version.
+    p.drain()
+    p.send({ type: 'tray.do', action: 'show', artifactId: calc })
+    const opened = await p.next(f => f.type === 'window.open' || f.type === 'window.update', 10_000)
+    assert.equal(opened.kind ?? 'artifact', 'artifact')
+
+    // Delete is the user's mark: findable in the conversation, restorable; the file stays.
+    const t4 = await trayNow('delete', { artifactId: calc }, f => f.artifacts.some(a => a.artifactId === calc && a.deletedAt))
+    assert.ok(t4.artifacts.find(a => a.artifactId === calc).deletedAt > 0)
+    const t5 = await trayNow('restore', { artifactId: calc }, f => f.artifacts.some(a => a.artifactId === calc && !a.deletedAt))
+    assert.equal(t5.artifacts.find(a => a.artifactId === calc).deletedAt, undefined)
+
+    // Rename sticks; the gate refuses odd asks.
+    const t6 = await trayNow('rename', { conversationId: first, title: 'Calculator work' }, f => f.conversation.title === 'Calculator work')
+    assert.equal(t6.conversation.title, 'Calculator work')
+    p.drain()
+    p.send({ type: 'tray.do', action: 'purge' })
+    const refused = await p.next(f => f.type === 'error', 5_000)
+    assert.match(refused.message, /action/)
+    return `conversations ${first} and ${second}`
+  })
 }
 
 ws.close()

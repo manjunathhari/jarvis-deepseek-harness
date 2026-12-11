@@ -49,6 +49,7 @@ pub enum ClientFrame {
     Spoken,
     RoomEvent,
     HistoryGet,
+    TrayDo,
     ErrorsReport,
     NotifyAck,
     ClientHello,
@@ -320,7 +321,10 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         }
         // The device's chat after the last line it has (it shows them again after being closed).
         "history.get" => {
-            only_keys(obj, &["v", "type", "afterSeq", "limit"])?;
+            only_keys(obj, &["v", "type", "afterSeq", "limit", "conversationId"])?;
+            if obj.get("conversationId").is_some_and(|c| !c.as_str().is_some_and(conversation_id_ok)) {
+                return Err("conversationId is not a conversation id".into());
+            }
             if obj.get("afterSeq").is_some_and(|n| n.as_u64().is_none_or(|n| n > MAX_SAFE_INTEGER)) {
                 return Err("afterSeq must be a whole number".into());
             }
@@ -328,6 +332,30 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
                 return Err(format!("limit must be 1 to {MAX_HISTORY_LINES}"));
             }
             Ok(ClientFrame::HistoryGet)
+        }
+        // The artefact tray (docs/conversations.md): what the user tapped. No delete of files,
+        // only a mark the server keeps; ids are checked by shape here and by the relay again.
+        "tray.do" => {
+            only_keys(obj, &["v", "type", "action", "conversationId", "artifactId", "title"])?;
+            let action = obj.get("action").and_then(Value::as_str).ok_or("tray.do needs an action")?;
+            if !TRAY_ACTIONS.contains(&action) {
+                return Err("tray.do action is not allowed".into());
+            }
+            if obj.get("conversationId").is_some_and(|c| !c.as_str().is_some_and(conversation_id_ok)) {
+                return Err("conversationId is not a conversation id".into());
+            }
+            if obj.get("artifactId").is_some_and(|a| !a.as_str().is_some_and(artifact_id_ok)) {
+                return Err("artifactId is not an artefact id".into());
+            }
+            if obj.get("title").is_some_and(|t| !t.as_str().is_some_and(|t| t.chars().count() <= 200)) {
+                return Err("title is at most 200 characters".into());
+            }
+            let need_conv = matches!(action, "open" | "rename");
+            let need_art = matches!(action, "delete" | "restore" | "show");
+            if need_conv && !obj.contains_key("conversationId") || need_art && !obj.contains_key("artifactId") || action == "rename" && !obj.contains_key("title") {
+                return Err(format!("tray.do {action} is missing its id"));
+            }
+            Ok(ClientFrame::TrayDo)
         }
         // Errors the device kept (a crash, a failed page, a lost link), sent when the link is up.
         "errors.report" => {
@@ -775,16 +803,88 @@ fn check_error_entries(obj: &Map<String, Value>) -> Result<(), String> {
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
-    "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack",
+    "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
 ];
 
 const MAX_HISTORY_LINES: u64 = 300;
+const TRAY_ACTIONS: &[&str] = &["get", "new", "open", "rename", "delete", "restore", "show"];
+const TRAY_KINDS: &[&str] = &["app", "document", "picture", "diagram", "code"];
+const MAX_TRAY_ITEMS: usize = 500;
+const MAX_TRAY_CONVERSATIONS: usize = 100;
+
+/// c-YYYYMMDD-<1..16 lowercase letters or digits>
+fn conversation_id_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 12 && b.len() <= 27 && s.starts_with("c-") && b[2..10].iter().all(u8::is_ascii_digit) && b[10] == b'-'
+        && b[11..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// art-<1..40 lowercase letters or digits>
+fn artifact_id_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() > 4 && b.len() <= 44 && s.starts_with("art-") && b[4..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+fn short_title(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_str).is_some_and(|t| !t.is_empty() && t.chars().count() <= 80)
+}
+
+fn whole(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_u64).is_some_and(|n| n <= MAX_SAFE_INTEGER)
+}
+
+/// The tray (`tray`): titles, kinds, versions and times only, never content.
+fn check_tray(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "conversation", "artifacts", "conversations"])?;
+    let c = obj.get("conversation").and_then(Value::as_object).ok_or("tray needs its conversation")?;
+    only_keys(c, &["id", "title", "created"])?;
+    if !c.get("id").and_then(Value::as_str).is_some_and(conversation_id_ok) || !short_title(c.get("title")) || !whole(c.get("created")) {
+        return Err("tray conversation needs an id, a title and a time".into());
+    }
+    let items = obj.get("artifacts").and_then(Value::as_array).ok_or("tray artifacts must be a list")?;
+    if items.len() > MAX_TRAY_ITEMS {
+        return Err("tray has too many artefacts".into());
+    }
+    for item in items {
+        let a = item.as_object().ok_or("a tray artefact must be an object")?;
+        only_keys(a, &["artifactId", "title", "type", "kind", "version", "versions", "created", "updated", "parentId", "deletedAt"])?;
+        if !a.get("artifactId").and_then(Value::as_str).is_some_and(artifact_id_ok) || !short_title(a.get("title")) {
+            return Err("a tray artefact needs an id and a title".into());
+        }
+        if !a.get("type").and_then(Value::as_str).is_some_and(|t| ARTIFACT_TYPES.contains(&t)) || !a.get("kind").and_then(Value::as_str).is_some_and(|k| TRAY_KINDS.contains(&k)) {
+            return Err("a tray artefact's type or kind is not allowed".into());
+        }
+        if !whole(a.get("version")) || !whole(a.get("versions")) || !whole(a.get("created")) || !whole(a.get("updated")) {
+            return Err("a tray artefact needs its versions and times".into());
+        }
+        if a.get("parentId").is_some_and(|p| !p.as_str().is_some_and(artifact_id_ok)) || a.get("deletedAt").is_some_and(|d| !whole(Some(d))) {
+            return Err("a tray artefact's parent or deleted time is not allowed".into());
+        }
+    }
+    let convs = obj.get("conversations").and_then(Value::as_array).ok_or("tray conversations must be a list")?;
+    if convs.len() > MAX_TRAY_CONVERSATIONS {
+        return Err("tray has too many conversations".into());
+    }
+    for item in convs {
+        let c = item.as_object().ok_or("a tray conversation must be an object")?;
+        only_keys(c, &["id", "title", "created", "updated", "count"])?;
+        if !c.get("id").and_then(Value::as_str).is_some_and(conversation_id_ok) || !short_title(c.get("title"))
+            || !whole(c.get("created")) || !whole(c.get("updated")) || !whole(c.get("count"))
+        {
+            return Err("a tray conversation needs an id, a title, times and a count".into());
+        }
+    }
+    Ok(())
+}
 const MAX_PENDING_ITEMS: usize = 20;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// The chat lines a device shows again (`history`): plain text with ids, nothing else.
 fn check_history(obj: &Map<String, Value>) -> Result<(), String> {
-    only_keys(obj, &["v", "type", "lines", "latestSeq", "reset", "pending"])?;
+    only_keys(obj, &["v", "type", "lines", "latestSeq", "reset", "pending", "conversationId"])?;
+    if obj.get("conversationId").is_some_and(|c| !c.as_str().is_some_and(conversation_id_ok)) {
+        return Err("history conversationId is not a conversation id".into());
+    }
     if !obj.get("latestSeq").and_then(Value::as_u64).is_some_and(|n| n <= MAX_SAFE_INTEGER) {
         return Err("history latestSeq must be a whole number".into());
     }
@@ -888,6 +988,10 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         "history" => {
             check_history(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        "tray" => {
+            check_tray(obj)?;
             Ok(ServerFrame::Other)
         }
         // The brain kept these errors: the device may forget them.
@@ -1480,5 +1584,28 @@ mod tests {
         assert_eq!(check_server(r#"{"v":1,"type":"errors.ack","ids":["e1","e2"]}"#), Ok(ServerFrame::Other));
         assert!(check_server(r#"{"v":1,"type":"errors.ack","ids":[1]}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"errors.ack","ids":["e1"],"text":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn tray_frames() {
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"get"}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"new"}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"open","conversationId":"c-20261211-ab12cd34"}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"rename","conversationId":"c-20261211-ab12cd34","title":"Hernia"}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"delete","artifactId":"art-0123456789ab"}"#), Ok(ClientFrame::TrayDo));
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"purge"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"open"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"rename","conversationId":"c-20261211-ab12cd34"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"show","artifactId":"../etc"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"open","conversationId":"c-2026-1211-x"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"get","extra":1}"#).is_err());
+        assert_eq!(check_client(r#"{"v":1,"type":"history.get","conversationId":"c-20261211-ab12cd34"}"#), Ok(ClientFrame::HistoryGet));
+        assert!(check_client(r#"{"v":1,"type":"history.get","conversationId":"x"}"#).is_err());
+        let ok = r#"{"v":1,"type":"tray","conversation":{"id":"c-20261211-ab12cd34","title":"Hernia case report","created":1},"artifacts":[{"artifactId":"art-1","title":"Draft","type":"markdown","kind":"document","version":3,"versions":3,"created":1,"updated":2},{"artifactId":"art-2","title":"List","type":"markdown","kind":"document","version":1,"versions":1,"created":1,"updated":2,"parentId":"art-1","deletedAt":5}],"conversations":[{"id":"c-20261210-ff","title":"Morning room tiles","created":1,"updated":2,"count":1}]}"#;
+        assert_eq!(check_server(ok), Ok(ServerFrame::Other));
+        assert!(check_server(&ok.replace(r#""kind":"document","version":3"#, r#""kind":"document","version":3,"content":"<b>""#)).is_err(), "no content in the tray");
+        assert!(check_server(&ok.replace("\"kind\":\"document\",\"version\":3", "\"kind\":\"virus\",\"version\":3")).is_err());
+        assert!(check_server(&ok.replace("c-20261210-ff", "bad")).is_err());
+        assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[],"pending":[],"conversationId":"c-20261211-ab12cd34"}"#).is_ok());
     }
 }

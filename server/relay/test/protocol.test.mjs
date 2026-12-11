@@ -64,3 +64,22 @@ test('reminders.set: only the four settings, checked', () => {
     assert.throws(() => parseClientFrame(bad), /invalid reminders.set/)
   }
 })
+
+test('tray.do: only the listed actions, ids and fields', () => {
+  assert.deepEqual(parseClientFrame('{"v":1,"type":"tray.do","action":"get"}'), { v: 1, type: 'tray.do', action: 'get' })
+  assert.deepEqual(parseClientFrame('{"v":1,"type":"tray.do","action":"open","conversationId":"c-20261211-ab12cd34"}'),
+    { v: 1, type: 'tray.do', action: 'open', conversationId: 'c-20261211-ab12cd34' })
+  assert.deepEqual(parseClientFrame('{"v":1,"type":"tray.do","action":"delete","artifactId":"art-0123456789ab"}'),
+    { v: 1, type: 'tray.do', action: 'delete', artifactId: 'art-0123456789ab' })
+  for (const bad of [
+    '{"v":1,"type":"tray.do","action":"purge"}',
+    '{"v":1,"type":"tray.do","action":"open"}',
+    '{"v":1,"type":"tray.do","action":"rename","conversationId":"c-20261211-ab"}',
+    '{"v":1,"type":"tray.do","action":"delete"}',
+    '{"v":1,"type":"tray.do","action":"show","artifactId":"../x"}',
+    '{"v":1,"type":"tray.do","action":"open","conversationId":"../../etc"}',
+    '{"v":1,"type":"tray.do","action":"get","extra":1}',
+  ]) assert.throws(() => parseClientFrame(bad), /invalid tray.do/, bad)
+  assert.deepEqual(parseClientFrame('{"v":1,"type":"history.get","conversationId":"c-20261211-ab12cd34"}'), { v: 1, type: 'history.get', conversationId: 'c-20261211-ab12cd34' })
+  assert.throws(() => parseClientFrame('{"v":1,"type":"history.get","conversationId":"x"}'))
+})

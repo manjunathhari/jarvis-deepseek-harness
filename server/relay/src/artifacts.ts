@@ -16,6 +16,7 @@ import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { ArtifactSummary } from './conversations.ts'
 import type { ArtifactType, ServerFrame } from './protocol.js'
 import type { WindowBridge } from './tools.js'
 
@@ -60,7 +61,8 @@ export const ARTIFACT_RULES = `Artifacts: for anything the user will look at, us
 - markdown: a formatted document (headings, tables, lists, code blocks; a \`\`\`mermaid block draws a diagram).
 - svg: one <svg> picture. mermaid: diagram source only. code: one file, with language set.
 An .html, .svg or .md file already in your working folder can be shown with open_artifact_from_file (up to 1.6 MB) instead of pasting it.
-To revise, call update_artifact with the whole new content: it becomes v2, v3 and so on, and the user can flip back to earlier versions. If the current content is not in front of you, read it with get_artifact first. list_artifacts finds earlier ones; get_artifact with show true reopens one. Say in one sentence what you made or changed; never paste the artifact's content into the chat or a note.`
+To revise, call update_artifact with the whole new content: it becomes v2, v3 and so on, and the user can flip back to earlier versions. If the current content is not in front of you, read it with get_artifact first. list_artifacts finds this conversation's artifacts (all true for earlier ones); get_artifact with show true reopens one. Something built inside another artifact (a shortlist for a draft, a figure for a report) takes that artifact's id as parentId. Say in one sentence what you made or changed; never paste the artifact's content into the chat or a note.
+The tray (the list of what this conversation made, on the user's phone and PC) is the user's: never delete, move or rename anything in it on your own. Only the user deletes from it, and you have no tool to.`
 
 function isType(t: unknown): t is ArtifactType {
   return typeof t === 'string' && (ARTIFACT_TYPES as readonly string[]).includes(t)
@@ -115,6 +117,10 @@ export function refuse(content: string, max = MAX_ARTIFACT_CHARS): string | unde
 /** Artifacts on disk, one JSON file each. */
 export class ArtifactStore {
   private readonly cache = new Map<string, ArtifactRecord>()
+  /** What the tray lists, without the content: built from every file once, then kept up to date. */
+  private summaries: Map<string, ArtifactSummary> | undefined
+  /** Called once for each new artefact (conversations.ts files it under the current conversation). */
+  onCreate: ((r: ArtifactRecord, parentId?: string, conversationId?: string) => void) | undefined
   private readonly dir: string
   private readonly warn: (m: string) => void
   constructor(dir: string, warn: (m: string) => void = () => {}) {
@@ -125,7 +131,7 @@ export class ArtifactStore {
 
   private file(id: string): string { return join(this.dir, `${id}.json`) }
 
-  create(type: ArtifactType, title: string, content: string, language?: string, source?: string): ArtifactRecord {
+  create(type: ArtifactType, title: string, content: string, language?: string, source?: string, parentId?: string, conversationId?: string): ArtifactRecord {
     const now = Date.now()
     const r: ArtifactRecord = {
       artifactId: `art-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
@@ -135,6 +141,7 @@ export class ArtifactStore {
       versions: [{ version: 1, content, at: now }], updated: now,
     }
     this.save(r)
+    try { this.onCreate?.(r, parentId, conversationId) } catch (error) { this.warn(`artifact ${r.artifactId} not filed: ${String(error)}`) }
     return r
   }
 
@@ -193,7 +200,35 @@ export class ArtifactStore {
   remove(id: string): void {
     if (!/^art-[a-z0-9]{1,40}$/.test(id)) return
     this.cache.delete(id)
+    this.summaries?.delete(id)
     try { rmSync(this.file(id), { force: true }) } catch { /* already gone */ }
+  }
+
+  /** One artefact as the tray shows it (no content), or undefined when it is gone. */
+  summary(id: string): ArtifactSummary | undefined {
+    return this.allSummaries().get(id)
+  }
+
+  /** Every artefact as the tray shows it. The first call reads each file once. */
+  allSummaries(): Map<string, ArtifactSummary> {
+    if (this.summaries) return this.summaries
+    const map = new Map<string, ArtifactSummary>()
+    let names: string[] = []
+    try { names = readdirSync(this.dir).filter(n => /^art-[a-z0-9]+\.json$/.test(n)) } catch { /* empty */ }
+    for (const n of names) {
+      const id = n.slice(0, -5)
+      const hit = this.cache.get(id)
+      let r: ArtifactRecord | undefined = hit
+      if (!r) {
+        try {
+          r = JSON.parse(readFileSync(this.file(id), 'utf8')) as ArtifactRecord
+          if (r.artifactId !== id || !isType(r.type) || !Array.isArray(r.versions) || r.versions.length === 0) r = undefined
+        } catch { r = undefined }
+      }
+      if (r) map.set(id, summarize(r))
+    }
+    this.summaries = map
+    return map
   }
 
   /** Most recently changed first. */
@@ -210,6 +245,7 @@ export class ArtifactStore {
 
   private save(r: ArtifactRecord): void {
     this.cache.set(r.artifactId, r)
+    this.summaries?.set(r.artifactId, summarize(r))
     const tmp = `${this.file(r.artifactId)}.tmp`
     try {
       writeFileSync(tmp, JSON.stringify(r))
@@ -217,6 +253,13 @@ export class ArtifactStore {
     } catch (error) {
       this.warn(`could not save artifact ${r.artifactId}: ${error instanceof Error ? error.message : String(error)}`)
     }
+  }
+}
+
+export function summarize(r: ArtifactRecord): ArtifactSummary {
+  return {
+    artifactId: r.artifactId, title: r.title, type: r.type, ...(r.source ? { source: r.source } : {}),
+    created: r.versions[0]!.at, updated: r.updated, versions: r.versions.map(v => v.version),
   }
 }
 
@@ -311,7 +354,12 @@ export async function showArtifact(bridge: WindowBridge, store: ArtifactStore, r
   return result.ok ? { ok: true, windowId } : { ok: false, ...(result.error ? { error: result.error } : {}) }
 }
 
-export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store: ArtifactStore, workspace?: string): void {
+/** The conversation side of the tools (conversations.ts): which artefacts the current conversation made. */
+export interface ArtifactScope {
+  current(): { title: string; ids: string[]; deleted: string[] }
+}
+
+export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store: ArtifactStore, workspace?: string, scope?: ArtifactScope): void {
   const isOpen = (r: ArtifactRecord) => r.windowId !== undefined && bridge.openWindows().some(w => w.windowId === r.windowId)
   const show = (r: ArtifactRecord) => showArtifact(bridge, store, r)
 
@@ -324,12 +372,14 @@ export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store:
       title: { type: 'string', required: true, description: 'Short title, at most 60 characters.' },
       content: { type: 'string', required: true, description: 'The whole artifact: the component, page, document, SVG, diagram source or code.' },
       language: { type: 'string', description: 'For type code: the language, e.g. python, rust, typescript, sql.' },
+      parentId: { type: 'string', description: 'When this is built inside another artifact of this conversation (a shortlist for a draft), that artifact\'s id; the tray shows it under it.' },
     },
     output,
     async execute(args) {
       const why = refuse(args.content)
       if (why) return { ok: false, message: why }
-      const r = store.create(args.type, args.title, args.content, args.language)
+      if (args.parentId !== undefined && !store.get(args.parentId)) return { ok: false, message: `No artifact ${args.parentId} to put it under. Use list_artifacts to find it.` }
+      const r = store.create(args.type, args.title, args.content, args.language, undefined, args.parentId)
       const shown = await show(r)
       ctx.logger.info(`jarvis-relay: open_artifact ${r.artifactId} (${r.type}, ${args.content.length} chars) ${shown.ok ? `in ${shown.windowId}` : `not shown: ${shown.error}`}`)
       return shown.ok
@@ -421,16 +471,26 @@ export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store:
 
   ctx.tools.register(defineTool({
     name: 'list_artifacts',
-    description: 'List your recent artifacts (newest first): id, title, type, versions and when last changed.',
-    parameters: {},
+    description: 'List the artifacts made in this conversation (the user\'s tray), or with all true your recent artifacts from every conversation (newest first): id, title, type, versions and when last changed.',
+    parameters: {
+      all: { type: 'boolean', description: 'Also earlier conversations\' artifacts (the 20 most recent).' },
+    },
     output,
-    async execute() {
+    async execute(args) {
+      const line = (r: ArtifactRecord, note = '') => `${r.artifactId}: "${r.title}" (${r.type}, v${latest(r).version}, ${ago(r.updated)}${isOpen(r) ? ', open' : ''}${note})`
+      if (scope !== undefined && args.all !== true) {
+        const cur = scope.current()
+        const mine = cur.ids.map(id => store.get(id)).filter((r): r is ArtifactRecord => r !== undefined).sort((a, b) => b.updated - a.updated)
+        const gone = cur.deleted.map(id => store.get(id)).filter((r): r is ArtifactRecord => r !== undefined)
+        if (mine.length === 0 && gone.length === 0) return { ok: true, message: `Nothing made in this conversation ("${cur.title}") yet. list_artifacts with all true lists earlier ones.` }
+        return {
+          ok: true,
+          message: [`This conversation ("${cur.title}"):`, ...mine.map(r => line(r)), ...gone.map(r => line(r, ', deleted by the user'))].join('\n'),
+        }
+      }
       const all = store.list(20)
       if (all.length === 0) return { ok: true, message: 'No artifacts yet.' }
-      return {
-        ok: true,
-        message: all.map(r => `${r.artifactId}: "${r.title}" (${r.type}, v${latest(r).version}, ${ago(r.updated)}${isOpen(r) ? ', open' : ''})`).join('\n'),
-      }
+      return { ok: true, message: all.map(r => line(r)).join('\n') }
     },
   }))
 }
@@ -441,7 +501,7 @@ export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store:
  * get_artifact(show: true). A helper may revise only artifacts it made itself, so
  * it cannot change what is on the user's screen.
  */
-export function helperArtifactTools(store: ArtifactStore, made: Set<string>, note: (text: string) => void): ToolDefinition[] {
+export function helperArtifactTools(store: ArtifactStore, made: Set<string>, note: (text: string) => void, conversationId?: string): ToolDefinition[] {
   return [
     defineTool({
       name: 'open_artifact',
@@ -457,7 +517,8 @@ export function helperArtifactTools(store: ArtifactStore, made: Set<string>, not
       async execute(args) {
         const why = refuse(args.content)
         if (why) return { ok: false, message: why }
-        const r = store.create(args.type, args.title, args.content, args.language)
+        // Filed under the conversation the helper was started in, even if the user moved on since.
+        const r = store.create(args.type, args.title, args.content, args.language, undefined, undefined, conversationId)
         made.add(r.artifactId)
         note(`made ${r.artifactId}`)
         return { ok: true, artifactId: r.artifactId, version: 1, message: `Saved artifact ${r.artifactId} "${r.title}" (v1). It stays hidden until Dan shows it.` }

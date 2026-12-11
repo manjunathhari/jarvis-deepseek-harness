@@ -2,6 +2,7 @@
 
 import type { Where } from './place.ts'
 import type { NotifyKind } from './notifications.ts'
+import type { Tray } from './conversations.ts'
 
 export const PROTOCOL_VERSION = 1 as const
 
@@ -27,10 +28,15 @@ export type ClientFrame =
   /** The device finished saying a line of the morning review (its voice queue ran dry). */
   | { v: 1; type: 'spoken'; requestId: string }
   /** The chat lines after `afterSeq` (or the newest `limit`), and what is waiting for the user. */
-  | { v: 1; type: 'history.get'; afterSeq?: number; limit?: number }
+  | { v: 1; type: 'history.get'; afterSeq?: number; limit?: number; conversationId?: string }
+  /** The artefact tray (docs/conversations.md): only the user's taps send these. */
+  | { v: 1; type: 'tray.do'; action: TrayAction; conversationId?: string; artifactId?: string; title?: string }
   /** Errors the device kept (a crash, a page error, a refused link), sent when the link is up (docs/errors.md). */
   | { v: 1; type: 'errors.report'; entries: DeviceError[] }
   | RoomEventFrame
+
+export const TRAY_ACTIONS = ['get', 'new', 'open', 'rename', 'delete', 'restore', 'show'] as const
+export type TrayAction = typeof TRAY_ACTIONS[number]
 
 export const ERROR_SEVERITIES = ['debug', 'info', 'warn', 'error', 'fatal'] as const
 /** One error a device kept; it forgets it when the relay answers errors.ack with its id. */
@@ -262,7 +268,9 @@ export type ServerFrame =
   /** Dan's helpers for the orb's badges: the ones working, and those that finished in the last minute. */
   | { v: 1; type: 'helpers'; helpers: HelperBadge[] }
   /** Answer to history.get: lines in order; reset when the device's afterSeq was unknown here. */
-  | { v: 1; type: 'history'; lines: HistoryLine[]; latestSeq: number; reset: boolean; pending: PendingItem[] }
+  | { v: 1; type: 'history'; lines: HistoryLine[]; latestSeq: number; reset: boolean; pending: PendingItem[]; conversationId?: string }
+  /** The current conversation's tray, and the earlier conversations (conversations.ts). */
+  | ({ v: 1; type: 'tray' } & Tray)
   | { v: 1; type: 'window.close'; windowId: string }
   /** The error book kept these entries of an errors.report: the device may forget them. */
   | { v: 1; type: 'errors.ack'; ids: string[] }
@@ -456,10 +464,31 @@ export function parseClientFrame(raw: string): ClientFrame {
       const count = (n: unknown, max: number) => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= max
       if (f.afterSeq !== undefined && !count(f.afterSeq, Number.MAX_SAFE_INTEGER)) throw new Error('invalid history.get')
       if (f.limit !== undefined && (!count(f.limit, 300) || f.limit === 0)) throw new Error('invalid history.get')
+      if (f.conversationId !== undefined && (typeof f.conversationId !== 'string' || !/^c-\d{8}-[a-z0-9]{1,16}$/.test(f.conversationId))) throw new Error('invalid history.get')
       return {
         v: 1, type: 'history.get',
         ...(f.afterSeq === undefined ? {} : { afterSeq: f.afterSeq as number }),
         ...(f.limit === undefined ? {} : { limit: f.limit as number }),
+        ...(f.conversationId === undefined ? {} : { conversationId: f.conversationId as string }),
+      }
+    }
+    case 'tray.do': {
+      const bad = () => { throw new Error('invalid tray.do') }
+      for (const k of Object.keys(f)) if (!['v', 'type', 'action', 'conversationId', 'artifactId', 'title'].includes(k)) bad()
+      if (!(TRAY_ACTIONS as readonly unknown[]).includes(f.action)) bad()
+      const action = f.action as TrayAction
+      const conv = f.conversationId, art = f.artifactId, title = f.title
+      if (conv !== undefined && (typeof conv !== 'string' || !/^c-\d{8}-[a-z0-9]{1,16}$/.test(conv))) bad()
+      if (art !== undefined && (typeof art !== 'string' || !/^art-[a-z0-9]{1,40}$/.test(art))) bad()
+      if (title !== undefined && (typeof title !== 'string' || title.length > 200)) bad()
+      if ((action === 'open' || action === 'rename') && conv === undefined) bad()
+      if (action === 'rename' && title === undefined) bad()
+      if ((action === 'delete' || action === 'restore' || action === 'show') && art === undefined) bad()
+      return {
+        v: 1, type: 'tray.do', action,
+        ...(conv === undefined ? {} : { conversationId: conv as string }),
+        ...(art === undefined ? {} : { artifactId: art as string }),
+        ...(title === undefined ? {} : { title: title as string }),
       }
     }
     case 'errors.report':

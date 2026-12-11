@@ -1,0 +1,171 @@
+// Checks the artefact tray (tray.js) on the phone page and the PC orb's maximized view, in a
+// headless Chromium with a Tauri stand-in that records the commands the page sends.
+// Run from the repo root: node app/ui-check/tray.mjs [screenshot-dir]
+import { createRequire } from 'node:module';
+const { chromium } = createRequire(import.meta.url)('playwright');
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+const shots = process.argv[2];
+const browser = await chromium.launch();
+const T = Date.now();
+const C1 = 'c-20261211-aaaa1111', C2 = 'c-20261210-bbbb2222', C3 = 'c-20261211-cccc3333';
+
+const trayFrame = (conv, artifacts, conversations) => ({ v: 1, type: 'tray', conversation: conv, artifacts, conversations });
+const art = (id, title, kind, version, extra = {}) => ({
+  artifactId: id, title, type: kind === 'document' ? 'markdown' : kind === 'picture' ? 'svg' : kind === 'diagram' ? 'mermaid' : 'react',
+  kind, version, versions: version, created: T - 3_600_000 + Number(id.slice(-1) || 0) * 60_000, updated: T, ...extra,
+});
+const hernia = trayFrame({ id: C1, title: 'Hernia case report', created: T - 7_200_000 }, [
+  art('art-a1', 'Case timeline', 'diagram', 2),
+  art('art-a2', 'Case report draft', 'document', 3),
+  art('art-a3', 'Journal shortlist', 'document', 1, { parentId: 'art-a2' }),
+  art('art-a4', 'Donor hernia figure', 'picture', 1),
+  art('art-a5', 'First figure sketch', 'app', 1, { deletedAt: T - 600_000 }),
+], [
+  { id: C2, title: 'Morning room tiles', created: T - 90_000_000, updated: T - 86_000_000, count: 1 },
+]);
+
+async function page(file, viewport, scheme) {
+  const p = await browser.newPage({ viewport, colorScheme: scheme });
+  const errors = [];
+  p.on('pageerror', (e) => { if (!/convertFileSrc/.test(String(e))) errors.push(String(e)); });
+  await p.addInitScript(() => {
+    const listeners = {};
+    const calls = (window.__calls = []);
+    const state = { mode: 'max', alwaysOnTop: true, closeAction: null, userName: 'Manj', replyExtra: 0,
+      windows: [{ windowId: 'w-open1', title: 'Case timeline', artifactId: 'art-a1' }],
+      chat: { dock: 'right', sideSize: 420, bottomSize: 300, state: 'open' } };
+    window.__emit = (n, payload) => (listeners[n] || []).forEach((f) => f({ payload }));
+    window.__TAURI__ = {
+      core: { invoke: async (cmd, args) => { calls.push({ cmd, args }); return cmd === 'orb_state' ? { ...state } : null; }, convertFileSrc: (s) => s },
+      event: { listen: async (n, f) => { (listeners[n] ||= []).push(f); return () => {}; } },
+      window: { getCurrentWindow: () => new Proxy({}, { get: () => async () => {} }) },
+    };
+  });
+  await p.goto(pathToFileURL(path.resolve(`app/ui/${file}`)).href);
+  await p.waitForTimeout(300);
+  await p.evaluate(() => { localStorage.clear(); window.__emit('jarvis-status', 'online'); const s = document.getElementById('setup'); if (s) s.hidden = true; });
+  const calls = (cmd) => p.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd).map((c) => c.args), cmd);
+  const emit = (frame) => p.evaluate((f) => window.__emit('jarvis-frame', f), frame);
+  const history = (conversationId, lines, reset = false) => emit({ v: 1, type: 'history', reset, pending: [], latestSeq: 10, conversationId,
+    lines: lines.map(([who, text], i) => ({ seq: i + 1, id: `r${i >> 1}:${who}`, who, text, at: T - 60_000 * (lines.length - i), device: 'x' })) });
+  return { p, errors, calls, emit, history };
+}
+
+for (const [file, viewport, label] of [['phone.html', { width: 412, height: 892 }, 'phone'], ['orb.html', { width: 1280, height: 800 }, 'pc']]) {
+  const { p, errors, calls, emit, history } = await page(file, viewport, 'dark');
+  await history(C1, [['me', 'We have consent. Right lobe, open, hernia at three months.'], ['dan', 'Then I have enough, sir.']]);
+  await emit(hernia);
+  await p.waitForTimeout(100);
+  assert.equal(await p.textContent('#conv-title b'), 'Hernia case report', `${label}: title shows`);
+  assert.equal(await p.textContent('#tray-count'), '4', `${label}: badge counts live artefacts`);
+  assert.equal(await p.locator('.tray').isVisible(), false, `${label}: closed at first`);
+  if (shots) await p.screenshot({ path: `${shots}/${label}-chat.png` });
+
+  // Open: this conversation's artefacts, child nested, deleted folded, earlier conversations, one New button.
+  await p.click('#tray-btn');
+  await p.waitForTimeout(260);
+  assert.ok(await p.locator('.tray').isVisible(), `${label}: opens`);
+  const rows = await p.$$eval('.tray .art-row', (rs) => rs.map((r) => [r.querySelector('.ti').textContent, r.classList.contains('child'), r.querySelector('.ver')?.textContent ?? null]));
+  assert.deepEqual(rows, [['Case timeline', false, 'v2'], ['Case report draft', false, 'v3'], ['Journal shortlist', true, 'v1'], ['Donor hernia figure', false, 'v1']], `${label}: rows`);
+  assert.match(await p.textContent('.deleted-toggle'), /Deleted by you \(1\)/);
+  assert.deepEqual(await p.$$eval('.conv-row .ti', (e) => e.map((x) => x.textContent)), ['Morning room tiles']);
+  assert.equal(await p.locator('.new-conv').count(), 1);
+  if (label === 'pc') {
+    const chat = await p.locator('#chat').boundingBox();
+    const t = await p.locator('.tray').boundingBox();
+    assert.ok(t.x >= chat.x - 1 && t.x + t.width <= chat.x + chat.width + 1, 'pc: the tray stays inside the chat panel');
+  }
+  if (shots) await p.screenshot({ path: `${shots}/${label}-tray.png` });
+
+  // Deleted: shown on request, with Restore.
+  await p.click('.deleted-toggle');
+  assert.equal(await p.locator('.art-row.gone').count(), 1);
+  await p.click('.art-row.gone .restore');
+  assert.deepEqual((await calls('tray_action')).at(-1), { action: 'restore', artifactId: 'art-a5' });
+  if (shots) await p.screenshot({ path: `${shots}/${label}-deleted.png` });
+
+  // Delete from the row's menu (right-click on the PC; long-press on the phone does the same).
+  await p.click('.art-row[data-id="art-a4"]', { button: 'right' });
+  assert.ok(await p.locator('.row-menu').isVisible());
+  if (shots) await p.screenshot({ path: `${shots}/${label}-menu.png` });
+  await p.click('.row-menu .del');
+  assert.deepEqual((await calls('tray_action')).at(-1), { action: 'delete', artifactId: 'art-a4' });
+
+  // Tap an artefact: the tray closes and the server is asked to show it on this device.
+  await p.click('.art-row[data-id="art-a1"]');
+  await p.waitForTimeout(260);
+  assert.equal(await p.locator('.tray').isVisible(), false, `${label}: closes on open`);
+  assert.deepEqual((await calls('tray_action')).at(-1), { action: 'show', artifactId: 'art-a1' });
+  if (label === 'pc') assert.deepEqual((await calls('orb_focus_window')).at(-1), { windowId: 'w-open1' }, 'pc: an open window comes forward');
+
+  // Rename by tapping the title.
+  await p.click('#conv-title');
+  await p.fill('#conv-title input', 'Donor hernia paper');
+  await p.press('#conv-title input', 'Enter');
+  assert.deepEqual((await calls('tray_action')).at(-1), { action: 'rename', conversationId: C1, title: 'Donor hernia paper' });
+
+  // New conversation: no question; the server answers with an empty tray in a new conversation.
+  await p.click('#tray-btn');
+  await p.waitForTimeout(260);
+  await p.click('.new-conv');
+  assert.deepEqual((await calls('tray_action')).at(-1), { action: 'new' });
+  await emit(trayFrame({ id: C3, title: 'New conversation', created: T }, [], [
+    { id: C1, title: 'Donor hernia paper', created: T - 7_200_000, updated: T - 60_000, count: 4 },
+    { id: C2, title: 'Morning room tiles', created: T - 90_000_000, updated: T - 86_000_000, count: 1 },
+  ]));
+  await p.waitForTimeout(100);
+  assert.equal(await p.locator('#log li, #log .msg').count(), 0, `${label}: the chat is cleared`);
+  assert.deepEqual((await calls('chat_history')).at(-1), { conversationId: C3 }, `${label}: asks for the new conversation`);
+  assert.equal(await p.locator('#tray-count').isVisible(), false);
+  await p.click('#tray-btn');
+  await p.waitForTimeout(260);
+  assert.match(await p.textContent('.empty-tray'), /Nothing made in this conversation yet/);
+  if (shots) await p.screenshot({ path: `${shots}/${label}-new.png` });
+
+  // Reopen the earlier one: its lines and tray come back.
+  await p.click('.conv-row >> nth=0');
+  assert.deepEqual((await calls('tray_action')).at(-1), { action: 'open', conversationId: C1 });
+  await emit(hernia);
+  await history(C1, [['me', 'We have consent. Right lobe, open, hernia at three months.'], ['dan', 'Then I have enough, sir.']], true);
+  await p.waitForTimeout(100);
+  assert.equal(await p.locator('#log .msg').count(), 2, `${label}: messages back`);
+
+  // Twenty artefacts: drawn at once, the list scrolls.
+  const many = trayFrame({ id: C1, title: 'Big one', created: T }, Array.from({ length: 20 }, (_, i) => art(`art-m${String(i).padStart(2, '0')}`, `Artefact ${i + 1}`, 'document', 1 + (i % 4))), []);
+  await p.click('#tray-btn');
+  await p.waitForTimeout(260);
+  const ms = await p.evaluate((f) => { const t0 = performance.now(); window.__emit('jarvis-frame', f); return performance.now() - t0; }, many);
+  assert.equal(await p.locator('.tray .art-row').count(), 20);
+  assert.ok(ms < 1000, `${label}: 20 drawn in ${ms.toFixed(1)} ms`);
+  assert.ok(await p.$eval('.tray-body', (b) => b.scrollHeight > b.clientHeight && getComputedStyle(b).overflowY === 'auto'), `${label}: scrolls`);
+  console.log(`${label}: 20 artefacts drawn in ${ms.toFixed(1)} ms`);
+
+  // Backdrop tap and Esc close it.
+  await p.keyboard.press('Escape');
+  await p.waitForTimeout(260);
+  assert.equal(await p.locator('.tray').isVisible(), false);
+  assert.deepEqual(errors, [], `${label}: no page errors`);
+  await p.close();
+}
+
+// The phone: swipe in from the left edge opens it; the light theme keeps the navy drawer.
+{
+  const { p, emit } = await page('phone.html', { width: 412, height: 892 }, 'light');
+  await emit(hernia);
+  const cdp = await p.context().newCDPSession(p);
+  const touch = async (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  await touch('touchStart', 6, 400); await touch('touchMove', 60, 402); await touch('touchMove', 120, 404); await touch('touchEnd');
+  await p.waitForTimeout(260);
+  assert.ok(await p.locator('.tray').isVisible(), 'phone: edge swipe opens');
+  if (shots) await p.screenshot({ path: `${shots}/phone-light.png` });
+  await p.click('.tray-backdrop', { position: { x: 400, y: 400 } });
+  await p.waitForTimeout(260);
+  assert.equal(await p.locator('.tray').isVisible(), false, 'phone: backdrop closes');
+  await p.close();
+}
+
+await browser.close();
+console.log('tray: ok');

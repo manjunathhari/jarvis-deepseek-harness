@@ -47,6 +47,8 @@ export interface HelperHost {
   /** The device that asked for the current turn (owner of new helpers). */
   asker(): unknown
   artifacts: ArtifactStore
+  /** The conversation the user is in now (docs/conversations.md): a helper's artefacts are filed there. */
+  conversation?(): string
   auditFile: string
   /** A scholar helper's own tools (scholar.ts), or undefined when the playbooks are not installed. */
   scholarTools?: () => ToolDefinition[]
@@ -148,7 +150,7 @@ export function startHelpers(host: HelperHost): HelperRuntime {
       agentCtx.tools.restrict({ allow: [] })
       const base: ToolDefinition[] = []
       if (h.role === 'builder') {
-        base.push(...helperArtifactTools(host.artifacts, h.artifacts, note => manager.setNote(h.id, note)))
+        base.push(...helperArtifactTools(host.artifacts, h.artifacts, note => manager.setNote(h.id, note), host.conversation?.()))
       } else {
         if (h.role === 'scholar') base.push(...(host.scholarTools?.() ?? []))
         for (const name of ROLE_TOOLS[h.role]) {

@@ -270,8 +270,18 @@ fn state_json(app: &AppHandle) -> Value {
     })
 }
 
+/// The task windows for the maximized view; an artifact window also names its artifact, so the
+/// tray can bring an open one to the front instead of opening it twice.
 fn windows_json(app: &AppHandle) -> Value {
-    Value::Array(wm::windows(app).into_iter().map(|(id, title)| json!({ "windowId": id, "title": title })).collect())
+    let contents = crate::shared(app);
+    let contents = contents.windows.lock().unwrap();
+    Value::Array(wm::windows(app).into_iter().map(|(id, title)| {
+        let mut w = json!({ "windowId": id, "title": title });
+        if let Some(a) = contents.get(&id).and_then(|c| c.artifact.as_ref()) {
+            w["artifactId"] = json!(a.artifact_id);
+        }
+        w
+    }).collect())
 }
 
 fn emit_state(app: &AppHandle) {

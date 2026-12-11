@@ -76,6 +76,12 @@ export class ChatLog {
 
   get latestSeq(): number { return this.seq }
 
+  /** Every line kept here, oldest first (conversations.ts groups them once, when it starts). */
+  all(): ChatLine[] { return [...this.lines] }
+
+  /** Called with each line once it is kept (conversations.ts files it under its conversation). */
+  onAdd: ((line: ChatLine) => void) | undefined
+
   add(line: Omit<ChatLine, 'seq' | 'at' | 'text'> & { text: string; at?: number }): ChatLine {
     const entry: ChatLine = {
       seq: ++this.seq,
@@ -90,6 +96,7 @@ export class ChatLog {
     this.lines.push(entry)
     if (this.lines.length > KEEP_LINES) this.lines.splice(0, this.lines.length - KEEP_LINES)
     this.persist(entry)
+    try { this.onAdd?.(entry) } catch (error) { this.warn(`chat line not filed: ${String(error)}`) }
     return entry
   }
 

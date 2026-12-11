@@ -250,9 +250,22 @@ function showOffline() {
 let syncingWith = undefined;
 function syncChat() {
   syncingWith = currentRequest;
-  invoke('chat_history', saved.lastSeq > 0 ? { afterSeq: saved.lastSeq } : {}).catch(() => {});
+  invoke('chat_history', { ...(saved.lastSeq > 0 ? { afterSeq: saved.lastSeq } : {}), ...(saved.conversationId ? { conversationId: saved.conversationId } : {}) }).catch(() => {});
+}
+/** The conversation changed (here or on the phone): this PC's chat starts over and fetches it whole. */
+function switchConversation(id) {
+  if (!DanChat.switchTo(saved, id)) return false;
+  renderChat();
+  DanChat.save(saved);
+  return true;
 }
 function onHistory(f) {
+  if (f.conversationId && f.conversationId !== saved.conversationId) {
+    const fresh = saved.conversationId === null && saved.messages.length === 0;
+    switchConversation(f.conversationId);
+    // An answer about the conversation this PC had: ask again for the current one, whole.
+    if (!f.reset && !fresh) { syncChat(); return; }
+  }
   const changed = DanChat.applyHistory(saved, f);
   const pendingReply = (f.pending ?? []).find((p) => p.kind === 'reply');
   let redraw = changed.length > 0;
@@ -278,6 +291,20 @@ function onHistory(f) {
   DanChat.save(saved);
   refreshActivity();
 }
+
+// ── the tray (tray.js, docs/conversations.md): over the chat panel only ──
+let taskWindows = [];
+const tray = window.DanTray.create({
+  host: $('chat'), button: $('tray-btn'), titleEl: $('conv-title'), invoke, shortcut: true,
+  toast: (t) => note(t, true),
+  onConversation: (id) => { if (switchConversation(id)) syncChat(); },
+  // An artifact window already open comes to the front; the server brings it (or a new one) to the latest version.
+  openArtifact: (item) => {
+    const w = taskWindows.find((x) => x.artifactId === item.artifactId);
+    if (w) invoke('orb_focus_window', { windowId: w.windowId }).catch(() => {});
+    invoke('tray_action', { action: 'show', artifactId: item.artifactId }).catch((e) => note(String(e), true));
+  },
+});
 
 $('chat-clear').addEventListener('click', () => {
   DanChat.clear(saved);
@@ -397,6 +424,9 @@ listen('jarvis-frame', ({ payload: f }) => {
       break;
     case 'history':
       onHistory(f);
+      break;
+    case 'tray':
+      tray.onFrame(f);
       break;
     case 'settings':
       showBrain(f);
@@ -818,7 +848,7 @@ function zoneAt(x, y) {
   return null;
 }
 head.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0 || event.target.closest('button, .dockmenu')) return;
+  if (event.button !== 0 || event.target.closest('button, .dockmenu, .conv-title, input')) return;
   dockDrag = { x: event.clientX, y: event.clientY, active: false, id: event.pointerId };
   head.setPointerCapture(event.pointerId);
 });
@@ -849,6 +879,7 @@ head.addEventListener('pointercancel', endDockDrag);
 
 // ── windows Jarvis opened, shown in the maximized view ───────────────────
 function showWindows(list) {
+  taskWindows = list;
   const tasks = $('tasks');
   tasks.replaceChildren(...list.map((w) => {
     const b = document.createElement('button');
