@@ -91,3 +91,12 @@ async def test_hears_through_the_socket(fake_engine):
                 break
         assert kinds[0] == "speech.start"
     server.close()
+
+
+def test_listen_may_open_the_gate_for_push_to_talk():
+    import pytest as _pytest
+    from jarvis_voice.server import parse
+    assert parse('{"v":1,"type":"listen","on":true,"open":true}')["open"] is True
+    assert "open" not in parse('{"v":1,"type":"listen","on":true}')
+    with _pytest.raises(ValueError):
+        parse('{"v":1,"type":"listen","on":true,"open":"yes"}')
