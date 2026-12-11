@@ -501,7 +501,7 @@ export async function appendVerdict(dir: string, report: Report, now = Date.now(
   await fs.appendFile(join(dir, VERDICTS_FILE), `${JSON.stringify(record)}\n`, { mode: 0o600 })
 }
 
-export interface LoggedVerdict { t: number; claim: string; verified: boolean }
+export interface LoggedVerdict { t: number; claim: string; verified: boolean; passed?: number; total?: number }
 
 export async function readVerdicts(dir: string, opts: { limit: number; days: number; failuresOnly: boolean }, now = Date.now()) {
   let raw = ''
@@ -527,7 +527,9 @@ export async function readVerdicts(dir: string, opts: { limit: number; days: num
       const p = JSON.parse(text)
       if (typeof p?.t !== 'number' || p.t < since) continue
       if (opts.failuresOnly && p.verified !== false) continue
-      rows.push({ t: p.t, claim: String(p.claim ?? ''), verified: p.verified === true })
+      const checks = Array.isArray(p.checks) ? p.checks : undefined
+      rows.push({ t: p.t, claim: String(p.claim ?? ''), verified: p.verified === true,
+        ...(checks === undefined ? {} : { passed: checks.filter((c: { ok?: unknown }) => c?.ok === true).length, total: checks.length }) })
     } catch { /* a half-written line is not a verdict */ }
   }
   return {
