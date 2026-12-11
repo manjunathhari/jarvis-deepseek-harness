@@ -32,7 +32,7 @@ import { PC_ONLY_KINDS, WINDOW_KINDS, parseClientFrame, type ClientFrame, type C
 import { deviceLine, placesStatus, type Where } from './place.js'
 
 /** chatText: what the chat shows as the user's words, when the request itself is a note for Dan. */
-interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string }
+interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string; rerunOf?: string }
 import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
@@ -153,6 +153,8 @@ interface ActiveTurn {
   /** user: the device asked; helper: Dan speaks up because a helper finished. */
   /** 'card': Dan carrying out a card the user said yes to after it was kept for later. */
   origin: 'user' | 'helper' | 'card'
+  /** For a 'card' turn: the request that raised the kept card (activity log `rerunOf`). */
+  rerunOf?: string
   /** The device that asked: the reply, approvals and windows go to it. */
   client: Client
   received: number
@@ -379,7 +381,7 @@ export function apply(ctx: Context): void {
         if (c === undefined) { ctx.logger.warn(`jarvis-relay: kept card ${p.approvalId}: no device to carry it out for`); return }
         preApproved = { toolName: p.toolName, fileAction: p.fileAction, ...(p.binding === undefined ? {} : { binding: p.binding }), approvalId: p.approvalId }
         try {
-          await runTurn(c, requestId, rerunText(p.toolName, p.reason, p.fileAction), 'text', {}, 'card')
+          await runTurn(c, requestId, rerunText(p.toolName, p.reason, p.fileAction), 'text', p.req === undefined ? {} : { rerunOf: p.req }, 'card')
         } finally {
           preApproved = undefined
         }
@@ -1113,6 +1115,7 @@ export function apply(ctx: Context): void {
       ...(failed ? { error: result.isError ? result.error.message : String(value?.message ?? 'failed') } : {}),
       ...(aborted ? { aborted: true } : {}),
       ...(active === undefined ? {} : { req: active.requestId }),
+      ...(active?.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
     })
     return result
   }, { global: true })
@@ -1996,7 +1999,8 @@ export function apply(ctx: Context): void {
     // For the Ledger (docs/ledger.md): how this card ended, beyond the bare outcome.
     const note: { skip?: boolean; how?: ApprovalHow; on?: string; by?: string } = {}
     // The request this card belongs to (Dan's own cards; a helper's or Jeeves' has none).
-    const cardReq = helpers.helperOf(req.agent) === undefined && !jeeves?.owns(req.agent) ? turn?.requestId : undefined
+    // An allowlist: Dan's own agent only (helpers and Jeeves are excluded as well, belt and braces).
+    const cardReq = ownsAgent(req.agent) && helpers.helperOf(req.agent) === undefined && !jeeves?.owns(req.agent) ? turn?.requestId : undefined
     const outcome = await (async () => {
       const callId = req.callId === undefined ? undefined : String(req.callId)
       const fileAction = fileApprovals.actionFor(callId)
@@ -2299,7 +2303,7 @@ export function apply(ctx: Context): void {
       timings: { received: t.received, firstText: t.firstText === null ? null : t.firstText - t.received, total: now - t.received },
     })
     chat.add({ id: `${t.requestId}:dan`, who: 'dan', text: t.reply, device: t.client.device, status: 'failed' })
-    activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received, ...failureOf(t, 'TURN_STUCK', `stuck and stopped (${why})`), req: t.requestId })
+    activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received, ...failureOf(t, 'TURN_STUCK', `stuck and stopped (${why})`), req: t.requestId, ...(t.rerunOf === undefined ? {} : { rerunOf: t.rerunOf }) })
   }
   setInterval(() => {
     if (turn !== undefined && overLimit(life(turn), guard)) void stopTurn(`no sign of life for ${Math.round(guard.limitMs / 60_000)} min`)
@@ -2341,7 +2345,7 @@ export function apply(ctx: Context): void {
     const route = routeOf(chosen, fallback.provider)
     agent.model.select(route)
     model = `${route.provider}/${route.model}`
-    turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}) }
+    turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
     const active = turn
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started${size === undefined ? '' : ` (~${size} tokens before)`}: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
@@ -2412,6 +2416,7 @@ export function apply(ctx: Context): void {
       firstTextMs: active.firstText === null ? null : active.firstText - active.received, ...(origin === 'user' ? {} : { origin }),
       ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`, text) : {}),
       req: requestId,
+      ...(active.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
     })
     // The correction's own request: the turns before it in the log are what it corrects.
     if (origin === 'user' && isCorrection(text)) activity.record({ kind: 'correction', text, device: client.device, req: requestId })
