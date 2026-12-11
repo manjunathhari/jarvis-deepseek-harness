@@ -466,7 +466,7 @@ export interface HealthHost {
 export function registerHealthTool(ctx: Context, host: HealthHost): void {
   ctx.tools.register(defineTool({
     name: 'health_check',
-    description: 'Check that everything works, all at once and read-only: the PC and phone links and Dan folders, the Morning Room, Alfred, Jeeves, memory, helpers, web search and weather, yt-dlp and ffmpeg for the video tools, and the relay. Returns one checklist: a summary line, then what is wrong, then what is fine.',
+    description: 'Check that everything works, all at once and read-only: the PC and phone links and Dan folders, the Morning Room, Alfred, Jeeves, memory, helpers, web search and weather, yt-dlp and ffmpeg for the video tools, and the relay. Returns one checklist: a summary line, then what is wrong, then what is fine. Not for "is page X up?": that is verify.',
     parameters: {
       scope: { type: 'string', enum: [...SCOPES], description: 'Which area to check (default all).' },
       timeout_s: { type: 'integer', description: 'Seconds to wait for each check, 1 to 10 (default 5).' },

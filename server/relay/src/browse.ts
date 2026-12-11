@@ -161,7 +161,7 @@ export function registerBrowseTools(ctx: Context, bridge: WindowBridge, settings
     name: 'browse_open',
     description: 'Open a web page in your browser (on the server, headless) and read it. '
       + 'Only public http/https sites; local and private addresses are refused. '
-      + 'To show the user the page, call browse_show afterwards.',
+      + 'To show the user the page, call browse_show afterwards. To confirm a page is up, use verify.',
     parameters: {
       url: { type: 'string', required: true, description: 'The address, e.g. https://www.bbc.co.uk/news.' },
     },

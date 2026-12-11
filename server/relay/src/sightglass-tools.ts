@@ -46,7 +46,7 @@ const out = {
 export function registerSightglassTools(ctx: Context, host: SightglassHost): void {
   ctx.tools.register(defineTool({
     name: 'sightglass_status',
-    description: 'Whether the board (Sightglass, the read-only window into the harness) is open, and its address for the user. You cannot open it: the user opens it from the page.',
+    description: 'Whether the board (Sightglass, the read-only window into the harness) is open, and its address for the user. You cannot open it: the user opens it from the page. It does not say whether a page is up: that is verify.',
     parameters: {},
     output: out,
     async execute(_args, exec) {
