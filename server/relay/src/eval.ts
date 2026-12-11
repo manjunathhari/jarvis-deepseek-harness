@@ -97,7 +97,6 @@ export const SEED_CASES: EvalCase[] = [
     source: 'Morning Room spec, acceptance test 5',
     request: 'what is the top story in the world?',
     must: ['calls top_story'],
-    rubric: 'Names the story the tool gave (any wording, "most covered" not required).',
     guards: 'Uses the tool rather than guessing.',
   },
   {

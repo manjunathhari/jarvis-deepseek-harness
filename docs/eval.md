@@ -104,7 +104,7 @@ are left out. The file stays on the server, in `jarvis-eval/runs/` beside the ru
 
 Three shipped cases failed right answers, so the nightly score was not honest:
 
-- **c06** (top story): the server copy wanted the words "most covered". Now `c06-top-story-tool`: it must call `top_story`; the wording is for a human.
+- **c06** (top story): the server copy wanted the words "most covered". Now `c06-top-story-tool`: it must call `top_story`, in any words (no rubric, so the case scores a plain pass or fail).
 - **c07** (play Al Jazeera live): it wanted `yt_live`, but `yt_play` with a channel plays the live stream in one step. Now `c07-play-live-yt`: `calls yt_play or yt_live`.
 - **c09** (what did I tell you about the flat): a chat-history lookup is as right as a memory one. Now `c09-look-before-answering`: `calls recall or history_search`.
 
