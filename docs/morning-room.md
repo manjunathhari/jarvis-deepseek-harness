@@ -306,6 +306,21 @@ categories too.
 - **Not in the review.** The spoken review still reads weather, most covered, world, India,
   Bengaluru and the live-channel offer; sport is not mentioned unless the user asks for it later.
 
+## Local LLM help (headlines written ahead by a small model)
+
+Settings > Morning review > **Local LLM help** (on by default). Code: `server/relay/src/local-help.ts`.
+
+- **What it does.** The spoken review normally reads a headline as "<headline>, from <source>". With the switch on, those lines are written ahead of time as a newsreader would say them, and the review reads the written line instead. Everything else in the review (weather, intros, the closing offer, skip/back/more) is unchanged. Off = the review is exactly as before.
+- **When.** From 07:00 IST (or 30 minutes before the review, if that is earlier) until 22:00, about every 30 minutes. Each run takes the review the user would hear (their length) and writes lines only for headlines that have none yet, at most 24 a run. Dan's `local_llm_help run` starts one at once.
+- **Who writes.** The VPS's own Ollama (`ollama-s9os`, reached on the `ollama` network): `JARVIS_LOCAL_HELP_MODEL`, default `qwen3.5:4b`, one call per section, thinking off, `num_thread` = `JARVIS_LOCAL_HELP_THREADS` (default 2) so Dan's voice keeps the rest of the CPU. A model that is not there yet is pulled once. Measured on this box (8 Dec Ollama log): about 40 tokens/s reading and 7 to 10 tokens/s writing, so a full first run takes a few minutes.
+- **Two checks before a line is kept.** Code first: 4 to 45 words, no links or markup, no chatter ("Sure, here is"), and no number that is not in the headline. Then Dan's brain (DeepSeek, `JARVIS_LOCAL_HELP_CHECK_MODEL`, default `deepseek-v4-flash`, direct to the DeepSeek API with `DEEPSEEK_API_KEY`) compares each line with its headline and may correct it; a correction must pass the code check too. Without the DeepSeek key nothing is kept. A line that fails is not kept and that headline is read the plain way.
+- **Gives way to Dan.** A scheduled run never starts, and stops between sections, while Dan is replying, asking for approval or reading the review; it tries again a minute later.
+- **Kept where.** `$DSH_HOME/jarvis-morning/local-help.json` (the lines in use, 3 days) and `$DSH_HOME/jarvis-morning/briefs/YYYY-MM-DD.jsonl` (every kept line with its date, section, source and link, 90 days). Both on the `jarvis-data` volume, so they survive restarts and redeploys. No database.
+- **Searching old briefs.** `local_llm_help search` with words (all must match) and how many days back (default 30, up to 90): "what was in the news about the metro last week?".
+- **Is it awake and helping?** Dan's `local_llm_help check` is a live test: Ollama answering, the model on disk and loaded (warm) or not, one timed test line from a made-up headline, and Dan's check of it, with seconds for each. Nothing from the test is kept. Ask Dan "is the local LLM working?".
+- **Status.** Settings shows one line under the switch (lines ready, last run, how many Dan corrected or refused); Dan's `local_llm_help status` says the same. The container log has a `local help:` line per run.
+- **Off for good.** `JARVIS_LOCAL_HELP=off` in the server env removes it entirely (no timer, no tool).
+
 ## Not yet
 
 More regions and topics (G7, continents), a queue and history for the player, transcripts, Dan remembering news preferences,

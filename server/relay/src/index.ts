@@ -69,6 +69,7 @@ import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
 import type { TaskStatus } from './scheduler.js'
 import { WORK_MAP_RULES, WorkMapStore, registerWorkMapTools, scheduleCheck, type WorkMapHost } from './work-map.js'
 import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
+import { registerLocalHelpTool, startLocalHelp, type LocalHelp } from './local-help.js'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
 import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from './evidence.js'
@@ -935,8 +936,13 @@ export function apply(ctx: Context): void {
     if (isOpen(byRoom) && byRoom.phone === (device === 'phone')) return byRoom
     return [...clients.values()].find(c => isOpen(c) && c.phone === (device === 'phone'))
   }
+  /** Local LLM help (local-help.ts): set up below, once the morning settings are read. */
+  let localHelp: LocalHelp | undefined
   const review: ReviewRunner = new ReviewRunner({
-    fetch: (device, length) => morning.review(device, length),
+    fetch: async (device, length) => {
+      const r = await morning.review(device, length)
+      return localHelp === undefined ? r : localHelp.polish(r)
+    },
     show: device => roomOps.show(device),
     play: async (channel, device) => {
       // "Play that" in the review goes to player 1.
@@ -993,12 +999,29 @@ export function apply(ctx: Context): void {
       v: 1, type: 'morning', ...m, zone: morningZone(), active: review.active,
       ...(morningChannels === undefined ? {} : { channels: morningChannels }),
       ...(next === undefined ? {} : { next: new Intl.DateTimeFormat('en-GB', { timeZone: morningZone(), weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(next) }),
+      ...(localHelp === undefined ? {} : { localHelpNote: localHelp.status() }),
     }
     if (to === undefined) broadcast(frame)
     else sendTo(to, frame)
   }
   void refreshMorningChannels()
   let morningScheduler: ReturnType<typeof registerMorningSchedule> | undefined
+  if (morning.configured && process.env.JARVIS_LOCAL_HELP !== 'off') {
+    localHelp = startLocalHelp({
+      file: join(morningDir, 'local-help.json'),
+      zone: morningZone,
+      enabled: () => morningSettings.get().localHelp,
+      reviewTime: () => morningSettings.get().time,
+      // The review the user would hear (the PC's room; the headlines are the same on the phone).
+      review: () => morning.review('pc', morningSettings.get().length),
+      // Gives way to Dan: never while he is replying, asking for approval or reading the review.
+      busy: () => turn !== undefined || approval !== undefined || review.active,
+      log: m => ctx.logger.info(`jarvis-relay: ${m}`),
+      changed: () => sendMorning(),
+      env: process.env,
+    })
+    registerLocalHelpTool(ctx, localHelp, () => morningSettings.get().localHelp)
+  }
   if (morning.configured) {
     morningScheduler = registerMorningSchedule(ctx, morningSettings, join(morningDir, 'schedule.json'), morningZone, {
       connected: () => [...new Set([...clients.values()].filter(c => isOpen(c)).map(c => (c.phone ? 'phone' : 'pc') as Device))],

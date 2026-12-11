@@ -21,9 +21,11 @@ export interface MorningSettings {
   length: number
   mode: 'speak' | 'quiet' | 'off'
   device: 'auto' | 'pc' | 'phone'
+  /** Local LLM help: the review reads headline lines written ahead by the server's small model (local-help.ts). */
+  localHelp: boolean
 }
 
-export const MORNING_DEFAULTS: MorningSettings = { time: '07:30', days: [1, 2, 3, 4, 5], length: 10, mode: 'speak', device: 'auto' }
+export const MORNING_DEFAULTS: MorningSettings = { time: '07:30', days: [1, 2, 3, 4, 5], length: 10, mode: 'speak', device: 'auto', localHelp: true }
 
 /** How late a missed morning may still run. */
 export const LATE_LIMIT_MS = 150 * 60_000
@@ -52,6 +54,10 @@ export function checkChange(change: MorningChange): MorningChange {
   if (change.device !== undefined) {
     if (!['auto', 'pc', 'phone'].includes(change.device)) throw new Error('The device is auto, pc or phone.')
     out.device = change.device
+  }
+  if (change.localHelp !== undefined) {
+    if (typeof change.localHelp !== 'boolean') throw new Error('Local LLM help is on or off.')
+    out.localHelp = change.localHelp
   }
   return out
 }

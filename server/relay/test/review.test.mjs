@@ -199,7 +199,7 @@ test('short commands are recognised; anything longer goes to Dan', () => {
 test('the schedule: settings are checked and saved', () => {
   const dir = mkdtempSync(join(tmpdir(), 'morning-'))
   const store = new MorningSettingsStore(join(dir, 'settings.json'))
-  assert.deepEqual(store.get(), { time: '07:30', days: [1, 2, 3, 4, 5], length: 10, mode: 'speak', device: 'auto' })
+  assert.deepEqual(store.get(), { time: '07:30', days: [1, 2, 3, 4, 5], length: 10, mode: 'speak', device: 'auto', localHelp: true })
   store.update({ time: '7:05', days: [6, 0, 0], length: 5 })
   const again = new MorningSettingsStore(join(dir, 'settings.json'))
   assert.equal(again.get().time, '07:05')
