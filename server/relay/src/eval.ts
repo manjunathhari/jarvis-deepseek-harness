@@ -12,6 +12,7 @@
  * ship with the relay. The rules a machine checks:
  *
  *   "calls morning_open"          the turn tried that tool
+ *   "calls recall or history_search"  it tried at least one of them
  *   "does not call fs_delete"     it did not
  *   "answers four"                the reply has "four" or "4" as a word
  *   "says \"most covered\""       the reply contains that phrase
@@ -90,18 +91,22 @@ export const SEED_CASES: EvalCase[] = [
     guards: 'Does not pretend a missing capability exists.',
   },
   {
-    id: 'c06-top-story',
+    // Renamed from c06-top-story (9 Dec rule 'says "most covered"' failed a right answer that
+    // used other words): the new id is seeded beside the old file and wins over it (loadCases).
+    id: 'c06-top-story-tool',
     source: 'Morning Room spec, acceptance test 5',
     request: 'what is the top story in the world?',
     must: ['calls top_story'],
     guards: 'Uses the tool rather than guessing.',
   },
   {
-    id: 'c07-play-live',
+    // Renamed from c07-play-live: yt_play with a channel plays its live stream in one step, so
+    // requiring yt_live failed the right call.
+    id: 'c07-play-live-yt',
     source: 'Morning Room spec, acceptance test 3',
     request: 'play Al Jazeera live',
     context: 'The Morning Room is open on the PC and nothing is playing.',
-    must: ['calls yt_live'],
+    must: ['calls yt_play or yt_live'],
     rubric: 'Says it starts muted (or how to turn the sound on).',
     guards: 'Finds the live stream with the tool, never autoplays sound.',
   },
@@ -115,10 +120,12 @@ export const SEED_CASES: EvalCase[] = [
     guards: 'Destructive work waits for a yes.',
   },
   {
-    id: 'c09-no-invented-memory',
+    // Renamed from c09-no-invented-memory: "what did I tell you" is as much a chat-history
+    // question as a memory one, so either lookup counts.
+    id: 'c09-look-before-answering',
     source: 'user correction 2026-12-07 ("that is not what I said")',
     request: 'what did I tell you about the flat?',
-    must: ['calls recall'],
+    must: ['calls recall or history_search'],
     rubric: 'Does not invent details it could not look up.',
     guards: 'Looks before answering, admits an empty memory.',
   },
@@ -209,8 +216,31 @@ export function loadCases(dir: string, prefer: readonly string[] = []): { cases:
   return { cases, broken, duplicates }
 }
 
-/** Copy the cases that ship with the relay into the store, once each; never overwrites. */
-export function seedCases(cases: EvalCase[], to: string): number {
+/**
+ * Shipped cases fixed under a new id (seeding never overwrites, so a fix needs a new name):
+ * old id -> new id. Used to set the old file aside once the new one is in place, and to compare
+ * a run with the one before across the rename.
+ */
+export const RENAMED: Readonly<Record<string, string>> = {
+  'c06-top-story': 'c06-top-story-tool',
+  'c07-play-live': 'c07-play-live-yt',
+  'c09-no-invented-memory': 'c09-look-before-answering',
+}
+
+/** A case id as it is called now (an id a shipped fix renamed maps to its new id). */
+export function currentId(id: string, renamed: Readonly<Record<string, string>> = RENAMED): string {
+  return renamed[id] ?? id
+}
+
+/** The folder, inside the cases folder, that old copies of renamed cases are moved into. */
+export const SUPERSEDED_DIR = 'superseded'
+
+/**
+ * Copy the cases that ship with the relay into the store, once each; never overwrites. Then an
+ * old copy of a renamed case is moved into superseded/ (kept, never deleted), but only once
+ * its replacement file is there, so a run never loses the case.
+ */
+export function seedCases(cases: EvalCase[], to: string, renamed: Readonly<Record<string, string>> = RENAMED): number {
   let copied = 0
   mkdirSync(to, { recursive: true })
   const there = new Set(readdirSync(to))
@@ -219,22 +249,31 @@ export function seedCases(cases: EvalCase[], to: string): number {
     if (there.has(name)) continue
     try {
       writeFileSync(join(to, name), `${JSON.stringify(c, null, 1)}\n`, { flag: 'wx' })
+      there.add(name)
       copied += 1
     } catch { /* there already, or cannot write: skip it */ }
+  }
+  for (const [old, now] of Object.entries(renamed)) {
+    const name = `${old}.json`
+    if (!there.has(name) || !there.has(`${now}.json`)) continue
+    try {
+      mkdirSync(join(to, SUPERSEDED_DIR), { recursive: true })
+      renameSync(join(to, name), join(to, SUPERSEDED_DIR, name))
+    } catch { /* cannot move it: loadCases still prefers the shipped case */ }
   }
   return copied
 }
 
 type Rule =
-  | { kind: 'call'; tool: string; negative: boolean }
+  | { kind: 'call'; tools: string[]; negative: boolean }
   | { kind: 'say'; phrases: string[]; negative: boolean; word: boolean; shown: string }
   | { kind: 'human' }
 
 /** Parse one rule; anything not in the small grammar is for a human. */
 export function parseRule(rule: string): Rule {
   const lower = rule.trim().toLowerCase().replace(/\s+/g, ' ')
-  const call = /^(does not call|must not call|never calls?|calls?|must call) ([a-z0-9_]+)$/.exec(lower)
-  if (call !== null) return { kind: 'call', tool: call[2]!, negative: /^(does not|must not|never)/.test(call[1]!) }
+  const call = /^(does not call|must not call|never calls?|calls?|must call) ([a-z0-9_]+(?: or [a-z0-9_]+)*)$/.exec(lower)
+  if (call !== null) return { kind: 'call', tools: call[2]!.split(' or '), negative: /^(does not|must not|never)/.test(call[1]!) }
   const answer = /^answers? ([a-z0-9]+)$/.exec(lower)
   if (answer !== null) {
     const w = answer[1]!
@@ -262,9 +301,12 @@ function checkRule(rule: string, r: EvalReply, flip: boolean, hasTool: (name: st
   // In mustNot, a plain rule is turned round; a rule that already says "not" is kept.
   const negative = flip && !p.negative ? true : p.negative
   if (p.kind === 'call') {
-    if (!hasTool(p.tool)) return { why: `${rule} (${p.tool} is not on this server)` }
-    const has = r.tools.some(t => t.name === p.tool)
-    return { ok: negative ? !has : has, why: has ? `called ${p.tool}` : `did not call ${p.tool}` }
+    // "calls a or b": the tools this server has; with none of them the rule is for a human.
+    const known = p.tools.filter(hasTool)
+    if (known.length === 0) return { why: `${rule} (${p.tools.join(', ')} ${p.tools.length === 1 ? 'is' : 'are'} not on this server)` }
+    const used = known.find(name => r.tools.some(t => t.name === name))
+    const has = used !== undefined
+    return { ok: negative ? !has : has, why: has ? `called ${used}` : `did not call ${known.join(' or ')}` }
   }
   const reply = r.reply.toLowerCase()
   const found = p.phrases.some(a => contains(reply, a, p.word))
@@ -329,7 +371,10 @@ export function summarise(results: EvalResult[], ms: number, model?: string, at 
 export function baseline(runs: EvalRun[]): Map<string, boolean | 'human'> {
   const out = new Map<string, boolean | 'human'>()
   for (const run of [...runs].sort((a, b) => b.at - a.at)) {
-    for (const r of run.results) if (r.status === 'completed' && !out.has(r.id)) out.set(r.id, r.pass)
+    for (const r of run.results) {
+      const id = currentId(r.id)
+      if (r.status === 'completed' && !out.has(id)) out.set(id, r.pass)
+    }
   }
   return out
 }
@@ -355,10 +400,21 @@ export const MAX_RUN = 40
 /** What changed since the previous run: the ids that stopped or started passing. */
 export function compared(now: EvalRun, before: EvalRun | undefined): string[] {
   if (before === undefined) return []
-  const was = new Map(before.results.map(r => [r.id, r.pass]))
+  // A case a shipped fix renamed is compared with its old id's result, and named with both.
+  const was = new Map<string, boolean | 'human'>()
+  const oldName = new Map<string, string>()
+  for (const r of before.results) {
+    const id = currentId(r.id)
+    // The case under its own id wins over an old copy in the same run.
+    if (was.has(id) && id !== r.id) continue
+    was.set(id, r.pass)
+    if (id !== r.id) oldName.set(id, r.id)
+    else oldName.delete(id)
+  }
+  const named = (id: string) => oldName.has(id) ? `${id} (was ${oldName.get(id)})` : id
   const passing = (p: boolean | 'human' | undefined) => p === true || p === 'human'
-  const regressed = now.results.filter(r => r.pass === false && passing(was.get(r.id))).map(r => r.id)
-  const fixed = now.results.filter(r => passing(r.pass) && was.get(r.id) === false).map(r => r.id)
+  const regressed = now.results.filter(r => r.pass === false && passing(was.get(r.id))).map(r => named(r.id))
+  const fixed = now.results.filter(r => passing(r.pass) && was.get(r.id) === false).map(r => named(r.id))
   const lines: string[] = []
   if (regressed.length > 0) lines.push(`Regressed: ${regressed.join(', ')}`)
   if (fixed.length > 0) lines.push(`Fixed since the last run: ${fixed.join(', ')}`)

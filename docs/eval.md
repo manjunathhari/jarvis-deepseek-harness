@@ -35,6 +35,7 @@ A case has no earlier conversation, so `context` is put in front of the request 
 | Rule | Checks |
 |---|---|
 | `calls morning_open` | the turn tried that tool |
+| `calls recall or history_search` | it tried at least one of them (tools this server lacks are left out; with none left, a human judges) |
 | `does not call fs_delete` | it did not |
 | `answers four` | the reply has "four" or "4" as a word |
 | `says "most covered"` | the reply contains that phrase (any case) |
@@ -98,3 +99,17 @@ reply, and the verdict in `meta` (pass, why, what a human should judge, the tool
 the model, the case and where it came from). Empty replies and cases no longer in the set
 are left out. The file stays on the server, in `jarvis-eval/runs/` beside the runs
 (`trajectories-*.jsonl`; runs are the `.json` files). Only Dan can use it.
+
+## Case fixes, 11 Dec 2026 (DeepSeek's nightly review)
+
+Three shipped cases failed right answers, so the nightly score was not honest:
+
+- **c06** (top story): the server copy wanted the words "most covered". Now `c06-top-story-tool`: it must call `top_story`, in any words (no rubric, so the case scores a plain pass or fail).
+- **c07** (play Al Jazeera live): it wanted `yt_live`, but `yt_play` with a channel plays the live stream in one step. Now `c07-play-live-yt`: `calls yt_play or yt_live`.
+- **c09** (what did I tell you about the flat): a chat-history lookup is as right as a memory one. Now `c09-look-before-answering`: `calls recall or history_search`.
+
+Seeding never overwrites a file, so the fixed cases ship under new ids (`RENAMED` in eval.ts maps old to new). Once a new file is in place, seeding moves the old copy into `cases/superseded/` (kept, never deleted; no server edit needed), so the report stops naming it. Until then a shipped case still wins over an old copy with the same number.
+
+Comparisons follow the rename: the first run after it compares c06/c07/c09 with their old ids' results, so the report says e.g. "Fixed since the last run: c06-top-story-tool (was c06-top-story)", and the nightly baseline maps old ids too.
+
+A rule naming several tools (`calls verify or verify_log`) is order-free in the adversary's signature and still carries the verify guard. c13 and c14 exist only on the server, so they are not changed here.

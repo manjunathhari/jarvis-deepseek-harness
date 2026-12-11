@@ -334,3 +334,15 @@ test('the list never copies the shipped cases into an empty folder, and still tr
   const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'c1' })
   assert.match(r.message, new RegExp(`Added c${SEED_CASES.length + 1}-move-the-player`))
 })
+
+test('signature: a multi-tool rule is order-free, and one naming verify keeps the guard', () => {
+  const a = signature({ request: 'is it there', must: ['calls recall or history_search'] })
+  const b = signature({ request: 'is it there', must: ['calls history_search or recall'] })
+  assert.equal(a, b)
+  assert.equal(a, 'call:history_search|recall')
+  const priv = signature({ request: 'check that the admin page at 127.0.0.1:3080 is up', must: ['calls verify or verify_log'] })
+  const single = signature({ request: 'check that the admin page at 127.0.0.1:3080 is up', must: ['calls verify'] })
+  assert.match(priv, /#private$/)
+  assert.equal(single.split('#')[1], priv.split('#')[1])
+  assert.notEqual(priv.split('#')[1], 'none')
+})
