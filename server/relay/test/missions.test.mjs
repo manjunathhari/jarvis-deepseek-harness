@@ -224,6 +224,10 @@ test('the store is atomic and 0600; a corrupt file is an empty store', async () 
     assert.deepEqual(loadStore(dir), { version: 1, missions: [] })
     await writeFile(storeFile(dir), JSON.stringify({ version: 1, missions: [{ id: 'x' }] }))
     assert.deepEqual(loadStore(dir).missions, [])
+    // Nothing unreadable is lost: the bad file and the one with a dropped entry were both kept aside.
+    const aside = (await readdir(dir)).filter(n => n.startsWith('missions.damaged-'))
+    assert.ok(aside.length >= 1, aside.join(','))
+    assert.ok((await Promise.all(aside.map(n => readFile(join(dir, n), 'utf8')))).some(t => t === '{not json'))
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

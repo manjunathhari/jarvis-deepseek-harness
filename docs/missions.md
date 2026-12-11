@@ -135,5 +135,9 @@ not silently the first; a plan rewrite that leaves only done steps closes the mi
 Tests: 15 unit (3 new), and an e2e check (plan, user's word, failed verdict refused, logged
 verdict closes, status shows both records, 0600).
 
+Also: a store file that exists but cannot be read (corrupt, too big, a read error) is moved aside
+as `missions.damaged-<time>-<id>.json` before the empty store is used, and a file whose entries
+partly fail to load is copied aside first, so the next save cannot write over missions.
+
 Not changed: `paused` exists in the type but no tool sets it (v2 can add pause/resume); the
 store is read and written with no `await` between, so parallel tool calls cannot lose an update.

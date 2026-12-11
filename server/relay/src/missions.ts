@@ -9,7 +9,7 @@
  * Store: one JSON file, 0600, atomic writes, at `$DSH_HOME/jarvis-missions/missions.json`.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
@@ -74,14 +74,23 @@ export function storeFile(dir: string): string {
   return join(dir, 'missions.json')
 }
 
+/**
+ * A file that exists but cannot be used is moved aside (missions.damaged-<time>.json) before the
+ * empty store is returned, so the next save cannot write over the missions in it.
+ */
+function setAside(dir: string): void {
+  try { renameSync(storeFile(dir), join(dir, `missions.damaged-${Date.now()}-${randomUUID().slice(0, 6)}.json`)) } catch { /* gone already */ }
+}
+
 /** Read the store; a missing, unreadable or malformed file is an empty store, never a throw. */
 export function loadStore(dir: string): MissionStore {
   let raw = ''
   try {
     const file = storeFile(dir)
-    if (statSync(file).size > MAX_FILE_BYTES) return { version: 1, missions: [] }
+    if (statSync(file).size > MAX_FILE_BYTES) { setAside(dir); return { version: 1, missions: [] } }
     raw = readFileSync(file, 'utf8')
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') setAside(dir)
     return { version: 1, missions: [] }
   }
   try {
@@ -106,8 +115,13 @@ export function loadStore(dir: string): MissionStore {
         ...(typeof m.note === 'string' ? { note: m.note } : {}),
       })
     }
+    // Entries that could not be read would vanish at the next save: keep a copy of the file first.
+    if (clean.length < missions.length) {
+      try { copyFileSync(storeFile(dir), join(dir, `missions.damaged-${Date.now()}-${randomUUID().slice(0, 6)}.json`)) } catch { /* best effort */ }
+    }
     return { version: 1, missions: clean }
   } catch {
+    setAside(dir)
     return { version: 1, missions: [] }
   }
 }
