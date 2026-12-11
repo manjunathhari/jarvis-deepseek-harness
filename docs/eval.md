@@ -1,5 +1,7 @@
 # The yardstick: an eval set and `run_eval`
 
+Part of the [Quality loop](quality-loop.md).
+
 Written by Dan (DSH admin chat, 9 Dec 2026) and brought into the repo with review fixes
 (see "How a case runs" below).
 

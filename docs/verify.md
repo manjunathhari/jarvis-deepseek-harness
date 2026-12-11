@@ -1,5 +1,7 @@
 # verify: Dan checks a claim before he calls it true
 
+Part of the [Quality loop](quality-loop.md).
+
 Written by Dan (DSH admin chat, 10 Dec 2026) as a separate bundle, `jarvis-dsh-verify 0.1.0`,
 and brought into the relay with review changes (below). Dan states a claim and the checks
 that would prove it; the code decides whether they passed, and every verdict is logged.

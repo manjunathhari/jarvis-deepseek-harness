@@ -1,5 +1,7 @@
 # adversary: turn what went wrong into a test
 
+Part of the [Quality loop](quality-loop.md).
+
 Status: **built** (`server/relay/src/adversary.ts`). Spec by Dan (adversary-spec 0.1.0); the
 decisions Manj took on 10 Dec 2026 are in section 14, and the two changes they made to the spec
 are marked "Changed".

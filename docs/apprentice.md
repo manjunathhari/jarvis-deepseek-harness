@@ -1,5 +1,7 @@
 # apprentice: a worked procedure becomes a skill
 
+Part of the [Quality loop](quality-loop.md).
+
 Status: **built** — `server/relay/src/apprentice.ts`, 11 unit tests, relay wiring (patch 0002
 in the handover). This document is the spec it was built from, plus what the probe proved.
 

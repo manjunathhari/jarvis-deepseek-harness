@@ -1,5 +1,7 @@
 # missions: an objective that outlives the conversation
 
+Part of the [Quality loop](quality-loop.md).
+
 Status: **built** — `server/relay/src/missions.ts`, 12 unit tests, relay wiring (patch 0002 in
 the handover). This is the fourth loop after verify (claims), adversary (tests) and apprentice
 (procedures): the horizon.
