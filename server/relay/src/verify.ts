@@ -82,6 +82,8 @@ export const VERIFY_RULES = 'Before you tell the user something is done, saved, 
   + '"is page X up?" or "does page X say Y?" is verify with a url check. A local or private address (localhost, '
   + '127.0.0.1, 192.168.x, a tailnet name) also goes to verify; its refusal is the answer: tell the user it is unchecked '
   + 'because verify only reaches public pages, never that it is up or down, and do not route around it. '
+  + 'For anything else you are asked to check (the weather, the news, reminders, a measurement), use the tool that knows; '
+  + 'verify answers only whether a file, document or page is there, saved or up. '
   + 'If a claim cannot be turned into a check, say it is unchecked. verify_log answers "did you actually check that?".'
 
 /**

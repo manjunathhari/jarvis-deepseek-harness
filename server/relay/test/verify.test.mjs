@@ -273,4 +273,5 @@ test('the prompt line routes "check / confirm" asks and private addresses to ver
   assert.match(rules, /127\.0\.0\.1/)
   assert.match(rules, /never that it is up or down/)
   assert.match(rules, /not documents_find/)
+  assert.match(rules, /the weather, the news, reminders, a measurement\), use the tool that knows/)
 })
