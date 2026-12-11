@@ -255,6 +255,23 @@ export class OllamaWriter {
     if (!pull.ok) throw new Error(`Ollama could not download ${this.o.model} (HTTP ${pull.status})`)
   }
 
+  /** Is Ollama up, is the model there, is it loaded in memory now? (no download, no writing) */
+  async probe(): Promise<{ up: boolean; present: boolean; loaded: boolean; error?: string }> {
+    const get = (path: string) => (this.o.fetch ?? fetch)(`${this.o.url}${path}`, { signal: AbortSignal.timeout(10_000) })
+    try {
+      const tags = await get('/api/tags')
+      if (!tags.ok) return { up: false, present: false, loaded: false, error: `HTTP ${tags.status}` }
+      const names = ((await tags.json()) as { models?: Array<{ name?: string; model?: string }> }).models ?? []
+      const present = names.some(m => m.name === this.o.model || m.model === this.o.model)
+      const ps = await get('/api/ps')
+      const running = ps.ok ? ((await ps.json()) as { models?: Array<{ name?: string; model?: string }> }).models ?? [] : []
+      const loaded = running.some(m => m.name === this.o.model || m.model === this.o.model)
+      return { up: true, present, loaded }
+    } catch (e) {
+      return { up: false, present: false, loaded: false, error: e instanceof Error ? e.message : String(e) }
+    }
+  }
+
   async write(label: string, lines: ReviewLine[]): Promise<Map<number, string>> {
     const res = await this.post('/api/chat', {
       model: this.o.model,
@@ -390,6 +407,49 @@ export async function runOnce(host: RunHost, kept: KeptLines): Promise<RunNote> 
   return note
 }
 
+// ── the health check (Dan's "is it awake and helping?") ─────────────────
+
+/** A made-up headline for the test line: never kept, never archived. */
+export const TEST_HEADLINE = { title: 'City opens new public library with 50,000 books', source: 'Test Desk' }
+
+export interface CheckHost {
+  writer: Pick<OllamaWriter, 'probe' | 'write' | 'model'>
+  checker: Pick<DanCheck, 'check' | 'model'> | undefined
+  now(): number
+}
+
+/** Ollama up, model there and loaded, one timed test line, and Dan's check of it. Nothing is kept. */
+export async function healthCheck(host: CheckHost): Promise<{ ok: boolean; lines: string[] }> {
+  const lines: string[] = []
+  const p = await host.writer.probe()
+  if (!p.up) return { ok: false, lines: [`Ollama: not answering (${p.error ?? 'no reply'}).`] }
+  lines.push(`Ollama: up. ${host.writer.model}: ${p.present ? 'on disk' : 'NOT on disk (the next run downloads it)'}, ${p.loaded ? 'loaded in memory (warm)' : 'not loaded (the first line takes longer while it loads)'}.`)
+  if (!p.present) return { ok: false, lines }
+  const t = host.now()
+  let draft: string | undefined
+  try {
+    draft = (await host.writer.write('Test', [{ text: '', item: null, url: '', ...TEST_HEADLINE }])).get(1)
+  } catch (e) {
+    lines.push(`Test line: failed (${e instanceof Error ? e.message : String(e)}).`)
+    return { ok: false, lines }
+  }
+  const secs = ((host.now() - t) / 1000).toFixed(1)
+  if (draft === undefined) { lines.push(`Test line: no usable answer after ${secs} s.`); return { ok: false, lines } }
+  const problem = lineProblem(draft, TEST_HEADLINE.title, TEST_HEADLINE.source)
+  lines.push(`Test line in ${secs} s: "${draft}"${problem ? ` (code check: ${problem})` : ' (code check: passed)'}.`)
+  if (host.checker === undefined) { lines.push('Dan\'s check: missing (no DeepSeek key), so nothing would be kept.'); return { ok: false, lines } }
+  try {
+    const t2 = host.now()
+    const [v] = await host.checker.check([{ headline: TEST_HEADLINE.title, source: TEST_HEADLINE.source, line: draft }])
+    const s2 = ((host.now() - t2) / 1000).toFixed(1)
+    lines.push(`Dan's check (${host.checker.model}) in ${s2} s: ${v!.ok ? 'passed' : v!.fix ? `corrected to "${v!.fix}"` : 'refused'}.`)
+    return { ok: problem === undefined && (v!.ok || v!.fix !== undefined), lines }
+  } catch (e) {
+    lines.push(`Dan's check: failed (${e instanceof Error ? e.message : String(e)}).`)
+    return { ok: false, lines }
+  }
+}
+
 // ── when to run ────────────────────────────────────────────────────────
 
 /** The local minute of the day a day's runs may start: 07:00, or 30 min before the review if earlier. */
@@ -432,6 +492,8 @@ export interface LocalHelp {
   polish(review: Review): Review
   /** One plain line for Settings and Dan. */
   status(): string
+  /** Is it awake and helping? A live test (Ollama, model, one test line, Dan's check). */
+  check(): Promise<string>
   /** Run now (Dan's tool), whatever the time; resolves when the run ends. */
   runNow(): Promise<string>
   stop(): void
@@ -514,6 +576,11 @@ export function startLocalHelp(host: LocalHelpHost, tickMs = 60_000): LocalHelp 
     },
     status,
     runNow: () => run(true),
+    async check(): Promise<string> {
+      if (running) return `${status()} (a run is going now, so the live test is skipped.)`
+      const r = await healthCheck({ writer, checker, now: Date.now })
+      return `${r.ok ? 'Awake and helping.' : 'Not helping right now.'}\n${r.lines.join('\n')}\nSwitch: ${host.enabled() ? 'on' : 'off'}. ${status()}`
+    },
     stop: () => clearInterval(timer),
   }
 }
@@ -528,10 +595,11 @@ export function registerLocalHelpTool(ctx: Context, help: LocalHelp, enabled: ()
     name: 'local_llm_help',
     description: 'Local LLM help: a small model on the server rewrites the morning review\'s headlines as newsreader lines ahead of time, '
       + 'and you check each one before it is kept. status says how it is doing; run writes lines for new headlines now (takes a few minutes); '
+      + 'check is a live test of whether it is awake and helping (Ollama up, model loaded, one timed test line, your check of it; about 10 to 60 s); '
       + 'search finds lines from past briefs (kept 90 days) by words, for "what was in the news about X last week". To read today\'s brief aloud, use morning_review start. '
       + 'It is switched on and off by the user in Settings > Morning review.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['status', 'run', 'search'], description: 'What to do.' },
+      action: { type: 'string', required: true, enum: ['status', 'check', 'run', 'search'], description: 'What to do.' },
       query: { type: 'string', description: 'For search: the words to look for (all must match), e.g. "metro Bengaluru".' },
       days: { type: 'integer', description: 'For search: how many days back (1 to 90, default 30).' },
     },
@@ -543,6 +611,7 @@ export function registerLocalHelpTool(ctx: Context, help: LocalHelp, enabled: ()
         void help.runNow()
         return { ok: true, message: 'Started. New headline lines are written and checked over the next few minutes; ask for the status later.' }
       }
+      if (args.action === 'check') return { ok: true, message: await help.check() }
       if (args.action === 'search') {
         const query = String(args.query ?? '').trim()
         if (!query) return { ok: false, message: 'Say what to look for.' }

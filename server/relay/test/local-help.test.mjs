@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  ARCHIVE_DAYS, BriefArchive, Busy, DanCheck, KeptLines, MAX_PER_RUN, OllamaWriter, due, lineKey, lineProblem, missing,
+  ARCHIVE_DAYS, BriefArchive, Busy, DanCheck, TEST_HEADLINE, healthCheck, KeptLines, MAX_PER_RUN, OllamaWriter, due, lineKey, lineProblem, missing,
   parseNumbered, parseVerdicts, polishReview, runOnce, startMinute, tidy,
 } from '../src/local-help.ts'
 import { MORNING_DEFAULTS, MorningSettingsStore, checkChange } from '../src/morning-schedule.ts'
@@ -224,4 +224,33 @@ test('the Settings switch: on by default, saved, and checked in the frame', () =
   assert.deepEqual(parseClientFrame(JSON.stringify({ v: 1, type: 'morning.set', localHelp: false })), { v: 1, type: 'morning.set', localHelp: false })
   assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'morning.set', localHelp: 1 })))
   assert.ok(!existsSync(join(dir, 'nothing')))
+})
+
+test('the health check: awake and helping, or says what is wrong', async () => {
+  let t = 0
+  const now = () => (t += 1500)
+  const writer = (probe, answer) => ({ model: 'qwen3.5:4b', probe: async () => probe, write: async () => new Map(answer === undefined ? [] : [[1, answer]]) })
+  const good = 'A city has opened a new public library with 50,000 books, the Test Desk reports.'
+  const checker = { model: 'deepseek-v4-flash', check: async items => { assert.equal(items[0].headline, TEST_HEADLINE.title); return [{ ok: true }] } }
+  const ok = await healthCheck({ writer: writer({ up: true, present: true, loaded: true }, good), checker, now })
+  assert.equal(ok.ok, true)
+  assert.match(ok.lines.join('\n'), /loaded in memory[\s\S]*Test line in 1\.5 s[\s\S]*passed/)
+  const down = await healthCheck({ writer: writer({ up: false, present: false, loaded: false, error: 'ECONNREFUSED' }), checker, now })
+  assert.deepEqual(down, { ok: false, lines: ['Ollama: not answering (ECONNREFUSED).'] })
+  const gone = await healthCheck({ writer: writer({ up: true, present: false, loaded: false }), checker, now })
+  assert.equal(gone.ok, false)
+  assert.match(gone.lines[0], /NOT on disk/)
+  const noKey = await healthCheck({ writer: writer({ up: true, present: true, loaded: false }, good), checker: undefined, now })
+  assert.equal(noKey.ok, false)
+  assert.match(noKey.lines.at(-1), /no DeepSeek key/)
+  const invented = await healthCheck({ writer: writer({ up: true, present: true, loaded: true }, 'A city opened a library with 90,000 books, the Test Desk reports.'), checker, now })
+  assert.equal(invented.ok, false, 'a line with an invented number fails the code check')
+})
+
+test('the probe reads Ollama tags and what is loaded', async () => {
+  const fetch = async url => new Response(JSON.stringify(url.endsWith('/api/tags') ? { models: [{ name: 'qwen3.5:4b' }] } : { models: [] }))
+  const w = new OllamaWriter({ url: 'http://ollama:11434', model: 'qwen3.5:4b', threads: 2, fetch })
+  assert.deepEqual(await w.probe(), { up: true, present: true, loaded: false })
+  const dead = new OllamaWriter({ url: 'http://ollama:11434', model: 'qwen3.5:4b', threads: 2, fetch: async () => { throw new Error('ECONNREFUSED') } })
+  assert.equal((await dead.probe()).up, false)
 })

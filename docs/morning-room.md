@@ -317,6 +317,7 @@ Settings > Morning review > **Local LLM help** (on by default). Code: `server/re
 - **Gives way to Dan.** A scheduled run never starts, and stops between sections, while Dan is replying, asking for approval or reading the review; it tries again a minute later.
 - **Kept where.** `$DSH_HOME/jarvis-morning/local-help.json` (the lines in use, 3 days) and `$DSH_HOME/jarvis-morning/briefs/YYYY-MM-DD.jsonl` (every kept line with its date, section, source and link, 90 days). Both on the `jarvis-data` volume, so they survive restarts and redeploys. No database.
 - **Searching old briefs.** `local_llm_help search` with words (all must match) and how many days back (default 30, up to 90): "what was in the news about the metro last week?".
+- **Is it awake and helping?** Dan's `local_llm_help check` is a live test: Ollama answering, the model on disk and loaded (warm) or not, one timed test line from a made-up headline, and Dan's check of it, with seconds for each. Nothing from the test is kept. Ask Dan "is the local LLM working?".
 - **Status.** Settings shows one line under the switch (lines ready, last run, how many Dan corrected or refused); Dan's `local_llm_help status` says the same. The container log has a `local help:` line per run.
 - **Off for good.** `JARVIS_LOCAL_HELP=off` in the server env removes it entirely (no timer, no tool).
 
