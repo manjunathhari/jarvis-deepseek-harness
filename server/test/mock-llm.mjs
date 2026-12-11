@@ -620,13 +620,20 @@ createServer((req, res) => {
       } else if (lower.includes('what has adversary added')) {
         streamToolCall(res, 'adversary_report', {})
       } else if (lower.includes('start the folder mission')) {
-        streamToolCall(res, 'mission_save', { title: 'Ship the folder feature', why: 'Manj wants it before Friday.', steps: ['Write the page', 'Test it on the PC'] })
+        streamToolCall(res, 'mission_save', { title: 'Ship the folder feature', why: 'Manj wants it before Friday.', steps: ['Write the page', 'File the March bill in the library'] })
       } else if (lower.includes('the page is written')) {
         streamToolCall(res, 'mission_step', { id: 'm1', evidence: 'the user said it is done' })
-      } else if (lower.includes('close the pc step with verify')) {
-        streamToolCall(res, 'mission_step', { id: 'm1', step: '2', evidence: 'verify: checks passed' })
-      } else if (lower.includes('close the pc step on a hunch')) {
-        streamToolCall(res, 'mission_step', { id: 'm1', step: '2', evidence: 'NOT VERIFIED: 0/1 checks passed' })
+      } else if (lower.includes('verify the march bill is filed')) {
+        const home = process.env.DSH_HOME ?? ''
+        streamToolCall(res, 'verify', { claim: 'the March bill is filed in the library', checks: [
+          { kind: 'file', path: `${home}/jarvis-documents/library/Bills/electricity-march.txt`, contains: ['Rs 1,240'] },
+        ], mode: 'all' })
+      } else if (lower.includes('close the bill step with verify')) {
+        streamToolCall(res, 'mission_step', { id: 'm1', step: '2', evidence: 'VERIFIED: 1/1 checks passed for "the March bill is filed in the library"' })
+      } else if (lower.includes('close the bill step with the old verdict')) {
+        streamToolCall(res, 'mission_step', { id: 'm1', step: '2', evidence: 'VERIFIED: 2/4 checks passed for "the March bill is in the library and the keys stay private"' })
+      } else if (lower.includes('close the bill step on a hunch')) {
+        streamToolCall(res, 'mission_step', { id: 'm1', step: '2', evidence: 'the bill is probably filed' })
       } else if (lower.includes('show mission one')) {
         streamToolCall(res, 'mission_status', { id: 'm1' })
       } else if (lower.includes('learn the parked trick') || lower.includes('learn the shifty trick')) {

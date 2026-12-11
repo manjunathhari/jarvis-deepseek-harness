@@ -9,7 +9,7 @@
  * Store: one JSON file, 0600, atomic writes, at `$DSH_HOME/jarvis-missions/missions.json`.
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
@@ -55,8 +55,10 @@ export interface MissionStore {
 }
 
 export const MISSION_RULES = 'Use missions for an objective that spans more than one conversation: mission_save creates one or '
-  + 'rewrites its plan; mission_step closes a step only after verify passes (in the last two hours) or the user confirms in '
-  + 'their own words, and takes the verdict line or what the user said as evidence; mission_close ends it. mission_status says where each one is. A mission whose steps are all done closes itself. '
+  + 'rewrites its plan. mission_step closes a step only with evidence about that step: the whole verify verdict line for a claim '
+  + 'about it (every check passed, in the last day), or the user confirming that step in their own words in this reply. '
+  + 'mission_close ends a mission only when the user says so. mission_status says where each one is. A mission whose steps '
+  + 'are all done closes itself. '
   + 'Do not use a mission for a one-off task: the to-do list is for those.'
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -79,7 +81,13 @@ export function storeFile(dir: string): string {
  * empty store is returned, so the next save cannot write over the missions in it.
  */
 function setAside(dir: string): void {
-  try { renameSync(storeFile(dir), join(dir, `missions.damaged-${Date.now()}-${randomUUID().slice(0, 6)}.json`)) } catch { /* gone already */ }
+  try {
+    renameSync(storeFile(dir), join(dir, `missions.damaged-${Date.now()}-${randomUUID().slice(0, 6)}.json`))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    // The file could not be preserved: refuse to load rather than offer an empty store a save would write over it.
+    throw new Error(`The missions file is damaged and could not be moved aside (${(error as Error).message}); nothing was changed.`)
+  }
 }
 
 /** Read the store; a missing, unreadable or malformed file is an empty store, never a throw. */
@@ -95,7 +103,8 @@ export function loadStore(dir: string): MissionStore {
   }
   try {
     const parsed = JSON.parse(raw) as Partial<MissionStore>
-    const missions = Array.isArray(parsed?.missions) ? parsed.missions : []
+    if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.missions)) throw new SyntaxError('not a missions store')
+    const missions = parsed.missions
     const clean: Mission[] = []
     for (const m of missions) {
       if (typeof m?.id !== 'string' || typeof m.title !== 'string' || !Array.isArray(m.steps)) continue
@@ -115,12 +124,16 @@ export function loadStore(dir: string): MissionStore {
         ...(typeof m.note === 'string' ? { note: m.note } : {}),
       })
     }
-    // Entries that could not be read would vanish at the next save: keep a copy of the file first.
+    const store: MissionStore = { version: 1, missions: clean }
+    // Entries that could not be read would vanish at the next save: move the file aside whole,
+    // then write the readable ones back, so missions.json and the damaged copy hold everything.
     if (clean.length < missions.length) {
-      try { copyFileSync(storeFile(dir), join(dir, `missions.damaged-${Date.now()}-${randomUUID().slice(0, 6)}.json`)) } catch { /* best effort */ }
+      setAside(dir)
+      saveStore(dir, store)
     }
-    return { version: 1, missions: clean }
-  } catch {
+    return store
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('The missions file is damaged')) throw error
     setAside(dir)
     return { version: 1, missions: [] }
   }
@@ -215,7 +228,9 @@ const oneLine = (text: string, max: number): string => {
 
 /** The prompt section: the rules, then the open missions (bounded), oldest due first. */
 export function missionPrompt(dir: string, today: string): string {
-  const open = loadStore(dir).missions
+  let loaded: MissionStore
+  try { loaded = loadStore(dir) } catch (error) { return `${MISSION_RULES}\n(The missions file could not be read: ${(error as Error).message})` }
+  const open = loaded.missions
     .filter(m => m.status === 'active' || m.status === 'paused')
     .sort((a, b) => (a.due ?? '9999-12-31').localeCompare(b.due ?? '9999-12-31') || b.updatedAt - a.updatedAt)
   if (open.length === 0) return MISSION_RULES
@@ -238,36 +253,87 @@ export interface MissionHost {
   /** The user's local date, YYYY-MM-DD, for the due markers. */
   today(): string
   /** Passing and failing verify verdicts from the log (newest first); undefined when verify is off. */
-  verdicts?(): Promise<Array<{ t: number; claim: string; verified: boolean }>>
+  verdicts?(): Promise<Array<{ t: number; claim: string; verified: boolean; passed?: number; total?: number }>>
   /** The user's own words in the reply being made now; undefined in a turn the user did not start. */
   userWords(): string | undefined
 }
 
-/** How long a verify verdict stays good evidence for a step. */
-export const VERDICT_WINDOW_MS = 2 * 3_600_000
+/** How long a verify verdict stays good evidence for a step (the verdict log is read for one day). */
+export const VERDICT_WINDOW_MS = 24 * 3_600_000
+
+const STOP = new Set(['this', 'that', 'with', 'from', 'have', 'your', 'their', 'them', 'they', 'what', 'when', 'then',
+  'than', 'there', 'here', 'into', 'onto', 'over', 'about', 'after', 'before', 'just', 'some', 'step', 'steps', 'done',
+  'mission', 'make', 'sure', 'will', 'would', 'should', 'could', 'been', 'being', 'were', 'does', 'did', 'it\'s'])
+
+/** The words that say what a step (or claim, or sentence) is about: 4+ letters, not filler. */
+export function keyWords(text: string): string[] {
+  return [...new Set(text.toLowerCase().split(/[^a-z0-9']+/).filter(w => w.length >= 4 && !STOP.has(w)))]
+}
+
+/** Two texts are about the same thing when they share a key word (by its first 4 letters: write/written). */
+export function sameSubject(a: string, b: string): boolean {
+  const x = keyWords(a).map(w => w.slice(0, 4))
+  const y = new Set(keyWords(b).map(w => w.slice(0, 4)))
+  return x.some(w => y.has(w))
+}
+
+const CONFIRM = /\b(yes|yeah|yep|yup|done|finished|complete|completed|signed off|sign off|works|working|fixed|ok|okay|approved|written|ready|passed|sorted|shipped|saved|tested|good to go)\b/i
+const NEGATION = /\b(not|no|never|isn't|isnt|hasn't|hasnt|don't|dont|doesn't|doesnt|didn't|didnt|won't|cannot|can't|yet)\b/i
+
+/** "step 2", "#2", or a mission id such as "m1", as a whole word. */
+function named(sentence: string, n: string): boolean {
+  const id = n.toLowerCase()
+  if (/^m\d+$/.test(id)) return new RegExp(`\\b${id}\\b`, 'i').test(sentence)
+  return new RegExp(`(?:\\bstep\\s*#?\\s*|#)${id}\\b`, 'i').test(sentence)
+}
 
 /**
- * The evidence rule, checked against the record rather than Dan's word: a verify claim needs a
- * passing verdict in the log (the last two hours), a failed verdict never closes a step, and
- * anything else counts as the user's say-so only in a turn the user started, with their words kept.
+ * The sentence in the user's own words that confirms this one thing: a yes-word, no negation, and
+ * either the thing's number ("step 2", "#2", "m1") or one of its key words. Undefined when none does.
  */
-export async function checkEvidence(evidence: string, host: Pick<MissionHost, 'verdicts' | 'userWords'>, now = Date.now()): Promise<{ record: string } | { error: string }> {
-  if (/\bNOT VERIFIED\b|\b0\/\d+ checks? passed\b/i.test(evidence)) {
-    return { error: 'That verdict failed, so the step stays open. Fix it and verify again.' }
-  }
-  if (/\bverif(?:y|ied)\b|\bchecks? passed\b/i.test(evidence)) {
-    if (host.verdicts === undefined) return { error: 'verify is off here, so a verdict cannot be the evidence; ask the user instead.' }
-    const recent = (await host.verdicts()).filter(v => v.verified && now - v.t <= VERDICT_WINDOW_MS)
-    if (recent.length === 0) return { error: 'There is no passing verify verdict in the last two hours. Run verify first, then close the step with its verdict.' }
-    const quoted = recent.find(v => v.claim !== '' && evidence.toLowerCase().includes(v.claim.toLowerCase().slice(0, 60)))
-    const v = quoted ?? recent[0]!
-    return { record: `${evidence} [logged: VERIFIED "${oneLine(v.claim, 120)}" at ${new Date(v.t).toISOString().slice(0, 16)}Z]` }
+export function confirmingSentence(words: string, subject: string, numbers: readonly string[] = []): string | undefined {
+  const sentences = words.split(/(?<=[.!?;\n])\s+|\s+(?:and|but)\s+(?=\S)/i).map(t => t.trim()).filter(Boolean)
+  return sentences.find(t => CONFIRM.test(t) && !NEGATION.test(t)
+    && (numbers.some(n => named(t, n)) || sameSubject(t, subject)))
+}
+
+/** A verify verdict line: "VERIFIED: 2/2 checks passed for "claim"" (or NOT VERIFIED). */
+const VERDICT_LINE = /^\s*(NOT\s+)?VERIFIED\b[^\n]*?(?:(\d+)\s*\/\s*(\d+)\s+checks?\s+passed)?(?:[^\n]*?\bfor\s+"([^"]+)")?/i
+
+/**
+ * The evidence rule, checked against the record rather than Dan's word. Evidence shaped like a
+ * verify verdict line must be all-passed, quote its claim, match a passing verdict in the log from
+ * the last day with every check passed, and that claim must be about this step. Anything else is
+ * the user's say-so: a sentence in the user's own words, in a reply they started, that confirms this
+ * step; only that sentence is kept. Nothing falls back to another verdict or another message.
+ */
+export async function checkEvidence(evidence: string, step: { text: string; number: number }, host: Pick<MissionHost, 'verdicts' | 'userWords'>, now = Date.now()): Promise<{ record: string } | { error: string }> {
+  const verdict = VERDICT_LINE.exec(evidence)
+  const looksLikeVerdict = verdict !== null && /^\s*(NOT\s+)?VERIFIED\b/i.test(evidence) || /\b\d+\s*\/\s*\d+\s+checks?\s+passed\b/i.test(evidence)
+  if (looksLikeVerdict) {
+    const counts = /(\d+)\s*\/\s*(\d+)\s+checks?\s+passed/i.exec(evidence)
+    if (/\bNOT\s+VERIFIED\b/i.test(evidence) || (counts !== null && counts[1] !== counts[2])) {
+      return { error: 'That verdict did not pass every check, so the step stays open. Fix it and verify again.' }
+    }
+    const claim = /\bfor\s+"([^"]+)"/i.exec(evidence)?.[1]?.trim()
+    if (claim === undefined || claim === '') return { error: 'Quote the verdict line whole, with its claim (VERIFIED: n/n checks passed for "…"), so it can be found in the log.' }
+    if (host.verdicts === undefined) return { error: 'verify is off here, so a verdict cannot be the evidence; ask the user to confirm the step instead.' }
+    const logged = (await host.verdicts()).find(v => v.verified && now - v.t <= VERDICT_WINDOW_MS
+      && v.claim.trim().toLowerCase() === claim.toLowerCase()
+      && (v.passed === undefined || v.total === undefined || (v.total > 0 && v.passed === v.total)))
+    if (logged === undefined) return { error: `No verdict in the log from the last day passed every check for "${oneLine(claim, 100)}". Run verify on this step's claim first.` }
+    if (!sameSubject(claim, step.text)) return { error: `The verdict is about "${oneLine(claim, 80)}", not step ${step.number} ("${oneLine(step.text, 80)}"). Verify a claim about this step.` }
+    return { record: `VERIFIED "${oneLine(logged.claim, 160)}" [logged ${new Date(logged.t).toISOString().slice(0, 16)}Z${logged.total === undefined ? '' : `, ${logged.passed}/${logged.total} checks`}]` }
   }
   const words = host.userWords()
   if (words === undefined || words.trim() === '') {
-    return { error: 'Only a verify verdict or the user\'s own word closes a step, and the user has not spoken in this reply. Ask them.' }
+    return { error: `Only a verify verdict or the user's own word closes a step, and the user has not spoken in this reply. Ask them to confirm step ${step.number} ("${oneLine(step.text, 80)}").` }
   }
-  return { record: `${evidence} [the user said: "${oneLine(words, 160)}"]` }
+  const sentence = confirmingSentence(words, step.text, [String(step.number)])
+  if (sentence === undefined) {
+    return { error: `What the user said does not confirm step ${step.number} ("${oneLine(step.text, 80)}"). Ask them to confirm that step.` }
+  }
+  return { record: `the user said: "${oneLine(sentence, 200)}"` }
 }
 
 const output = {
@@ -355,7 +421,9 @@ export function registerMissionTools(ctx: Context, host: MissionHost): void {
 
   ctx.tools.register(defineTool({
     name: 'mission_step',
-    description: 'Close one step of a mission, with evidence: the verdict line from verify, or "the user said it is done". '
+    description: 'Close one step of a mission, with evidence about that step: the whole verdict line from verify '
+      + '(VERIFIED: n/n checks passed for "a claim about this step"), or a note that the user confirmed it, which counts only '
+      + 'when the user\'s own words in this reply confirm that step. '
       + 'Without a step, closes the first open one. When every step is done the mission closes itself. Never close a step on '
       + 'your own impression; if the evidence does not exist yet, the step stays open.',
     parameters: {
@@ -369,30 +437,42 @@ export function registerMissionTools(ctx: Context, host: MissionHost): void {
       const evidence = trimmed(args.evidence)
       if (evidence.length < 3) return { ok: false, message: 'evidence: say what proves the step, not just "done"' }
       if (evidence.length > MAX_EVIDENCE) return { ok: false, message: `evidence: at most ${MAX_EVIDENCE} characters` }
-      const checked = await checkEvidence(evidence, host)
-      if ('error' in checked) return { ok: false, message: checked.error }
-      // Read the store after the await: nothing between here and the save waits, so no update is lost.
-      const store = loadStore(host.dir)
-      const mission = findMission(store, trimmed(args.id))
-      if (mission === undefined) return { ok: false, message: `There is no mission "${args.id}". mission_status lists them.` }
-      if (mission.status !== 'active' && mission.status !== 'paused') return { ok: false, message: `${mission.id} is ${mission.status}; there is nothing to close.` }
-      const wanted = trimmed(args.step)
-      let index = mission.steps.findIndex(s => !s.done)
-      if (wanted !== '') {
-        if (/^\d+$/.test(wanted)) {
-          index = Number(wanted) - 1
-        } else {
-          const hits = mission.steps.map((s, i) => ({ s, i })).filter(({ s }) => s.text.toLowerCase().includes(wanted.toLowerCase()))
-          const open = hits.filter(({ s }) => !s.done)
-          // Words that name more than one open step are ambiguous: say which, rather than guess.
-          if (open.length > 1) return { ok: false, message: `"${wanted}" matches steps ${open.map(h => h.i + 1).join(', ')} of ${mission.id}; give the number.` }
-          index = (open[0] ?? hits[0])?.i ?? -1
+      const resolve = (store: MissionStore): { mission: Mission; index: number } | { error: string } => {
+        const mission = findMission(store, trimmed(args.id))
+        if (mission === undefined) return { error: `There is no mission "${args.id}". mission_status lists them.` }
+        if (mission.status !== 'active' && mission.status !== 'paused') return { error: `${mission.id} is ${mission.status}; there is nothing to close.` }
+        const wanted = trimmed(args.step)
+        let index = mission.steps.findIndex(s => !s.done)
+        if (wanted !== '') {
+          if (/^\d+$/.test(wanted)) {
+            index = Number(wanted) - 1
+          } else {
+            const hits = mission.steps.map((s, i) => ({ s, i })).filter(({ s }) => s.text.toLowerCase().includes(wanted.toLowerCase()))
+            const open = hits.filter(({ s }) => !s.done)
+            // Words that name more than one open step are ambiguous: say which, rather than guess.
+            if (open.length > 1) return { error: `"${wanted}" matches steps ${open.map(h => h.i + 1).join(', ')} of ${mission.id}; give the number.` }
+            index = (open[0] ?? hits[0])?.i ?? -1
+          }
+          if (index < 0 || index >= mission.steps.length) return { error: `"${wanted}" does not name a step of ${mission.id}.` }
         }
-        if (index < 0 || index >= mission.steps.length) return { ok: false, message: `"${wanted}" does not name a step of ${mission.id}.` }
+        if (index < 0) return { error: `${mission.id} has no open step left.` }
+        if (mission.steps[index]!.done) return { error: `That step of ${mission.id} is already done.` }
+        return { mission, index }
       }
-      if (index < 0) return { ok: false, message: `${mission.id} has no open step left.` }
+      const first = resolve(loadStore(host.dir))
+      if ('error' in first) return { ok: false, message: first.error }
+      const stepText = first.mission.steps[first.index]!.text
+      const checked = await checkEvidence(evidence, { text: stepText, number: first.index + 1 }, host)
+      if ('error' in checked) return { ok: false, message: checked.error }
+      // Read the store again after the await, and find the same step by its text: nothing between
+      // here and the save waits, so no update is lost, and a plan rewritten meanwhile is respected.
+      const store = loadStore(host.dir)
+      const again = resolve(store)
+      if ('error' in again) return { ok: false, message: again.error }
+      const { mission } = again
+      const index = mission.steps.findIndex(s => s.text === stepText && !s.done)
+      if (index < 0) return { ok: false, message: `The plan of ${mission.id} changed while checking; look at mission_status and try again.` }
       const step = mission.steps[index]!
-      if (step.done) return { ok: false, message: `That step of ${mission.id} is already done.` }
       step.done = true
       step.doneAt = Date.now()
       step.evidence = checked.record
@@ -461,10 +541,25 @@ export function registerMissionTools(ctx: Context, host: MissionHost): void {
       if (mission === undefined) return { ok: false, message: `There is no mission "${args.id}". mission_status lists them.` }
       if (mission.status === 'done' || mission.status === 'abandoned') return { ok: true, message: `${mission.id} was already ${mission.status}.` }
       const outcome = args.outcome === 'abandoned' ? 'abandoned' : 'done'
+      // Closing is the user's call, as a step is: their own words in this reply must confirm it
+      // (their sentence is kept), unless every step already has its evidence and it closes as done.
+      let said: string | undefined
+      if (!(outcome === 'done' && progress(mission).all)) {
+        const words = host.userWords()
+        const yes = outcome === 'abandoned'
+          ? (words === undefined ? undefined : words.split(/(?<=[.!?;\n])\s+/).find(t => /\b(drop|abandon|abandoned|cancel|stop|forget|scrap|give up|close)\b/i.test(t)
+              && (sameSubject(t, mission.title) || new RegExp(`\\b${mission.id}\\b`, 'i').test(t))))
+          : (words === undefined ? undefined : confirmingSentence(words, mission.title, [mission.id]))
+        if (yes === undefined) {
+          return { ok: false, message: `Closing ${mission.id} as ${outcome} needs the user's own word in this reply. Ask them.` }
+        }
+        said = yes.trim()
+      }
       mission.status = outcome
       mission.closedAt = Date.now()
       mission.updatedAt = Date.now()
-      if (note !== '') mission.note = note
+      const record = [note, said === undefined ? '' : `the user said: "${oneLine(said, 200)}"`].filter(Boolean).join(' ')
+      if (record !== '') mission.note = record
       saveStore(host.dir, store)
       const p = progress(mission)
       return { ok: true, message: `Closed ${mission.id} as ${outcome} (${p.done}/${p.total} steps done)${note === '' ? '' : `: ${note}`}.` }

@@ -141,3 +141,27 @@ partly fail to load is copied aside first, so the next save cannot write over mi
 
 Not changed: `paused` exists in the type but no tool sets it (v2 can add pause/resume); the
 store is read and written with no `await` between, so parallel tool calls cannot lose an update.
+
+### Manj's review (11 Dec 2026): evidence tied to the step
+
+1. **The user's words must confirm this step.** A sentence in the user's own words in this reply
+   with a yes-word, no negation, and the step's number ("step 2", "#2") or one of its key words
+   (4+ letters, matched by the first four: write/written). Only that sentence is kept
+   (`the user said: "…"`). "What is the weather?" never closes a step.
+2. **A verdict must be this step's.** Evidence shaped like a verdict line must quote its claim
+   (`VERIFIED: n/n checks passed for "…"`); the claim must match a passing verdict in the log from
+   the last day whose every check passed (`readVerdicts` now returns passed/total), and the claim
+   must share a key word with the step. No claim, no match, or another task's claim: refused;
+   nothing falls back to the newest verdict.
+3. **Routing by shape, not by the word "verify".** Only a line that starts with VERIFIED/NOT VERIFIED
+   or carries "n/m checks passed" takes the verdict path; "I verified it myself" is the user path.
+   Any count that is not all-passed never closes. The window is one day (the log read), not 2 h.
+4. **mission_close** needs the user's own word in this reply (done: a confirming sentence naming
+   the mission or its id; abandoned: drop/abandon/cancel/stop/forget + the mission), unless every
+   step already has its evidence. Their sentence is kept in the note.
+5. **Store**: a root that is not an object with a missions array is damage (moved aside); if the
+   damaged file cannot be moved aside, loading fails (the prompt says so) instead of offering an
+   empty store; dropped entries: the file is renamed aside and the readable missions written back.
+6. Tests for every probe case (unrelated words, unrelated verdict, "I verified it myself" with and
+   without a verdict, 2/4, non-array store, unmovable store); the e2e verifies the step's own claim
+   and shows the other task's verdict refused.

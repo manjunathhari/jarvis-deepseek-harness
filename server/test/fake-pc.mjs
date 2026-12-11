@@ -869,23 +869,29 @@ await check('apprentice: a kept card\'s later yes saves the draft shown, and a c
   return 'same draft saved on the kept yes; changed draft asked again'
 })
 
-await check('missions: a plan, a step closed on the user\'s word, a failed verdict refused, a logged verdict closes it', async () => {
+await check('missions: a step closes only on the user\'s word about it or a logged verdict about it', async () => {
   const start = await turn(c, 'start the folder mission')
   assert.match(start.reply, /Missions: Started m1: Ship the folder feature \(2 steps\)/)
-  const first = await turn(c, 'the page is written')
+  const first = await turn(c, 'Yes, the page is written.')
   assert.match(first.reply, /Closed step 1 of m1 \(1\/2\)/)
-  const hunch = await turn(c, 'close the pc step on a hunch')
-  assert.match(hunch.reply, /That verdict failed, so the step stays open/)
-  // The verify check above logged a passing verdict in this run.
-  const done = await turn(c, 'close the pc step with verify')
+  // Dan's own say-so, in a reply where the user said nothing about the bill: refused.
+  const hunch = await turn(c, 'close the bill step on a hunch')
+  assert.match(hunch.reply, /does not confirm step 2/)
+  // A verdict from another task (and with checks that failed) does not close this step.
+  const old = await turn(c, 'close the bill step with the old verdict')
+  assert.match(old.reply, /did not pass every check/)
+  // Verify this step's own claim, then close it with that verdict line.
+  const checked = await turn(c, 'verify the march bill is filed')
+  assert.match(checked.reply, /VERIFIED: 1\/1 checks? passed/)
+  const done = await turn(c, 'close the bill step with verify')
   assert.match(done.reply, /m1 is done: all 2 steps recorded/)
   const shown = await turn(c, 'show mission one')
   assert.match(shown.reply, /m1 done/)
-  assert.match(shown.reply, /the user said: "the page is written"/)
-  assert.match(shown.reply, /logged: VERIFIED/)
+  assert.match(shown.reply, /the user said: "Yes, the page is written\."/)
+  assert.match(shown.reply, /VERIFIED "the March bill is filed in the library" \[logged /)
   const file = join(process.env.DSH_HOME, 'jarvis-missions', 'missions.json')
   assert.equal(statSync(file).mode & 0o777, 0o600)
-  return 'm1 planned, stepped on the record, closed'
+  return 'm1 closed on the record'
 })
 
 await check('cancel stops a reply mid-sentence', async () => {
