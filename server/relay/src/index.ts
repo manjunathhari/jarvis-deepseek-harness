@@ -65,6 +65,7 @@ import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { REMINDER_DEFAULTS, REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
 import { NOTIFY_KINDS, NotificationCenter, type NotifyRecord } from './notifications.js'
 import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
+import { localDate } from './scheduler.js'
 import type { TaskStatus } from './scheduler.js'
 import { WORK_MAP_RULES, WorkMapStore, registerWorkMapTools, scheduleCheck, type WorkMapHost } from './work-map.js'
 import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
@@ -86,6 +87,7 @@ import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools, type EvalHandle } from './eval.js'
 import { ADVERSARY_RULES, registerAdversaryTools } from './adversary.js'
 import { apprenticePrompt, registerApprenticeTools } from './apprentice.js'
+import { MISSION_RULES, missionPrompt, registerMissionTools } from './missions.js'
 import { registerHistoryTools } from './history.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 
@@ -1282,6 +1284,8 @@ export function apply(ctx: Context): void {
   const adversaryOn = process.env.JARVIS_ADVERSARY !== '0' && process.env.JARVIS_EVAL !== '0'
   // apprentice (docs/apprentice.md): capture a worked procedure as a skill, after one yes.
   const apprenticeOn = process.env.JARVIS_APPRENTICE !== '0'
+  // missions (docs/missions.md): an objective that outlives the conversation.
+  const missionsOn = process.env.JARVIS_MISSIONS !== '0'
   const skillsDir = process.env.JARVIS_SKILLS_DIR ?? join(settings.dshHome, 'skills')
 
   // ── todo: the user's list, one JSON file on the server (docs/todo.md) ──
@@ -2087,6 +2091,16 @@ export function apply(ctx: Context): void {
     })
   }
   process.stdout.write(`jarvis-relay: apprentice ${apprenticeOn ? 'on' : 'off'}\n`)
+
+  // missions (docs/missions.md): a durable objective, closed step by step with evidence.
+  if (missionsOn) {
+    registerMissionTools(ctx, {
+      dir: process.env.JARVIS_MISSIONS_DIR ?? join(settings.dshHome, 'jarvis-missions'),
+      isDan: agent => ownsAgent(agent),
+      today: () => localDate(morningZone(), Date.now()),
+    })
+  }
+  process.stdout.write(`jarvis-relay: missions ${missionsOn ? 'on' : 'off'}\n`)
 
   // A reply that never ends must not block Dan for good (see turn-guard.ts).
   const guard = guardSettings()
