@@ -88,6 +88,13 @@ async fn review(State(api): State<Api>, headers: HeaderMap, Query(q): Query<Revi
     Json(morning_core::build_review(&snap, q.length.unwrap_or(10))).into_response()
 }
 
+/// The stories for the written brief (with their own summaries), for the relay's local writer.
+async fn brief_source(State(api): State<Api>, headers: HeaderMap) -> Response {
+    guard!(api, headers);
+    let d = api.app.data.read().unwrap();
+    Json(news::brief_source(&api.app.sources, &d.feeds, d.top.as_ref(), crate::store::now_s())).into_response()
+}
+
 async fn top(State(api): State<Api>, headers: HeaderMap) -> Response {
     guard!(api, headers);
     match api.app.data.read().unwrap().top.clone() {
@@ -244,6 +251,7 @@ pub fn router(api: Api) -> Router {
         .route("/v1/digest", get(digest))
         .route("/v1/top", get(top))
         .route("/v1/review", get(review))
+        .route("/v1/brief-source", get(brief_source))
         .route("/v1/channels", get(channels))
         .route("/v1/channels", post(channel_change))
         .route("/v1/yt/search", get(search))
