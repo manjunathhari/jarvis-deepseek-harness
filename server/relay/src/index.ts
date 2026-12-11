@@ -1012,11 +1012,12 @@ export function apply(ctx: Context): void {
       zone: morningZone,
       enabled: () => morningSettings.get().localHelp,
       reviewTime: () => morningSettings.get().time,
-      // The review the user would hear (the PC's room; the headlines are the same on the phone).
-      review: () => morning.review('pc', morningSettings.get().length),
+      // The brief's stories: top three per tile with their own summaries (the morning service picks them).
+      source: () => morning.briefSource(),
       // Gives way to Dan: never while he is replying, asking for approval or reading the review.
       busy: () => turn !== undefined || approval !== undefined || review.active,
-      log: m => ctx.logger.info(`jarvis-relay: ${m}`),
+      // To stdout, so the brief's counts show in the server log (ctx.logger.info does not reach it).
+      log: m => { process.stdout.write(`jarvis-relay: ${m}\n`) },
       changed: () => sendMorning(),
       env: process.env,
     })
