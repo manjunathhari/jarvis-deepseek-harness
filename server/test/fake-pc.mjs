@@ -869,6 +869,25 @@ await check('apprentice: a kept card\'s later yes saves the draft shown, and a c
   return 'same draft saved on the kept yes; changed draft asked again'
 })
 
+await check('missions: a plan, a step closed on the user\'s word, a failed verdict refused, a logged verdict closes it', async () => {
+  const start = await turn(c, 'start the folder mission')
+  assert.match(start.reply, /Missions: Started m1: Ship the folder feature \(2 steps\)/)
+  const first = await turn(c, 'the page is written')
+  assert.match(first.reply, /Closed step 1 of m1 \(1\/2\)/)
+  const hunch = await turn(c, 'close the pc step on a hunch')
+  assert.match(hunch.reply, /That verdict failed, so the step stays open/)
+  // The verify check above logged a passing verdict in this run.
+  const done = await turn(c, 'close the pc step with verify')
+  assert.match(done.reply, /m1 is done: all 2 steps recorded/)
+  const shown = await turn(c, 'show mission one')
+  assert.match(shown.reply, /m1 done/)
+  assert.match(shown.reply, /the user said: "the page is written"/)
+  assert.match(shown.reply, /logged: VERIFIED/)
+  const file = join(process.env.DSH_HOME, 'jarvis-missions', 'missions.json')
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  return 'm1 planned, stepped on the record, closed'
+})
+
 await check('cancel stops a reply mid-sentence', async () => {
   const t = await turn(c, 'talk slowly', { cancelAfterMs: 1_000 })
   assert.equal(t.status, 'cancelled')

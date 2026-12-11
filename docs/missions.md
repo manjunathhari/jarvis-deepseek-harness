@@ -115,3 +115,25 @@ not nag with a due marker change.
    relay), so the evidence is the verdict, not Dan's quote of it.
 4. **Stable step ids** so a reworded step keeps its history.
 5. **A weekly “what moved?”** line in the scorecard, using the step timeline.
+
+## 9. After the review (Claude, 11 Dec 2026)
+
+Must-fix, fixed on top of Dan's two patches:
+
+1. **The prompt section was never wired.** `MISSION_RULES` and `missionPrompt` were imported but no
+   `deployment:missions` section was added, so Dan never saw the rules or his open missions at
+   the start of a conversation. Now added (order +9, the user's local date for the markers).
+2. **"Evidence" was only Dan's word.** Any 3+ character text closed a step, including
+   `NOT VERIFIED: 0/1 checks passed`. Now `checkEvidence` checks the record: a failed verdict
+   never closes a step; evidence that names verify needs a passing verdict in the verify log from
+   the last two hours (the logged claim and time are kept with the step); anything else counts
+   as the user's say-so only in a reply the user started, and their own words are kept with the
+   step (`[the user said: "…"]`). In a helper or card turn, or with no user words, the step stays open.
+
+Should-fix, also done: words that match more than one open step are refused (give the number),
+not silently the first; a plan rewrite that leaves only done steps closes the mission as done.
+Tests: 15 unit (3 new), and an e2e check (plan, user's word, failed verdict refused, logged
+verdict closes, status shows both records, 0600).
+
+Not changed: `paused` exists in the type but no tool sets it (v2 can add pause/resume); the
+store is read and written with no `await` between, so parallel tool calls cannot lose an update.

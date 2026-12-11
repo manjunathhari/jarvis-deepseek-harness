@@ -339,6 +339,7 @@ createServer((req, res) => {
       else if (lastCall === 'ledger_read') await streamText(res, `Ledger: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('adversary_')) await streamText(res, `Adversary: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('apprentice_')) await streamText(res, `Apprentice: ${text.replace(/\n/g, ' | ')}`)
+      else if (lastCall.startsWith('mission_')) await streamText(res, `Missions: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'reminder') await streamText(res, `Reminder tool: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('map_')) await streamText(res, `Map: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('work_')) await streamText(res, `Work: ${text.replace(/\n/g, ' | ')}`)
@@ -618,6 +619,16 @@ createServer((req, res) => {
         streamToolCall(res, 'adversary_propose', { proposals: ['p1'] })
       } else if (lower.includes('what has adversary added')) {
         streamToolCall(res, 'adversary_report', {})
+      } else if (lower.includes('start the folder mission')) {
+        streamToolCall(res, 'mission_save', { title: 'Ship the folder feature', why: 'Manj wants it before Friday.', steps: ['Write the page', 'Test it on the PC'] })
+      } else if (lower.includes('the page is written')) {
+        streamToolCall(res, 'mission_step', { id: 'm1', evidence: 'the user said it is done' })
+      } else if (lower.includes('close the pc step with verify')) {
+        streamToolCall(res, 'mission_step', { id: 'm1', step: '2', evidence: 'verify: checks passed' })
+      } else if (lower.includes('close the pc step on a hunch')) {
+        streamToolCall(res, 'mission_step', { id: 'm1', step: '2', evidence: 'NOT VERIFIED: 0/1 checks passed' })
+      } else if (lower.includes('show mission one')) {
+        streamToolCall(res, 'mission_status', { id: 'm1' })
       } else if (lower.includes('learn the parked trick') || lower.includes('learn the shifty trick')) {
         streamToolCall(res, 'apprentice_learn', apprenticeDraft(lower.includes('shifty') ? 'room-tile-shifty' : 'room-tile-parked'))
       } else if (lower.includes('learn the tile trick')) {

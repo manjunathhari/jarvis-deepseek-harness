@@ -36,7 +36,7 @@ import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
 import { PERFORMANCE_RULES, registerPerformanceTool } from './performance.js'
-import { VERIFY_RULES, prepareRoots, registerVerifyTools } from './verify.js'
+import { VERIFY_RULES, prepareRoots, readVerdicts, registerVerifyTools } from './verify.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
@@ -87,7 +87,7 @@ import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools, type EvalHandle } from './eval.js'
 import { ADVERSARY_RULES, registerAdversaryTools } from './adversary.js'
 import { apprenticePrompt, registerApprenticeTools } from './apprentice.js'
-import { MISSION_RULES, missionPrompt, registerMissionTools } from './missions.js'
+import { missionPrompt, registerMissionTools } from './missions.js'
 import { registerHistoryTools } from './history.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 
@@ -158,6 +158,8 @@ interface ActiveTurn {
   endCode?: string
   /** Tool calls started in this reply (a reply that ran tools is not retried by itself). */
   tools?: number
+  /** What the user said to start this reply (origin 'user' only): a mission step's say-so is checked against it. */
+  words?: string
   /** Dan used the to-do list in this turn: the exchange is not filed in long-term memory. */
   usedTodo?: boolean
   /** Last sign of life (text, a model step, a tool call), for the stuck-reply guard. */
@@ -1286,6 +1288,7 @@ export function apply(ctx: Context): void {
   const apprenticeOn = process.env.JARVIS_APPRENTICE !== '0'
   // missions (docs/missions.md): an objective that outlives the conversation.
   const missionsOn = process.env.JARVIS_MISSIONS !== '0'
+  const missionsDir = process.env.JARVIS_MISSIONS_DIR ?? join(settings.dshHome, 'jarvis-missions')
   const skillsDir = process.env.JARVIS_SKILLS_DIR ?? join(settings.dshHome, 'skills')
 
   // ── todo: the user's list, one JSON file on the server (docs/todo.md) ──
@@ -1724,6 +1727,15 @@ export function apply(ctx: Context): void {
         interpolate: false,
       })
     }
+    if (missionsOn) {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:missions',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9,
+        // The open missions are named at the start of each conversation, oldest due first.
+        text: missionPrompt(missionsDir, localDate(morningZone(), Date.now())),
+        interpolate: false,
+      })
+    }
     if (performanceOn) {
       agentCtx.systemPrompt.section({
         name: 'deployment:performance',
@@ -2095,9 +2107,11 @@ export function apply(ctx: Context): void {
   // missions (docs/missions.md): a durable objective, closed step by step with evidence.
   if (missionsOn) {
     registerMissionTools(ctx, {
-      dir: process.env.JARVIS_MISSIONS_DIR ?? join(settings.dshHome, 'jarvis-missions'),
+      dir: missionsDir,
       isDan: agent => ownsAgent(agent),
       today: () => localDate(morningZone(), Date.now()),
+      ...(verifyOn ? { verdicts: async () => (await readVerdicts(process.env.JARVIS_VERIFY_DIR ?? join(settings.dshHome, 'verify'), { limit: 50, days: 1, failuresOnly: false })).rows } : {}),
+      userWords: () => turn?.words,
     })
   }
   process.stdout.write(`jarvis-relay: missions ${missionsOn ? 'on' : 'off'}\n`)
@@ -2164,7 +2178,7 @@ export function apply(ctx: Context): void {
     const route = routeOf(chosen, fallback.provider)
     agent.model.select(route)
     model = `${route.provider}/${route.model}`
-    turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now() }
+    turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}) }
     const active = turn
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started${size === undefined ? '' : ` (~${size} tokens before)`}: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.

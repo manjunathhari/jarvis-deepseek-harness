@@ -55,8 +55,8 @@ export interface MissionStore {
 }
 
 export const MISSION_RULES = 'Use missions for an objective that spans more than one conversation: mission_save creates one or '
-  + 'rewrites its plan; mission_step closes a step only after verify passes or the user confirms, and takes the verdict line as '
-  + 'evidence; mission_close ends it. mission_status says where each one is. A mission whose steps are all done closes itself. '
+  + 'rewrites its plan; mission_step closes a step only after verify passes (in the last two hours) or the user confirms in '
+  + 'their own words, and takes the verdict line or what the user said as evidence; mission_close ends it. mission_status says where each one is. A mission whose steps are all done closes itself. '
   + 'Do not use a mission for a one-off task: the to-do list is for those.'
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -223,6 +223,37 @@ export interface MissionHost {
   isDan(agent: unknown): boolean
   /** The user's local date, YYYY-MM-DD, for the due markers. */
   today(): string
+  /** Passing and failing verify verdicts from the log (newest first); undefined when verify is off. */
+  verdicts?(): Promise<Array<{ t: number; claim: string; verified: boolean }>>
+  /** The user's own words in the reply being made now; undefined in a turn the user did not start. */
+  userWords(): string | undefined
+}
+
+/** How long a verify verdict stays good evidence for a step. */
+export const VERDICT_WINDOW_MS = 2 * 3_600_000
+
+/**
+ * The evidence rule, checked against the record rather than Dan's word: a verify claim needs a
+ * passing verdict in the log (the last two hours), a failed verdict never closes a step, and
+ * anything else counts as the user's say-so only in a turn the user started, with their words kept.
+ */
+export async function checkEvidence(evidence: string, host: Pick<MissionHost, 'verdicts' | 'userWords'>, now = Date.now()): Promise<{ record: string } | { error: string }> {
+  if (/\bNOT VERIFIED\b|\b0\/\d+ checks? passed\b/i.test(evidence)) {
+    return { error: 'That verdict failed, so the step stays open. Fix it and verify again.' }
+  }
+  if (/\bverif(?:y|ied)\b|\bchecks? passed\b/i.test(evidence)) {
+    if (host.verdicts === undefined) return { error: 'verify is off here, so a verdict cannot be the evidence; ask the user instead.' }
+    const recent = (await host.verdicts()).filter(v => v.verified && now - v.t <= VERDICT_WINDOW_MS)
+    if (recent.length === 0) return { error: 'There is no passing verify verdict in the last two hours. Run verify first, then close the step with its verdict.' }
+    const quoted = recent.find(v => v.claim !== '' && evidence.toLowerCase().includes(v.claim.toLowerCase().slice(0, 60)))
+    const v = quoted ?? recent[0]!
+    return { record: `${evidence} [logged: VERIFIED "${oneLine(v.claim, 120)}" at ${new Date(v.t).toISOString().slice(0, 16)}Z]` }
+  }
+  const words = host.userWords()
+  if (words === undefined || words.trim() === '') {
+    return { error: 'Only a verify verdict or the user\'s own word closes a step, and the user has not spoken in this reply. Ask them.' }
+  }
+  return { record: `${evidence} [the user said: "${oneLine(words, 160)}"]` }
 }
 
 const output = {
@@ -283,8 +314,11 @@ export function registerMissionTools(ctx: Context, host: MissionHost): void {
         if (draft.due === undefined) delete mission.due
         else mission.due = draft.due
         mission.updatedAt = now
-        saveStore(host.dir, store)
         const p = progress(mission)
+        // A rewrite that leaves only done steps finishes the mission, as the last step would.
+        if (p.all) { mission.status = 'done'; mission.closedAt = now }
+        saveStore(host.dir, store)
+        if (p.all) return { ok: true, message: `Updated ${mission.id}: every step is done, so it is closed as done.` }
         return { ok: true, message: `Updated ${mission.id} (${p.done}/${p.total} steps done)${p.next === undefined ? '' : `; next: ${p.next.text}`}.` }
       }
       const open = store.missions.filter(m => m.status === 'active' || m.status === 'paused')
@@ -321,6 +355,9 @@ export function registerMissionTools(ctx: Context, host: MissionHost): void {
       const evidence = trimmed(args.evidence)
       if (evidence.length < 3) return { ok: false, message: 'evidence: say what proves the step, not just "done"' }
       if (evidence.length > MAX_EVIDENCE) return { ok: false, message: `evidence: at most ${MAX_EVIDENCE} characters` }
+      const checked = await checkEvidence(evidence, host)
+      if ('error' in checked) return { ok: false, message: checked.error }
+      // Read the store after the await: nothing between here and the save waits, so no update is lost.
       const store = loadStore(host.dir)
       const mission = findMission(store, trimmed(args.id))
       if (mission === undefined) return { ok: false, message: `There is no mission "${args.id}". mission_status lists them.` }
@@ -331,7 +368,11 @@ export function registerMissionTools(ctx: Context, host: MissionHost): void {
         if (/^\d+$/.test(wanted)) {
           index = Number(wanted) - 1
         } else {
-          index = mission.steps.findIndex(s => s.text.toLowerCase().includes(wanted.toLowerCase()))
+          const hits = mission.steps.map((s, i) => ({ s, i })).filter(({ s }) => s.text.toLowerCase().includes(wanted.toLowerCase()))
+          const open = hits.filter(({ s }) => !s.done)
+          // Words that name more than one open step are ambiguous: say which, rather than guess.
+          if (open.length > 1) return { ok: false, message: `"${wanted}" matches steps ${open.map(h => h.i + 1).join(', ')} of ${mission.id}; give the number.` }
+          index = (open[0] ?? hits[0])?.i ?? -1
         }
         if (index < 0 || index >= mission.steps.length) return { ok: false, message: `"${wanted}" does not name a step of ${mission.id}.` }
       }
@@ -340,7 +381,7 @@ export function registerMissionTools(ctx: Context, host: MissionHost): void {
       if (step.done) return { ok: false, message: `That step of ${mission.id} is already done.` }
       step.done = true
       step.doneAt = Date.now()
-      step.evidence = evidence
+      step.evidence = checked.record
       mission.updatedAt = Date.now()
       const p = progress(mission)
       if (p.all) {

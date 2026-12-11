@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  MAX_MISSIONS, checkSave, dueMark, loadStore, mergeSteps, missionPrompt, progress,
+  MAX_MISSIONS, checkEvidence, checkSave, dueMark, loadStore, mergeSteps, missionPrompt, progress,
   registerMissionTools, saveStore, storeFile,
 } from '../src/missions.ts'
 
@@ -22,8 +22,8 @@ function fakeCtx() {
   return { tools: { register: d => tools.set(d.name, d), get: n => tools.get(n) } }
 }
 
-function hostOf(dir, { dan = true, today = TODAY } = {}) {
-  return { dir, isDan: () => dan, today: () => today }
+function hostOf(dir, { dan = true, today = TODAY, words = 'yes, that one is done', verdicts = [{ t: Date.now(), claim: 'the page is up', verified: true }] } = {}) {
+  return { dir, isDan: () => dan, today: () => today, userWords: () => words ?? undefined, ...(verdicts === undefined ? {} : { verdicts: async () => verdicts }) }
 }
 
 const exec = { agent: {}, callId: 'call-1', signal: new AbortController().signal }
@@ -169,7 +169,7 @@ test('status lists the open ones and shows one in full', async () => {
     assert.match(list.message, /1\/3 steps/)
     const one = await ctx.tools.get('mission_status').execute({ id: 'm1' }, exec)
     assert.match(one.message, /m1 active \(due today\)/)
-    assert.match(one.message, /\[verify: 2\/2 passed\]/)
+    assert.match(one.message, /\[verify: 2\/2 passed \[logged: VERIFIED "the page is up"/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -240,6 +240,57 @@ test('only Dan; no agent session is not needed', async () => {
     const got = await ok.tools.get('mission_save').execute({ ...GOOD }, { agent: undefined, callId: 'c', signal: new AbortController().signal })
     assert.equal(got.ok, true, got.message)
     assert.equal(progress(loadStore(dir).missions[0]).done, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('evidence is checked against the record: verdict log for verify, the user\'s words otherwise', async () => {
+  const now = Date.now()
+  const log = [{ t: now - 60_000, claim: 'the page is up', verified: true }, { t: now - 30_000, claim: 'the file is saved', verified: false }]
+  const host = { verdicts: async () => log, userWords: () => 'yes the page works now' }
+  assert.match((await checkEvidence('NOT VERIFIED: 0/1 checks passed for "the file is saved"', host, now)).error, /failed/)
+  const v = await checkEvidence('VERIFIED: 1/1 checks passed for "the page is up"', host, now)
+  assert.match(v.record, /\[logged: VERIFIED "the page is up" at /)
+  const stale = { verdicts: async () => [{ t: now - 3 * 3_600_000, claim: 'old', verified: true }], userWords: () => 'x' }
+  assert.match((await checkEvidence('verify passed', stale, now)).error, /no passing verify verdict/)
+  assert.match((await checkEvidence('verify passed', { userWords: () => 'x' }, now)).error, /verify is off/)
+  const said = await checkEvidence('the user said it is done', host, now)
+  assert.match(said.record, /\[the user said: "yes the page works now"\]/)
+  assert.match((await checkEvidence('the user said it is done', { ...host, userWords: () => undefined }, now)).error, /has not spoken/)
+})
+
+test('a step is not closed without the record, and ambiguous words ask for a number', async () => {
+  const { dir } = await scratch()
+  try {
+    const ctx = fakeCtx()
+    registerMissionTools(ctx, hostOf(dir, { words: null }))
+    await ctx.tools.get('mission_save').execute({ ...GOOD, steps: ['Test the page', 'Test the PC', 'Ship'] }, exec)
+    const nobody = await ctx.tools.get('mission_step').execute({ id: 'm1', evidence: 'the user said it is done' }, exec)
+    assert.equal(nobody.ok, false)
+    assert.equal(loadStore(dir).missions[0].steps[0].done, false)
+    const ctx2 = fakeCtx()
+    registerMissionTools(ctx2, hostOf(dir))
+    const amb = await ctx2.tools.get('mission_step').execute({ id: 'm1', step: 'test', evidence: 'the user said it is done' }, exec)
+    assert.match(amb.message, /matches steps 1, 2/)
+    const ok = await ctx2.tools.get('mission_step').execute({ id: 'm1', step: 'test the pc', evidence: 'the user said it is done' }, exec)
+    assert.equal(ok.ok, true, ok.message)
+    assert.match(loadStore(dir).missions[0].steps[1].evidence, /the user said: "yes, that one is done"/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a rewrite that leaves only done steps closes the mission', async () => {
+  const { dir } = await scratch()
+  try {
+    const ctx = fakeCtx()
+    registerMissionTools(ctx, hostOf(dir))
+    await ctx.tools.get('mission_save').execute(GOOD, exec)
+    await ctx.tools.get('mission_step').execute({ id: 'm1', evidence: 'the user said it is done' }, exec)
+    const got = await ctx.tools.get('mission_save').execute({ id: 'm1', ...GOOD, steps: [GOOD.steps[0]] }, exec)
+    assert.match(got.message, /closed as done/)
+    assert.equal(loadStore(dir).missions[0].status, 'done')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
