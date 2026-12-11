@@ -35,6 +35,10 @@ export const NEW_TITLE = 'New conversation'
 export const KEEP_CONVERSATION_LINES = 2_000
 /** Earlier conversations listed in the tray. */
 export const MAX_LISTED = 60
+/** The tray's "from" line: the request's words, at most this many characters. */
+export const REQUEST_CHARS = 80
+/** Later requests remembered per artefact. */
+export const MAX_UPDATED_BY = 5
 /** Old chat is split into separate conversations where nothing was said for this long. */
 export const MIGRATION_GAP_MS = 3 * 60 * 60 * 1000
 
@@ -56,6 +60,10 @@ export interface ArtifactLink {
   p?: string
   /** When the user deleted it from the tray (ms); its versions are kept. */
   d?: number
+  /** The request (chat turn id) that made it, when one did. */
+  r?: string
+  /** Later requests that made a new version of it, oldest first (the last few). */
+  u?: string[]
 }
 
 /** What the tray needs to know of an artefact (artifacts.ts keeps these without the content). */
@@ -82,6 +90,12 @@ export interface TrayArtifact {
   updated: number
   parentId?: string
   deletedAt?: number
+  /** The request that made it: its chat lines are `<requestId>:me` / `:dan`. */
+  requestId?: string
+  /** That request's words (shortened), when the conversation still has the line. */
+  request?: string
+  /** Later requests that changed it, oldest first. */
+  updatedBy?: string[]
 }
 
 export interface TrayConversation { id: string; title: string; created: number; updated: number; count: number }
@@ -112,6 +126,12 @@ export function titleFrom(text: string): string {
   const one = text.replace(/\s+/g, ' ').trim()
   if (one === '') return NEW_TITLE
   return one.length <= TITLE_CHARS ? one : `${one.slice(0, TITLE_CHARS - 1).trimEnd()}…`
+}
+
+/** A request's words for the tray's "from" line: one line, at most 80 characters. */
+export function shorten(text: string): string {
+  const one = text.replace(/\s+/g, ' ').trim()
+  return one.length <= REQUEST_CHARS ? one : `${one.slice(0, REQUEST_CHARS - 1).trimEnd()}…`
 }
 
 /** A title the user typed: one line, 1 to 40 characters, or undefined. */
@@ -177,9 +197,20 @@ export class ConversationStore {
     if (this.index.links[artifactId]) return
     const c = (conversationId && this.meta(conversationId) ? conversationId : undefined) || (requestId && this.requestConv.get(requestId)) || this.index.current
     const parent = parentId !== undefined && this.index.links[parentId]?.c === c ? parentId : undefined
-    this.index.links[artifactId] = { c, ...(parent ? { p: parent } : {}) }
+    // A helper's artefact (conversationId given) was not made by the request running now.
+    const r = requestId && !conversationId ? requestId : undefined
+    this.index.links[artifactId] = { c, ...(parent ? { p: parent } : {}), ...(r ? { r } : {}) }
     this.touch(c)
     this.save()
+  }
+
+  /** A request made a new version of an artefact: its reply gets a chip for it too. */
+  updatedBy(artifactId: string, requestId: string | undefined): boolean {
+    const l = this.index.links[artifactId]
+    if (!l || !requestId || l.r === requestId || l.u?.includes(requestId)) return false
+    l.u = [...(l.u ?? []), requestId].slice(-MAX_UPDATED_BY)
+    this.save()
+    return true
   }
 
   /** A chat line as the chat log kept it: into the conversation its request began in. */
@@ -305,6 +336,9 @@ export class ConversationStore {
       counts.set(l.c, (counts.get(l.c) ?? 0) + 1)
     }
     const cur = this.current()
+    // What each request of this conversation asked, for the tray's "from" line.
+    const asked = new Map<string, string>()
+    for (const line of this.lines) if (line.who === 'me') asked.set(line.id.slice(0, -3), shorten(line.text))
     const artifacts: TrayArtifact[] = []
     for (const [a, l] of Object.entries(this.index.links)) {
       if (l.c !== cur.id) continue
@@ -315,6 +349,9 @@ export class ConversationStore {
         version: s.versions[s.versions.length - 1] ?? 1, versions: s.versions.length,
         created: s.created, updated: s.updated,
         ...(l.p !== undefined ? { parentId: l.p } : {}), ...(l.d !== undefined ? { deletedAt: l.d } : {}),
+        ...(l.r !== undefined ? { requestId: l.r } : {}),
+        ...(l.r !== undefined && asked.has(l.r) ? { request: asked.get(l.r) } : {}),
+        ...(l.u?.length ? { updatedBy: [...l.u] } : {}),
       })
     }
     artifacts.sort((x, y) => x.created - y.created)

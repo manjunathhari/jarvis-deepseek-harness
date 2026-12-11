@@ -155,6 +155,7 @@ function renderChat() {
     if (s.status) finishMessage(m, STATUS_NOTE[s.status], s.status === 'failed');
   }
   if (messages.length === 0) app.classList.remove('talked');
+  window.danTray?.decorate();
   requestAnimationFrame(scrollToLatest);
   showOffline();
 }
@@ -273,6 +274,7 @@ function onHistory(f) {
 
 // ── the tray (tray.js, docs/conversations.md) ──────────────────────────
 const tray = window.DanTray.create({
+  findLine: (id) => messages.find((m) => m.id === id)?.el,
   host: app, button: $('tray-btn'), titleEl: $('conv-title'), invoke, edgeSwipe: true,
   toast: (t) => toast(t),
   onConversation: (id) => { if (switchConversation(id)) syncChat(); },
@@ -282,6 +284,7 @@ const tray = window.DanTray.create({
     invoke('tray_action', { action: 'show', artifactId: item.artifactId }).catch((e) => toast(String(e)));
   },
 });
+window.danTray = tray;
 
 $('chat-clear').addEventListener('click', () => {
   DanChat.clear(chat);

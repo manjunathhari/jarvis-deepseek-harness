@@ -270,5 +270,43 @@ for (const [file, viewport, label] of [['phone.html', { width: 412, height: 892 
   await p.close();
 }
 
+// Which request made each artefact: chips under Dan's reply, a "from" line in the tray that
+// scrolls the chat back (phone: the tray closes; PC normal view: the full view opens first).
+const linked = trayFrame({ id: C1, title: 'Hernia case report', created: T - 7_200_000 }, [
+  art('art-a1', 'Case timeline', 'diagram', 2, { requestId: 'r0', request: 'We have consent. Right lobe, open, hernia at three months.', updatedBy: ['r1'] }),
+  art('art-a2', 'Case report draft', 'document', 1, { requestId: 'r1', request: 'Write it up.' }),
+  art('art-a3', 'Gone one', 'document', 1, { requestId: 'r1', deletedAt: T }),
+  art('art-a4', 'Helper figure', 'picture', 1),
+], []);
+const chat2 = [['me', 'We have consent. Right lobe, open, hernia at three months.'], ['dan', 'Then I have enough, sir.'], ['me', 'Write it up.'], ['dan', 'Drafted, sir.']];
+for (const [file, viewport, label, mode] of [['phone.html', { width: 412, height: 892 }, 'phone', 'max'], ['orb.html', { width: 300, height: 440 }, 'pc-normal', 'normal']]) {
+  const { p, errors, calls, emit, history } = await page(file, viewport, 'dark', mode);
+  await history(C1, chat2);
+  await emit(linked);
+  await p.waitForTimeout(150);
+  const chips = await p.$$eval('.msg', (ls) => ls.map((li) => [...li.querySelectorAll('.art-chip')].map((c) => `${c.querySelector('.ti').textContent}:${c.querySelector('.st').textContent}`)));
+  assert.deepEqual(chips, [[], ['Case timeline:made'], [], ['Case timeline:updated', 'Case report draft:made']], `${label}: a chip per artefact under the reply that made or changed it; deleted and helper ones have none`);
+  await p.evaluate(() => window.danTray.decorate());
+  assert.equal(await p.locator('.art-chip').count(), 3, `${label}: decorating again adds no duplicates`);
+  if (mode === 'max') {
+    await p.click('.art-chip[data-id="art-a2"]');
+    assert.ok((await calls('tray_action')).some((a) => a.action === 'show' && a.artifactId === 'art-a2'), `${label}: a chip opens its artefact`);
+    await p.click('#tray-btn');
+  } else {
+    await p.click('#orb-tray-btn');
+  }
+  await p.waitForTimeout(300);
+  const froms = await p.$$eval('.tray .art-row', (rs) => rs.map((r) => r.querySelector('.from .q')?.textContent ?? null));
+  assert.deepEqual(froms, ['“We have consent. Right lobe, open, hernia at three months.”', '“Write it up.”', null], `${label}: from lines quote the request`);
+  await p.click('.art-row[data-id="art-a2"] .from');
+  await p.waitForTimeout(400);
+  if (mode === 'max') assert.equal(await p.locator('.tray').isVisible(), false, `${label}: jumping closes the drawer`);
+  else assert.ok((await calls('orb_set_mode')).some((a) => a.mode === 'max'), `${label}: jumping opens the full view, where the chat is`);
+  const lit = await p.$$eval('.msg.art-flash', (ls) => ls.map((li) => li.querySelector('.bubble').textContent));
+  assert.deepEqual(lit, ['Write it up.', 'Drafted, sir.'], `${label}: the request and its reply light up`);
+  assert.deepEqual(errors, [], `${label}: no page errors`);
+  await p.close();
+}
+
 await browser.close();
 console.log('tray: ok');

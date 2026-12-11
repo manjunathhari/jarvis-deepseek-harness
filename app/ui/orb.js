@@ -175,6 +175,7 @@ function renderChat() {
     });
     if (s.status) finishMessage(m, STATUS_NOTE[s.status], s.status === 'failed');
   }
+  window.danTray?.decorate();
   requestAnimationFrame(scrollToLatest);
   showOffline();
 }
@@ -300,6 +301,9 @@ let taskWindows = [];
 const TRAY_DOCK_KEY = 'dan.trayDock';
 const dockFolded = () => localStorage.getItem(TRAY_DOCK_KEY) === 'folded';
 const tray = window.DanTray.create({
+  findLine: (id) => messages.find((m) => m.id === id)?.el,
+  // The chat shows only in the full view: go there first.
+  beforeJump: async () => { if (mode !== 'max') { goMode('max'); await switching; await wait(150); } return true; },
   host: app, button: [$('tray-btn'), $('orb-tray-btn')], titleEl: $('conv-title'), invoke, shortcut: true,
   toast: (t) => note(t, true),
   onConversation: (id) => { if (switchConversation(id)) syncChat(); },
@@ -328,6 +332,7 @@ const tray = window.DanTray.create({
     if (mode === 'max') requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
   },
 });
+window.danTray = tray;
 /** Put the tray in the layout for this view. */
 function trayForMode(next) {
   app.style.setProperty('--tray-top', `${document.querySelector('.topbar')?.getBoundingClientRect().height || 0}px`);

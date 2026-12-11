@@ -53,6 +53,10 @@
    * edgeSwipe (phone: a swipe in from the left edge opens it). `button` may be a list (each
    * one toggles it and carries a badge). beforeOpen() (async; false cancels) runs before it
    * opens, afterClose() once it has closed, onState({ layout, side, open }) after any change.
+   * findLine(id) returns the chat element of a line (`<requestId>:me` / `:dan`), or nothing:
+   * Dan's reply then carries a chip for each artefact its request made or changed, and an
+   * artefact's "from" line in the tray scrolls the chat back to the request that made it
+   * (beforeJump(), async, first brings the chat into view; false cancels).
    */
   function create(opts) {
     const { host, titleEl, invoke } = opts;
@@ -204,6 +208,14 @@
       tx.append(el('div', 'ti', item.title), el('div', 'sub', item.deletedAt
         ? `${item.kind} · ${when(item.created)} · deleted ${when(item.deletedAt)}`
         : `${item.kind} · ${when(item.created)}`));
+      if (item.request && item.requestId) {
+        const from = el('button', 'from');
+        from.type = 'button';
+        from.title = `“${item.request}” (show it in the chat)`;
+        from.append(el('span', 'arr', '↳'), el('span', 'q', `“${item.request}”`));
+        from.addEventListener('click', (e) => { e.stopPropagation(); jumpTo(item.requestId); });
+        tx.append(from);
+      }
       row.append(ic, tx);
       if (item.deletedAt) {
         const rb = el('button', 'restore', 'Restore');
@@ -312,6 +324,56 @@
       input.addEventListener('blur', () => finish(true));
     }
 
+    // ── the link back to the chat ──────────────────────────────────────────
+    /** Scroll the chat to the request that made an artefact and light it up for a moment. */
+    async function jumpTo(requestId) {
+      if (await opts.beforeJump?.() === false) return;
+      const mine = opts.findLine?.(`${requestId}:me`);
+      const reply = opts.findLine?.(`${requestId}:dan`);
+      if (!mine && !reply) { opts.toast?.('That request is no longer in this chat'); return; }
+      if (!persistent()) close();
+      (mine || reply).scrollIntoView({ block: 'center', behavior: 'smooth' });
+      for (const li of [mine, reply]) {
+        if (!li) continue;
+        li.classList.remove('art-flash');
+        void li.offsetWidth;
+        li.classList.add('art-flash');
+        setTimeout(() => li.classList.remove('art-flash'), 1800);
+      }
+    }
+
+    /** Under each of Dan's replies, a chip per artefact that request made (or changed). */
+    function decorate() {
+      if (!opts.findLine) return;
+      // Keep the chat pinned to the newest line if it was there before the chips went in.
+      const log = opts.findLine(`${(tray?.artifacts ?? []).find((a) => a.requestId)?.requestId}:dan`)?.parentElement;
+      const pinned = log && log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+      for (const old of document.querySelectorAll('.art-links')) old.remove();
+      const byReq = new Map();
+      const add = (req, item, made) => { if (!byReq.has(req)) byReq.set(req, []); byReq.get(req).push({ item, made }); };
+      for (const a of tray?.artifacts ?? []) {
+        if (a.deletedAt) continue;
+        if (a.requestId) add(a.requestId, a, true);
+        for (const u of a.updatedBy ?? []) add(u, a, false);
+      }
+      for (const [req, list] of byReq) {
+        const li = opts.findLine(`${req}:dan`) || opts.findLine(`${req}:me`);
+        if (!li) continue;
+        const box = el('div', 'art-links');
+        for (const { item, made } of list) {
+          const chip = el('button', `art-chip${made ? '' : ' upd'}`);
+          chip.type = 'button';
+          chip.dataset.id = item.artifactId;
+          chip.title = made ? `Open ${item.title}` : `Open ${item.title} (changed here)`;
+          chip.append(el('span', 'ic', KIND_ICON[item.kind] ?? '▣'), el('span', 'ti', item.title), el('span', 'st', made ? 'made' : 'updated'));
+          chip.addEventListener('click', () => opts.openArtifact(item));
+          box.append(chip);
+        }
+        li.append(box);
+      }
+      if (pinned) log.scrollTop = log.scrollHeight;
+    }
+
     function onFrame(f) {
       const before = tray?.conversation.id;
       tray = f;
@@ -321,6 +383,7 @@
       }
       showTitle();
       render();
+      decorate();
       if (f.conversation.id !== before) opts.onConversation?.(f.conversation.id, f.conversation.title);
     }
 
@@ -350,7 +413,7 @@
     host.addEventListener('touchstart', start, { passive: true });
     host.addEventListener('touchend', end, { passive: true });
 
-    return { onFrame, open, close, toggle, setLayout, get isOpen() { return isOpen; }, get layout() { return layout; }, get side() { return side; }, get tray() { return tray; } };
+    return { onFrame, open, close, toggle, setLayout, decorate, jumpTo, get isOpen() { return isOpen; }, get layout() { return layout; }, get side() { return side; }, get tray() { return tray; } };
   }
 
   root.DanTray = { create, when, nest, KIND_ICON };

@@ -256,3 +256,33 @@ test("a helper's artefact goes to the conversation it was started in, even after
   assert.equal(s.conv.link(a.artifactId).c, home)
   assert.deepEqual(s.tray().artifacts, [])
 })
+
+test('each artefact knows the request that made it and the ones that changed it', () => {
+  const s = setup()
+  let running
+  s.arts.onCreate = (r, parent, conversationId) => s.conv.addArtifact(r.artifactId, parent, running, conversationId)
+  s.arts.onUpdate = (r) => s.conv.updatedBy(r.artifactId, running)
+  running = 'r1'
+  s.conv.beginRequest('r1')
+  s.chat.add({ id: 'r1:me', who: 'me', text: `Make me a weekly plan   for the clinic,\nwith ${'theatre lists '.repeat(8)}`, device: 'pc' })
+  const plan = s.arts.create('markdown', 'Weekly plan', '# v1')
+  running = 'r2'
+  s.conv.beginRequest('r2')
+  s.chat.add({ id: 'r2:me', who: 'me', text: 'add Friday', device: 'phone' })
+  s.arts.update(plan.artifactId, '# v2')
+  s.arts.update(plan.artifactId, '# v3') // the same request twice: noted once
+  running = undefined
+  const helper = s.arts.create('svg', 'Helper figure', '<svg/>', undefined, undefined, undefined, s.conv.currentId)
+  const [p, h] = s.tray().artifacts
+  assert.equal(p.requestId, 'r1')
+  assert.ok(p.request.startsWith('Make me a weekly plan for the clinic, with theatre'))
+  assert.ok(p.request.length <= 80 && p.request.endsWith('…'))
+  assert.deepEqual(p.updatedBy, ['r2'])
+  assert.equal(h.artifactId, helper.artifactId)
+  assert.equal(h.requestId, undefined, "a helper's artefact names no request")
+  for (let i = 3; i < 12; i++) s.conv.updatedBy(plan.artifactId, `r${i}`)
+  assert.deepEqual(s.tray().artifacts[0].updatedBy, ['r7', 'r8', 'r9', 'r10', 'r11'], 'the last five')
+  // Kept across a restart.
+  const again = new ConversationStore(join(s.dir, 'conv'), () => ({ lines: [], artifacts: [] }))
+  assert.equal(again.link(plan.artifactId).r, 'r1')
+})
