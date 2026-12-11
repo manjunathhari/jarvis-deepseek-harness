@@ -147,6 +147,7 @@ class Session:
             "type": "ready", "voice": speaker.default_voice, "speed": speaker.default_speed,
             "voices": speaker.engine.voices, "rate": SAMPLE_RATE, "micRate": 16000,
             "hearing": self.listener is not None,
+            "gate": True,   # listen may carry open (push-to-talk skips the room's loudness bar)
         })
         speaking = asyncio.create_task(self.speak_loop())
         try:

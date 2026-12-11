@@ -43,14 +43,16 @@ const PAGE = `<!doctype html><html><body>
   window.jarvisOrb = { setVoiceState() {}, say: (t) => window.__said.push(t), onFrame: (fn) => listeners.add(fn), stop() {}, mode: () => 'normal' };
   window.__frame = (f) => { for (const fn of listeners) fn(f); };
 </script>
-<script src="filler.js"></script><script src="voice.js"></script></body></html>`
+<script src="filler.js"></script><script src="wait-tone.js"></script><script src="voice.js"></script></body></html>`
 
-async function openVoice() {
+// waitSound: what plays while Dan thinks ('words' for the filler tests, null for the default).
+async function openVoice({ waitSound = 'words', gate = false } = {}) {
   const page = await browser.newPage()
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
-  await page.addInitScript(() => {
+  await page.addInitScript(({ waitSound, gate }) => {
     localStorage.setItem('jarvis.voice', 'on')
+    if (waitSound) localStorage.setItem('dan.waitSound', waitSound)
     window.__calls = []
     let channel = null
     class Channel { constructor() { this.onmessage = null } }
@@ -60,7 +62,7 @@ async function openVoice() {
         invoke: async (cmd, args) => {
           window.__calls.push({ cmd, args })
           if (cmd === 'link_status') return 'online'
-          if (cmd === 'voice_start') { channel = args.onEvent; setTimeout(() => channel.onmessage({ type: 'ready', hearing: true }), 0); return null }
+          if (cmd === 'voice_start') { channel = args.onEvent; setTimeout(() => channel.onmessage({ type: 'ready', hearing: true, ...(gate ? { gate: true } : {}) }), 0); return null }
           if (cmd === 'voice_control' && args.frame.type === 'speak') {
             const id = args.frame.id
             window.__spoke = (window.__spoke || []).concat(id)
@@ -75,12 +77,28 @@ async function openVoice() {
       },
       event: { listen: async () => () => {} },
     }
-    window.__heard = (text) => channel.onmessage({ type: 'heard.final', text })
+    window.__heard = (text, ms) => channel.onmessage({ type: 'heard.final', text, ...(ms ? { ms } : {}) })
+    window.__server = (f) => channel.onmessage(f)
+    // The waiting tone: count starts and record how each one was stopped.
+    window.__tones = []
+    const wrapTone = () => {
+      const T = window.DanTone
+      if (!T || T.__wrapped) return
+      const start = T.start
+      T.start = (ctx, dest) => {
+        const rec = { at: performance.now(), stoppedWith: null }
+        window.__tones.push(rec)
+        const h = start(ctx, dest)
+        return { stop: (ms) => { if (rec.stoppedWith === null) rec.stoppedWith = ms ?? 'default'; h.stop(ms) }, get stopped() { return h.stopped } }
+      }
+      T.__wrapped = true
+    }
+    document.addEventListener('DOMContentLoaded', wrapTone)
     // Which fillers started: voice.js plays them through their own gain node.
     window.__fillersPlayed = 0
     const start = AudioBufferSourceNode.prototype.start
     AudioBufferSourceNode.prototype.start = function (...a) { if (this.filler) { window.__fillersPlayed++; (window.__fillerOrder ||= []).push(this.which) } window.__last = this; return start.apply(this, a) }
-  })
+  }, { waitSound, gate })
   await page.goto(`${origin}/voice-test.html`)
   await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'voice_start'), null, { timeout: 5000 }).catch((e) => { throw new Error(`no voice link: ${errors.join('; ')}`) })
   const spoken = () => page.evaluate(() => window.__calls.filter(c => c.cmd === 'review_spoken').map(c => c.args.requestId))
@@ -252,9 +270,104 @@ test('fillers never repeat twice in a row, and Off means none', async () => {
   const order = await page.evaluate(() => window.__fillerOrder)
   assert.equal(order.length, 10)
   for (let i = 1; i < order.length; i++) assert.notEqual(order[i], order[i - 1])
-  await page.evaluate(() => localStorage.setItem('dan.fillers', 'off'))
+  await page.evaluate(() => localStorage.setItem('dan.waitSound', 'off'))
   await ask(page, 'one more')
   await page.waitForTimeout(1500)
   assert.equal(await page.evaluate(() => window.__fillersPlayed), 10)
+  await page.close()
+})
+
+// ── the waiting tone (Settings > While Dan thinks: A low tone, the default) ───────
+
+test('the tone is the default: it starts on a slow reply and fades out as Dan speaks', async () => {
+  const { page, errors } = await openVoice({ waitSound: null })
+  await ask(page, 'what is the news')
+  await page.waitForFunction(() => window.__tones.length === 1, null, { timeout: 2500 })
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 0, 'no filler line with the tone')
+  await page.waitForTimeout(300)
+  await reply(page, 'r-1', 'Here is the news.')
+  await page.waitForFunction(() => window.__last && !window.__last.filler, null, { timeout: 2000 })
+  assert.equal(await page.evaluate(() => window.__tones[0].stoppedWith), 'default', 'the slow fade (600 ms)')
+  // Dan's words start at once, under the fade.
+  const lead = await page.evaluate(() => window.__last.endAt - window.__last.buffer.duration - window.__last.context.currentTime)
+  assert.ok(lead < 0.1, `answer starts within 100 ms (${lead})`)
+  await page.waitForTimeout(1500)
+  assert.equal(await page.evaluate(() => window.__tones.length), 1, 'never two')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('the tone waits for the server\'s own quiet: a long hold counts toward the wait', async () => {
+  const { page } = await openVoice({ waitSound: null })
+  const t0 = await page.evaluate(() => performance.now())
+  await page.evaluate(() => window.__heard('then book a table', { quiet: 1400, speech: 3000, flush: 40 }))
+  await page.waitForFunction(() => window.__tones.length >= 1, null, { timeout: 2500 })
+  const after = await page.evaluate((t0) => window.__tones.at(-1).at - t0, t0)
+  assert.ok(after < 500, `1.5 s minus the 1.4 s already waited (${after} ms)`)
+  await page.close()
+})
+
+test('no tone for a quick reply; a reply with nothing to say, or "stop", ends it', async () => {
+  const { page, errors } = await openVoice({ waitSound: null })
+  await ask(page, 'Dan')
+  await page.waitForTimeout(300)
+  await reply(page, 'r-1', 'Yes, sir?')
+  await page.waitForTimeout(1800)
+  assert.equal(await page.evaluate(() => window.__tones.length), 0)
+  await ask(page, 'close the windows')
+  await page.waitForFunction(() => window.__tones.length === 1, null, { timeout: 2500 })
+  await page.evaluate(() => {
+    window.__frame({ v: 1, type: 'turn.start', requestId: 'r-2' })
+    window.__frame({ v: 1, type: 'turn.end', requestId: 'r-2', status: 'completed' })
+  })
+  assert.notEqual(await page.evaluate(() => window.__tones[0].stoppedWith), null)
+  await ask(page, 'what about the weather')
+  await page.waitForFunction(() => window.__tones.length === 2, null, { timeout: 2500 })
+  await page.evaluate(() => window.__server({ type: 'speech.start' }))   // the user talks again
+  assert.equal(await page.evaluate(() => window.__tones[1].stoppedWith), 300)
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('Nothing means no tone and no filler line', async () => {
+  const { page } = await openVoice({ waitSound: 'off' })
+  await ask(page, 'what is the news')
+  await page.waitForTimeout(2200)
+  assert.equal(await page.evaluate(() => window.__tones.length + window.__fillersPlayed), 0)
+  await page.close()
+})
+
+// ── push-to-talk opens the server's loudness gate (only when the server says it may) ──
+
+const listens = (page) => page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'listen').map(c => c.args.frame))
+
+// (The heard line above the button grows while held, so the button moves: let go on it.)
+const letGo = (page) => page.locator('#mic').dispatchEvent('pointerup')
+async function hold(page, ms) {
+  const box = await page.locator('#mic').boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.waitForTimeout(ms)
+}
+
+test('holding the mic opens the gate, letting go closes it again', async () => {
+  const { page, errors } = await openVoice({ gate: true })
+  await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'voice_control' && c.args.frame.type === 'listen'), null, { timeout: 3000 })
+  await hold(page, 500)
+  assert.deepEqual((await listens(page)).at(-1), { type: 'listen', on: true, open: true })
+  await letGo(page)
+  await page.evaluate(() => window.__heard('set a timer for ten minutes'))
+  await page.waitForFunction(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'listen').length >= 3, null, { timeout: 3000 })
+  assert.deepEqual((await listens(page)).at(-1), { type: 'listen', on: true, open: false })
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('an older server (no gate in ready) is never sent the open flag', async () => {
+  const { page } = await openVoice({ gate: false })
+  await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'voice_control' && c.args.frame.type === 'listen'), null, { timeout: 3000 })
+  await hold(page, 500)
+  await letGo(page)
+  assert.ok((await listens(page)).every(f => !('open' in f)))
   await page.close()
 })
