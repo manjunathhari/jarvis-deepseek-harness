@@ -265,3 +265,12 @@ test('the tools register and run through a fake ctx', async () => {
     assert.match(log.message, /1 verdict in the last 7 days: 1 passed/)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('the prompt line routes "check / confirm" asks and private addresses to verify (c11, c12)', () => {
+  const rules = v.VERIFY_RULES
+  assert.match(rules, /check, confirm or make sure/)
+  for (const tool of ['documents_find', 'lookout_read', 'browse_open', 'health_check', 'sightglass_status']) assert.ok(rules.includes(tool), tool)
+  assert.match(rules, /127\.0\.0\.1/)
+  assert.match(rules, /never that it is up or down/)
+  assert.match(rules, /not documents_find/)
+})

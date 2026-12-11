@@ -501,7 +501,7 @@ export function registerDocumentTools(ctx: Context, deps: DocumentDeps): void {
   ctx.tools.register(defineTool({
     name: 'documents_find',
     description: 'Find documents in the library by words in their name or text ("electricity bill"), by kind, or by date. Every word must appear. '
-      + 'An empty query lists the newest.',
+      + 'An empty query lists the newest. To confirm that a document is still there, use verify.',
     parameters: {
       query: { type: 'string', description: 'Words to look for. Empty lists the newest.' },
       kind: { type: 'string', enum: ['pdf', 'office', 'text', 'image', 'other'] },

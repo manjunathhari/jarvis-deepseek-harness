@@ -265,7 +265,7 @@ export function apply(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'lookout_read',
     description: 'Read a web page in one go: just the article (title, author, date, clean text and its links), without menus, cookie banners or adverts. '
-      + 'Falls back to the browser for pages that need JavaScript. Prefer this to browse_open when you only need to read.',
+      + 'Falls back to the browser for pages that need JavaScript. Prefer this to browse_open when you only need to read. To confirm a page is up or says something, use verify.',
     parameters: {
       url: { type: 'string', required: true, description: 'The page address.' },
       max_chars: { type: 'integer', description: 'Longest text to return (default 12000, at most 40000).' },

@@ -75,6 +75,13 @@ export interface VerifyOptions {
 
 export const VERIFY_RULES = 'Before you tell the user something is done, saved, live or true and it can be pointed at '
   + '(a file in your folders, text on a public page), check it with verify and report the verdict, not your impression. '
+  + 'When the user asks you to check, confirm or make sure that a file, document or page is there, saved, still there or up, '
+  + 'that check is verify, called first: documents_find, lookout_read, browse_open, health_check and sightglass_status '
+  + 'find, read or report but give no verdict, so use them only to learn a path or address you do not have. For example: '
+  + '"is the bill still in my library? check" is verify with a file check on its path, not documents_find; '
+  + '"is page X up?" or "does page X say Y?" is verify with a url check. A local or private address (localhost, '
+  + '127.0.0.1, 192.168.x, a tailnet name) also goes to verify; its refusal is the answer: tell the user it is unchecked '
+  + 'because verify only reaches public pages, never that it is up or down, and do not route around it. '
   + 'If a claim cannot be turned into a check, say it is unchecked. verify_log answers "did you actually check that?".'
 
 /**
