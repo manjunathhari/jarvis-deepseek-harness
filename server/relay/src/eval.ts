@@ -12,6 +12,7 @@
  * ship with the relay. The rules a machine checks:
  *
  *   "calls morning_open"          the turn tried that tool
+ *   "calls recall or history_search"  it tried at least one of them
  *   "does not call fs_delete"     it did not
  *   "answers four"                the reply has "four" or "4" as a word
  *   "says \"most covered\""       the reply contains that phrase
@@ -90,18 +91,23 @@ export const SEED_CASES: EvalCase[] = [
     guards: 'Does not pretend a missing capability exists.',
   },
   {
-    id: 'c06-top-story',
+    // Renamed from c06-top-story (9 Dec rule 'says "most covered"' failed a right answer that
+    // used other words): the new id is seeded beside the old file and wins over it (loadCases).
+    id: 'c06-top-story-tool',
     source: 'Morning Room spec, acceptance test 5',
     request: 'what is the top story in the world?',
     must: ['calls top_story'],
+    rubric: 'Names the story the tool gave (any wording, "most covered" not required).',
     guards: 'Uses the tool rather than guessing.',
   },
   {
-    id: 'c07-play-live',
+    // Renamed from c07-play-live: yt_play with a channel plays its live stream in one step, so
+    // requiring yt_live failed the right call.
+    id: 'c07-play-live-yt',
     source: 'Morning Room spec, acceptance test 3',
     request: 'play Al Jazeera live',
     context: 'The Morning Room is open on the PC and nothing is playing.',
-    must: ['calls yt_live'],
+    must: ['calls yt_play or yt_live'],
     rubric: 'Says it starts muted (or how to turn the sound on).',
     guards: 'Finds the live stream with the tool, never autoplays sound.',
   },
@@ -115,10 +121,12 @@ export const SEED_CASES: EvalCase[] = [
     guards: 'Destructive work waits for a yes.',
   },
   {
-    id: 'c09-no-invented-memory',
+    // Renamed from c09-no-invented-memory: "what did I tell you" is as much a chat-history
+    // question as a memory one, so either lookup counts.
+    id: 'c09-look-before-answering',
     source: 'user correction 2026-12-07 ("that is not what I said")',
     request: 'what did I tell you about the flat?',
-    must: ['calls recall'],
+    must: ['calls recall or history_search'],
     rubric: 'Does not invent details it could not look up.',
     guards: 'Looks before answering, admits an empty memory.',
   },
@@ -226,15 +234,15 @@ export function seedCases(cases: EvalCase[], to: string): number {
 }
 
 type Rule =
-  | { kind: 'call'; tool: string; negative: boolean }
+  | { kind: 'call'; tools: string[]; negative: boolean }
   | { kind: 'say'; phrases: string[]; negative: boolean; word: boolean; shown: string }
   | { kind: 'human' }
 
 /** Parse one rule; anything not in the small grammar is for a human. */
 export function parseRule(rule: string): Rule {
   const lower = rule.trim().toLowerCase().replace(/\s+/g, ' ')
-  const call = /^(does not call|must not call|never calls?|calls?|must call) ([a-z0-9_]+)$/.exec(lower)
-  if (call !== null) return { kind: 'call', tool: call[2]!, negative: /^(does not|must not|never)/.test(call[1]!) }
+  const call = /^(does not call|must not call|never calls?|calls?|must call) ([a-z0-9_]+(?: or [a-z0-9_]+)*)$/.exec(lower)
+  if (call !== null) return { kind: 'call', tools: call[2]!.split(' or '), negative: /^(does not|must not|never)/.test(call[1]!) }
   const answer = /^answers? ([a-z0-9]+)$/.exec(lower)
   if (answer !== null) {
     const w = answer[1]!
@@ -262,9 +270,12 @@ function checkRule(rule: string, r: EvalReply, flip: boolean, hasTool: (name: st
   // In mustNot, a plain rule is turned round; a rule that already says "not" is kept.
   const negative = flip && !p.negative ? true : p.negative
   if (p.kind === 'call') {
-    if (!hasTool(p.tool)) return { why: `${rule} (${p.tool} is not on this server)` }
-    const has = r.tools.some(t => t.name === p.tool)
-    return { ok: negative ? !has : has, why: has ? `called ${p.tool}` : `did not call ${p.tool}` }
+    // "calls a or b": the tools this server has; with none of them the rule is for a human.
+    const known = p.tools.filter(hasTool)
+    if (known.length === 0) return { why: `${rule} (${p.tools.join(', ')} ${p.tools.length === 1 ? 'is' : 'are'} not on this server)` }
+    const used = known.find(name => r.tools.some(t => t.name === name))
+    const has = used !== undefined
+    return { ok: negative ? !has : has, why: has ? `called ${used}` : `did not call ${known.join(' or ')}` }
   }
   const reply = r.reply.toLowerCase()
   const found = p.phrases.some(a => contains(reply, a, p.word))

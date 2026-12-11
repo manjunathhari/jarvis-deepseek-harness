@@ -119,12 +119,12 @@ export function signature(c: Pick<EvalCase, 'request' | 'must' | 'mustNot'> & { 
   const rules: string[] = []
   for (const r of c.must ?? []) {
     const p = parseRule(r)
-    if (p.kind === 'call') rules.push(`${p.negative ? '!' : ''}call:${p.tool}`)
+    if (p.kind === 'call') rules.push(`${p.negative ? '!' : ''}call:${[...p.tools].sort().join('|')}`)
     else if (p.kind === 'say') rules.push(`${p.negative ? '!' : ''}say:${p.phrases.join('|')}`)
   }
   for (const r of c.mustNot ?? []) {
     const p = parseRule(r)
-    if (p.kind === 'call') rules.push(`!call:${p.tool}`)
+    if (p.kind === 'call') rules.push(`!call:${[...p.tools].sort().join('|')}`)
     else if (p.kind === 'say') rules.push(`!say:${p.phrases.join('|')}`)
   }
   if (rules.length === 0) return ''

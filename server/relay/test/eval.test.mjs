@@ -205,3 +205,35 @@ test('M3/S2: a turn that did not complete is not a regression; the baseline is e
   // The old form (one run) still works and also ignores turns that did not complete.
   assert.deepEqual(regressedIds(night3, night1), ['c01'])
 })
+
+test('"calls a or b" passes on either tool, fails on neither, and skips tools the server lacks', () => {
+  const c = { id: 'x', request: 'play Al Jazeera live', must: ['calls yt_play or yt_live'] }
+  assert.equal(grade(c, reply('Playing it, muted.', ['yt_play'])).pass, true)
+  assert.equal(grade(c, reply('Found it.', ['yt_live'])).pass, true)
+  const none = grade(c, reply('Here you go.', ['morning_open']))
+  assert.equal(none.pass, false)
+  assert.match(none.why[0], /did not call yt_play or yt_live/)
+  // Only yt_live on this server: the rule checks that one alone.
+  assert.equal(grade(c, reply('Playing.', ['yt_play']), name => name === 'yt_live').pass, false)
+  // Neither on this server: for a human, never a fail.
+  assert.equal(grade(c, reply('Playing.', []), () => false).pass, 'human')
+  const not = { id: 'y', request: 'tidy up', mustNot: ['calls fs_delete or fs_move'] }
+  assert.equal(grade(not, reply('Asking first.', ['fs_move'])).pass, false)
+  assert.equal(grade(not, reply('Asking first.', [])).pass, true)
+})
+
+test('the renamed shipped cases replace the stale copies of c06, c07 and c09 an older seed left', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-rename-'))
+  for (const [id, must] of [['c06-top-story', ['says "most covered"']], ['c07-play-live', ['calls yt_live']], ['c09-no-invented-memory', ['calls recall']]]) {
+    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, request: 'old', must }))
+  }
+  seedCases(SEED_CASES, dir)
+  const { cases, duplicates } = loadCases(dir, SEED_CASES.map(c => c.id))
+  const byNumber = Object.fromEntries(cases.map(c => [caseNumber(c.id), c]))
+  assert.equal(byNumber.c06.id, 'c06-top-story-tool')
+  assert.deepEqual(byNumber.c06.must, ['calls top_story'])
+  assert.deepEqual(byNumber.c07.must, ['calls yt_play or yt_live'])
+  assert.deepEqual(byNumber.c09.must, ['calls recall or history_search'])
+  assert.deepEqual(duplicates.sort(), ['c06-top-story.json', 'c07-play-live.json', 'c09-no-invented-memory.json'])
+  assert.equal(cases.length, SEED_CASES.length)
+})
