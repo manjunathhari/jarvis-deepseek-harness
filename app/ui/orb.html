@@ -106,7 +106,7 @@
           </fieldset>
           <fieldset class="brain" id="fillers">
             <div class="card-title sub">While Dan thinks</div>
-            <div class="setup-note">When Dan is slow to start, a low tone can play until he speaks, or he can say "One moment.", "Let me see." or "Just a second." first. Neither starts once his answer has begun; the tone fades out as he speaks.</div>
+            <div class="setup-note">When Dan is slow to start, a soft tone can play until he speaks (choosing a volume plays it for 3 seconds), or he can say "One moment.", "Let me see." or "Just a second." first. Neither starts once his answer has begun; the tone fades out as he speaks.</div>
             <label class="field">Play
               <select id="wait-sound" aria-label="What plays while Dan thinks">
                 <option value="tone">A low tone</option>
@@ -116,6 +116,9 @@
             </label>
             <label class="field">Start after
               <select id="filler-after" aria-label="Start after"></select>
+            </label>
+            <label class="field">Volume
+              <select id="wait-volume" aria-label="Volume of the waiting tone"></select>
             </label>
           </fieldset>
           <fieldset class="brain" id="reminders" disabled>

@@ -14,7 +14,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const ui = join(here, '..', '..', 'ui')
 const require = createRequire(import.meta.url)
 const { chromium } = require('playwright')
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ogg': 'audio/ogg' }
 
 let browser, server, origin
 before(async () => {
@@ -36,6 +36,7 @@ after(async () => { await browser?.close(); server?.close() })
 
 const PAGE = `<!doctype html><html><body>
 <div id="orb"></div><div id="heard"></div><button id="mic" class="mic"></button><form id="chat-box"><textarea id="chat-input"></textarea></form>
+<select id="wait-sound"><option value="tone">t</option><option value="words">w</option><option value="off">o</option></select><select id="filler-after"></select><select id="wait-volume"></select>
 <script>
   // The orb, as voice.js sees it (orb.js): frames in, what was heard out.
   const listeners = new Set();
@@ -85,10 +86,10 @@ async function openVoice({ waitSound = 'words', gate = false } = {}) {
       const T = window.DanTone
       if (!T || T.__wrapped) return
       const start = T.start
-      T.start = (ctx, dest) => {
-        const rec = { at: performance.now(), stoppedWith: null }
+      T.start = (ctx, dest, vol) => {
+        const rec = { at: performance.now(), stoppedWith: null, vol }
         window.__tones.push(rec)
-        const h = start(ctx, dest)
+        const h = start(ctx, dest, vol)
         return { stop: (ms) => { if (rec.stoppedWith === null) rec.stoppedWith = ms ?? 'default'; h.stop(ms) }, get stopped() { return h.stopped } }
       }
       T.__wrapped = true
@@ -97,7 +98,7 @@ async function openVoice({ waitSound = 'words', gate = false } = {}) {
     // Which fillers started: voice.js plays them through their own gain node.
     window.__fillersPlayed = 0
     const start = AudioBufferSourceNode.prototype.start
-    AudioBufferSourceNode.prototype.start = function (...a) { if (this.filler) { window.__fillersPlayed++; (window.__fillerOrder ||= []).push(this.which) } window.__last = this; return start.apply(this, a) }
+    AudioBufferSourceNode.prototype.start = function (...a) { if (this.danTone) { window.__toneSrc = this; return start.apply(this, a) } if (this.filler) { window.__fillersPlayed++; (window.__fillerOrder ||= []).push(this.which) } window.__last = this; return start.apply(this, a) }
   }, { waitSound, gate })
   await page.goto(`${origin}/voice-test.html`)
   await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'voice_start'), null, { timeout: 5000 }).catch((e) => { throw new Error(`no voice link: ${errors.join('; ')}`) })
@@ -293,6 +294,36 @@ test('the tone is the default: it starts on a slow reply and fades out as Dan sp
   assert.ok(lead < 0.1, `answer starts within 100 ms (${lead})`)
   await page.waitForTimeout(1500)
   assert.equal(await page.evaluate(() => window.__tones.length), 1, 'never two')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('the tone is Manj\'s sound file, looping after its swell, at the volume chosen in Settings', async () => {
+  const { page, errors } = await openVoice({ waitSound: null })
+  await page.evaluate(() => localStorage.setItem('dan.waitVolume', '30'))
+  await ask(page, 'what is the news')
+  await page.waitForFunction(() => window.__tones.length === 1, null, { timeout: 2500 })
+  assert.equal(await page.evaluate(() => window.__tones[0].vol), 30)
+  const src = await page.evaluate(() => window.__toneSrc && { loop: window.__toneSrc.loop, from: window.__toneSrc.loopStart, to: window.__toneSrc.loopEnd, dur: window.__toneSrc.buffer.duration })
+  assert.ok(src, 'the file played (not the made-up chord)')
+  assert.equal(src.loop, true)
+  assert.equal(src.from, 6)
+  assert.ok(Math.abs(src.to - src.dur) < 1e-6 && src.dur > 29 && src.dur < 31, JSON.stringify(src))
+  await reply(page, 'r-1', 'Here is the news.')
+  await page.waitForFunction(() => window.__tones[0].stoppedWith !== null, null, { timeout: 2000 })
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('the volume choice is kept on the device and plays the tone briefly to judge it', async () => {
+  const { page, errors } = await openVoice({ waitSound: null })
+  assert.equal(await page.inputValue('#wait-volume'), '60', 'the default')
+  await page.selectOption('#wait-volume', '80')
+  assert.equal(await page.evaluate(() => localStorage.getItem('dan.waitVolume')), '80')
+  await page.waitForFunction(() => window.__tones.length === 1 && window.__tones[0].vol === 80, null, { timeout: 3000 })
+  await page.waitForFunction(() => window.__tones[0].stoppedWith !== null, null, { timeout: 5000 })
+  await page.selectOption('#wait-sound', 'words')
+  assert.equal(await page.isDisabled('#wait-volume'), true, 'only for the tone')
   assert.deepEqual(errors, [])
   await page.close()
 })
