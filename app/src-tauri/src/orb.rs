@@ -20,7 +20,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
-use crate::desk::{self, OrbLayout, Rect, Screen, ORB_MINI, ORB_NORMAL};
+use crate::desk::{self, OrbLayout, Rect, Screen, Side, ORB_MINI, ORB_NORMAL};
 use crate::wm;
 
 pub const LABEL: &str = "orb";
@@ -47,11 +47,12 @@ impl Mode {
         }
     }
     /// The window's size and the orb's place in it. `extra` is the reply area's added height
-    /// in the normal view (the grip under the reply); the other views ignore it.
-    fn layout(self, extra: f64) -> OrbLayout {
+    /// in the normal view (the grip under the reply), and `side` the tray pulled out beside it;
+    /// the other views ignore both.
+    fn layout(self, extra: f64, side: Option<Side>) -> OrbLayout {
         match self {
             Mode::Mini => ORB_MINI,
-            Mode::Normal => desk::orb_normal_with(extra),
+            Mode::Normal => desk::with_side(desk::orb_normal_with(extra), side),
             Mode::Max => ORB_NORMAL,
         }
     }
@@ -132,6 +133,13 @@ pub struct Orb {
     raised: Mutex<Vec<String>>,
     /// Shown for the first time yet?
     shown: AtomicBool,
+    /// The tray pulled out beside the normal view, and on which side. Not saved: it is pushed
+    /// back in whenever the view changes, and on a restart.
+    side_tray: Mutex<Option<Side>>,
+}
+
+fn side_tray(app: &AppHandle) -> Option<Side> {
+    *orb(app).side_tray.lock().unwrap()
 }
 
 fn orb(app: &AppHandle) -> tauri::State<'_, Orb> {
@@ -248,7 +256,7 @@ fn place(app: &AppHandle, win: &WebviewWindow, mode: Mode) {
         }
         Mode::Mini | Mode::Normal => {
             raise_task_windows(app, false);
-            let r = desk::orb_window(center, &mode.layout(extra), s);
+            let r = desk::orb_window(center, &mode.layout(extra, side_tray(app)), s);
             apply(win, r);
             let _ = win.set_always_on_top(on_top);
         }
@@ -266,6 +274,7 @@ fn state_json(app: &AppHandle) -> Value {
         "chat": p.chat,
         "userName": p.user_name,
         "replyExtra": p.reply_extra,
+        "sideTray": side_tray(app).map(Side::as_str),
         "windows": windows_json(app),
     })
 }
@@ -314,9 +323,13 @@ pub fn set_mode(app: &AppHandle, mode: Mode) {
             let screens = wm::screens(app);
             if !screens.is_empty() {
                 let s = &screens[desk::screen_of(r, &screens)];
-                remember_anchor(app, desk::orb_center(r, &previous.layout(extra), s), &screens);
+                remember_anchor(app, desk::orb_center(r, &previous.layout(extra, side_tray(app)), s), &screens);
             }
         }
+    }
+    // Any other view pushes the pulled-out tray back in.
+    if mode != previous {
+        *state.side_tray.lock().unwrap() = None;
     }
     place(app, &win, mode);
     let _ = win.show();
@@ -401,7 +414,7 @@ fn settle(app: &AppHandle) {
     }
     // Which monitor: the one the orb's centre is on, using that monitor's scale.
     let rough = &screens[desk::screen_of(r, &screens)];
-    let layout = m.layout(orb(app).prefs.lock().unwrap().reply_extra);
+    let layout = m.layout(orb(app).prefs.lock().unwrap().reply_extra, side_tray(app));
     let center = desk::orb_center(r, &layout, rough);
     let s = &screens[desk::screen_at(center, &screens)];
     let target = desk::settle_orb(r, &layout, s);
@@ -613,6 +626,41 @@ pub async fn orb_reply_size(app: AppHandle, height: f64, done: Option<bool>) -> 
     Ok(())
 }
 
+/// The tray button in the normal view: pull the tray out beside the orb (the window grows by
+/// the tray's width; the orb stays where it is), or push it back in. Answers the side it is on
+/// ("left" or "right"), or null once it is in. Only in the normal view.
+///
+/// `async` for the same reason as `orb_reply_size`: resizing from the message handler can freeze.
+#[tauri::command]
+pub async fn orb_side_tray(app: AppHandle, open: bool) -> Result<Option<String>, String> {
+    if mode(&app) != Mode::Normal {
+        return Err("the tray pulls out only in the normal view".into());
+    }
+    let win = window(&app).ok_or("no orb window")?;
+    let side = if open {
+        if let Some(s) = side_tray(&app) {
+            return Ok(Some(s.as_str().into()));
+        }
+        let screens = wm::screens(&app);
+        if screens.is_empty() {
+            return Err("no screen".into());
+        }
+        let r = rect_of(&win).ok_or("no window size")?;
+        let extra = orb(&app).prefs.lock().unwrap().reply_extra;
+        let layout = Mode::Normal.layout(extra, None);
+        let rough = &screens[desk::screen_of(r, &screens)];
+        let center = desk::orb_center(r, &layout, rough);
+        let s = &screens[desk::screen_at(center, &screens)];
+        Some(desk::side_for(center, &layout, s))
+    } else {
+        None
+    };
+    *orb(&app).side_tray.lock().unwrap() = side;
+    place(&app, &win, Mode::Normal);
+    emit_state(&app);
+    Ok(side.map(|s| s.as_str().to_string()))
+}
+
 /// X: hide to the tray, or quit. `remember` skips the question next time.
 #[tauri::command]
 pub fn orb_close(app: AppHandle, action: String, remember: bool) -> Result<(), String> {
@@ -680,10 +728,10 @@ mod tests {
 
     #[test]
     fn only_the_normal_view_grows_with_the_reply() {
-        assert_eq!(Mode::Normal.layout(120.0).size, (300.0, 560.0));
-        assert_eq!(Mode::Normal.layout(120.0).orb_center, ORB_NORMAL.orb_center);
-        assert_eq!(Mode::Mini.layout(120.0).size, ORB_MINI.size);
-        assert_eq!(Mode::Max.layout(120.0).size, ORB_NORMAL.size);
-        assert_eq!(Mode::Normal.layout(0.0).size, ORB_NORMAL.size);
+        assert_eq!(Mode::Normal.layout(120.0, None).size, (300.0, 560.0));
+        assert_eq!(Mode::Normal.layout(120.0, None).orb_center, ORB_NORMAL.orb_center);
+        assert_eq!(Mode::Mini.layout(120.0, None).size, ORB_MINI.size);
+        assert_eq!(Mode::Max.layout(120.0, None).size, ORB_NORMAL.size);
+        assert_eq!(Mode::Normal.layout(0.0, None).size, ORB_NORMAL.size);
     }
 }

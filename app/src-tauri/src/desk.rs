@@ -338,6 +338,37 @@ pub fn reply_extra(v: f64) -> f64 {
 pub fn orb_normal_with(extra: f64) -> OrbLayout {
     OrbLayout { size: (ORB_NORMAL.size.0, ORB_NORMAL.size.1 + reply_extra(extra)), orb_center: ORB_NORMAL.orb_center }
 }
+/// The tray pulled out beside the normal view (tray.js): its width, logical px.
+pub const SIDE_TRAY_W: f64 = 340.0;
+/// Which side of the orb the tray is pulled out on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+impl Side {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::Left => "left",
+            Side::Right => "right",
+        }
+    }
+}
+/// A layout with the tray pulled out: the window is wider by the tray, and on the left the orb's
+/// centre moves right by as much, so the orb stays where it is on screen and only the tray is new.
+pub fn with_side(l: OrbLayout, side: Option<Side>) -> OrbLayout {
+    match side {
+        None => l,
+        Some(Side::Left) => OrbLayout { size: (l.size.0 + SIDE_TRAY_W, l.size.1), orb_center: (l.orb_center.0 + SIDE_TRAY_W, l.orb_center.1) },
+        Some(Side::Right) => OrbLayout { size: (l.size.0 + SIDE_TRAY_W, l.size.1), orb_center: l.orb_center },
+    }
+}
+/// Pull out on the left (the orb usually sits at the right of the screen) when there is room
+/// for the tray there, else on the right.
+pub fn side_for(center: (i32, i32), l: &OrbLayout, s: &Screen) -> Side {
+    let left_edge = center.0 - s.px(l.orb_center.0) - s.px(SIDE_TRAY_W);
+    if left_edge >= s.work.x { Side::Left } else { Side::Right }
+}
 /// How close (logical px) to a screen edge the orb window snaps flush to it.
 pub const ORB_SNAP: f64 = 20.0;
 
@@ -589,6 +620,26 @@ mod tests {
         // Sizes follow the monitor's scaling: 120 logical = 180 physical at 150%.
         assert_eq!((mini.w, mini.h), (180, 180));
         assert_eq!((normal.w, normal.h), (450, 660));
+    }
+
+    #[test]
+    fn side_tray_keeps_the_orb_in_place() {
+        let s = screen100();
+        let n = orb_normal_with(0.0);
+        let center = (1700, 500);
+        assert_eq!(side_for(center, &n, &s), Side::Left);
+        let left = with_side(n, Some(Side::Left));
+        let r = orb_window(center, &left, &s);
+        assert_eq!(r.w, 640);
+        assert_eq!(orb_center(r, &left, &s), center, "the orb does not move");
+        assert_eq!(r.x + r.w, orb_window(center, &n, &s).x + 300, "the window grows to the left");
+        let near_left = (200, 500);
+        assert_eq!(side_for(near_left, &n, &s), Side::Right);
+        let right = with_side(n, Some(Side::Right));
+        let r = orb_window(near_left, &right, &s);
+        assert_eq!(orb_center(r, &right, &s), near_left);
+        assert_eq!(r.x, near_left.0 - 150);
+        assert_eq!(with_side(n, None), n);
     }
 
     #[test]

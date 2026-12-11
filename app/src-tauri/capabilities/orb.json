@@ -30,6 +30,7 @@
     "allow-orb-menu",
     "allow-orb-save-prefs",
     "allow-orb-reply-size",
+    "allow-orb-side-tray",
     "allow-orb-close",
     "allow-orb-focus-window",
     "allow-files-settings",

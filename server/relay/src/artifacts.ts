@@ -121,6 +121,8 @@ export class ArtifactStore {
   private summaries: Map<string, ArtifactSummary> | undefined
   /** Called once for each new artefact (conversations.ts files it under the current conversation). */
   onCreate: ((r: ArtifactRecord, parentId?: string, conversationId?: string) => void) | undefined
+  /** A new version was added (update_artifact; not a live view's in-place refresh). */
+  onUpdate: ((r: ArtifactRecord) => void) | undefined
   private readonly dir: string
   private readonly warn: (m: string) => void
   constructor(dir: string, warn: (m: string) => void = () => {}) {
@@ -171,6 +173,7 @@ export class ArtifactStore {
     if (title?.trim()) r.title = title.trim().slice(0, MAX_TITLE)
     r.updated = now
     this.save(r)
+    try { this.onUpdate?.(r) } catch (error) { this.warn(`artifact ${r.artifactId} update not noted: ${String(error)}`) }
     return r
   }
 

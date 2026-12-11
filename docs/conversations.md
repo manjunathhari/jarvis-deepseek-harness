@@ -24,9 +24,18 @@ journal shortlist for a draft). The tray nests a child one level under its paren
   over a dim backdrop and never sits beside a card. The backdrop, ✕, Esc or a swipe left
   closes it. The title strip under the header shows the conversation's name; tap it to
   rename.
-- **PC orb**, maximized view: the tray button at the left of the chat header (Ctrl+B). The
-  drawer covers the chat panel only, never the orb or an artefact window. The header shows
-  the conversation's name in place of "Chat"; click it to rename.
+- **PC orb, full (maximized) view**: the tray is docked at the right edge under the title bar,
+  open by default, beside the orb and chat (it covers nothing and has no backdrop). Opening an
+  artefact leaves it open. » or Ctrl+B folds it to a thin rail with the count; the rail or
+  Ctrl+B brings it back. Open or folded is remembered on the PC (`dan.trayDock`). The chat
+  header shows the conversation's name in place of "Chat"; click it to rename.
+- **PC orb, normal view**: the tray button under ⚙ (with the count), or Ctrl+B, pulls the tray
+  out beside the orb. The app first asks Rust (`orb_side_tray`) to make the window 340 px wider:
+  on the left when there is room, so the orb stays where it was on screen, else on the right.
+  ✕, the button, Ctrl+B or Esc pushes it back and the window narrows. Any change of view pushes
+  it back too.
+- The tray has the glass look of Dan's other windows: hairline edges, quiet line icons, and no
+  scrollbar track; a small red handle rides the list only while the pointer is over it.
 
 The drawer lists, in order:
 
@@ -50,6 +59,20 @@ its tray come back as they were. Dan also starts a fresh brain conversation, han
 with that conversation's last 12 exchanges and the ids of its artefacts, so he can carry on
 and revise them.
 
+## Which request made it
+
+Each artefact remembers the request (chat turn) that made it, and the last five later requests
+that made a new version of it (`update_artifact`; a live view's in-place refresh does not
+count). A helper's artefact names no request, since the request running when it lands is not
+the one that started the helper. Artefacts made before this was added have none.
+
+- In the chat, Dan's reply carries a chip for each artefact its request made (**made**) or
+  changed (**updated**). Tapping a chip opens the artefact.
+- In the tray, each artefact has a "↳ from" line quoting the request (up to 80 characters).
+  Tapping it scrolls the chat back to that request, and the request and Dan's reply glow for a
+  moment. On the phone the drawer closes first. On the PC's normal view the full view opens
+  first, because that is where the chat is. Deleted artefacts get no chip.
+
 ## Rules
 
 - Only the user changes the tray. Dan has no tool to delete, move or rename a tray item, and
@@ -65,7 +88,7 @@ and revise them.
 `$DSH_HOME/jarvis-conversations/` (`JARVIS_CONVERSATIONS_DIR` moves it):
 
 - `index.json`: the conversations, which one is current, and for each artefact id its
-  conversation, parent and deleted time. The artefact files in `jarvis-artifacts/` are never
+  conversation, parent, deleted time, the request that made it and the later ones that changed it. The artefact files in `jarvis-artifacts/` are never
   changed by this.
 - `<id>.jsonl`: the chat lines of one conversation (every device), up to 2,000.
 

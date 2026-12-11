@@ -517,6 +517,7 @@ export function apply(ctx: Context): void {
     trayTimer = setTimeout(() => { trayTimer = undefined; broadcast(trayFrame()) }, 150)
   }
   artifacts.onCreate = (r, parentId, conversationId) => { conversations.addArtifact(r.artifactId, parentId, turn?.requestId, conversationId); trayChanged() }
+  artifacts.onUpdate = r => { if (conversations.updatedBy(r.artifactId, turn?.requestId)) trayChanged() }
   registerArtifactTools(ctx, bridge, artifacts, settings.workspace, {
     current: () => ({ title: conversations.current().title, ids: conversations.artifactsOf(), deleted: conversations.artifactsOf(undefined, true).filter(id => conversations.link(id)?.d !== undefined) }),
   })

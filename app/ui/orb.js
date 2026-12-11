@@ -175,6 +175,7 @@ function renderChat() {
     });
     if (s.status) finishMessage(m, STATUS_NOTE[s.status], s.status === 'failed');
   }
+  window.danTray?.decorate();
   requestAnimationFrame(scrollToLatest);
   showOffline();
 }
@@ -292,10 +293,18 @@ function onHistory(f) {
   refreshActivity();
 }
 
-// ── the tray (tray.js, docs/conversations.md): over the chat panel only ──
+// ── the tray (tray.js, docs/conversations.md) ────────────────────────────
+// Full view: docked at the right edge, open unless the user folded it (remembered on this PC).
+// Normal view: the button under ⚙ pulls it out beside the orb; Rust widens the window first
+// (orb_side_tray), so the orb stays put, and narrows it again once the tray is back in.
 let taskWindows = [];
+const TRAY_DOCK_KEY = 'dan.trayDock';
+const dockFolded = () => localStorage.getItem(TRAY_DOCK_KEY) === 'folded';
 const tray = window.DanTray.create({
-  host: $('chat'), button: $('tray-btn'), titleEl: $('conv-title'), invoke, shortcut: true,
+  findLine: (id) => messages.find((m) => m.id === id)?.el,
+  // The chat shows only in the full view: go there first.
+  beforeJump: async () => { if (mode !== 'max') { goMode('max'); await switching; await wait(150); } return true; },
+  host: app, button: [$('tray-btn'), $('orb-tray-btn')], titleEl: $('conv-title'), invoke, shortcut: true,
   toast: (t) => note(t, true),
   onConversation: (id) => { if (switchConversation(id)) syncChat(); },
   // An artifact window already open comes to the front; the server brings it (or a new one) to the latest version.
@@ -304,7 +313,40 @@ const tray = window.DanTray.create({
     if (w) invoke('orb_focus_window', { windowId: w.windowId }).catch(() => {});
     invoke('tray_action', { action: 'show', artifactId: item.artifactId }).catch((e) => note(String(e), true));
   },
+  beforeOpen: async () => {
+    if (mode === 'mini') return false;
+    if (mode !== 'normal') return true;
+    const side = await invoke('orb_side_tray', { open: true });
+    if (!side) return false;
+    tray.setLayout('side', side);
+    return true;
+  },
+  afterClose: () => { if (tray.layout === 'side' && mode === 'normal') invoke('orb_side_tray', { open: false }).catch(() => {}); },
+  onState: ({ layout, side, open }) => {
+    app.classList.toggle('tray-docked', layout === 'dock' && open);
+    app.classList.toggle('tray-folded', layout === 'dock' && !open);
+    app.classList.toggle('tray-side-left', layout === 'side' && open && side === 'left');
+    app.classList.toggle('tray-side-right', layout === 'side' && open && side === 'right');
+    $('orb-tray-btn').classList.toggle('on', layout === 'side' && open);
+    if (layout === 'dock') localStorage.setItem(TRAY_DOCK_KEY, open ? 'open' : 'folded');
+    if (mode === 'max') requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+  },
 });
+window.danTray = tray;
+/** Put the tray in the layout for this view. */
+function trayForMode(next) {
+  app.style.setProperty('--tray-top', `${document.querySelector('.topbar')?.getBoundingClientRect().height || 0}px`);
+  if (next === 'max') {
+    const folded = dockFolded();
+    tray.setLayout('dock');
+    if (!folded) tray.open();
+  } else {
+    // Rust pushes a pulled-out tray back in on any change of view; follow it quietly.
+    if (tray.isOpen) tray.close(true);
+    tray.setLayout('side', tray.side);
+  }
+}
+trayForMode(mode);
 
 $('chat-clear').addEventListener('click', () => {
   DanChat.clear(saved);
@@ -546,6 +588,7 @@ function applyMode(next) {
   app.classList.add(`mode-${next}`);
   orbEl.title = next === 'mini' ? 'Click to open, double-click to maximize, drag to move' : '';
   if (next === 'max') applyChat();
+  trayForMode(next);
 }
 
 /** Fade out, let Rust resize and place the window, fade back in (~300 ms). */
@@ -754,10 +797,11 @@ orbEl.addEventListener('click', () => {
 });
 
 // ── keyboard ─────────────────────────────────────────────────────────────
-// Esc: first stops a reply that is still coming, then shrinks to the orb.
+// Esc: first closes the pulled-out tray, then stops a reply that is still coming, then shrinks to the orb.
 // Ctrl+Shift+M: maximize or restore. (Win+Shift+J is global, in Rust.)
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
+    if (event.defaultPrevented) return; // the pulled-out tray (or its menu) took it
     if (!$('confirm').hidden) return closeConfirm(null);
     if (!$('dockmenu').hidden) { $('dockmenu').hidden = true; return; }
     if (currentRequest || blockedBy) return stop();
@@ -899,6 +943,7 @@ function applyState(s) {
   refreshNames();
   takeReplyExtra(s.replyExtra);
   if (s.mode !== mode) applyMode(s.mode);
+  if (!s.sideTray && tray.layout === 'side' && tray.isOpen) tray.close(true);
   applyChat();
 }
 listen('orb-state', ({ payload }) => applyState(payload));

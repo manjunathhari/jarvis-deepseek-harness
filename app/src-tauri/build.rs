@@ -39,6 +39,7 @@ fn main() {
             "orb_menu",
             "orb_save_prefs",
             "orb_reply_size",
+            "orb_side_tray",
             "orb_close",
             "orb_focus_window",
             "files_settings",

@@ -810,6 +810,7 @@ const MAX_HISTORY_LINES: u64 = 300;
 const TRAY_ACTIONS: &[&str] = &["get", "new", "open", "rename", "delete", "restore", "show"];
 const TRAY_KINDS: &[&str] = &["app", "document", "picture", "diagram", "code"];
 const MAX_TRAY_ITEMS: usize = 500;
+const MAX_TRAY_UPDATED_BY: usize = 5;
 const MAX_TRAY_CONVERSATIONS: usize = 100;
 
 /// c-YYYYMMDD-<1..16 lowercase letters or digits>
@@ -847,7 +848,7 @@ fn check_tray(obj: &Map<String, Value>) -> Result<(), String> {
     }
     for item in items {
         let a = item.as_object().ok_or("a tray artefact must be an object")?;
-        only_keys(a, &["artifactId", "title", "type", "kind", "version", "versions", "created", "updated", "parentId", "deletedAt"])?;
+        only_keys(a, &["artifactId", "title", "type", "kind", "version", "versions", "created", "updated", "parentId", "deletedAt", "requestId", "request", "updatedBy"])?;
         if !a.get("artifactId").and_then(Value::as_str).is_some_and(artifact_id_ok) || !short_title(a.get("title")) {
             return Err("a tray artefact needs an id and a title".into());
         }
@@ -859,6 +860,12 @@ fn check_tray(obj: &Map<String, Value>) -> Result<(), String> {
         }
         if a.get("parentId").is_some_and(|p| !p.as_str().is_some_and(artifact_id_ok)) || a.get("deletedAt").is_some_and(|d| !whole(Some(d))) {
             return Err("a tray artefact's parent or deleted time is not allowed".into());
+        }
+        // Which request made or changed it (chat ids), and that request's words, shortened.
+        let req_ok = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= MAX_ID);
+        let by_ok = |v: &Value| v.as_array().is_some_and(|l| l.len() <= MAX_TRAY_UPDATED_BY && l.iter().all(req_ok));
+        if a.get("requestId").is_some_and(|r| !req_ok(r)) || a.get("request").is_some_and(|t| !short_title(Some(t))) || a.get("updatedBy").is_some_and(|u| !by_ok(u)) {
+            return Err("a tray artefact's request is not allowed".into());
         }
     }
     let convs = obj.get("conversations").and_then(Value::as_array).ok_or("tray conversations must be a list")?;
@@ -1601,11 +1608,14 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"tray.do","action":"get","extra":1}"#).is_err());
         assert_eq!(check_client(r#"{"v":1,"type":"history.get","conversationId":"c-20261211-ab12cd34"}"#), Ok(ClientFrame::HistoryGet));
         assert!(check_client(r#"{"v":1,"type":"history.get","conversationId":"x"}"#).is_err());
-        let ok = r#"{"v":1,"type":"tray","conversation":{"id":"c-20261211-ab12cd34","title":"Hernia case report","created":1},"artifacts":[{"artifactId":"art-1","title":"Draft","type":"markdown","kind":"document","version":3,"versions":3,"created":1,"updated":2},{"artifactId":"art-2","title":"List","type":"markdown","kind":"document","version":1,"versions":1,"created":1,"updated":2,"parentId":"art-1","deletedAt":5}],"conversations":[{"id":"c-20261210-ff","title":"Morning room tiles","created":1,"updated":2,"count":1}]}"#;
+        let ok = r#"{"v":1,"type":"tray","conversation":{"id":"c-20261211-ab12cd34","title":"Hernia case report","created":1},"artifacts":[{"artifactId":"art-1","title":"Draft","type":"markdown","kind":"document","version":3,"versions":3,"created":1,"updated":2},{"artifactId":"art-2","title":"List","type":"markdown","kind":"document","version":1,"versions":1,"created":1,"updated":2,"parentId":"art-1","deletedAt":5,"requestId":"r-1","request":"make me a list","updatedBy":["r-2"]}],"conversations":[{"id":"c-20261210-ff","title":"Morning room tiles","created":1,"updated":2,"count":1}]}"#;
         assert_eq!(check_server(ok), Ok(ServerFrame::Other));
         assert!(check_server(&ok.replace(r#""kind":"document","version":3"#, r#""kind":"document","version":3,"content":"<b>""#)).is_err(), "no content in the tray");
         assert!(check_server(&ok.replace("\"kind\":\"document\",\"version\":3", "\"kind\":\"virus\",\"version\":3")).is_err());
         assert!(check_server(&ok.replace("c-20261210-ff", "bad")).is_err());
+        assert!(check_server(&ok.replace(r#""updatedBy":["r-2"]"#, r#""updatedBy":["a","b","c","d","e","f"]"#)).is_err(), "at most five later requests");
+        assert!(check_server(&ok.replace(r#""request":"make me a list""#, &format!(r#""request":"{}""#, "x".repeat(81)))).is_err(), "the request is shortened");
+        assert!(check_server(&ok.replace(r#""requestId":"r-1""#, r#""requestId":7"#)).is_err());
         assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[],"pending":[],"conversationId":"c-20261211-ab12cd34"}"#).is_ok());
     }
 }
