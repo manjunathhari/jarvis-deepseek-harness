@@ -785,6 +785,29 @@ await check('ledger: lists the cards Dan showed and how they were answered', asy
   return t.reply.split('\n')[0]
 })
 
+await check('activity log: a tool call, its card and the turn all carry the id of their request', async () => {
+  c.setApprovalAnswer('allowed-once')
+  const t = await turn(c, 'test approval')
+  assert.equal(t.status, 'completed')
+  const fix = await turn(c, 'no, I meant the other folder')
+  // The log is written off the live path: give the queue a moment to flush.
+  const day = new Date().toISOString().slice(0, 10)
+  const file = join(process.env.DSH_HOME, 'jarvis-activity', `${day}.jsonl`)
+  let lines = []
+  for (let i = 0; i < 30; i += 1) {
+    lines = readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    if (lines.some(e => e.kind === 'correction' && e.req === fix.requestId)) break
+    await new Promise(r => setTimeout(r, 100))
+  }
+  const mine = lines.filter(e => e.req === t.requestId)
+  const kinds = mine.map(e => `${e.kind}:${e.name ?? e.tool ?? e.status}`)
+  assert.ok(kinds.includes('tool:protected_test_action'), kinds.join(' '))
+  assert.ok(kinds.includes('approval:protected_test_action'), kinds.join(' '))
+  assert.ok(kinds.includes('turn:completed'), kinds.join(' '))
+  assert.ok(lines.some(e => e.kind === 'correction' && e.req === fix.requestId), 'the correction carries its own request id')
+  return kinds.join(' ')
+})
+
 await check('adversary: drafts a case from failures, a no adds nothing, a yes adds it and the eval loads it', async () => {
   // Two failed room_tile calls in today's activity log (the relay reads the files as they are).
   const home = process.env.DSH_HOME
