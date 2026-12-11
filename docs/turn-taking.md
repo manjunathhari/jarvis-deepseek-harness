@@ -27,6 +27,8 @@ service logs only counts and timings (now also `quiet_ms` and the room's `floor_
   mostly cancels out, but a long silence then a loud TV may let one line through.
 - **The cost.** A finished sentence now waits 800 ms (was 600), so the heard text arrives about
   0.2 s later; a sentence left on "and" waits 1.6 s. The waiting tone covers the gap.
+  The tone is Manj's own sound (app/ui/sounds/wait-tone.ogg, loops from 6 s; volume in
+  Settings > While Dan thinks, default 60%), with the made-up chord as a fallback.
 
 ## Tuning on the server (voice container environment)
 

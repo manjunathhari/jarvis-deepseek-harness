@@ -283,6 +283,7 @@
       outCtx = new AudioContext();
       outGain = outCtx.createGain();
       outGain.connect(outCtx.destination);
+      Tone.preload(outCtx);       // the waiting tone's sound file, ready before the first wait
       // A meter on George's voice for the voice line under the orb.
       outMeter = outCtx.createAnalyser();
       outMeter.fftSize = 512;
@@ -349,7 +350,7 @@
   function playFiller() {
     if (!Filler.mayStart({ on: enabled, awaitingReply, speaking: isSpeaking(), replyTextSeen })) return;
     const { mode } = Filler.settings(localStorage);
-    if (mode === 'tone') { if (!tone) tone = Tone.start(out(), outGain); return; }
+    if (mode === 'tone') { if (!tone) tone = Tone.start(out(), outGain, Tone.volume(localStorage)); return; }
     if (mode !== 'words') return;
     const k = Filler.pick(FILLERS.map((_, i) => !!fillerBufs[i]), fillerLast);
     if (k < 0) return;
@@ -523,14 +524,20 @@
 
   // ── Settings > While Dan thinks (on this device; read again at every request) ──
   (function waitSettings() {
-    const mode = $('wait-sound'), after = $('filler-after');
+    const mode = $('wait-sound'), after = $('filler-after'), vol = $('wait-volume');
     if (!mode || !after) return;
     for (const v of Filler.CHOICES_S) after.add(new Option(`${v} s`, String(v)));
+    if (vol) for (const v of Tone.VOLUME_CHOICES) vol.add(new Option(`${v}%`, String(v)));
     const show = () => {
       const s = Filler.settings(localStorage);
       mode.value = s.mode;
       after.value = String(Filler.CHOICES_S.includes(s.afterS) ? s.afterS : Filler.DEFAULT_AFTER_S);
       after.disabled = !s.on;
+      if (vol) {
+        const v = Tone.volume(localStorage);
+        vol.value = String(Tone.VOLUME_CHOICES.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a)));
+        vol.disabled = s.mode !== 'tone';
+      }
     };
     mode.addEventListener('change', () => {
       localStorage.setItem('dan.waitSound', mode.value);
@@ -538,6 +545,18 @@
       show();
     });
     after.addEventListener('change', () => { localStorage.setItem('dan.fillerAfter', after.value); show(); });
+    // A new volume plays the tone for 3 s, so it can be heard and judged.
+    if (vol) vol.addEventListener('change', () => {
+      localStorage.setItem('dan.waitVolume', vol.value);
+      show();
+      const ctx = out();
+      Tone.preload(ctx).then(() => {
+        stopTone(150);
+        tone = Tone.start(ctx, outGain, Tone.volume(localStorage));
+        const mine = tone;
+        setTimeout(() => { if (tone === mine) stopTone(); }, 3000);
+      });
+    });
     show();
   })();
 
