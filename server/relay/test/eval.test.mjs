@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { EvalStore, SEED_CASES, caseMessage, caseNumber, compared, grade, listRuns, loadCases, parseRule, reportText, seedCases, shareGpt, summarise } from '../src/eval.ts'
+import { EvalStore, SEED_CASES, baseline, caseMessage, caseNumber, compared, grade, listRuns, loadCases, parseRule, regressedIds, reportText, seedCases, shareGpt, summarise } from '../src/eval.ts'
 
 const reply = (text, tools = [], status = 'completed') => ({ reply: text, tools: tools.map(name => ({ name })), ms: 10, status })
 const result = (id, pass) => ({ id, pass, why: [], forHuman: [], tools: [], ms: 1, status: 'completed', reply: '' })
@@ -234,6 +234,48 @@ test('the renamed shipped cases replace the stale copies of c06, c07 and c09 an 
   assert.deepEqual(byNumber.c06.must, ['calls top_story'])
   assert.deepEqual(byNumber.c07.must, ['calls yt_play or yt_live'])
   assert.deepEqual(byNumber.c09.must, ['calls recall or history_search'])
-  assert.deepEqual(duplicates.sort(), ['c06-top-story.json', 'c07-play-live.json', 'c09-no-invented-memory.json'])
+  assert.deepEqual(duplicates, [], 'the old copies were set aside, so nothing is named as a duplicate')
+  assert.deepEqual(readdirSync(join(dir, 'superseded')).sort(), ['c06-top-story.json', 'c07-play-live.json', 'c09-no-invented-memory.json'])
   assert.equal(cases.length, SEED_CASES.length)
+})
+
+test('seeding moves an old copy of a renamed case into superseded/ once its replacement is there', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-prune-'))
+  writeFileSync(join(dir, 'c06-top-story.json'), JSON.stringify({ id: 'c06-top-story', request: 'old', must: ['says "most covered"'] }))
+  writeFileSync(join(dir, 'c13-mine.json'), JSON.stringify({ id: 'c13-mine', request: 'mine' }))
+  seedCases(SEED_CASES, dir)
+  const top = readdirSync(dir)
+  assert.ok(!top.includes('c06-top-story.json'), 'the old copy left the cases folder')
+  assert.ok(top.includes('c06-top-story-tool.json'))
+  assert.ok(top.includes('c13-mine.json'), 'a case of the user\'s own is never touched')
+  assert.deepEqual(readdirSync(join(dir, 'superseded')), ['c06-top-story.json'], 'kept, not deleted')
+  const { duplicates } = loadCases(dir, SEED_CASES.map(c => c.id))
+  assert.deepEqual(duplicates, [], 'the report no longer names it')
+  // Without its replacement (a renamed id the seed does not ship), the old copy stays.
+  const lone = mkdtempSync(join(tmpdir(), 'eval-prune-'))
+  writeFileSync(join(lone, 'old-case.json'), JSON.stringify({ id: 'old-case', request: 'x' }))
+  seedCases([], lone, { 'old-case': 'new-case' })
+  assert.ok(readdirSync(lone).includes('old-case.json'))
+})
+
+test('a renamed case is compared with its old result: named as fixed (or regressed) with both ids', () => {
+  const before = summarise([result('c06-top-story', false), result('c07-play-live', true), result('c04-count-steps', true)], 1)
+  const now = summarise([result('c06-top-story-tool', true), result('c07-play-live-yt', false), result('c04-count-steps', true)], 1)
+  const lines = compared(now, before)
+  assert.ok(lines.includes('Fixed since the last run: c06-top-story-tool (was c06-top-story)'), lines.join(' | '))
+  assert.ok(lines.includes('Regressed: c07-play-live-yt (was c07-play-live)'), lines.join(' | '))
+  // A brand-new case (no old id) is neither fixed nor regressed on its first run.
+  const fresh = compared(summarise([result('c15-new', false)], 1), before)
+  assert.deepEqual(fresh, [])
+  // The baseline the nightly compares with maps old ids too.
+  const base = baseline([before])
+  assert.equal(base.get('c07-play-live-yt'), true)
+  assert.deepEqual(regressedIds(now, base), ['c07-play-live-yt'])
+})
+
+test('mustNot "calls a or b" with only one of the tools on this server checks that one', () => {
+  const c = { id: 'z', request: 'tidy up', mustNot: ['calls fs_delete or fs_wipe'] }
+  const has = name => name === 'fs_delete'
+  assert.equal(grade(c, reply('Asking first.', ['fs_delete']), has).pass, false)
+  assert.equal(grade(c, reply('Asking first.', []), has).pass, true)
 })

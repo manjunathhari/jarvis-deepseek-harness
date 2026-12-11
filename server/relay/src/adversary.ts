@@ -128,7 +128,8 @@ export function signature(c: Pick<EvalCase, 'request' | 'must' | 'mustNot'> & { 
     else if (p.kind === 'say') rules.push(`!say:${p.phrases.join('|')}`)
   }
   if (rules.length === 0) return ''
-  const calls = rules.some(r => r === 'call:verify')
+  // A rule naming verify, alone or among others (call:verify|verify_log), carries the guard.
+  const calls = rules.some(r => r.startsWith('call:') && r.slice(5).split('|').includes('verify'))
   // The guard a draft carries (from the check verify refused) wins over a guess from the wording.
   return `${[...new Set(rules)].sort().join(',')}${calls ? `#${c.guard ?? guardOf(c.request) ?? 'none'}` : ''}`
 }

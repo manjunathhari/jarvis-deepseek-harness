@@ -216,8 +216,31 @@ export function loadCases(dir: string, prefer: readonly string[] = []): { cases:
   return { cases, broken, duplicates }
 }
 
-/** Copy the cases that ship with the relay into the store, once each; never overwrites. */
-export function seedCases(cases: EvalCase[], to: string): number {
+/**
+ * Shipped cases fixed under a new id (seeding never overwrites, so a fix needs a new name):
+ * old id -> new id. Used to set the old file aside once the new one is in place, and to compare
+ * a run with the one before across the rename.
+ */
+export const RENAMED: Readonly<Record<string, string>> = {
+  'c06-top-story': 'c06-top-story-tool',
+  'c07-play-live': 'c07-play-live-yt',
+  'c09-no-invented-memory': 'c09-look-before-answering',
+}
+
+/** A case id as it is called now (an id a shipped fix renamed maps to its new id). */
+export function currentId(id: string, renamed: Readonly<Record<string, string>> = RENAMED): string {
+  return renamed[id] ?? id
+}
+
+/** The folder, inside the cases folder, that old copies of renamed cases are moved into. */
+export const SUPERSEDED_DIR = 'superseded'
+
+/**
+ * Copy the cases that ship with the relay into the store, once each; never overwrites. Then an
+ * old copy of a renamed case is moved into superseded/ (kept, never deleted), but only once
+ * its replacement file is there, so a run never loses the case.
+ */
+export function seedCases(cases: EvalCase[], to: string, renamed: Readonly<Record<string, string>> = RENAMED): number {
   let copied = 0
   mkdirSync(to, { recursive: true })
   const there = new Set(readdirSync(to))
@@ -226,8 +249,17 @@ export function seedCases(cases: EvalCase[], to: string): number {
     if (there.has(name)) continue
     try {
       writeFileSync(join(to, name), `${JSON.stringify(c, null, 1)}\n`, { flag: 'wx' })
+      there.add(name)
       copied += 1
     } catch { /* there already, or cannot write: skip it */ }
+  }
+  for (const [old, now] of Object.entries(renamed)) {
+    const name = `${old}.json`
+    if (!there.has(name) || !there.has(`${now}.json`)) continue
+    try {
+      mkdirSync(join(to, SUPERSEDED_DIR), { recursive: true })
+      renameSync(join(to, name), join(to, SUPERSEDED_DIR, name))
+    } catch { /* cannot move it: loadCases still prefers the shipped case */ }
   }
   return copied
 }
@@ -339,7 +371,10 @@ export function summarise(results: EvalResult[], ms: number, model?: string, at 
 export function baseline(runs: EvalRun[]): Map<string, boolean | 'human'> {
   const out = new Map<string, boolean | 'human'>()
   for (const run of [...runs].sort((a, b) => b.at - a.at)) {
-    for (const r of run.results) if (r.status === 'completed' && !out.has(r.id)) out.set(r.id, r.pass)
+    for (const r of run.results) {
+      const id = currentId(r.id)
+      if (r.status === 'completed' && !out.has(id)) out.set(id, r.pass)
+    }
   }
   return out
 }
@@ -365,10 +400,21 @@ export const MAX_RUN = 40
 /** What changed since the previous run: the ids that stopped or started passing. */
 export function compared(now: EvalRun, before: EvalRun | undefined): string[] {
   if (before === undefined) return []
-  const was = new Map(before.results.map(r => [r.id, r.pass]))
+  // A case a shipped fix renamed is compared with its old id's result, and named with both.
+  const was = new Map<string, boolean | 'human'>()
+  const oldName = new Map<string, string>()
+  for (const r of before.results) {
+    const id = currentId(r.id)
+    // The case under its own id wins over an old copy in the same run.
+    if (was.has(id) && id !== r.id) continue
+    was.set(id, r.pass)
+    if (id !== r.id) oldName.set(id, r.id)
+    else oldName.delete(id)
+  }
+  const named = (id: string) => oldName.has(id) ? `${id} (was ${oldName.get(id)})` : id
   const passing = (p: boolean | 'human' | undefined) => p === true || p === 'human'
-  const regressed = now.results.filter(r => r.pass === false && passing(was.get(r.id))).map(r => r.id)
-  const fixed = now.results.filter(r => passing(r.pass) && was.get(r.id) === false).map(r => r.id)
+  const regressed = now.results.filter(r => r.pass === false && passing(was.get(r.id))).map(r => named(r.id))
+  const fixed = now.results.filter(r => passing(r.pass) && was.get(r.id) === false).map(r => named(r.id))
   const lines: string[] = []
   if (regressed.length > 0) lines.push(`Regressed: ${regressed.join(', ')}`)
   if (fixed.length > 0) lines.push(`Fixed since the last run: ${fixed.join(', ')}`)
