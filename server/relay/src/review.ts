@@ -22,7 +22,11 @@ import type { Device } from './morning.js'
 import type { ReviewAction } from './protocol.js'
 
 export interface ReviewLine { text: string; item?: number | null; title: string; url: string; source: string }
-export interface ReviewSegment { kind: string; label: string; tile: string; lines: ReviewLine[]; channel: string }
+export interface ReviewSegment {
+  kind: string; label: string; tile: string; lines: ReviewLine[]; channel: string
+  /** Wait for "carry on" after this part (the written brief is read tile by tile). */
+  hold?: boolean
+}
 export interface Review { length: number; segments: ReviewSegment[]; seconds: number; asOf: number }
 
 export type ReviewPhase = 'idle' | 'starting' | 'asking' | 'reading' | 'paused' | 'more' | 'offer'
@@ -42,6 +46,8 @@ export interface ReviewHost {
   more(device: Device, line: ReviewLine): Promise<void>
   /** Stop a turn Dan is in the middle of (the user skipped past "more on that"). */
   cancelTurn(): void
+  /** Parts added when the reading reaches the end (the brief's "since seven" additions); asked once per review. */
+  late?(): ReviewSegment[]
   log(message: string): void
 }
 
@@ -98,6 +104,10 @@ export class ReviewRunner {
   line = 0
   /** The request id of the line being read; its "spoken" moves the review on. */
   private waiting: string | undefined
+  /** Paused at a part boundary of a tile-by-tile review: "carry on" or "next" reads the part ahead. */
+  private held = false
+  /** The late parts were asked for (once per review). */
+  private extended = false
   private timer: unknown
   private generation = 0
 
@@ -127,7 +137,7 @@ export class ReviewRunner {
     const shown = await this.host.show(device)
     if (gen !== this.generation) return { ok: false, message: 'Another review started.' }
     if (!shown.ok || !shown.windowId) return { ok: false, message: `Could not open the Morning Room: ${shown.error ?? 'the device did not answer'}.` }
-    Object.assign(this, { device, windowId: shown.windowId, review, seg: 0, line: 0 })
+    Object.assign(this, { device, windowId: shown.windowId, review, seg: 0, line: 0, held: false, extended: false })
     const minutes = Math.max(1, Math.round(review.seconds / 60))
     const about = `about ${minutes} minute${minutes === 1 ? '' : 's'}, ${review.segments.map(s => s.label).join(', ')}`
     if (opts.quiet) {
@@ -177,10 +187,11 @@ export class ReviewRunner {
       case 'next':
         if (this.phase === 'more') this.host.cancelTurn()
         if (this.phase === 'asking') { this.read(); return 'Starting.' }
+        if (this.held && this.phase === 'paused') { this.held = false; this.read(); return `On to ${this.current()?.label ?? 'the next part'}.` }
         return this.go(this.seg + 1, 0) ? `Skipped to ${this.current()?.label ?? 'the next part'}.` : 'That was the last part.'
       case 'back': {
         if (this.phase === 'more') this.host.cancelTurn()
-        const target = this.line > 1 || this.phase === 'paused' ? this.seg : Math.max(0, this.seg - 1)
+        const target = this.held && this.phase === 'paused' ? Math.max(0, this.seg - 1) : this.line > 1 || this.phase === 'paused' ? this.seg : Math.max(0, this.seg - 1)
         this.go(target, 0)
         return `Back to ${this.current()?.label ?? 'the start'}.`
       }
@@ -238,11 +249,25 @@ export class ReviewRunner {
 
   private read(): void {
     this.phase = 'reading'
+    this.held = false
+    this.lateParts(this.seg)
     this.sayCurrent()
+  }
+
+  /** On reaching the closing part (or the end), add the late parts in front of it, once. */
+  private lateParts(seg: number): void {
+    if (!this.review || this.extended || !this.host.late) return
+    const at = this.review.segments[seg]
+    if (seg < this.review.segments.length && at?.kind !== 'close') return
+    this.extended = true
+    let extra: ReviewSegment[] = []
+    try { extra = this.host.late() } catch (e) { this.host.log(`morning review: late parts failed: ${e instanceof Error ? e.message : String(e)}`) }
+    if (extra.length) this.review = { ...this.review, segments: [...this.review.segments.slice(0, seg), ...extra, ...this.review.segments.slice(seg)] }
   }
 
   /** Jump to a segment and line and read it; false past the end (the review finishes). */
   private go(seg: number, line: number): boolean {
+    if (this.review) this.lateParts(seg)
     if (!this.review || seg >= this.review.segments.length) { this.finish('done'); return false }
     this.seg = seg
     this.line = line
@@ -271,11 +296,21 @@ export class ReviewRunner {
       this.arm(OFFER_MS, () => { if (this.phase === 'offer') this.finish('done') })
       return
     }
+    if (seg.hold && this.seg + 1 < this.review.segments.length) {
+      // Tile by tile: stand at the start of the next part until the user says carry on.
+      this.seg++
+      this.line = 0
+      this.pause()
+      this.held = true
+      this.bar(this.current()?.label ?? 'Morning review', this.seg + 1, `Next: ${this.current()?.label ?? ''}. Say "carry on" when you are ready.`)
+      return
+    }
     this.go(this.seg + 1, 0)
   }
 
   private pause(): void {
     if (!this.active) return
+    this.held = false
     this.disarm()
     this.waiting = undefined
     this.phase = 'paused'
@@ -332,7 +367,7 @@ export class ReviewRunner {
   }
 }
 
-export const REVIEW_RULES = `Morning review: morning_review start reads the user a short spoken briefing from the Morning Room (weather, the most-covered story, world, India, Bengaluru, then an offer of a live channel), highlighting each tile as it goes. Call it when the user asks for the morning review, the briefing, the news brief, "read me the news" or "catch me up". It is built from the cache and starts as soon as your reply ends: reply in a few words only ("Very good."), never read the news yourself as well. While it runs, the user's short commands (skip, back, stop, more on that, play that, carry on) are handled without you. When asked for more on a headline during the review, read the article with your reading tool and give three or four sentences, then stop: the review carries on by itself. morning_schedule shows or changes when the review runs on its own each morning.`
+export const REVIEW_RULES = `Morning review: morning_review start reads the user a short spoken briefing from the Morning Room (weather, the most-covered story, world, India, Bengaluru, then an offer of a live channel), highlighting each tile as it goes. Call it when the user asks for the morning review, the briefing, the news brief, "read me the news" or "catch me up". It is built from the cache and starts as soon as your reply ends: reply in a few words only ("Very good."), never read the news yourself as well. While it runs, the user's short commands (skip, back, stop, more on that, play that, carry on) are handled without you. The written brief pauses after each part and says what is next; "carry on" reads it. When asked for more on a headline during the review, follow the note that comes with the request: for a story of the written brief, answer from its passage and gathered text only and do not open the page (if they lack the exact thing asked, say so plainly and offer one fresh look; read the page only if the user then says yes); otherwise read the article with your reading tool. Give three or four sentences, then stop: the review carries on by itself. morning_schedule shows or changes when the review runs on its own each morning.`
 
 /** Dan's tool for the review. */
 export function registerReviewTool(ctx: Context, runner: ReviewRunner, askerDevice: () => Device | undefined): void {
