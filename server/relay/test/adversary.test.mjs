@@ -17,6 +17,10 @@ const tool = (name, ok, ago = 3_600_000) => ({ ref: 'log:x', event: { t: NOW - a
 const cls = (kind, inPeriod, severity = 'error', sample = 'failed') => ({ key: kind, kind, severity, sample, inPeriod })
 const base = (over = {}) => ({ now: NOW, days: 7, limit: 5, events: [], classes: [], chat: [], verdicts: [], cases: SEED_CASES, ...over })
 
+/** The number after the highest shipped case (shipped numbers can have gaps, e.g. no c13). */
+const NEXT = Math.max(...SEED_CASES.map(c => Number(c.id.slice(1, 3)))) + 1
+const n = (k = 0) => `c${NEXT + k}`
+
 test('1. two failed calls of a templated tool make one candidate; one failure makes none', () => {
   const two = mine(base({ events: [tool('move_window', false), tool('move_window', false), tool('move_window', true)] }))
   assert.equal(two.candidates.length, 1)
@@ -82,10 +86,10 @@ test('5. numbering: next past the highest cNN; gaps are not reused', () => {
   const dir = tmp()
   assert.equal(nextNumber(dir), 1)
   for (const c of SEED_CASES) writeFileSync(join(dir, `${c.id}.json`), JSON.stringify(c))
-  assert.equal(nextNumber(dir), 13)
+  assert.equal(nextNumber(dir), NEXT)
   const d2 = tmp()
   for (const c of SEED_CASES.filter(c => !c.id.startsWith('c05'))) writeFileSync(join(d2, `${c.id}.json`), JSON.stringify(c))
-  assert.equal(nextNumber(d2), 13)
+  assert.equal(nextNumber(d2), NEXT)
 })
 
 test('6. slug: lower case, six words at most, no punctuation', () => {
@@ -240,10 +244,10 @@ test('9. a person\'s yes writes the chosen cases with the next numbers; the eval
   const s = setup('allowed-once', true)
   await s.tools.get('adversary_candidates').execute({}, { agent: s.dan })
   const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1', 'p2', 'p9'] }, { agent: s.dan, callId: 'call-1' })
-  assert.match(r.message, /^Added c13-move-the-player-to-the-top, c14-make-the-weather-tile-twice-as\. Not in the list: p9\./)
+  assert.match(r.message, new RegExp(`^Added ${n()}-move-the-player-to-the-top, ${n(1)}-make-the-weather-tile-twice-as\\. Not in the list: p9\\.`))
   const { cases } = loadCases(s.casesDir)
-  assert.ok(cases.some(c => c.id === 'c13-move-the-player-to-the-top' && c.must[0] === 'calls move_window'))
-  assert.equal(statSync(join(s.casesDir, 'c13-move-the-player-to-the-top.json')).mode & 0o777, 0o600)
+  assert.ok(cases.some(c => c.id === `${n()}-move-the-player-to-the-top` && c.must[0] === 'calls move_window'))
+  assert.equal(statSync(join(s.casesDir, `${n()}-move-the-player-to-the-top.json`)).mode & 0o777, 0o600)
   // The offer is cleared: the same call cannot add them twice.
   assert.match((await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'call-2' })).message, /no list from the last 24 hours/)
   // And a fresh list does not offer them again.
@@ -323,7 +327,7 @@ test('writeCase refuses an existing name atomically; nextNumber counts the shipp
   assert.equal(JSON.parse(readFileSync(join(dir, 'c13-x.json'), 'utf8')).request, 'old')
   assert.deepEqual(readdirSync(dir), ['c13-x.json'])
   // An empty folder whose seeds were never copied: the next number is past the shipped ones.
-  assert.equal(nextNumber(tmp(), SEED_CASES.map(c => c.id)), SEED_CASES.length + 1)
+  assert.equal(nextNumber(tmp(), SEED_CASES.map(c => c.id)), NEXT)
 })
 
 test('the list never copies the shipped cases into an empty folder, and still treats them as existing', async () => {
@@ -332,7 +336,7 @@ test('the list never copies the shipped cases into an empty folder, and still tr
   await s.tools.get('adversary_candidates').execute({}, { agent: s.dan })
   assert.equal(existsSync(s.casesDir), false)
   const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'c1' })
-  assert.match(r.message, new RegExp(`Added c${SEED_CASES.length + 1}-move-the-player`))
+  assert.match(r.message, new RegExp(`Added ${n()}-move-the-player`))
 })
 
 test('signature: a multi-tool rule is order-free, and one naming verify keeps the guard', () => {

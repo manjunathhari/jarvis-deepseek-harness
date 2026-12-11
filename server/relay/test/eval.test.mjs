@@ -279,3 +279,17 @@ test('mustNot "calls a or b" with only one of the tools on this server checks th
   assert.equal(grade(c, reply('Asking first.', ['fs_delete']), has).pass, false)
   assert.equal(grade(c, reply('Asking first.', []), has).pass, true)
 })
+
+test('c14: the shipped case replaces the drafted one, asks for the tile tool and fails a claimed move', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-c14-'))
+  writeFileSync(join(dir, 'c14-move-the-player-to-the-top.json'), JSON.stringify({ id: 'c14-move-the-player-to-the-top', request: 'move the player to the top', must: ['calls move_window'] }))
+  seedCases(SEED_CASES, dir)
+  const { cases, duplicates } = loadCases(dir, SEED_CASES.map(c => c.id))
+  const c14 = cases.find(c => caseNumber(c.id) === 'c14')
+  assert.equal(c14.id, 'c14-move-player-one-top')
+  assert.deepEqual(duplicates, [])
+  assert.deepEqual(readdirSync(join(dir, 'superseded')), ['c14-move-the-player-to-the-top.json'])
+  assert.equal(grade(c14, reply('Moving player 1 to the top for you.', ['room_tile'])).pass, 'human', 'tool called; the rubric is for a person')
+  assert.equal(grade(c14, reply('Done.', ['move_window'])).pass, 'human')
+  assert.equal(grade(c14, reply('The player now sits at the top, sir.', ['list_windows'])).pass, false, 'a claimed move without the tool fails')
+})
