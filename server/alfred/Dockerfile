@@ -31,6 +31,14 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && npm cache clean --force \
     && useradd --create-home --uid 10003 alfred \
     && mkdir -p /work && chown alfred:alfred /work
+# His code map (code-review-graph, MIT): every package pinned by hash, wheels only, no embedding
+# extras (those would download models or call cloud APIs). The worker builds and updates the
+# map; see src/codemap.ts.
+COPY codemap-requirements.txt /opt/alfred/codemap-requirements.txt
+RUN python3 -m venv /opt/codemap \
+    && /opt/codemap/bin/pip install --no-cache-dir --disable-pip-version-check --require-hashes --only-binary=:all: -r /opt/alfred/codemap-requirements.txt \
+    && ln -s /opt/codemap/bin/code-review-graph /usr/local/bin/code-review-graph \
+    && code-review-graph --version
 COPY --from=worker /out/jarvis-alfred-worker-*.tgz /opt/alfred/jarvis-alfred-worker.tgz
 COPY profile/ /opt/alfred/profile/
 # His playbooks, as DSH skills (the skill tool), and the screenshot helper.

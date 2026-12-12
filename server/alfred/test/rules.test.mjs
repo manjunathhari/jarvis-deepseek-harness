@@ -236,7 +236,9 @@ test('the prompt asks for pipefail, helpers for reading, deciding within the pla
   assert.match(ALFRED_PROMPT, /never a question: name it in the receipt and finish/)
   assert.match(ALFRED_PROMPT, /Your brief tells you the money and the minutes left/)
   for (const sec of PLAN_SECTIONS) assert.ok(ALFRED_PROMPT.includes(sec), sec)
-  assert.ok(ALFRED_PROMPT.length < 8800, `prompt is ${ALFRED_PROMPT.length} characters`)
+  assert.match(ALFRED_PROMPT, /code-review-graph/)
+  assert.match(ALFRED_PROMPT, /detect-changes --base main --brief/)
+  assert.ok(ALFRED_PROMPT.length < 9400, `prompt is ${ALFRED_PROMPT.length} characters`)
 })
 
 test('stale jobs: only a discussion idle past the limit; never a plan waiting for the user, a build, a PR or a question', async () => {

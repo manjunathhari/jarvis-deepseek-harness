@@ -39,6 +39,7 @@ import {
 } from './rules.js'
 import { cgroupUse } from './cgroup.js'
 import { warm, type WarmResult } from './warm.js'
+import { CodeMap, countCall, countsLine, emptyCounts, type MapResult, type WorkCounts } from './codemap.js'
 import { addCmd, addHelper, addRun, describeCall, emptyBoard, failureOf, helperAction, helperDone, helpersReceipt, renameHelper, tailLines, todosFrom, type Board } from './board.js'
 import { checksToRun, fixBrief, MAX_CHECKS, receiptSection, sameCheck, verdict, type CheckRun } from './verify.js'
 
@@ -69,6 +70,8 @@ interface Approval { version: number; sha256: string; branch: string; trusted?: 
 interface Job {
   id: string
   request: string
+  /** How he found his way around (reads, searches, code-map lookups): the receipt reports it. */
+  counts?: WorkCounts
   context?: string
   state: JobState
   note: string
@@ -139,6 +142,8 @@ interface Settings {
   staleReviewHours: number
   /** The build starts in a fresh session with the plan and a handoff note, not the whole discussion (ALFRED_FRESH_BUILD, 1). */
   freshBuild: boolean
+  /** The code map (code-review-graph) built with each checkout and kept current; ALFRED_CODE_MAP=0 turns it off. */
+  codeMap: boolean
 }
 
 const num = (v: string | undefined, fallback: number) => (v !== undefined && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : fallback)
@@ -162,6 +167,7 @@ function readSettings(): Settings {
     staleHours: Math.max(1, num(process.env.ALFRED_STALE_HOURS, 12)),
     staleReviewHours: Math.max(1, num(process.env.ALFRED_STALE_REVIEW_HOURS, 72)),
     freshBuild: (process.env.ALFRED_FRESH_BUILD ?? '1') !== '0',
+    codeMap: (process.env.ALFRED_CODE_MAP ?? '1') !== '0',
   }
 }
 
@@ -191,9 +197,22 @@ export function apply(ctx: Context): void {
   /** Each job's warm setup (dependencies), started with the checkout; a build waits for it. */
   const setups = new Map<string, Promise<WarmResult | undefined>>()
   const cacheDir = join(s.work, 'cache')
+  const codeMap = new CodeMap({ enabled: s.codeMap })
+  /** Each job's first code-map build, started with the checkout beside the warm setup. */
+  const maps = new Map<string, Promise<MapResult>>()
+  function mapAudit(j: Job, what: string, r: MapResult): MapResult {
+    if (!r.ok || what === 'build') audit(j.id, { event: 'map', what, ok: r.ok, ms: r.ms, ...(r.error ? { error: r.error } : {}) })
+    return r
+  }
+  /** Keep the map current after anything changed the code (an edit, a stash, a new branch). */
+  function refreshMap(j: Job): void {
+    if (!codeMap.enabled) return
+    void codeMap.refresh(repoOf(j.id)).then(r => mapAudit(j, 'update', r))
+  }
   function setupOf(j: Job): Promise<WarmResult | undefined> {
     let p = setups.get(j.id)
     if (p === undefined) {
+      if (codeMap.enabled && !maps.has(j.id)) maps.set(j.id, codeMap.build(repoOf(j.id)).then(r => mapAudit(j, 'build', r)))
       p = warm(repoOf(j.id), cacheDir, j.id)
         .then(r => {
           audit(j.id, { event: 'setup', node: r.node, cargo: r.cargo, problems: r.problems, ms: r.ms })
@@ -388,6 +407,7 @@ export function apply(ctx: Context): void {
       emit(j, { kind: 'refused', text: `${who === 'alfred' ? '' : `${who}: `}${exec.name}: ${why}` })
       return why
     }
+    countCall(j.counts ??= emptyCounts(), exec.name, args)
     if (exec.name === 'bash') {
       cmdStarts.set(callKey(who, exec), Date.now())
       if (cmdStarts.size > 200) cmdStarts.delete(cmdStarts.keys().next().value!)
@@ -423,6 +443,8 @@ export function apply(ctx: Context): void {
   }
 
   function noteResult(j: Job, who: string, exec: Exec, result: { isError: boolean; content: unknown }): void {
+    // Whoever changed the code (Alfred or a helper, any mode), the map follows it.
+    if (!result.isError && changesCode(exec.name, argsOf(exec))) refreshMap(j)
     // Every shell command's duration goes in the audit log (and, while building, on the board).
     let ms: number | undefined
     if (exec.name === 'bash') {
@@ -827,7 +849,7 @@ export function apply(ctx: Context): void {
       const t = await gateTotals(j)
       if (t !== undefined) {
         j.buildBase = t
-        audit(j.id, { event: 'build.start', tokens: t.tokens, usd: t.usd, ...(j.planCost ? { planTokens: j.planCost.tokens, planUsd: j.planCost.usd, planMinutes: j.planCost.minutes } : {}) })
+        audit(j.id, { event: 'build.start', tokens: t.tokens, usd: t.usd, ...(j.counts ? { counts: { ...j.counts } } : {}), ...(j.planCost ? { planTokens: j.planCost.tokens, planUsd: j.planCost.usd, planMinutes: j.planCost.minutes } : {}) })
       }
     }
     // A verify round keeps the finished build's receipt: any real change clears it (guardCall).
@@ -846,6 +868,8 @@ export function apply(ctx: Context): void {
       const r = await setupOf(j)
       setupNote = r === undefined ? '\n\nThe warm setup failed: install what you need yourself.'
         : r.problems.length > 0 ? `\n\nThe warm setup had problems (install these yourself): ${r.problems.join('; ')}` : ''
+      const m = await maps.get(j.id)
+      if (m !== undefined && !m.ok) setupNote += `\n\nThe code map could not be built (${m.error ?? 'unknown error'}): find your way with grep instead.`
       if (stateOf(j) === 'cancelled') return
     }
     j.buildStarted ??= Date.now()
@@ -1117,7 +1141,7 @@ export function apply(ctx: Context): void {
       `## Files changed\n\`\`\`\n${f.files || '(none)'}\n\`\`\``,
       `## Commits\n${f.commits ? f.commits.split('\n').map(l => `- ${l}`).join('\n') : '(none)'}`,
       f.dirty ? `Uncommitted changes left in the checkout:\n\`\`\`\n${f.dirty.slice(0, 2000)}\n\`\`\`` : '',
-      `## Time and cost\n${f.minutes} minutes building; ${f.cost} for the whole job.${split ? `\n\n${split}` : ''}`,
+      `## Time and cost\n${f.minutes} minutes building; ${f.cost} for the whole job.${split ? `\n\n${split}` : ''}${j.counts ? `\n\n${countsLine(j.counts)}` : ''}`,
       `## Branch\n${a.branch}`,
       `## Pull request\n${j.pr ? j.pr.url : partial ? 'not opened' : 'opening...'}`,
       `## Audit log\nServer: Dan's jarvis-alfred/jobs/${j.id}/audit.log (Alfred's tool calls) and alfred-gate's audit.log (model calls, pushes), tagged ${j.id}.`,
@@ -1342,6 +1366,7 @@ export function apply(ctx: Context): void {
         audit(j.id, { event: 'stash', reason: 'changes made before approval were set aside' })
       }
       await git(j.id, ['checkout', '--quiet', '-b', a.branch])
+      refreshMap(j)  // the stash took back what was changed while discussing
     }
     setState(j, 'approved', `plan v${a.version} approved`)
     void build(j, amendment ? 'amendment' : 'plan').catch(e => stopWithPartial(j, `build stopped: ${errorText(e)}`))
