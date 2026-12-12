@@ -68,7 +68,7 @@ import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { REMINDER_DEFAULTS, REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
 import { NOTIFY_KINDS, NotificationCenter, type NotifyRecord } from './notifications.js'
 import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
-import { localDate } from './scheduler.js'
+import { localDate, localParts } from './scheduler.js'
 import type { TaskStatus } from './scheduler.js'
 import { WORK_MAP_RULES, WorkMapStore, registerWorkMapTools, scheduleCheck, type WorkMapHost } from './work-map.js'
 import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handleRoomEvent, plain, registerMorningTools, type Device, type Room, type RoomBridge, type RoomEvent } from './morning.js'
@@ -77,7 +77,7 @@ import { createReader } from './lookout/read.ts'
 import { createFetcher } from './lookout/net.ts'
 import { BrowserEyes } from './lookout/capture.ts'
 import { guardText } from './lookout/guard.ts'
-import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength, withMissions } from './review.js'
+import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength, withMissions, withWeek } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
 import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from './evidence.js'
 import { ERROR_RULES, ErrorBook, echoes, registerErrorTools, takeReport } from './errors.js'
@@ -92,10 +92,11 @@ import { ChangeJournal } from './changes.js'
 import { cgroupUse } from './cgroup.js'
 import { FIRST_WORD_BUDGET_MS } from './performance.js'
 import { buildChecks } from './health.js'
-import { SEED_CASES, isolatedRunner, registerEvalTools, type EvalHandle } from './eval.js'
+import { SEED_CASES, isolatedRunner, listRuns, readRun, registerEvalTools, type EvalHandle, type EvalRun } from './eval.js'
 import { ADVERSARY_RULES, registerAdversaryTools } from './adversary.js'
-import { apprenticePrompt, registerApprenticeTools } from './apprentice.js'
-import { missionDueLinesFrom, missionPrompt, registerMissionTools } from './missions.js'
+import { apprenticePrompt, listSkills, registerApprenticeTools } from './apprentice.js'
+import { loadStore as loadMissions, missionDueLinesFrom, missionPrompt, registerMissionTools } from './missions.js'
+import { WEEK_DAY, weekLines } from './quality-week.js'
 import { registerHistoryTools } from './history.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 import { LIST_OPEN_LINE, Listing, NOTED_MARK, VOICE_TURN_RULES, finishNow, readBackRequest } from './listing.js'
@@ -989,7 +990,9 @@ export function apply(ctx: Context): void {
       const r = await morning.review(device, length)
       const read = localHelp === undefined ? r : localHelp.polish(r)
       // Missions due soon go right after the weather (missions.ts missionDueLines); none, nothing said.
-      return missionsOn ? withMissions(read, missionDueLinesFrom(missionsDir, localDate(morningZone(), Date.now()))) : read
+      const now = Date.now()
+      const withDue = missionsOn ? withMissions(read, missionDueLinesFrom(missionsDir, localDate(morningZone(), now))) : read
+      return localParts(morningZone(), now).weekday === WEEK_DAY ? withWeek(withDue, weekOfLoop(now)) : withDue
     },
     show: device => roomOps.show(device),
     play: async (channel, device) => {
@@ -2243,6 +2246,14 @@ export function apply(ctx: Context): void {
   // case touches nothing (no window, file, memory, chat line or activity-log entry).
   let evalHandle: EvalHandle | undefined
   const evalHome = process.env.JARVIS_EVAL_DIR ?? join(settings.dshHome, 'jarvis-eval')
+  /** Monday's "what moved" (quality-week.ts): read from the stores on disk, each module only when it is on. */
+  const weekOfLoop = (now: number): string[] => {
+    const runsDir = join(evalHome, 'runs')
+    const runs = loop.eval ? listRuns(runsDir).slice(0, 60).flatMap(n => { const r = readRun(runsDir, n); return r === undefined ? [] : [r as EvalRun] }) : undefined
+    let missions
+    try { missions = missionsOn ? loadMissions(missionsDir) : undefined } catch { missions = undefined }
+    return weekLines({ now, loop, ...(missions ? { missions } : {}), ...(runs ? { runs } : {}), ...(apprenticeOn ? { skills: listSkills(skillsDir) } : {}) })
+  }
   if (loop.eval) {
     evalHandle = registerEvalTools(ctx, {
       dir: join(evalHome, 'cases'),
