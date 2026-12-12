@@ -1997,8 +1997,12 @@ if (process.env.JARVIS_PHONE_TOKEN) {
   await check('history: one chat for PC and phone; a reopened phone gets it back in order, and the PC gets the phone\'s lines pushed', async () => {
     const reopened = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
     await reopened.next(x => x.type === 'ready')
-    // The PC has synced, so new lines from the phone are sent to it as they are kept.
-    await history(c)
+    // The PC (offline since the check above; a second connection here, closed again below) has
+    // synced, so new lines from the phone are sent to it as they are kept.
+    const pcWs = await connect(token)
+    const pc = makeClient(pcWs)
+    await pc.next(x => x.type === 'ready')
+    await history(pc)
     const said = []
     for (let i = 1; i <= 5; i++) {
       const requestId = randomUUID()
@@ -2007,7 +2011,9 @@ if (process.env.JARVIS_PHONE_TOKEN) {
       assert.equal(end.status, 'completed')
       said.push(requestId)
     }
-    const pushed = await c.next(f => f.type === 'history' && f.lines.some(l => l.id === `${said.at(-1)}:dan`), 5_000)
+    const pushed = await pc.next(f => f.type === 'history' && f.lines.some(l => l.id === `${said.at(-1)}:dan`), 5_000)
+    pcWs.close()
+    await new Promise(r => setTimeout(r, 500))
     assert.ok(pushed.lines.every(l => l.device === 'phone-test'), 'the PC is sent the phone\'s new lines')
     assert.equal(pushed.lines.find(l => l.id === `${said.at(-1)}:dan`).device, 'phone-test')
     const h = await history(reopened)
