@@ -199,7 +199,11 @@ export function apply(ctx: Context): void {
   /** Each job's warm setup (dependencies), started with the checkout; a build waits for it. */
   const setups = new Map<string, Promise<WarmResult | undefined>>()
   const cacheDir = join(s.work, 'cache')
-  const codeMap = new CodeMap({ enabled: s.codeMap })
+  /** Shell commands (and worker checks) running in each job: the map waits for them before a background update. */
+  const runningIn = new Map<string, number>()
+  const running = (id: string, d: number) => { const n = Math.max(0, (runningIn.get(id) ?? 0) + d); if (n === 0) runningIn.delete(id); else runningIn.set(id, n) }
+  const jobOfRepo = (repo: string) => [...jobs.values()].find(x => repoOf(x.id) === repo)?.id
+  const codeMap = new CodeMap({ enabled: s.codeMap, busy: repo => { const id = jobOfRepo(repo); return id !== undefined && (runningIn.get(id) ?? 0) > 0 } })
   /** Each job's first code-map build, started with the checkout (beside the warm setup), and its result once known. */
   const maps = new Map<string, Promise<MapResult>>()
   const mapDone = new Map<string, MapResult>()
@@ -220,8 +224,8 @@ export function apply(ctx: Context): void {
   /** Keep the map current after anything changed the code (an edit, a stash, a new branch). */
   function refreshMap(j: Job): void {
     if (!codeMap.enabled) return
-    void codeMap.refresh(repoOf(j.id)).then(r => mapAudit(j, 'update', r))
-      .catch(e => audit(j.id, { event: 'map', what: 'update', ok: false, error: errorText(e) }))
+    // Lazy: the map is marked stale and updated when asked, after a quiet minute, or before the brief.
+    codeMap.markStale(repoOf(j.id), r => { mapAudit(j, 'update', r) })
   }
   /** One line for a brief when the map is not there to ask (off, still building, failed, behind). */
   function mapNote(j: Job): string {
@@ -246,16 +250,19 @@ export function apply(ctx: Context): void {
    * answer is in front of Alfred before his first step, whether or not he thinks to ask.
    */
   async function planImpact(j: Job, plan: string, capMs = 45_000): Promise<string> {
-    if (!codeMap.enabled || !mapDone.get(j.id)?.ok) return ''
+    if (!codeMap.enabled) return ''
+    const stats = j.mapStats ??= emptyMapStats()
+    if (!mapDone.get(j.id)?.ok) { stats.brief = 'no map answer (the map was not built)'; return '' }
     const repo = repoOf(j.id)
     const files = planFiles(plan, p => existsSync(join(repo, p)))
-    if (files.length === 0) return ''
+    if (files.length === 0) { stats.brief = 'no map answer (the plan names no existing files)'; return '' }
     // One cap for the whole step (the update after the stash, then the question): the brief never waits longer.
     let timer: NodeJS.Timeout | undefined
-    const step = (async () => { await codeMap.idle(repo, capMs); return askMap(mapReader, repo, 'impact', files.join(' '), capMs) })()
+    const step = (async () => { await codeMap.fresh(repo, capMs); return askMap(mapReader, repo, 'impact', files.join(' '), capMs) })()
     const r = await Promise.race([step, new Promise<undefined>(res => { timer = setTimeout(() => res(undefined), capMs) })])
     clearTimeout(timer)
     audit(j.id, { event: 'map', what: 'plan-impact', ok: r?.ok ?? false, ms: r?.ms ?? capMs, files: files.length, ...(r === undefined ? { error: 'timed out' } : {}) })
+    stats.brief = r === undefined ? `no map answer (it took over ${Math.round(capMs / 1000)} s)` : r.ok ? `the map's impact of ${files.length} plan file${files.length === 1 ? '' : 's'} was included (${(r.ms / 1000).toFixed(1)} s)` : `no map answer (${r.text.slice(0, 80)})`
     if (!r?.ok) return ''
     const behind = codeMap.isBehind(repo) ? ' The map is behind the latest edit, so trust the files where they differ.' : ''
     return `\n\nFrom the code map (the worker asked it: impact of the plan's files ${files.join(', ')}).${behind} Open just these lines; ask code_map for more (callers, tests, search):\n${r.text.slice(0, 4000)}`
@@ -462,6 +469,7 @@ export function apply(ctx: Context): void {
     countCall(j.counts ??= emptyCounts(), exec.name, args)
     if (exec.name === 'bash') {
       cmdStarts.set(callKey(who, exec), Date.now())
+      running(j.id, 1)
       if (cmdStarts.size > 200) cmdStarts.delete(cmdStarts.keys().next().value!)
     }
     if (exec.name === 'subagent') {
@@ -504,6 +512,7 @@ export function apply(ctx: Context): void {
       const key = callKey(who, exec)
       const started = cmdStarts.get(key)
       cmdStarts.delete(key)
+      if (started !== undefined) running(j.id, -1)
       if (started !== undefined) {
         ms = Date.now() - started
         audit(j.id, { event: 'cmd', ...(who !== 'alfred' ? { by: who } : {}), cmd: String(argsOf(exec).command ?? '').slice(0, 120), ms, ok: !result.isError })
@@ -703,6 +712,7 @@ export function apply(ctx: Context): void {
         j.mode = 'closed'
         setState(j, 'done', 'answered')
         audit(j.id, { event: 'ask.answered', chars: out.text.length })
+        codeMap.drop(repoOf(j.id))
         rmSync(repoOf(j.id), { recursive: true, force: true })
       }
     } catch (e) {
@@ -738,7 +748,7 @@ export function apply(ctx: Context): void {
       async execute(args) {
         if (!codeMap.enabled) return { ok: false, message: 'The code map is off in this box: grep instead.' }
         const repo = repoOf(j.id)
-        await codeMap.idle(repo, 15_000)
+        await codeMap.fresh(repo, 30_000)
         const r = await askMap(mapReader, repo, String(args.ask ?? '').trim(), String(args.target ?? ''))
         // After a failed update the answer comes from the older map: say so.
         const behind = r.ok && codeMap.isBehind(repo) ? 'Note: the map is behind your latest edit (its update failed), so trust the files where they differ.\n' : ''
@@ -954,7 +964,7 @@ export function apply(ctx: Context): void {
       // The map gets a short wait (it is usually long done); the plan's impact goes in the brief.
       await mapReady(j, 20_000)
       setupNote += mapNote(j)
-      if (kind === 'plan') setupNote += await planImpact(j, plan, 30_000)
+      if (kind === 'plan') setupNote += await planImpact(j, plan, 60_000)
       if (stateOf(j) === 'cancelled') return
     }
     j.buildStarted ??= Date.now()
@@ -1107,7 +1117,9 @@ export function apply(ctx: Context): void {
 
   /** One plan check in the checkout, with the same environment as Alfred's shell; the whole process group is stopped on a timeout. */
   function runCheck(j: Job, cmd: string, timeoutMs: number): Promise<CheckRun> {
-    return new Promise(resolve => {
+    // The map's background update waits while the worker's own checks run.
+    running(j.id, 1)
+    return new Promise<CheckRun>(resolve => {
       const started = Date.now()
       const shell = existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'
       const child = spawn(shell, ['-c', cmd], {
@@ -1139,7 +1151,7 @@ export function apply(ctx: Context): void {
       child.on('close', code => done(code))
       // The shell has exited: a short drain for its output, then done even if a grandchild holds the pipes.
       child.on('exit', code => { setTimeout(() => done(code), 250).unref?.() })
-    })
+    }).finally(() => running(j.id, -1))
   }
 
   /**
