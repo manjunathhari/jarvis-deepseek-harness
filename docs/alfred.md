@@ -303,8 +303,29 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   picture of a page he serves inside his box and reports the page's errors, so UI
   work gets before and after pictures. The firewall still applies: only the
   internet, never the server's own services.
-- **Playbook skills.** `test-first`, `systematic-debugging`, `self-review` and
-  `ui-screenshots` (in `server/alfred/skills/`) are DSH skills he loads when they fit.
+- **Playbook skills.** `test-first`, `systematic-debugging`, `self-review`,
+  `ui-screenshots` and `code-map` (in `server/alfred/skills/`) are DSH skills he loads when they fit.
+- **Code map.** [code-review-graph](https://github.com/tirth8205/code-review-graph) 2.4.0
+  (MIT; every Python package pinned by hash in `server/alfred/codemap-requirements.txt`,
+  no embedding extras, so no model downloads and no network) holds a graph of his checkout:
+  functions, imports, calls and tests, TypeScript and Rust included. Nobody updates it by
+  hand: the worker builds it with each job's checkout (beside the warm setup), updates it
+  when the build starts (after the stash) and after every edit Alfred or a helper makes
+  (`src/codemap.ts`; calls never overlap, a burst of edits folds into one update of ~4 s,
+  a failed or lock-busy update is tried once more, full builds take turns across jobs, two
+  parser processes). Edits count whether the command then failed or not, and shell writes
+  such as `sed -i`, `find -delete` and `sort -o` count too. Question jobs get a map as well.
+  The worker holds `.code-review-graph/.alfred-lock` exclusively while writing, and
+  `/usr/local/bin/code-review-graph` (a wrapper around `/opt/codemap`) makes Alfred's lookups
+  wait for it (up to 15 s), so a lookup never reads a half-updated map. Alfred's own `build`,
+  `update`, `install`, `watch`, `serve` and the like are refused by the guard. The map lives
+  in the checkout's `.code-review-graph/`, kept out of git three ways (the tool's `.gitignore`,
+  the worker's own, and `.git/info/exclude`). His brief says when the map is off, still
+  building or behind. Alfred asks it with `impact`, `query callers_of/importers_of/tests_for`,
+  `search` and `detect-changes`. It cannot see links made by name (tool names, app
+  frames): the notes' recipes still cover those. `ALFRED_CODE_MAP=0` turns it off. The
+  receipt's "Finding the way" line counts code-map lookups, file reads, searches and shell
+  commands over the whole job, so jobs with and without the map can be compared.
 - **Model per plan.** A plan may add `## Model` (pro or flash; on Claude, haiku, sonnet or opus). The build runs
   on it; the approval card shows it, so it is approved with the plan's hash. Without
   it, `ALFRED_MODEL`.
@@ -421,6 +442,7 @@ redeploys keep it. To renew the token, run the command again and redeploy.
 | `ALFRED_JOB_BUDGET_CEILING_USD` | alfred-gate | 40: no job's total above this |
 | `ALFRED_MEMORY_TOKEN` | project env | random, 24+ characters; his work memory is off until it is set |
 | `ALFRED_JOB_MAX_MINUTES` | both | 180 |
+| `ALFRED_CODE_MAP` | alfred | 1: the code map (code-review-graph) is built and kept current per job; 0 turns it off |
 | `ALFRED_MAX_ROUNDS` | jarvis | 6 |
 | `ALFRED_AUTO_MERGE` | jarvis | 0; 1 allows trusted jobs to merge once all checks pass |
 | `ALFRED_GOAL_ROUNDS` | alfred | 30 DSH goal rounds per build |

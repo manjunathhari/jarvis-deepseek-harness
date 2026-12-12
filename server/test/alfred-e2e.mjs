@@ -167,6 +167,9 @@ await check('3. the user approves: plan.approved.md has the hash; a new branch, 
   const receipt = readFileSync(file('j1', 'receipt.md'), 'utf8')
   for (const s of ['## Steps', '## Tests', '## Agents used', '## Files changed', '## Commits', '## Time and cost', '## Branch', '## Pull request', '## Audit log']) assert.ok(receipt.includes(s), s)
   assert.match(receipt, /sketch\.js/)
+  assert.match(receipt, /Finding the way: \d+ code-map lookups, \d+ file reads, \d+ searches, \d+ shell commands/)
+  // With code-review-graph on PATH (E2E_CODEMAP=1), the worker built j1's map with the checkout.
+  if (process.env.E2E_CODEMAP === '1') assert.match(readFileSync(file('j1', 'audit.log'), 'utf8'), /"event":"map","what":"build","ok":true/)
   assert.match(receipt, /https:\/\/github\.com\/owner\/repo\/pull\/42/)
   const pr = (await github()).prs[0]
   assert.equal(pr.head.ref, 'alfred/j1-dark-mode-for-the-sketch-pad')

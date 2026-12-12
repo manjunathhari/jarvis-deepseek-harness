@@ -31,6 +31,15 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && npm cache clean --force \
     && useradd --create-home --uid 10003 alfred \
     && mkdir -p /work && chown alfred:alfred /work
+# His code map (code-review-graph, MIT): every package pinned by hash, wheels only, no embedding
+# extras (those would download models or call cloud APIs). The worker builds and updates the
+# map; see src/codemap.ts.
+COPY codemap-requirements.txt /opt/alfred/codemap-requirements.txt
+RUN python3 -m venv /opt/codemap \
+    && /opt/codemap/bin/pip install --no-cache-dir --disable-pip-version-check --require-hashes --only-binary=:all: -r /opt/alfred/codemap-requirements.txt \
+    && /opt/codemap/bin/code-review-graph --version
+# What Alfred runs: the tool behind a wait for the worker's write lock (see the script).
+COPY code-review-graph.sh /usr/local/bin/code-review-graph
 COPY --from=worker /out/jarvis-alfred-worker-*.tgz /opt/alfred/jarvis-alfred-worker.tgz
 COPY profile/ /opt/alfred/profile/
 # His playbooks, as DSH skills (the skill tool), and the screenshot helper.
@@ -38,7 +47,7 @@ COPY skills/ /opt/alfred/skills/
 COPY alfred-screenshot.cjs /usr/local/bin/alfred-screenshot
 COPY entrypoint.sh /usr/local/bin/alfred-entrypoint
 COPY start.sh /usr/local/bin/alfred-start
-RUN chmod +x /usr/local/bin/alfred-entrypoint /usr/local/bin/alfred-start /usr/local/bin/alfred-screenshot
+RUN chmod +x /usr/local/bin/alfred-entrypoint /usr/local/bin/alfred-start /usr/local/bin/alfred-screenshot /usr/local/bin/code-review-graph
 ENV DSH_HOME=/work/dsh \
     ALFRED_WORK=/work \
     DSH_PERMISSION_MODE=danger-full-access \

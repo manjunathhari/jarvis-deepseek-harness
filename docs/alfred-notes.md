@@ -4,6 +4,7 @@ Short notes Alfred keeps for his later jobs on this repository. He reads them at
 every job and updates them in his own pull requests. Keep each line short and true; nothing secret.
 
 ## Codebase map (open these first; don't explore)
+For what calls what, what a change touches and which tests reach it, ask `code-review-graph` (the code-map skill); this list is the quick layout.
 Each feature has its own `docs/<feature>.md` that says how it works: read that one before the code.
 - Dan's brain plugin, `server/relay/src/` (TypeScript, runs inside DSH): `index.ts` wires everything
   (tool registration, house-rule sections, frames to the apps; large, so grep it and don't read it whole).

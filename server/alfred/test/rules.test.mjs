@@ -138,6 +138,13 @@ test('the developer loop: what counts as a change, and a failed run', () => {
   assert.equal(changesCode('bash', { command: 'echo "// x" >> sketch.js && git commit -qam fix' }), true)
   assert.equal(changesCode('bash', { command: 'npm install left-pad' }), true)
   assert.equal(changesCode('bash', { command: "sed -i 's/a/b/' x.js" }), true)
+  // Looking commands that write with certain flags (DeepSeek's review of PR 145).
+  for (const c of ["sed -Ei 's/a/b/' f.ts", "sed --in-place 's/a/b/' f.ts", "sed -i.bak 's/a/b/' f.ts", "find . -name '*.ts' -delete", 'find . -name x -exec rm {} +', 'sort -o out.txt in.txt', 'uniq in.txt out.txt', "grep -l x src | xargs sed -i 's/x/y/'"]) {
+    assert.equal(changesCode('bash', { command: c }), true, c)
+  }
+  for (const c of ["sed -n '1,40p' f.ts", "find . -name '*.ts'", 'sort in.txt', 'uniq in.txt', 'grep -rn x src | sort | uniq -c']) {
+    assert.equal(changesCode('bash', { command: c }), false, c)
+  }
   assert.equal(failedRun('ok\n', false), false)
   assert.equal(failedRun('not ok 1\n[exit code: 1]', false), true)
   assert.equal(failedRun('boom', true), true)
@@ -147,6 +154,8 @@ test('the plan\'s own checks count as test runs (a docs-only job, a repo with no
   const docs = plan.replace('## Tests\n`npm test`\n', '## Tests\nNo suite covers docs. Checks:\n- `git diff --stat`\n- `grep -n "went live on 6 December" docs/alfred.md`\n\n```sh\n$ node --test server/alfred/test\n```\n')
   assert.equal(checkPlan('j3', docs).ok, true)
   assert.deepEqual(planTestCommands(docs), ['node --test server/alfred/test', 'git diff --stat', 'grep -n "went live on 6 December" docs/alfred.md'])
+  const prose = plan.replace('## Tests\n`npm test`\n', '## Tests\n- `npm test`\n- `./run.sh`\n\nThis tool touches no app, so no `fake-pc.mjs` row is needed.\n')
+  assert.deepEqual(planTestCommands(prose), ['npm test', './run.sh'])
   const checks = planTestCommands(docs)
   assert.equal(isTestRun('grep -n "went live on 6 December" docs/alfred.md', checks), true)
   assert.equal(isTestRun('cd /work/repo && git diff --stat', checks), true)
@@ -236,7 +245,9 @@ test('the prompt asks for pipefail, helpers for reading, deciding within the pla
   assert.match(ALFRED_PROMPT, /never a question: name it in the receipt and finish/)
   assert.match(ALFRED_PROMPT, /Your brief tells you the money and the minutes left/)
   for (const sec of PLAN_SECTIONS) assert.ok(ALFRED_PROMPT.includes(sec), sec)
-  assert.ok(ALFRED_PROMPT.length < 8800, `prompt is ${ALFRED_PROMPT.length} characters`)
+  assert.match(ALFRED_PROMPT, /code-review-graph/)
+  assert.match(ALFRED_PROMPT, /detect-changes --base main --brief/)
+  assert.ok(ALFRED_PROMPT.length < 9400, `prompt is ${ALFRED_PROMPT.length} characters`)
 })
 
 test('stale jobs: only a discussion idle past the limit; never a plan waiting for the user, a build, a PR or a question', async () => {

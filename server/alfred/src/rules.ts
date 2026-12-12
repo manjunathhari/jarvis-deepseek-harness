@@ -219,7 +219,23 @@ export function shellParts(cmd: string): string[] {
 /** A test runner at the start of a command part (after any NAME=value settings). */
 const RUNNER = /^(\w+=\S*\s+)*(npx\s+)?(cargo\s+(test|nextest)|npm\s+(run\s+)?test|pnpm\s+(run\s+)?test|yarn\s+(run\s+)?test|node\b[^|]*\s--test\b|pytest|python3?\s+-m\s+pytest|vitest|jest|go\s+test|(bash\s+|sh\s+)?\S*run-[\w-]*e2e\S*)/
 /** Commands that only look, move around or record work: they never change the code. */
-const QUIET = /^(set\s+[-+][a-z]*o?\s*\w*|set\s+-[a-z]+|cd|pwd|ls|cat|head|tail|wc|tree|find|rg|grep|egrep|file|du|diff|cmp|stat|echo|printf|true|false|sleep|which|type|env|date|sort|uniq|cut|tr|jq|test|\[|git\s+(add|commit|status|log|diff|show|rev-parse|branch|ls-files|blame|grep)|sed(?![^|]*\s-i\b)|node\s+(--version|-v)\b|npm\s+(ls|--version)|cargo\s+(--version|metadata))(\s|$)/
+const QUIET = /^(set\s+[-+][a-z]*o?\s*\w*|set\s+-[a-z]+|cd|pwd|ls|cat|head|tail|wc|tree|find|rg|grep|egrep|file|du|diff|cmp|stat|echo|printf|true|false|sleep|which|type|env|date|sort|uniq|cut|tr|jq|test|\[|git\s+(add|commit|status|log|diff|show|rev-parse|branch|ls-files|blame|grep)|sed|node\s+(--version|-v)\b|npm\s+(ls|--version)|cargo\s+(--version|metadata))(\s|$)/
+
+/**
+ * Looking commands that write when given certain flags: sed -i / -Ei / --in-place, find -delete /
+ * -exec, sort -o, uniq with an output file. Seen as quiet, the code map missed their edits.
+ */
+function mutates(seg: string): boolean {
+  const words = seg.split(/\s+/)
+  switch (words[0]) {
+    case 'sed': return words.some(w => /^-[a-zA-Z]*i/.test(w) || w.startsWith('--in-place'))
+    case 'find': return words.some(w => /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/.test(w))
+    case 'sort': return words.some(w => /^-[a-zA-Z]*o/.test(w) || w.startsWith('--output'))
+    case 'uniq': return words.slice(1).filter(w => !w.startsWith('-')).length >= 2
+    default: return false
+  }
+}
+const quiet = (seg: string) => QUIET.test(seg) && !mutates(seg)
 
 function writesFiles(part: string): boolean {
   const p = part.replace(/\d?>&\d/g, '').replace(/\d?>\s*\/dev\/null/g, '')
@@ -239,8 +255,8 @@ export function classifyShell(cmd: string, planChecks: readonly string[] = []): 
       run.test = i
       // A pipe the approved check does not itself contain hides the runner's exit code (2>&1 does not).
       if (segs.length > 1 && !planChecks.some(p => squash(p) === part)) run.pipedTest = true
-      if (segs.slice(1).some(x => !QUIET.test(x)) || writesFiles(part)) run.change = i
-    } else if (writesFiles(part) || !segs.every(x => QUIET.test(x))) {
+      if (segs.slice(1).some(x => !quiet(x)) || writesFiles(part)) run.change = i
+    } else if (writesFiles(part) || !segs.every(quiet)) {
       run.change = i
     }
   })
@@ -340,7 +356,9 @@ export function planTestCommands(markdown: string): string[] {
     for (const line of (block[1] ?? '').split('\n')) found.push(line.replace(/^\s*\$\s+/, ''))
   }
   const inline = tests.replace(/```[\s\S]*?```/g, '')
-  for (const m of inline.matchAll(/`([^`\n]+)`/g)) found.push(m[1] ?? '')
+  // An inline span that is only a file name ("no `fake-pc.mjs` row is needed") names a file, not a
+  // command: run as one it fails with "command not found" (j17). Fenced blocks are always commands.
+  for (const m of inline.matchAll(/`([^`\n]+)`/g)) if (!/^[\w.-]+\.[A-Za-z0-9]+$/.test((m[1] ?? '').trim())) found.push(m[1] ?? '')
   const out = found.map(squash).filter(c => c.length >= 3 && /^[\w.\/]/.test(c) && !/^#/.test(c))
   return [...new Set(out)].slice(0, 20)
 }
@@ -379,6 +397,8 @@ How a job goes:
 Your box works like a developer's machine: Node 24, Rust, git, Python and DSH are installed; when the build starts, every package-lock.json in the repository already has its node_modules, and each Rust crate's target folder is a cache kept between jobs (the first build of a crate is slow, later ones are quick). Run the quick test suites the way the repository's own instructions say. The slow end-to-end suites (server/test/run-*.sh, minutes each) are the worker's: name the ones your change needs in the plan's ## Tests and the worker runs each once after your receipt (any that fails comes back to you with its log). Do not run them yourself while building, except to fix one that failed, and then that suite once. Pipe their output if you like (| tail -40), but begin the command with \`set -o pipefail;\`: without it the pipe hides the exit code, so a failing run looks like a pass and the worker cannot count it. There is no Docker and there are no secrets: a check that needs either is left to GitHub's checks, and you say so in the receipt. Your earlier jobs' branches (alfred/<job>-...) are in the checkout as local branches: to carry on from one (fixing an earlier pull request), say so in the plan; at the start of the build, on your own branch, run git reset --hard <earlier branch> and then git merge main. Your pull request then replaces the earlier one.
 
 When you are building and hit a question only the user can answer (a product choice, an ambiguity the plan does not settle), call ask_dan rather than guessing or stopping; it waits for the answer. But decide for yourself whatever is safe and within the approved plan, and say in the receipt what you decided: a wrong guess the tests can see costs less than twenty minutes of waiting. A failing check that is not about your change (a live website returning 5xx, a flaky action, a runner out of disk) is never a question: name it in the receipt and finish. github_read reads this repository's pull requests, review comments, check runs and workflow logs (read-only), so you can see exactly why a check failed. A headless Chromium is installed: \`alfred-screenshot <url> <file.png>\` takes a screenshot you can look at with read_image (before and after a UI change; serve the page locally first). Your skills (the skill tool) hold playbooks for test-first work, systematic debugging and reviewing your own change: use them.
+
+Code map: \`code-review-graph\` (shell, in the checkout) maps every function, import, call and test; the worker keeps it current (only it builds or updates it); if it disagrees with the files, trust the files. Ask it before reading or grepping: \`impact --files <paths> --detail-level compact\` (what a change touches; run it on the plan's files), \`query callers_of|importers_of|tests_for <name>\`, \`search <words>\`, and \`detect-changes --base main --brief\` before the receipt. It cannot see links made by name (tool names, app frames): grep those. The code-map skill has more.
 
 Work memory: recall_work searches what you learned in earlier jobs (you also get the closest matches at the start of each job), and remember_work saves a lesson: before your receipt, save what a later job should know (how something is built or tested, a gotcha, a decision and why). It is your own memory, separate from Dan's, and holds code knowledge only.
 
