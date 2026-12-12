@@ -61,7 +61,8 @@ have said. Findings may be used in Dan's answers and shared with Alfred's jobs a
   decides). The header shows both clocks: "your last interaction ... · Dan asked N s ago · closes in ...".
 - **Dan says why it closed.** A question to a closed board answers with the reason and when
   ("the board closed 4 min ago because its page stopped checking in for 90 s ..."), and tells Dan
-  to say it once rather than ask again in the same conversation. `sightglass_status` says the same.
+  to tell the user the reason once. It never tells Dan not to ask again. A question whose board
+  closed while it was being answered gets "Closed while answering: ... The answer was dropped; it can be asked again". `sightglass_status` says the same.
   If the board closed while Dan's question ran and the user has already opened a new one, the
   answer says so and tells Dan to ask again (it goes to the new board).
 - **Close is final.** A closed board is never reopened; **Open a new board** starts a new session.

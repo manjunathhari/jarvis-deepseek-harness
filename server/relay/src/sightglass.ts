@@ -352,7 +352,7 @@ export class Board {
     }
     this.tick()
     // The user closed it, or it timed out, while the answer was being read: the answer is dropped.
-    if (this.live() !== s) return this.closedAnswer(kind)
+    if (this.live() !== s) return this.closedAnswer(kind, true)
     const whyLine = why === undefined ? undefined : this.safe(this.clean(why, 200))
     const ex: Exchange = {
       seq: s.seq, at: this.now(), kind, question: answer.question, status: answer.status, text: answer.text, redactions: answer.redactions,
@@ -370,11 +370,17 @@ export class Board {
     return { ok: answer.status === 'ok', status: answer.status, kind, session: s.id, text: answer.text, redactions: answer.redactions }
   }
 
-  private closedAnswer(kind: string): AskResult {
+  /**
+   * The answer when no board takes the question. `during`: the board closed while this question
+   * was being answered, so the answer was dropped and may be asked again. Never "do not ask again":
+   * Dan may ask whenever it helps (SIGHTGLASS_RULES); the user is told the reason once.
+   */
+  private closedAnswer(kind: string, during = false): AskResult {
     // A new board is open (the old one closed while this question ran): ask about that one.
     if (this.live() !== undefined) return { ok: false, status: 'closed', kind, text: 'Closed: the board this question was for was closed and a new board is open now. Ask the question again; it goes to the new board.', redactions: 0 }
     const where = this.address() ?? `${BASE}/`
-    return { ok: false, status: 'closed', kind, text: `Closed: ${this.closedWhy()} The user opens it at ${where} (tailnet only). Tell the user once, with this reason; do not ask again in this conversation until they say it is open.`, redactions: 0 }
+    if (during) return { ok: false, status: 'closed', kind, text: `Closed while answering: ${this.closedWhy()} The answer was dropped; it can be asked again. The user opens a board at ${where} (tailnet only); tell them the reason once.`, redactions: 0 }
+    return { ok: false, status: 'closed', kind, text: `Closed: ${this.closedWhy()} The user opens it at ${where} (tailnet only). Tell the user once, with this reason.`, redactions: 0 }
   }
 
   /** Why the board is not open, in one sentence, from the last session's close (J-25). */

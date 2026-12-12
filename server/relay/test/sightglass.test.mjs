@@ -736,3 +736,15 @@ test('J-25: closed and reopened while Dan asked: the answer points at the new bo
   assert.doesNotMatch(r.text, /do not ask again|opens it at/)
   assert.equal((await f.board.ask('model', {})).status === 'closed', false, 'the new board answers')
 })
+
+test('J-25: closed while Dan asked (no new board): the answer was dropped and may be asked again; never "do not ask again"', async () => {
+  const f = fixture()
+  const id = openIt(f.board)
+  const pending = f.board.ask('model', {})
+  post(f.board, `/session/${id}/close`, { reason: 'user' })
+  const r = await pending
+  assert.equal(r.status, 'closed')
+  assert.match(r.text, /^Closed while answering: the board closed just now because the user closed it\. The answer was dropped; it can be asked again\./)
+  assert.doesNotMatch(r.text, /do not ask again/)
+  assert.doesNotMatch((await f.board.ask('model', {})).text, /do not ask again/)
+})
