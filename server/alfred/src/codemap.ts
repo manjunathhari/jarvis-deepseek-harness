@@ -11,8 +11,8 @@
  * The graph lives in the checkout's own .code-review-graph/ folder, which the tool marks
  * ignored (its own .gitignore says "*"), so it never shows in git status, a stash or a commit.
  */
-import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, lstatSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** Runs the tool; rejects with a MapError when it fails. */
@@ -56,7 +56,11 @@ export const REAL_BIN = '/opt/codemap/bin/code-review-graph'
  */
 export function prepareMapDir(repo: string): string {
   const dir = join(repo, MAP_DIR)
+  // A symlinked folder would have the worker write (and lock) outside the checkout: replace it.
+  try { if (lstatSync(dir).isSymbolicLink()) unlinkSync(dir) } catch { /* not there yet */ }
   mkdirSync(dir, { recursive: true })
+  const real = realpathSync(dir)
+  if (real !== join(realpathSync(repo), MAP_DIR)) throw new MapError(`the map folder resolves outside the checkout (${real})`, 'outside')
   const ignore = join(dir, '.gitignore')
   if (!existsSync(ignore)) writeFileSync(ignore, '# Alfred\'s code map: never committed.\n*\n')
   const lock = join(dir, MAP_LOCK)
@@ -66,19 +70,49 @@ export function prepareMapDir(repo: string): string {
 
 const FLOCK = ['/usr/bin/flock', '/bin/flock'].find(f => existsSync(f))
 
-function defaultRunner(bin: string, env: NodeJS.ProcessEnv): MapRunner {
-  return (args, cwd, timeout) => new Promise((resolve, reject) => {
-    const lock = prepareMapDir(cwd)
-    // Exclusive while writing, so a lookup through the wrapper never reads a half-updated map.
-    // A lock still held at the timeout exits 75, like the tool's own "another writer" exit.
-    const [cmd, argv] = FLOCK ? [FLOCK, ['-x', '-w', String(Math.ceil(timeout / 1000)), '-E', String(MAP_BUSY), lock, bin, ...args]] : [bin, args]
-    execFile(cmd, argv, { cwd, timeout, env, maxBuffer: 4 * 1024 * 1024 }, (e, _stdout, stderr) => {
-      if (!e) return resolve()
-      const x = e as NodeJS.ErrnoException & { killed?: boolean; signal?: string }
-      const code = typeof x.code === 'number' ? x.code : x.killed ? 'timeout' : x.code ?? x.signal
-      reject(new MapError(reasonOf(String(stderr ?? ''), x.message), code))
+/** How long a run waits for the map's lock before it gives up with exit 75 (the work's own time is separate). */
+export const LOCK_WAIT_S = 15
+
+/**
+ * Runs one command in its own process group and kills the whole group (flock and the tool under
+ * it) when the time is up, so a timed-out run never lives on holding the lock.
+ */
+export function runGroup(cmd: string, argv: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; maxBytes?: number }): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const max = opts.maxBytes ?? 16 * 1024 * 1024
+    let child: ReturnType<typeof spawn>
+    try { child = spawn(cmd, argv, { cwd: opts.cwd, env: opts.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }) } catch (e) { reject(new MapError(e instanceof Error ? e.message : String(e))); return }
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    let size = 0
+    let killed: 'timeout' | 'output' | undefined
+    const kill = (why: 'timeout' | 'output') => {
+      killed ??= why
+      try { process.kill(-child.pid!, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* gone */ } }
+    }
+    const timer = setTimeout(() => kill('timeout'), opts.timeoutMs)
+    child.stdout!.on('data', (b: Buffer) => { size += b.length; if (size > max) kill('output'); else out.push(b) })
+    child.stderr!.on('data', (b: Buffer) => { if (err.length < 64) err.push(b) })
+    child.on('error', e => { clearTimeout(timer); reject(new MapError(e.message, (e as NodeJS.ErrnoException).code)) })
+    child.on('close', (code, signal) => {
+      clearTimeout(timer)
+      if (killed === 'timeout') return reject(new MapError(`timed out after ${Math.round(opts.timeoutMs / 1000)} s`, 'timeout'))
+      if (killed === 'output') return reject(new MapError('the answer was too long', 'output'))
+      if (code === 0) return resolve(Buffer.concat(out).toString('utf8'))
+      reject(new MapError(reasonOf(Buffer.concat(err).toString('utf8'), `exit ${code ?? signal}`), code ?? signal ?? undefined))
     })
   })
+}
+
+/** The worker's writer: an exclusive lock (waited for at most LOCK_WAIT_S), then the tool's own time. */
+function defaultRunner(bin: string, env: NodeJS.ProcessEnv): MapRunner {
+  return async (args, cwd, timeout) => {
+    const lock = prepareMapDir(cwd)
+    // Exclusive while writing, so a lookup through the wrapper never reads a half-updated map.
+    // A lock still held after the wait exits 75, like the tool's own "another writer" exit.
+    const [cmd, argv] = FLOCK ? [FLOCK, ['-x', '-w', String(LOCK_WAIT_S), '-E', String(MAP_BUSY), lock, bin, ...args]] : [bin, args]
+    await runGroup(cmd, argv, { cwd, env, timeoutMs: timeout + LOCK_WAIT_S * 1000, maxBytes: 4 * 1024 * 1024 })
+  }
 }
 
 /** Whether one shell command (or any part of a && / ; / | chain) asks the code map something. */
@@ -93,19 +127,31 @@ function mapParts(cmd: string): string[] {
     const words = p.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, '').split(/\s+/)
     const at = words[0] === 'uvx' || words[0] === 'npx' ? 1 : 0
     const w = words[at] ?? ''
-    if (w === MAP_BIN || w.endsWith(`/${MAP_BIN}`)) out.push(words.slice(at + 1).find(x => !x.startsWith('-')) ?? '')
+    if (w === MAP_BIN || w.endsWith(`/${MAP_BIN}`)) out.push(subcommandOf(words.slice(at + 1)))
   }
   return out
 }
 
-/** Subcommands only the worker may run: they write the map, the repo's config or start servers. */
-const WRITERS = new Set(['build', 'update', 'install', 'init', 'uninstall', 'watch', 'serve', 'mcp', 'daemon', 'embed', 'postprocess', 'enrich', 'forget', 'register', 'unregister', 'hook-update', 'wiki', 'visualize'])
+/** Every subcommand of code-review-graph 2.4.0. */
+const SUBCOMMANDS = new Set(['install', 'init', 'uninstall', 'build', 'update', 'postprocess', 'embed', 'watch', 'status', 'context-history', 'forget', 'visualize', 'wiki', 'register', 'unregister', 'repos', 'eval', 'detect-changes', 'enrich', 'hook-update', 'hook-status', 'dead-code', 'query', 'impact', 'search', 'flows', 'flow', 'communities', 'community', 'architecture', 'large-functions', 'refactor', 'serve', 'mcp', 'daemon'])
+/** The ones that only read the map: everything else (build, update, install, serve, refactor...) is the worker's or nobody's. */
+export const MAP_READERS = new Set(['query', 'impact', 'search', 'detect-changes', 'status', 'flows', 'flow', 'communities', 'community', 'architecture', 'large-functions', 'dead-code', 'hook-status'])
 
-/** Why Alfred or a helper may not run this map command, or undefined. */
+/**
+ * The subcommand of one invocation: the first argument that names one, wherever options put it
+ * ("--repo . update" is update). '' when only -h / -v are given; '?' when there is no subcommand at all.
+ */
+function subcommandOf(args: string[]): string {
+  const sub = args.find(a => SUBCOMMANDS.has(a))
+  if (sub !== undefined) return sub
+  return args.length > 0 && args.every(a => /^(-h|--help|-v|--version)$/.test(a)) ? '' : '?'
+}
+
+/** Why Alfred or a helper may not run this map command, or undefined. Only reading subcommands pass. */
 export function mapRefusal(cmd: string): string | undefined {
-  const bad = mapParts(cmd).find(sub => WRITERS.has(sub))
+  const bad = mapParts(cmd).find(sub => sub !== '' && !MAP_READERS.has(sub))
   return bad === undefined ? undefined
-    : `code-review-graph ${bad} is the worker's job: it builds and updates the map itself after every edit. Ask it (impact, query, search, detect-changes) instead`
+    : `code-review-graph ${bad === '?' ? 'without a reading subcommand' : bad} is not for you: the worker builds and updates the map itself after every edit. Ask it with the code_map tool (or code-review-graph query, impact, search, detect-changes) instead`
 }
 
 /**
@@ -283,7 +329,10 @@ export function compactAnswer(stdout: string, repo: string, maxChars = 6000): st
     return `- ${rel(name(n))}${kind}${where !== undefined && rel(where) !== rel(name(n)) ? ` ${rel(where)}${span}` : span}${call !== undefined ? `, call at ${String(call)}` : ''}${n.is_test === true && n.kind !== 'Test' ? ' [test]' : ''}`
   }
   let d: Node
-  try { d = JSON.parse(stdout) as Node } catch {
+  try {
+    d = JSON.parse(stdout) as Node
+    if (d === null || typeof d !== 'object' || Array.isArray(d)) throw new Error('not an object')
+  } catch {
     // Text answers (detect-changes --brief): drop the token-savings box.
     const text = stdout.split('\n').filter(l => !/^[┌│└├─]/.test(l.trim())).join('\n').trim()
     return cut(rel(text), maxChars)
@@ -315,16 +364,11 @@ export type MapReader = (args: string[], cwd: string, timeoutMs: number) => Prom
 
 /** A lookup waits (up to 15 s) for the worker's exclusive lock, like the shell wrapper, then reads. */
 export function defaultReader(bin: string, env: NodeJS.ProcessEnv): MapReader {
-  return (args, cwd, timeout) => new Promise((resolve, reject) => {
+  return async (args, cwd, timeout) => {
     const lock = prepareMapDir(cwd)
-    const [cmd, argv] = FLOCK ? [FLOCK, ['-s', '-w', '15', '-E', String(MAP_BUSY), lock, bin, ...args]] : [bin, args]
-    execFile(cmd, argv, { cwd, timeout, env, maxBuffer: 16 * 1024 * 1024 }, (e, stdout, stderr) => {
-      if (!e) return resolve(String(stdout ?? ''))
-      const x = e as NodeJS.ErrnoException & { killed?: boolean; signal?: string }
-      const code = typeof x.code === 'number' ? x.code : x.killed ? 'timeout' : x.code ?? x.signal
-      reject(new MapError(reasonOf(String(stderr ?? ''), x.message), code))
-    })
-  })
+    const [cmd, argv] = FLOCK ? [FLOCK, ['-s', '-w', String(LOCK_WAIT_S), '-E', String(MAP_BUSY), lock, bin, ...args]] : [bin, args]
+    return runGroup(cmd, argv, { cwd, env, timeoutMs: timeout + LOCK_WAIT_S * 1000 })
+  }
 }
 
 /** One code_map question, answered in short lines. ok false carries the reason. */
@@ -338,7 +382,10 @@ export async function askMap(read: MapReader, repo: string, ask: string, target:
   } catch (e) {
     const code = e instanceof MapError ? e.code : undefined
     const why = e instanceof Error ? e.message : String(e)
-    return { ok: false, text: code === MAP_BUSY ? 'The map is still updating after the last edit: ask again in a few seconds.' : `The map could not answer (${why}): grep instead.`, ms: Date.now() - t0 }
+    const text = code === MAP_BUSY ? 'The map is still being built or updated: ask again in a few seconds (grep meanwhile).'
+      : /no graph|no such table|database is locked/i.test(why) ? 'The code map is still being built: grep meanwhile and ask again in a minute.'
+      : `The map could not answer (${why}): grep instead.`
+    return { ok: false, text, ms: Date.now() - t0 }
   }
 }
 

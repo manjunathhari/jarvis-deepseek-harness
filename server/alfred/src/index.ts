@@ -211,8 +211,10 @@ export function apply(ctx: Context): void {
     return r
   }
   function startMap(j: Job): void {
-    if (!codeMap.enabled || maps.has(j.id)) return
-    const p = codeMap.build(repoOf(j.id)).then(r => { mapDone.set(j.id, r); return mapAudit(j, 'build', r) })
+    if (!codeMap.enabled || maps.has(j.id) || j.plugin) return
+    const p = codeMap.build(repoOf(j.id))
+      .catch((e): MapResult => ({ ok: false, ms: 0, error: errorText(e) }))
+      .then(r => { mapDone.set(j.id, r); return mapAudit(j, 'build', r) })
     maps.set(j.id, p)
   }
   /** Keep the map current after anything changed the code (an edit, a stash, a new branch). */
@@ -224,6 +226,7 @@ export function apply(ctx: Context): void {
   /** One line for a brief when the map is not there to ask (off, still building, failed, behind). */
   function mapNote(j: Job): string {
     if (!codeMap.enabled) return '\n\nThe code map is off in this box (code-review-graph is not available): find your way with grep.'
+    if (j.plugin) return '\n\nThere is no code map for this question: it would not cover .jeeves-plugin/. Read and grep the plugin.'
     const r = mapDone.get(j.id)
     if (r === undefined) return '\n\nThe code map is still being built (about half a minute): grep meanwhile, then ask it.'
     if (r.ok && !codeMap.isBehind(repoOf(j.id))) return '\n\nThe code map is ready: ask code_map (impact, callers, tests, search...) before you read or grep to find your way.'
@@ -242,17 +245,20 @@ export function apply(ctx: Context): void {
    * The build brief's head start: the worker asks the map what the plan's files reach, so the
    * answer is in front of Alfred before his first step, whether or not he thinks to ask.
    */
-  async function planImpact(j: Job, plan: string): Promise<string> {
-    if (!codeMap.enabled) return ''
+  async function planImpact(j: Job, plan: string, capMs = 45_000): Promise<string> {
+    if (!codeMap.enabled || !mapDone.get(j.id)?.ok) return ''
     const repo = repoOf(j.id)
     const files = planFiles(plan, p => existsSync(join(repo, p)))
     if (files.length === 0) return ''
-    await mapReady(j, 60_000)
-    await codeMap.idle(repo, 30_000)
-    const r = await askMap(mapReader, repo, 'impact', files.join(' '))
-    audit(j.id, { event: 'map', what: 'plan-impact', ok: r.ok, ms: r.ms, files: files.length })
-    if (!r.ok) return ''
-    return `\n\nFrom the code map (the worker asked it: impact of the plan's files ${files.join(', ')}). Open just these lines; ask code_map for more (callers, tests, search):\n${r.text.slice(0, 4000)}`
+    // One cap for the whole step (the update after the stash, then the question): the brief never waits longer.
+    let timer: NodeJS.Timeout | undefined
+    const step = (async () => { await codeMap.idle(repo, capMs); return askMap(mapReader, repo, 'impact', files.join(' '), capMs) })()
+    const r = await Promise.race([step, new Promise<undefined>(res => { timer = setTimeout(() => res(undefined), capMs) })])
+    clearTimeout(timer)
+    audit(j.id, { event: 'map', what: 'plan-impact', ok: r?.ok ?? false, ms: r?.ms ?? capMs, files: files.length, ...(r === undefined ? { error: 'timed out' } : {}) })
+    if (!r?.ok) return ''
+    const behind = codeMap.isBehind(repo) ? ' The map is behind the latest edit, so trust the files where they differ.' : ''
+    return `\n\nFrom the code map (the worker asked it: impact of the plan's files ${files.join(', ')}).${behind} Open just these lines; ask code_map for more (callers, tests, search):\n${r.text.slice(0, 4000)}`
   }
   function setupOf(j: Job): Promise<WarmResult | undefined> {
     let p = setups.get(j.id)
@@ -562,7 +568,9 @@ export function apply(ctx: Context): void {
     try { agent.ctx.tools.restrict({ deny: [...DENIED_TOOLS] }) }
     catch (error) { ctx.logger.warn(`alfred: helper tool restriction skipped: ${String(error)}`) }
     // Helpers find their way the same way (already there if DSH hands them Alfred's own tools).
-    try { agent.ctx.tools.register(codeMapTool(j)) } catch { /* inherited */ }
+    try { agent.ctx.tools.register(codeMapTool(j)) } catch (error) {
+      if (!/already|exist|duplicate|registered/i.test(String(error))) ctx.logger.warn(`alfred: code_map for a helper: ${String(error)}`)
+    }
     agent.ctx.tools.guard(exec => guardCall(j, whoOf(), exec))
     agent.ctx.on('tools/result', (exec, result) => { noteResult(j, whoOf(), exec, result); return undefined })
     return undefined
@@ -732,7 +740,9 @@ export function apply(ctx: Context): void {
         const repo = repoOf(j.id)
         await codeMap.idle(repo, 15_000)
         const r = await askMap(mapReader, repo, String(args.ask ?? '').trim(), String(args.target ?? ''))
-        return { ok: r.ok, message: r.text }
+        // After a failed update the answer comes from the older map: say so.
+        const behind = r.ok && codeMap.isBehind(repo) ? 'Note: the map is behind your latest edit (its update failed), so trust the files where they differ.\n' : ''
+        return { ok: r.ok, message: behind + r.text }
       },
     })
   }
@@ -942,9 +952,9 @@ export function apply(ctx: Context): void {
       setupNote = r === undefined ? '\n\nThe warm setup failed: install what you need yourself.'
         : r.problems.length > 0 ? `\n\nThe warm setup had problems (install these yourself): ${r.problems.join('; ')}` : ''
       // The map gets a short wait (it is usually long done); the plan's impact goes in the brief.
-      await mapReady(j, 30_000)
+      await mapReady(j, 20_000)
       setupNote += mapNote(j)
-      if (kind === 'plan') setupNote += await planImpact(j, plan)
+      if (kind === 'plan') setupNote += await planImpact(j, plan, 30_000)
       if (stateOf(j) === 'cancelled') return
     }
     j.buildStarted ??= Date.now()
@@ -1372,7 +1382,8 @@ export function apply(ctx: Context): void {
         if (j.state === 'cancelled') return
         // The code map's folder never reaches a commit or a stash, whatever the tool's own .gitignore does.
         appendFileSync(join(repoOf(id), '.git', 'info', 'exclude'), `\n/${MAP_DIR}/\n`)
-        startMap(j)  // question jobs get a map too (they only read)
+        // Question jobs get a map too (they only read), except a plugin check: the map would not cover .jeeves-plugin/.
+        if (!j.plugin) startMap(j)
         if (j.ask) {
           if (j.plugin) {
             // The pinned commit only, fetched as data: no hooks, no install, no build scripts are ever run.

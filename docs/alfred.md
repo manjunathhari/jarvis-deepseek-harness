@@ -320,8 +320,11 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   such as `sed -i`, `find -delete` and `sort -o` count too. Question jobs get a map as well.
   The worker holds `.code-review-graph/.alfred-lock` exclusively while writing, and
   `/usr/local/bin/code-review-graph` (a wrapper around `/opt/codemap`) makes Alfred's lookups
-  wait for it (up to 15 s), so a lookup never reads a half-updated map. Alfred's own `build`,
-  `update`, `install`, `watch`, `serve` and the like are refused by the guard. The map lives
+  wait for it (up to 15 s), so a lookup never reads a half-updated map. Only reading
+  subcommands (query, impact, search, detect-changes, status, flows...) pass, for Alfred and in
+  the wrapper, wherever options put the subcommand. Each run is in its own process group and
+  the whole group is killed at its time limit, so a timed-out run never keeps the lock; the
+  lock wait (15 s) is on top of the run's own time. The map lives
   in the checkout's `.code-review-graph/`, kept out of git three ways (the tool's `.gitignore`,
   the worker's own, and `.git/info/exclude`). His brief says when the map is off, still
   building or behind; the first discussion brief waits up to 45 s for the map, so it starts

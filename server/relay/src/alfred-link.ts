@@ -394,10 +394,15 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
           const live = allFailed.filter(f => isLiveCheck(f.name, s.liveChecks))
           const failed = allFailed.filter(f => !isLiveCheck(f.name, s.liveChecks))
           if (allFailed.length > 0 && failed.length === 0) {
-            // Only live checks are red: wait for the rest before calling it done.
-            if (Number(r?.body.pending ?? 0) > 0 && Date.now() - started <= s.checkWaitMs) { await sleep(s.checkPollMs); continue }
-            failedSha = sha
             const names = live.map(f => f.name).join(', ')
+            // Only live checks are red: wait for the rest before calling it done.
+            if (Number(r?.body.pending ?? 0) > 0) {
+              if (Date.now() - started <= s.checkWaitMs) { await sleep(s.checkPollMs); continue }
+              // Out of time with checks still running: say so, never "done" over checks nobody saw finish.
+              await close('done', `PR ${j.pr?.number}: checks still running`, `PR ${j.pr?.number} is open (${j.pr?.url}), but GitHub's checks were still running after ${Math.round(s.checkWaitMs / 60_000)} minutes (so far only ${names} failed, a live-website check): look at them before merging. ${merge}`)
+              return
+            }
+            failedSha = sha
             store.audit(j, { event: 'checks.live_only', failed: live.map(f => f.name) })
             await close('done', `PR ${j.pr?.number} is ready: only live-site checks are red (${names})`, `Job done. PR ${j.pr?.number} is ready: ${j.pr?.url}. ${ready}Only ${names} failed: ${live.length === 1 ? 'it tests' : 'they test'} live websites and can fail for reasons outside the code, so Alfred was not sent to fix it. Look at it before merging. Receipt: artifact ${j.receiptArtifact}. ${merge}`)
             return

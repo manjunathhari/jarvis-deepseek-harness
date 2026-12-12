@@ -78,3 +78,12 @@ test('status line', () => {
   j.planCost = { version: 1, tokens: 183_000, usd: 0.41, minutes: 9 }
   assert.equal(statusLine(j), 'j1 "add dark mode" done: PR 42 is open, plan v1, PR 42, plan phase 183,000 tokens / $0.41 / 9 min')
 })
+
+test('live-website checks are told apart by job name (no fix round for them)', () => {
+  const live = readAlfredSettings('/tmp', {}).liveChecks
+  assert.deepEqual(live, ['lookout-live', 'morning-live'])
+  for (const name of ['lookout-live', 'Lookout-Live', 'CI / lookout-live', 'Server (gate, relay, image) / morning-live', 'lookout-live (ubuntu-latest)']) assert.equal(isLiveCheck(name, live), true, name)
+  for (const name of ['test', 'alfred-test', 'lookout-livex', 'my-lookout-live', 'lookout-live-extra', '', undefined]) assert.equal(isLiveCheck(name, live), false, String(name))
+  assert.deepEqual(readAlfredSettings('/tmp', { ALFRED_LIVE_CHECKS: '' }).liveChecks, [])
+  assert.deepEqual(readAlfredSettings('/tmp', { ALFRED_LIVE_CHECKS: ' Lookout-Live , ' }).liveChecks, ['lookout-live'])
+})
