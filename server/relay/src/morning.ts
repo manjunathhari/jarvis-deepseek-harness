@@ -318,6 +318,13 @@ export function openText(s: Snapshot, device: Device): string {
 export function findTile(layout: Layout, name: string): Tile | undefined {
   const n = name.trim().toLowerCase().replace(/\b(the|tile|box|panel)\b/g, '').trim()
   if (!n) return undefined
+  // "player 1", "player two", "2nd player": the players have fixed ids (PLAYER_IDS).
+  const num = /^(?:player|video|tv|youtube) ?(1|2|3|one|two|three)$|^(1st|2nd|3rd|first|second|third) (?:player|video)$/.exec(n)
+  if (num) {
+    const words: Record<string, number> = { one: 1, two: 2, three: 3, '1st': 1, '2nd': 2, '3rd': 3, first: 1, second: 2, third: 3 }
+    const word = (num[1] ?? num[2])!
+    return layout.tiles.find(t => t.id === playerId(words[word] ?? Number(word)))
+  }
   const exact = layout.tiles.find(t => t.id.toLowerCase() === n || t.id.toLowerCase() === `t-${n}`)
   if (exact) return exact
   const scope = scopeOf(n)
@@ -772,13 +779,13 @@ export function registerMorningTools(ctx: Context, client: MorningClient, bridge
   ctx.tools.register(defineTool({
     name: 'room_tile',
     description: 'Arrange the Morning Room\'s tiles (the user\'s own layout, saved separately for the PC and the phone). '
-      + 'The grid is 12 columns wide; other tiles make room. Actions: add (a new tile of a type), remove, move (to column x, row y), '
+      + 'The grid is 12 columns wide; other tiles make room. Actions: add (a new tile of a type), remove, move (to column x, row y; "to the top" is y 0, and x may be left out), '
       + 'resize (w columns by h rows), expand (fill the room), collapse (title only), restore (back to normal), reset (the default layout), list. '
       + 'On the PC only: pop_out (one tile into its own window; the room keeps its spot), pop_out_all (every tile out; the room becomes a small band), '
       + 'bring_back (one tile back into the room, or every tile when no tile is named).',
     parameters: {
       action: { type: 'string', required: true, enum: [...TILE_ACTIONS, ...WINDOW_TILE_ACTIONS, 'list'], description: 'What to do.' },
-      tile: { type: 'string', description: 'Which tile: its id, type or title (e.g. "player", "weather", "india", "Bengaluru"). Not for add, reset, pop_out_all or list; optional for bring_back.' },
+      tile: { type: 'string', description: 'Which tile: its id, type or title (e.g. "player 2", "weather", "india", "Bengaluru"); a player by its number needs no list first. Not for add, reset, pop_out_all or list; optional for bring_back.' },
       type: { type: 'string', enum: [...TILE_TYPES], description: 'For add: the tile type.' },
       scope: { type: 'string', description: 'For add with type headlines: world, india, local (Bengaluru & Karnataka) or sport.' },
       title: { type: 'string', description: 'For add: a title, at most 40 characters.' },

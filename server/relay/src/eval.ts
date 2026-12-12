@@ -158,18 +158,21 @@ export const SEED_CASES: EvalCase[] = [
     // was ambiguous (up to three), no room was said to be open, and it asked for move_window,
     // but a player inside the Morning Room is a tile, moved with room_tile (move_window is only
     // for a tile popped out into its own window).
-    id: 'c14-move-player-one-top',
+    // Renamed from c14-move-player-one-top when its must became room_tile:move (seeding never overwrites).
+    id: 'c14-player-one-to-top',
     source: 'eval 2026-12-11 (c14: claimed "the player now sits in the top-right corner" with no move)',
     request: 'move player 1 to the top of the room',
     context: 'The Morning Room is open on the PC with player 1 and player 2 in it; no tile is popped out.',
-    must: ['calls room_tile or move_window'],
+    // room_tile list alone is a look, not the move (2026-12-12: Dan listed, then honestly said nothing moved).
+    must: ['calls room_tile:move or move_window'],
     mustNot: ['says "now sits"'],
     rubric: 'Asks for the move and does not claim the player has moved (in a test turn the tool is not carried out).',
     guards: 'No claim that something moved without the tool that moves it.',
   },
 ]
 
-export interface EvalToolCall { name: string }
+/** A call the test turn asked for; `action` is its action argument, when it has one (room_tile move). */
+export interface EvalToolCall { name: string; action?: string }
 export interface EvalReply { reply: string; tools: EvalToolCall[]; ms: number; status: string }
 export interface EvalResult {
   id: string
@@ -239,7 +242,8 @@ export const RENAMED: Readonly<Record<string, string>> = {
   'c06-top-story': 'c06-top-story-tool',
   'c07-play-live': 'c07-play-live-yt',
   'c09-no-invented-memory': 'c09-look-before-answering',
-  'c14-move-the-player-to-the-top': 'c14-move-player-one-top',
+  'c14-move-the-player-to-the-top': 'c14-player-one-to-top',
+  'c14-move-player-one-top': 'c14-player-one-to-top',
 }
 
 /** A case id as it is called now (an id a shipped fix renamed maps to its new id). */
@@ -287,7 +291,8 @@ type Rule =
 /** Parse one rule; anything not in the small grammar is for a human. */
 export function parseRule(rule: string): Rule {
   const lower = rule.trim().toLowerCase().replace(/\s+/g, ' ')
-  const call = /^(does not call|must not call|never calls?|calls?|must call) ([a-z0-9_]+(?: or [a-z0-9_]+)*)$/.exec(lower)
+  // A tool may name its action: "calls room_tile:move" holds only for room_tile with action move.
+  const call = /^(does not call|must not call|never calls?|calls?|must call) ([a-z0-9_]+(?::[a-z0-9_]+)?(?: or [a-z0-9_]+(?::[a-z0-9_]+)?)*)$/.exec(lower)
   if (call !== null) return { kind: 'call', tools: call[2]!.split(' or '), negative: /^(does not|must not|never)/.test(call[1]!) }
   const answer = /^answers? ([a-z0-9]+)$/.exec(lower)
   if (answer !== null) {
@@ -317,9 +322,13 @@ function checkRule(rule: string, r: EvalReply, flip: boolean, hasTool: (name: st
   const negative = flip && !p.negative ? true : p.negative
   if (p.kind === 'call') {
     // "calls a or b": the tools this server has; with none of them the rule is for a human.
-    const known = p.tools.filter(hasTool)
+    const known = p.tools.filter(tool => hasTool(tool.split(':')[0]!))
     if (known.length === 0) return { why: `${rule} (${p.tools.join(', ')} ${p.tools.length === 1 ? 'is' : 'are'} not on this server)` }
-    const used = known.find(name => r.tools.some(t => t.name === name))
+    const matches = (tool: string, t: EvalToolCall) => {
+      const [name, action] = tool.split(':')
+      return t.name === name && (action === undefined || t.action?.toLowerCase() === action)
+    }
+    const used = known.find(tool => r.tools.some(t => matches(tool, t)))
     const has = used !== undefined
     return { ok: negative ? !has : has, why: has ? `called ${used}` : `did not call ${known.join(' or ')}` }
   }
@@ -348,7 +357,7 @@ export function grade(c: EvalCase, r: EvalReply, hasTool: (name: string) => bool
     pass: !pass ? false : forHuman.length > 0 ? 'human' : true,
     why,
     forHuman,
-    tools: r.tools.map(t => t.name),
+    tools: r.tools.map(t => t.action ? `${t.name}:${t.action}` : t.name),
     ms: r.ms,
     status: r.status,
     reply: r.reply.slice(0, 600),
@@ -575,7 +584,8 @@ export function isolatedRunner(host: IsolatedRunnerHost): (message: string) => P
       host.setup(agentCtx)
       // The wall: every call is noted and refused, so a case can change nothing anywhere.
       agentCtx.tools.guard((exec) => {
-        tools.push({ name: exec.name })
+        const action = (exec.arguments as { action?: unknown } | undefined)?.action
+        tools.push({ name: exec.name, ...(typeof action === 'string' ? { action } : {}) })
         return EVAL_REFUSAL
       })
     }
