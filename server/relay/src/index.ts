@@ -1365,8 +1365,16 @@ export function apply(ctx: Context): void {
     registerSightglassTools(ctx, {
       isDan: agent => ownsAgent(agent),
       board: () => board,
-      offReason: () => (!sgSettings.on ? 'board off (SIGHTGLASS=0)' : board === undefined ? 'the board could not start' : !page.served() ? 'no admin web server' : undefined),
+      offReason: () => (!sgSettings.on ? 'board off (SIGHTGLASS=0)' : board === undefined ? 'the board could not start' : undefined),
+      pageServed: () => page.served(),
       address: () => page.address(),
+      // Headless asks name Dan's conversation and turn, so the audit can be matched to the chat.
+      origin: agent => {
+        const a = agent as { id?: unknown; session?: unknown } | undefined
+        if (a?.session === undefined) return undefined
+        const b = ctx.agents.turnBoundaryOf(a.session as Parameters<typeof ctx.agents.turnBoundaryOf>[0])
+        return { ...(a.id !== undefined ? { chat: String(a.id) } : {}), turn: b.lastTurn, ...(b.openTurnStartSeq !== null ? { turnSeq: Number(b.openTurnStartSeq) } : {}) }
+      },
     })
     ctx.effect(() => () => { board?.dispose(); journal?.dispose() })
     return { on: board !== undefined, address: (): string | undefined => page.address() }

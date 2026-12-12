@@ -50,9 +50,30 @@ for the user's decision. Findings may be used in Dan's answers and shared with A
 Jeeves's brief.
 
 With the board closed the answer is read-only and does not appear on the user's page: it is written
-to `$DSH_HOME/sightglass/sessions/headless/<YYYY-MM-DD>.jsonl`, one file a day, kept like the session
-logs (30 days). Dan says the board was not open if it matters, and gives the address if the user
-wants to watch.
+to `$DSH_HOME/sightglass/sessions/headless/<YYYY-MM-DD>.jsonl`, one file a day (mode 0600), kept like
+the session logs (30 days). Dan says the board was not open if it matters, and gives the address if
+the user wants to watch.
+
+- **The audit.** Each ask and its answer are one write of two lines (`ask`, `answer`), each with
+  `boot` (an id for this relay start: `seq` starts at 0 again after a restart), `seq`, and where it
+  came from: `chat` (Dan's conversation id), `turn` (its turn number) and `turnSeq` (the seq of that
+  turn's `turn/start` in the conversation log, absent between turns). A field that is not known is
+  left out. A day's file stops at 4 MB: one `full` line, one `sightglass.headless.full` warning, and
+  later asks that day are answered but not logged. A write that fails is said as
+  `sightglass.audit.failed` (at most every 10 min); the answer still goes to Dan.
+- **Limits with no board open.** `now`, `health` and `resources` read a lot of live state, so one
+  answer serves for 15 s (the audit marks it `cached`); at most 30 questions a minute are answered;
+  `sessions` (earlier boards' transcripts) is asked only with a board open, so it cannot replay them
+  unseen. An open board is never cached or rate-limited.
+- **What the user does not see.** Headless asks are not on the page and not in the `sessions` kind
+  (which reads board sessions only). The record is the day file above and the error book's
+  `headless:` findings. Residual risk, accepted: a read-only answer Dan gets with nobody watching can
+  still end up in his reply, or in Alfred's or Jeeves's work; the kinds never return a secret value.
+- **No admin web server.** `sightglass_status` says the page is not served (status `no-page`) and
+  that asking still works; only `SIGHTGLASS=0` or a board that failed to start is "unavailable".
+- **Closed mid-ask.** If the board closes while an answer is read, the answer is dropped and Dan is
+  told why (`Closed while answering: board … closed (reason) …`) and that he can simply ask again
+  (on the new board if the user opened one, otherwise with none open).
 
 ## Presence: it closes when you go
 
@@ -92,8 +113,8 @@ own wording of the question, plus Dan's one-line "why" labelled as his.
 | `trace` | `item` (a check id, window kind or `room.*`) | the chain behind it from records only: the window journal (opened, refused, closed from the app, closed by Dan, lost with the link; newest 60, in `jarvis-surfaces.json`), each app's hello, the health checks and the error book's text. A cause when the records give one, "Fine" for a working item, otherwise "Not known" |
 
 Every answer has a status: `ok`, `unknown` ("Not known: …", the system being honest, never a
-guess), `refused` (one line saying what is allowed), or `closed` (the board is not open, with the
-address).
+guess), `refused` (one line saying what is allowed), or `closed` (the board closed while the answer
+was read, or a proposal with no board open; with the reason or the address).
 
 The seven kinds after `ui` were added 10 Dec (Manj's "now view and six more kinds"). They are
 read-only like the rest; a test (`server/relay/test/sightglass-more.test.mjs`, A8) asks each one and
@@ -145,8 +166,8 @@ tokens, passwords, cookies, device ids or paths. Extend it by review.
 ### What the board refuses
 
 Free text, globs, commands, and paths outside `code`; a `code` op other than files, grep or read; `logs` without a pattern from the list; whole-log dumps; config
-keys off the allowlist ("all config" is the allowlist); a text search in `errors`; anything while
-the board is closed.
+keys off the allowlist ("all config" is the allowlist); a text search in `errors`; with the board closed, a proposal,
+`sessions`, and more than 30 questions a minute.
 
 ### No secrets
 

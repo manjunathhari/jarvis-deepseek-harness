@@ -3,13 +3,13 @@
 // registry, a hand-driven clock, and the page's HTTP routes called directly.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ErrorBook } from '../src/errors.ts'
-import { Board, BASE, HEADLESS_DAY_BYTES, deviceOf, handle, nodeHandler, readSettings } from '../src/sightglass.ts'
+import { Board, BASE, HEADLESS_DAY_BYTES, HEADLESS_PER_MINUTE, deviceOf, handle, nodeHandler, readSettings } from '../src/sightglass.ts'
 import { CONFIG_KEYS, ask, check, lineTime, scrub } from '../src/sightglass-questions.ts'
 import { MANIFEST, lookup } from '../src/sightglass-capabilities.ts'
 import { SIGHTGLASS_HTML } from '../src/sightglass-page.ts'
@@ -573,15 +573,18 @@ test('the tools: Dan only; status hands the address and the last summary; ask an
   const st = await run('sightglass_status', {})
   assert.match(st.message, /Its summary, to save only if the user asks/)
   const { board: offBoard } = fixture()
-  registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => offBoard, offReason: () => 'no admin web server', address: () => undefined })
-  assert.equal((await run('sightglass_status', {})).message, 'Sightglass is unavailable: no admin web server.')
+  registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => offBoard, offReason: () => 'board off (SIGHTGLASS=0)', address: () => undefined })
+  assert.equal((await run('sightglass_status', {})).message, 'Sightglass is unavailable: board off (SIGHTGLASS=0).')
 })
 
 test('at will: closed status says asking still works; the ask tool answers headless even without the admin page', async () => {
   const { board } = fixture()
   const defs = {}
-  registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => board, offReason: () => 'no admin web server', address: () => undefined })
+  registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => board, offReason: () => undefined, pageServed: () => false, address: () => undefined })
   const run = (name, args) => defs[name].execute(args, { agent: 'dan' })
+  const st = await run('sightglass_status', {})
+  assert.equal(st.status, 'no-page', 'no admin web server is not "off": asking still works')
+  assert.match(st.message, /^The board page is not served here \(no admin web server\), so the user cannot open it\. Asking still works/)
   const a = await run('sightglass_ask', { kind: 'plugins' })
   assert.equal(a.ok, true)
   assert.match(a.message, /^\[board \(not open\) · plugins · ok\]\n/)
@@ -601,8 +604,16 @@ test('at will: a day of headless asks is capped, said once in the error book, an
   const r = await board.ask('model', {})
   assert.equal(r.status, 'ok', 'the answer still goes to Dan')
   await board.ask('model', {})
-  assert.equal(readFileSync(join(dir, `${day}.jsonl`), 'utf8').length, HEADLESS_DAY_BYTES, 'nothing more is written that day')
+  const full = readFileSync(join(dir, `${day}.jsonl`), 'utf8')
+  const tail = full.slice(HEADLESS_DAY_BYTES)
+  assert.equal(JSON.parse(tail).type, 'full', 'one "full" line, then nothing more that day')
   assert.equal(reports.filter(e => e.kind === 'sightglass.headless.full').length, 1, 'said once')
+  // A relay restart the same day reads the "full" line and does not say it again.
+  const restartReports = []
+  const again = new Board({ settings: board.settings, now: () => clock.t, tickMs: 0, report: e => restartReports.push(e), deps: { now: () => clock.t, tool: () => false, env: {} } })
+  await again.ask('model', {})
+  assert.equal(restartReports.filter(e => e.kind === 'sightglass.headless.full').length, 0, 'not said again after a restart')
+  assert.equal(readFileSync(join(dir, `${day}.jsonl`), 'utf8'), full)
   // 31 days later: the full day is swept when the first headless ask of the new day is logged.
   clock.t += 31 * 86_400_000
   utimesSync(join(dir, `${day}.jsonl`), new Date(clock.t - 31 * 86_400_000), new Date(clock.t - 31 * 86_400_000))
@@ -700,4 +711,126 @@ test('review fixes: no close on pagehide (a reload re-attaches); the cookie is S
   const { board } = fixture()
   const r = handle(board, { method: 'GET', url: `${BASE}/`, body: '', headers: { 'x-forwarded-proto': 'https' } })
   assert.match(r.headers['set-cookie'], /; Secure$/)
+})
+
+// ── PR 153 review: at-will fixes ───────────────────────────────────────
+
+const headlessLines = home => {
+  const dir = join(home, 'sightglass', 'sessions', 'headless')
+  return readdirSync(dir).flatMap(n => readFileSync(join(dir, n), 'utf8').trim().split('\n').map(l => JSON.parse(l)))
+}
+
+test('review M1: a board that closes mid-ask says why, drops the answer, and says it can be asked again', async () => {
+  let release
+  const slow = [{ id: 'slow', scope: 'relay', title: 'slow', run: () => new Promise(r => { release = () => r({ status: 'ok', detail: 'late' }) }), timeoutMs: 5000 }]
+  const { board, clock } = fixture({ health: slow })
+  const id = openIt(board)
+  const pending = board.ask('health', { scope: 'relay' })
+  await sleep(10)
+  clock.t += 90_000
+  board.tick()
+  release()
+  const r = await pending
+  assert.equal(r.status, 'closed')
+  assert.equal(r.text, `Closed while answering: board ${id} closed (no-heartbeat) before the answer was ready. The answer was dropped; ask again and it is answered with no board open (read-only, not on the page).`)
+  assert.ok(!/is not open\. The user opens it/.test(r.text), 'never the stale "not open" line')
+  // The user closes and opens a new board while the answer is read: the answer names the new one.
+  const id2 = openIt(board)
+  const pending2 = board.ask('health', { scope: 'relay' })
+  await sleep(10)
+  post(board, `/session/${id2}/close`, { reason: 'user' })
+  const id3 = openIt(board)
+  release()
+  const r2 = await pending2
+  assert.equal(r2.text, `Closed while answering: board ${id2} closed (user) before the answer was ready. The answer was dropped; ask again and it goes to the open board ${id3}.`)
+  assert.equal(state(board).exchanges.length, 0, 'the dropped answer is not on the new board')
+})
+
+test('review S1/S2/S4: one exchange is one write, with the start id, numbered on, and naming the chat and turn', async () => {
+  const f = fixture()
+  const defs = {}
+  let origin = { chat: 'chat-7f3a', turn: 4, turnSeq: 12 }
+  registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => f.board, offReason: () => undefined, address: () => undefined, origin: () => origin })
+  const run = args => defs.sightglass_ask.execute(args, { agent: 'dan' })
+  await run({ kind: 'model' })
+  origin = { chat: 'chat-7f3a', turn: 5 }
+  await run({ kind: 'plugins' })
+  origin = undefined
+  await run({ kind: 'model' })
+  const lines = headlessLines(f.home)
+  assert.deepEqual(lines.map(l => l.seq), [0, 1, 2, 3, 4, 5])
+  assert.deepEqual(lines.map(l => l.type), ['ask', 'answer', 'ask', 'answer', 'ask', 'answer'])
+  assert.ok(lines.every(l => /^[0-9a-f]{8}$/.test(l.boot)) && new Set(lines.map(l => l.boot)).size === 1)
+  assert.deepEqual([lines[0].chat, lines[0].turn, lines[0].turnSeq], ['chat-7f3a', 4, 12])
+  assert.deepEqual([lines[1].chat, lines[1].turn, lines[1].turnSeq], ['chat-7f3a', 4, 12], 'both lines carry it')
+  assert.deepEqual([lines[2].turn, 'turnSeq' in lines[2]], [5, false], 'between turns there is no turnSeq')
+  assert.ok(!('chat' in lines[4]) && !('turn' in lines[4]), 'absent when unknown')
+  assert.equal(lines[0].t, lines[1].t)
+  // A relay restart starts the numbers again under a new start id.
+  const again = new Board({ settings: f.settings, now: () => f.clock.t, tickMs: 0, deps: { now: () => f.clock.t, tool: () => false, env: {} } })
+  await again.ask('model', {})
+  const after = headlessLines(f.home)
+  assert.equal(after.at(-1).seq, 1)
+  assert.notEqual(after.at(-1).boot, lines[0].boot)
+  // Just under the cap: the whole exchange goes in, never only its ask.
+  const dir = join(f.home, 'sightglass', 'sessions', 'headless')
+  const file = join(dir, readdirSync(dir)[0])
+  assert.equal(statSync(file).mode & 0o777, 0o600, 'the audit is readable by the relay only')
+  writeFileSync(file, 'x'.repeat(HEADLESS_DAY_BYTES - 10) + '\n')
+  await f.board.ask('model', {})
+  const tail = readFileSync(file, 'utf8').slice(HEADLESS_DAY_BYTES - 9).trim().split('\n').map(l => JSON.parse(l))
+  assert.deepEqual(tail.map(l => l.type), ['ask', 'answer'])
+})
+
+test('review S3: a headless audit that cannot be written is said in the error book, at most every 10 minutes', async () => {
+  const { board, home, clock, reports } = fixture()
+  // The day's audit path is a folder, so the append fails.
+  mkdirSync(join(home, 'sightglass', 'sessions', 'headless', `${new Date(clock.t).toISOString().slice(0, 10)}.jsonl`), { recursive: true })
+  assert.equal((await board.ask('model', {})).status, 'ok', 'the answer still goes to Dan')
+  await board.ask('model', {})
+  assert.equal(reports.filter(e => e.kind === 'sightglass.audit.failed').length, 1)
+  clock.t += 10 * 60_000
+  await board.ask('model', {})
+  assert.equal(reports.filter(e => e.kind === 'sightglass.audit.failed').length, 2)
+})
+
+test('review S5: with no board open, now/health/resources answer from a 15 s cache, and at most 30 asks a minute', async () => {
+  let runs = 0
+  const health = [{ id: 'relay.up', scope: 'relay', title: 'relay', run: () => { runs++; return { status: 'ok', detail: 'up' } } }]
+  const { board, clock, home } = fixture({ health })
+  const a = await board.ask('health', { scope: 'relay' })
+  const b = await board.ask('health', { scope: 'relay' })
+  assert.equal(runs, 1, 'the second ask is served from the cache')
+  assert.equal(b.text, a.text)
+  assert.equal(headlessLines(home).filter(l => l.type === 'answer').at(-1).cached, true, 'the audit says so')
+  clock.t += 15_000
+  await board.ask('health', { scope: 'relay' })
+  assert.equal(runs, 2)
+  // An open board is never cached: the user sees a fresh read.
+  openIt(board)
+  await board.ask('health', { scope: 'relay' })
+  await board.ask('health', { scope: 'relay' })
+  assert.equal(runs, 4)
+  post(board, `/session/${state(board).session.id}/close`, { reason: 'user' })
+  clock.t += 60_000
+  for (let i = 0; i < HEADLESS_PER_MINUTE; i++) assert.equal((await board.ask('model', {})).status, 'ok')
+  const over = await board.ask('model', {})
+  assert.equal(over.status, 'refused')
+  assert.equal(over.text, `Refused: ${HEADLESS_PER_MINUTE} questions in the last minute with no board open. Wait a minute, then ask again.`)
+  clock.t += 60_000
+  assert.equal((await board.ask('model', {})).status, 'ok')
+})
+
+test('review gating: sessions is asked only with a board open; headless answers are redacted like any other', async () => {
+  const { board, home } = fixture()
+  const r = await board.ask('sessions', {})
+  assert.equal(r.status, 'refused')
+  assert.match(r.text, /^Refused: sessions is asked only with a board open, so the user sees it\./)
+  const logs = await board.ask('logs', { pattern: 'tool', since: 60 })
+  assert.ok(!logs.text.includes(SECRET))
+  const audit = readdirSync(join(home, 'sightglass', 'sessions', 'headless')).map(n => readFileSync(join(home, 'sightglass', 'sessions', 'headless', n), 'utf8')).join('')
+  assert.ok(audit.includes('morning_open'), 'the logs answer is in the audit')
+  assert.ok(!audit.includes(SECRET) && !audit.includes(PLANTED_TOKEN), 'no secret in the headless audit')
+  openIt(board)
+  assert.equal((await board.ask('sessions', {})).status !== 'refused', true, 'with a board open it is answered')
 })
