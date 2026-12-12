@@ -993,3 +993,12 @@ test('round 2 S5 + nit: a torn last line is ended before the next exchange; refu
   for (let i = 0; i < HEADLESS_PER_MINUTE; i++) await board.ask('sessions', {})
   assert.match((await board.ask('model', {})).text, /questions in the last minute/)
 })
+
+test('Manj, 12 Dec: now is board-only too; with a board open it answers', async () => {
+  const { board } = fixture()
+  const r = await board.ask('now', {})
+  assert.equal(r.status, 'refused')
+  assert.match(r.text, /^Refused: now is asked only with a board open/)
+  openIt(board)
+  assert.notEqual((await board.ask('now', {})).status, 'refused')
+})

@@ -33,9 +33,10 @@ export const HEADLESS_PER_MINUTE = 30
 const HEADLESS_CACHED = new Set(['now', 'health', 'resources'])
 /**
  * Kinds asked only with a board open (the user watching). `sessions` reads earlier boards'
- * transcripts back, so with no page it would be a way to replay them unseen.
+ * transcripts back, so with no page it would be a way to replay them unseen; `now` lists the user's
+ * own pending work (Alfred's questions, approval cards and their reasons). Manj, 12 Dec.
  */
-export const BOARD_ONLY_KINDS: readonly string[] = ['sessions']
+export const BOARD_ONLY_KINDS: readonly string[] = ['sessions', 'now']
 /** An audit write that fails is said in the error book at most this often. */
 const AUDIT_FAILED_EVERY_MS = 10 * 60_000
 export type CloseReason = 'user' | 'no-heartbeat' | 'idle' | 'relay-restart'

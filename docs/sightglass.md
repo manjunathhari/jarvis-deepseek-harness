@@ -68,8 +68,9 @@ the user wants to watch.
   clean answer serves for 15 s (a "Not known", refused or failed one is asked fresh; the audit marks
   a reuse `cached` and Dan's result says "cached N s ago"); at most 30 questions a minute, refused
   ones included;
-  `sessions` (earlier boards' transcripts) is asked only with a board open, so it cannot replay them
-  unseen. An open board is never cached or rate-limited.
+  `sessions` (earlier boards' transcripts) and `now` (the user's pending work: Alfred's questions,
+  approval cards) are asked only with a board open (Manj, 12 Dec), so neither is read unseen; for a
+  status question with no board Dan asks `health` and `errors` instead. An open board is never cached or rate-limited.
 - **What the user does not see.** Headless asks are not on the page and not in the `sessions` kind
   (which reads board sessions only). The record is the day file above and the error book's
   `headless:` findings. Residual risk, accepted: a read-only answer Dan gets with nobody watching can
