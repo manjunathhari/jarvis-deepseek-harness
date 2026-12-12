@@ -456,3 +456,17 @@ test('a room refused by an older app falls back to the base room, then drops eac
   assert.equal(layout.ok, false)
   assert.equal(lay, 2)
 })
+
+test('findTile knows a player by its number', async () => {
+  const { findTile } = await import('../src/morning.ts')
+  const layout = { tiles: [
+    { id: 't-player', type: 'player', title: 'DW News', x: 0, y: 2, w: 6, h: 4, state: 'normal' },
+    { id: 't-player-2', type: 'player', title: 'NDTV', x: 6, y: 2, w: 6, h: 4, state: 'normal' },
+  ] }
+  assert.equal(findTile(layout, 'player 1')?.id, 't-player')
+  assert.equal(findTile(layout, 'Player 2')?.id, 't-player-2')
+  assert.equal(findTile(layout, 'player two')?.id, 't-player-2')
+  assert.equal(findTile(layout, 'second player')?.id, 't-player-2')
+  assert.equal(findTile(layout, 'player 3'), undefined, 'no third player in this room')
+  assert.equal(findTile(layout, 'player')?.id, 't-player')
+})

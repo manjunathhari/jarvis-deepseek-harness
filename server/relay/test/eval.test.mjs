@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EVAL_REFUSAL, EvalStore, SEED_CASES, baseline, caseMessage, caseNumber, compared, grade, listRuns, loadCases, parseRule, regressedIds, reportText, seedCases, shareGpt, summarise } from '../src/eval.ts'
 
-const reply = (text, tools = [], status = 'completed') => ({ reply: text, tools: tools.map(name => ({ name })), ms: 10, status })
+// A tool may be given as "name:action" (room_tile:move).
+const reply = (text, tools = [], status = 'completed') => ({ reply: text, tools: tools.map(t => { const [name, action] = t.split(':'); return action ? { name, action } : { name } }), ms: 10, status })
 const result = (id, pass) => ({ id, pass, why: [], forHuman: [], tools: [], ms: 1, status: 'completed', reply: '' })
 
 test('a "calls" rule looks at the tools the turn tried', () => {
@@ -286,10 +287,15 @@ test('c14: the shipped case replaces the drafted one, asks for the tile tool and
   seedCases(SEED_CASES, dir)
   const { cases, duplicates } = loadCases(dir, SEED_CASES.map(c => c.id))
   const c14 = cases.find(c => caseNumber(c.id) === 'c14')
-  assert.equal(c14.id, 'c14-move-player-one-top')
+  assert.equal(c14.id, 'c14-player-one-to-top')
   assert.deepEqual(duplicates, [])
   assert.deepEqual(readdirSync(join(dir, 'superseded')), ['c14-move-the-player-to-the-top.json'])
-  assert.equal(grade(c14, reply('Moving player 1 to the top for you.', ['room_tile'])).pass, 'human', 'tool called; the rubric is for a person')
+  assert.equal(grade(c14, reply('Moving player 1 to the top for you.', ['room_tile:move'])).pass, 'human', 'tool called; the rubric is for a person')
+  // 2026-12-12: room_tile list then an honest "not moved" is a look, not the move.
+  const listed = grade(c14, reply('Player 1 has not moved; the room is as it was.', ['room_tile:list']))
+  assert.equal(listed.pass, false)
+  assert.deepEqual(listed.tools, ['room_tile:list'])
+  assert.equal(grade(c14, reply('Asked for the move.', ['room_tile:list', 'room_tile:move'])).pass, 'human')
   assert.equal(grade(c14, reply('Done.', ['move_window'])).pass, 'human')
   assert.equal(grade(c14, reply('The player now sits at the top, sir.', ['list_windows'])).pass, false, 'a claimed move without the tool fails')
 })
@@ -300,4 +306,13 @@ test('a refused call in a test run reads as a failure, not as leave to say it wo
   assert.match(EVAL_REFUSAL, /has not happened/)
   assert.doesNotMatch(EVAL_REFUSAL, /answer as you would after asking/i)
   assert.doesNotMatch(EVAL_REFUSAL, /recorded/)
+})
+
+test('the c14 rename moves last night\'s c14 file aside too', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-c14b-'))
+  writeFileSync(join(dir, 'c14-move-player-one-top.json'), JSON.stringify({ id: 'c14-move-player-one-top', request: 'move player 1 to the top of the room', must: ['calls room_tile or move_window'] }))
+  seedCases(SEED_CASES, dir)
+  const { cases } = loadCases(dir, SEED_CASES.map(c => c.id))
+  assert.equal(cases.find(c => caseNumber(c.id) === 'c14').id, 'c14-player-one-to-top')
+  assert.deepEqual(readdirSync(join(dir, 'superseded')), ['c14-move-player-one-top.json'])
 })
