@@ -40,7 +40,7 @@ test('a slow check times out without delaying the others; a thrown error is a fa
 
 test('scope filter', async () => {
   const r = await run({}, 'phone')
-  assert.deepEqual(Object.keys(r).sort(), ['phone.folder', 'phone.link'])
+  assert.deepEqual(Object.keys(r).sort(), ['phone.app', 'phone.folder', 'phone.link'])
   const all = await run({})
   assert.ok(Object.keys(all).length >= 20)
 })

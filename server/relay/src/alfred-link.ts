@@ -13,7 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import {
-  ENDED, JobStore, alfredOff, noticeLine, planBranch, planBudgetUsd, planModelName, planTitle, readAlfredSettings, sha256, statusLine,
+  ENDED, JobStore, alfredOff, noticeLine, openDuplicate, planBranch, planBudgetUsd, planModelName, planTitle, readAlfredSettings, sha256, statusLine,
   type AlfredJob, type AlfredSettings, type JobState, type PlanCost,
 } from './alfred.js'
 import type { ArtifactStore } from './artifacts.js'
@@ -431,6 +431,9 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   for (const j of store.open()) void watch(j)
 
   async function openJob(request: string, context: string | undefined, trusted: boolean, owner: unknown): Promise<{ ok: boolean; message: string; jobId?: string }> {
+    // The same request already open (J-18): say which job has it instead of opening a second copy.
+    const twin = openDuplicate(store.open(), request.slice(0, 20_000))
+    if (twin !== undefined) return { ok: false, jobId: twin.id, message: `Alfred already has this exact request open as ${twin.id} (${statusLine(twin)}). No second job was opened. Follow ${twin.id} with alfred_status, add to it with alfred_say, or ask the user whether to cancel it and start again.` }
     // Fail fast and free: no job number, no budget and no checkout until his model answers.
     const probe = await probeModel('start')
     if (isLasting(probe)) return { ok: false, message: `Alfred's model call failed: ${probe.line}. No job was opened and nothing was spent.` }

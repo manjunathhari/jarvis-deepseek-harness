@@ -62,7 +62,7 @@ export function registerSightglassTools(ctx: Context, host: SightglassHost): voi
       }
       const lines = [`Sightglass is closed. The user opens it at ${address} (tailnet only).`]
       if (s.lastClosed) {
-        lines.push(`The last board, ${s.lastClosed.id}, closed (${s.lastClosed.reason}).`)
+        lines.push(`The last board, ${s.lastClosed.id}, closed because ${s.lastClosed.why}.`)
         if (s.lastClosed.summary) lines.push(`Its summary, to save only if the user asks (fs_write, e.g. research/triage/<date>.md):\n${s.lastClosed.summary.slice(0, 12_000)}`)
       }
       return { ok: true, status: 'closed', message: lines.join('\n') }

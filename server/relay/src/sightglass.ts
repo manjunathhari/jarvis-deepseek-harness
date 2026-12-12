@@ -27,6 +27,16 @@ export const BASE = '/jarvis-sightglass'
 /** The page's Now screen reads the live state at most this often. */
 const NOW_CACHE_MS = 15_000
 export type CloseReason = 'user' | 'no-heartbeat' | 'idle' | 'relay-restart'
+
+/** A close reason in plain words, for Dan's closed answer and status (J-25). */
+export function closeReasonText(reason: CloseReason | undefined, settings: { idleSeconds: number; graceSeconds: number }): string {
+  switch (reason) {
+    case 'idle': return `nobody used the board page for ${Math.round(settings.idleSeconds / 60)} minutes`
+    case 'no-heartbeat': return `its page stopped checking in for ${settings.graceSeconds} s (the tab was closed, the device lost its connection, or the browser put a background tab to sleep)`
+    case 'relay-restart': return 'the relay restarted'
+    default: return 'the user closed it'
+  }
+}
 export type Risk = 'low' | 'medium' | 'high'
 export type ProposalStatus = 'pending' | 'approved' | 'rejected'
 
@@ -318,6 +328,10 @@ export class Board {
     this.tick()
     const s = this.live()
     if (s === undefined) return this.closedAnswer(kind)
+    // Dan asking while the page is still checking in means the user is in a conversation about
+    // it: that counts as use, so the idle clock does not close the board mid-talk (J-25). It
+    // never keeps a board alive without its page: the heartbeat clock still closes it.
+    s.lastInteraction = this.now()
     this.asking++
     let answer: Awaited<ReturnType<typeof askQuestion>>
     try {
@@ -346,7 +360,17 @@ export class Board {
   }
 
   private closedAnswer(kind: string): AskResult {
-    return { ok: false, status: 'closed', kind, text: `Closed: the board is not open. The user opens it at ${this.address() ?? `${BASE}/`} (tailnet only).`, redactions: 0 }
+    const where = this.address() ?? `${BASE}/`
+    return { ok: false, status: 'closed', kind, text: `Closed: ${this.closedWhy()} The user opens it at ${where} (tailnet only). Tell the user once, with this reason; do not ask again in this conversation until they say it is open.`, redactions: 0 }
+  }
+
+  /** Why the board is not open, in one sentence, from the last session's close (J-25). */
+  closedWhy(): string {
+    const s = this.current
+    if (s === undefined || s.closedAt === undefined) return 'the board has not been opened since the relay started.'
+    const ago = Math.max(0, Math.round((this.now() - s.closedAt) / 60_000))
+    const when = ago === 0 ? 'just now' : `${ago} min ago`
+    return `the board closed ${when} because ${closeReasonText(s.closeReason, this.settings)}.`
   }
 
   /** Dan's line, or a proposal field: one line or block of plain text, scrubbed and cut. */
@@ -434,12 +458,12 @@ export class Board {
   }
 
   /** What Dan's sightglass_status says. */
-  status(): { open: boolean; sessionId?: string; openedAt?: number; device?: string; lastHeartbeatAgeSec?: number; closesInSec?: number; pendingProposals: number; lastClosed?: { id: string; reason: string; summary?: string } } {
+  status(): { open: boolean; sessionId?: string; openedAt?: number; device?: string; lastHeartbeatAgeSec?: number; closesInSec?: number; pendingProposals: number; lastClosed?: { id: string; reason: string; why: string; summary?: string } } {
     this.tick()
     const s = this.current
     if (s === undefined) return { open: false, pendingProposals: 0 }
     if (s.closedAt !== undefined) {
-      return { open: false, pendingProposals: 0, lastClosed: { id: s.id, reason: s.closeReason ?? 'user', ...(s.summary ? { summary: s.summary } : {}) } }
+      return { open: false, pendingProposals: 0, lastClosed: { id: s.id, reason: s.closeReason ?? 'user', why: closeReasonText(s.closeReason, this.settings), ...(s.summary ? { summary: s.summary } : {}) } }
     }
     const at = this.now()
     return {

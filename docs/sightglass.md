@@ -54,7 +54,12 @@ have said. Findings may be used in Dan's answers and shared with Alfred's jobs a
   heartbeat for **90 s** (`SIGHTGLASS_GONE_SECONDS`) and the board closes itself (`no-heartbeat`).
   A hidden tab or a locked phone stops the heartbeat.
 - **Idle** (is anyone using it?): no click or key for **15 min** (`SIGHTGLASS_IDLE_SECONDS`) and it
-  closes (`idle`), even with heartbeats. The header warns at 3 min and 1 min left.
+  closes (`idle`), even with heartbeats. The header warns at 3 min and 1 min left. A question
+  from Dan (`sightglass_ask`) counts as use too, so the board does not close in the middle of a
+  conversation about it; it never keeps a board open without its page (the heartbeat still decides).
+- **Dan says why it closed.** A question to a closed board answers with the reason and when
+  ("the board closed 4 min ago because its page stopped checking in for 90 s ..."), and tells Dan
+  to say it once rather than ask again in the same conversation. `sightglass_status` says the same.
 - **Close is final.** A closed board is never reopened; **Open a new board** starts a new session.
 - **One at a time.** A second device gets "A board is already open since …. Close it there first."
   It sees the holder, not the transcript, and cannot heartbeat or close it.

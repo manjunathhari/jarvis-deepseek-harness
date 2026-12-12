@@ -176,6 +176,8 @@ export interface HealthDeps {
   /** The to-do list file (local, no network): readable, counts, backups of unreadable files. */
   todo?: { summary(): Promise<{ ok: boolean; error?: string; total: number; open: number; done: number; overdue: number; backups: string[] }> }
   devices?: () => string[]
+  /** J-15: whether each device's app is new enough, from its own client.hello. */
+  app?: (kind: 'pc' | 'phone') => { status: 'ok' | 'warn' | 'skipped'; detail: string }
   /** The error book (docs/errors.md): what was kept in the last hours. */
   errors?: { recent(hours: number): { entries: number; fatal: number; classes: number; newClasses: number; top?: { kind: string; message: string; count: number } } }
   /** The user's turns (not helper announcements) of the last 24 hours. */
@@ -226,6 +228,11 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
       if (!files.connected(target)) return target === 'pc' ? fail('the PC is not connected') : warn('the phone is not connected')
       const { answer, ms } = await listing(ctx, files)
       return ok(answer.ok ? `connected, round trip ${ms} ms` : 'connected')
+    })
+    add(`${target}.app`, `${name}'s app version`, async () => {
+      if (deps.app === undefined) return skipped('not available')
+      const r = deps.app(target)
+      return r.status === 'ok' ? ok(r.detail) : r.status === 'warn' ? warn(r.detail) : skipped(r.detail)
     })
     add(`${target}.folder`, `${name}'s Dan folder`, async (ctx) => {
       const files = deps.files

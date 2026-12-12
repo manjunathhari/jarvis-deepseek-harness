@@ -16,6 +16,7 @@ The reply starts with a summary (`Health: 1 fail, 2 warn, 14 ok, 3 skipped.`), t
 | id | what |
 |---|---|
 | `pc.link`, `phone.link` | device connected (PC missing = fail, phone missing = warn), with the round-trip time of the folder listing below |
+| `pc.app`, `phone.app` | the app's own build from its `client.hello`: warn when it sends none (older than 10 Dec) or cannot show a window kind the server sends, naming the update; skipped when not connected or just connected |
 | `pc.folder`, `phone.folder` | a read-only listing of the Dan folder, with the entry count; the device's own refusal is passed on. Waits at most `timeout_s` (a little less, so the folder check reports the slow device); the listing is given the check's abort signal and stops at once on a timeout. Each device writes one "Health check" line per run in its `.dan-audit.log` (the only trace the tool leaves, besides flushing the activity log's buffer when reading reply speeds) |
 | `room.service` | the service's `/health`: feeds ok of total, weather present, YouTube key present (presence only, never the key), YouTube quota used of cap. Warn when no feed is ok or the quota is used up |
 | `room.headlines` | per scope (world, india, local): item count and age. An empty feed = fail; over 30 min or stale = warn |

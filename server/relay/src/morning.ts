@@ -234,6 +234,8 @@ export interface RoomBridge {
   deviceOf(windowId: string): Device | undefined
   /** Send a room.cmd to the device that has the window; false if it is not connected. */
   send(frame: Extract<ServerFrame, { type: 'room.cmd' }>): boolean
+  /** J-15: why the device's app is too old, from its own hello; undefined when it is new enough or unknown. */
+  appTooOld?(device: Device): string | undefined
 }
 
 export const YT_ERRORS: Record<number, string> = {
@@ -863,7 +865,12 @@ export function registerMorningTools(ctx: Context, client: MorningClient, bridge
     const waiting = waitTiles(room, id, 4_000)
     if (!bridge.send({ v: 1, type: 'room.cmd', windowId: id, action: cmd, ...(tile ? { tile: tile.id } : {}) })) return { ok: false, message: 'The PC is not connected.' }
     const after = await waiting
-    if (!after) return { ok: false, windowId: id, message: 'I asked the PC, but it did not confirm (unverified). Its app may be older than the one with pop-out windows; the user can double-click the room or a tile instead.' }
+    if (!after) {
+      const old = bridge.appTooOld?.('pc')
+      return { ok: false, windowId: id, message: old !== undefined
+        ? `I asked the PC, but it did not confirm: ${old}. Until then the user can double-click the room or a tile instead.`
+        : 'I asked the PC, but it did not confirm (unverified). Its app reports a build new enough for pop-out windows, so the room may be busy or closing; the user can double-click the room or a tile instead.' }
+    }
     return { ok: true, windowId: id, message: `Done (${action.replace(/_/g, ' ')}). ${tilesOutText(layout, after, id)}` }
   }
 

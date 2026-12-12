@@ -31,7 +31,7 @@ import { join } from 'node:path'
 export type ActivityEvent =
   | { t: number; kind: 'tool'; name: string; ok: boolean; ms: number; error?: string; by?: string; call?: string; target?: string; aborted?: boolean; req?: string; rerunOf?: string }
   | { t: number; kind: 'approval'; tool: string; outcome: ApprovalOutcome; call?: string; on?: string; by?: string; req?: string }
-  | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; totalMs: number; status: string; origin?: string; code?: string; error?: string; model?: string; tools?: number; req?: string; rerunOf?: string }
+  | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; legs?: TurnLegs; totalMs: number; status: string; origin?: string; code?: string; error?: string; model?: string; tools?: number; req?: string; rerunOf?: string }
   | { t: number; kind: 'correction'; text: string; device: string; req?: string }
 
 /**
@@ -255,6 +255,43 @@ export class ActivityLog {
   }
 }
 
+/**
+ * Where the time to the first word went, in ms from the relay receiving the request (server
+ * clock only; timestamps and a count, never text). `ask`: the model was first asked (our own
+ * work before it: prompt, compaction). `token`: its first token of any kind. `textStep`: the
+ * model step that began the first word (later than `ask` when tools or earlier steps ran first).
+ * `steps`: model steps up to the first word. Null where it never happened.
+ */
+export interface TurnLegs { ask: number | null; token: number | null; textStep: number | null; steps: number }
+
+export function turnLegs(received: number, l: { firstStart?: number; firstChunk?: number; textStart?: number; steps: number }): TurnLegs {
+  const since = (t: number | undefined) => (t === undefined ? null : Math.max(0, t - received))
+  return { ask: since(l.firstStart), token: since(l.firstChunk), textStep: since(l.textStart), steps: l.steps }
+}
+
+export interface LegStats { name: string; label: string; n: number; p50Ms: number; p95Ms: number }
+
+/** The four legs of the first word, p50/p95 over turns that recorded them. */
+export function legStats(turns: Array<{ firstTextMs: number | null; legs?: TurnLegs }>): LegStats[] {
+  const rows: Array<[string, string, (t: { firstTextMs: number | null; legs: TurnLegs }) => number | null]> = [
+    ['ask', 'until the model was asked (our side)', t => t.legs.ask],
+    ['token', "model's first token (provider)", t => (t.legs.token === null || t.legs.ask === null ? null : t.legs.token - t.legs.ask)],
+    ['before', 'tools and earlier steps', t => (t.legs.textStep === null || t.legs.ask === null ? null : t.legs.textStep - t.legs.ask)],
+    ['last', 'last step to first word', t => (t.firstTextMs === null || t.legs.textStep === null ? null : t.firstTextMs - t.legs.textStep)],
+  ]
+  const withLegs = turns.filter((t): t is { firstTextMs: number | null; legs: TurnLegs } => t.legs !== undefined)
+  return rows.map(([name, label, f]) => {
+    const v = withLegs.map(f).filter((x): x is number => typeof x === 'number' && x >= 0)
+    return { name, label, n: v.length, p50Ms: pct(v, 50), p95Ms: pct(v, 95) }
+  })
+}
+
+export function legsLine(stats: LegStats[]): string | undefined {
+  const have = stats.filter(s => s.n > 0)
+  if (have.length === 0) return undefined
+  return `Where the first word went (p50/p95 ms, ${Math.max(...have.map(s => s.n))} turns): ${have.map(s => `${s.label} ${s.p50Ms}/${s.p95Ms}`).join('; ')}.`
+}
+
 export interface ToolStats { name: string; calls: number; failures: number; p50Ms: number; p95Ms: number; errors: Array<{ ref: string; error: string }> }
 
 export interface ActivitySummary {
@@ -263,7 +300,9 @@ export interface ActivitySummary {
   failedTurns: number
   firstTextP50Ms: number | null
   firstTextP95Ms: number | null
-  slowTurns: Array<{ ref: string; firstTextMs: number | null; totalMs: number }>
+  /** The first word's legs (turns logged since the legs were added). */
+  legs: LegStats[]
+  slowTurns: Array<{ ref: string; firstTextMs: number | null; totalMs: number; legs?: TurnLegs }>
   tools: ToolStats[]
   corrections: Array<{ ref: string; text: string }>
 }
@@ -295,8 +334,9 @@ export function summarize(events: LoggedEvent[], hours: number, slowFirstTextMs 
     failedTurns: turns.filter(t => t.event.status === 'failed').length,
     firstTextP50Ms: first.length ? pct(first, 50) : null,
     firstTextP95Ms: first.length ? pct(first, 95) : null,
+    legs: legStats(turns.map(t => t.event)),
     slowTurns: turns.filter(t => t.event.firstTextMs === null || t.event.firstTextMs > slowFirstTextMs).slice(-10)
-      .map(t => ({ ref: t.ref, firstTextMs: t.event.firstTextMs, totalMs: t.event.totalMs })),
+      .map(t => ({ ref: t.ref, firstTextMs: t.event.firstTextMs, totalMs: t.event.totalMs, ...(t.event.legs ? { legs: t.event.legs } : {}) })),
     tools: [...tools].map(([name, t]) => ({ name, calls: t.ms.length, failures: t.failures, p50Ms: pct(t.ms, 50), p95Ms: pct(t.ms, 95), errors: t.errors }))
       .sort((a, b) => b.failures - a.failures || b.p95Ms - a.p95Ms),
     corrections: events.filter(e => e.event.kind === 'correction').slice(-10)

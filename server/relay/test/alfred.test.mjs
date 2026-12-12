@@ -78,3 +78,16 @@ test('status line', () => {
   j.planCost = { version: 1, tokens: 183_000, usd: 0.41, minutes: 9 }
   assert.equal(statusLine(j), 'j1 "add dark mode" done: PR 42 is open, plan v1, PR 42, plan phase 183,000 tokens / $0.41 / 9 min')
 })
+
+test('J-18: an exact copy of an open request is found; revised, ended or empty requests are not', async () => {
+  const { openDuplicate, requestKey } = await import('../src/alfred.ts')
+  assert.equal(requestKey('  Add a SPORT tile, to the Morning Room!  '), requestKey('add a sport tile to the morning room'))
+  const open = [
+    { id: 'j11', request: 'Add a sport tile to the Morning Room', state: 'discussing' },
+    { id: 'j12', request: 'Fix the weather tile', state: 'building' },
+  ]
+  assert.equal(openDuplicate(open, 'add a sport tile to the morning room.')?.id, 'j11')
+  assert.equal(openDuplicate(open, 'Add a sport tile to the Morning Room, with cricket scores'), undefined, 'a revised request is a new job')
+  assert.equal(openDuplicate(open, '  !! '), undefined)
+  assert.equal(openDuplicate([], 'Fix the weather tile'), undefined)
+})

@@ -24,7 +24,7 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { routeOf } from './brain.js'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
-import { metric, redact, summarize, type ActivityLog, type TurnLog } from './activity.js'
+import { legsLine, metric, redact, summarize, type ActivityLog, type TurnLog } from './activity.js'
 import type { AlfredRuntime } from './alfred-link.js'
 import type { ArtifactStore } from './artifacts.js'
 import {
@@ -267,9 +267,10 @@ export function startJeeves(host: JeevesHost): JeevesRuntime {
         const s = summarize(host.activity.read(hours), hours)
         const lines = [
           `Last ${hours} h: ${s.turns} requests (${s.failedTurns} failed); first word p50 ${s.firstTextP50Ms ?? '-'} ms, p95 ${s.firstTextP95Ms ?? '-'} ms (budget 2000 ms).`,
+          ...(legsLine(s.legs) === undefined ? [] : [legsLine(s.legs)!]),
           'Tools (calls, failures, p50/p95 ms):',
           ...s.tools.slice(0, 25).map(t => `- ${t.name}: ${t.calls} calls, ${t.failures} failed, ${t.p50Ms}/${t.p95Ms} ms${t.errors.length ? `\n${t.errors.map(e => `    ${e.ref}: ${e.error}`).join('\n')}` : ''}`),
-          s.slowTurns.length ? `Slow requests:\n${s.slowTurns.map(t => `- ${t.ref}: first word ${t.firstTextMs ?? 'never'} ms, total ${t.totalMs} ms`).join('\n')}` : 'No slow requests.',
+          s.slowTurns.length ? `Slow requests:\n${s.slowTurns.map(t => `- ${t.ref}: first word ${t.firstTextMs ?? 'never'} ms, total ${t.totalMs} ms${t.legs ? ` (model asked ${t.legs.ask ?? '-'}, first token ${t.legs.token ?? '-'}, first-word step ${t.legs.textStep ?? '-'}, ${t.legs.steps} step${t.legs.steps === 1 ? '' : 's'})` : ''}`).join('\n')}` : 'No slow requests.',
           s.corrections.length ? `User corrections:\n${s.corrections.map(c => `- ${c.ref}: "${c.text}"`).join('\n')}` : 'No corrections.',
         ]
         audit({ event: 'tool', tool: 'dan_activity', hours })

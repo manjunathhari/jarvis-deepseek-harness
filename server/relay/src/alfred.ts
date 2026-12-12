@@ -246,6 +246,21 @@ export function approvalMarkdown(id: string, a: ApprovalRecord): string {
 }
 
 /** The plan's title and branch, for cards and lines. */
+/** A request in a form two copies of the same ask share: case, spaces and punctuation ignored. */
+export function requestKey(text: string): string {
+  return text.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+}
+
+/**
+ * An open job already doing this exact request (J-18): the same words, once case, spaces and
+ * punctuation are set aside. Only exact copies count, so a revised request is never blocked.
+ */
+export function openDuplicate(open: readonly AlfredJob[], request: string): AlfredJob | undefined {
+  const key = requestKey(request)
+  if (key === '') return undefined
+  return open.find(j => requestKey(j.request) === key)
+}
+
 export function planTitle(text: string): string {
   return (/^#\s+(.+)$/m.exec(text)?.[1] ?? 'plan').trim().slice(0, 80)
 }
