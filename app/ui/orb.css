@@ -51,30 +51,41 @@ button { font: inherit; }
 .app.fading .stage, .app.fading .chat, .app.fading .topbar { opacity: 0; transform: scale(.96); }
 
 /* ── the orb ─────────────────────────────────────────────────────────── */
+/* The glow is a box-shadow sized to fit the room the see-through window leaves round the
+   orb (orb only: 42 px; normal view: 30 px above it). A wider glow is cut off by the window's
+   square edge. --ga (glow strength) and --grgb (glow colour) set it per state; the
+   animations change only --ga, so a state's colour is never painted over. */
+@property --ga { syntax: '<number>'; inherits: true; initial-value: .7; }
 .orb {
+  --ga: .7; --gb: 20px; --gs: 8px; --grgb: var(--jarvis-rgb);
   position: relative; width: 150px; height: 150px; flex: none; border-radius: 50%; padding: 0; cursor: grab; overflow: hidden;
   border: 1px solid rgba(var(--jarvis-rgb), .75);
   background: radial-gradient(circle at 50% 50%, rgba(4, 12, 32, .9) 0, rgba(6, 24, 56, .88) 58%, rgba(14, 116, 184, .7) 100%);
-  box-shadow: 0 0 22px 6px rgba(var(--jarvis-rgb), .6), inset 0 0 18px rgba(var(--jarvis-rgb), .45);
+  box-shadow: 0 0 var(--gb) var(--gs) rgba(var(--grgb), var(--ga)), inset 0 0 16px rgba(var(--grgb), calc(var(--ga) * .75));
   animation: float 4s ease-in-out infinite, breathe 3s ease-in-out infinite;
-  transition: transform .2s var(--ease), width .2s var(--ease), height .2s var(--ease);
+  transition: transform .2s var(--ease), width .2s var(--ease), height .2s var(--ease), border-color .4s;
 }
 .orb:active { cursor: grabbing; }
 .orb:focus-visible { outline: 2px solid var(--jarvis); outline-offset: 3px; }
-.orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; transition: filter .4s; }
 .orb::after { content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
   background: radial-gradient(circle at 32% 26%, rgba(255,255,255,.22) 0, rgba(255,255,255,.06) 12%, transparent 24%); }
 .orb:hover { transform: scale(1.04); }
-.listening .orb { animation: listen 1.4s ease-in-out infinite; box-shadow: 0 0 30px 10px rgba(var(--jarvis-rgb), .7), inset 0 0 22px rgba(var(--jarvis-rgb), .5); }
-.thinking .orb { animation: pulse 1.1s ease-in-out infinite; box-shadow: 0 0 30px 10px rgba(var(--jarvis-rgb), .6), inset 0 0 20px rgba(var(--jarvis-rgb), .45); }
-.speaking .orb { animation: glow .5s ease-in-out infinite alternate; }
-.offline .orb { filter: grayscale(.85) brightness(.6); animation: none; box-shadow: 0 0 10px 2px rgba(148,163,184,.35); }
-.asking .orb { box-shadow: 0 0 34px 12px rgba(251,191,36,.7), inset 0 0 20px rgba(251,191,36,.5); }
+/* Standby: grey-blue nebula, thin grey rim, a faint slow glow, so busy states stand out. */
+.idle .orb { --ga: .38; border-color: rgba(148, 197, 230, .35); animation: float 4s ease-in-out infinite, breathe-quiet 4s ease-in-out infinite; }
+.idle .orb canvas { filter: saturate(.4) brightness(.78); }
+.listening .orb { --ga: .8; animation: listen 1.4s ease-in-out infinite; }
+.thinking .orb { --ga: .7; animation: pulse 1.1s ease-in-out infinite; }
+.speaking .orb { --ga: .75; animation: glow .5s ease-in-out infinite alternate; }
+.offline .orb { --grgb: 148, 163, 184; --ga: .35; filter: grayscale(.85) brightness(.6); animation: none; }
+/* Asking you: amber glow and rim. */
+.asking .orb { --grgb: 251, 191, 36; --ga: .8; border-color: rgba(251, 191, 36, .9); animation: float 4s ease-in-out infinite; }
 @keyframes float { 50% { translate: 0 -4px; } }
-@keyframes breathe { 50% { box-shadow: 0 0 32px 10px rgba(var(--jarvis-rgb), .8), inset 0 0 22px rgba(var(--jarvis-rgb), .55); } }
+@keyframes breathe { 50% { --ga: .9; } }
+@keyframes breathe-quiet { 50% { --ga: .48; } }
 @keyframes pulse { 50% { scale: 1.08; } }
-@keyframes listen { 0%, 100% { scale: 1; } 50% { scale: 1.05; box-shadow: 0 0 40px 16px rgba(var(--jarvis-rgb), .85), inset 0 0 26px rgba(var(--jarvis-rgb), .6); } }
-@keyframes glow { to { box-shadow: 0 0 38px 14px rgba(var(--jarvis-rgb), .75), inset 0 0 24px rgba(125,211,252,.55); } }
+@keyframes listen { 0%, 100% { scale: 1; } 50% { scale: 1.05; --ga: .95; } }
+@keyframes glow { to { --ga: .9; } }
 @media (prefers-reduced-motion: reduce) { .orb { animation: none !important; } }
 
 .status { margin-top: 4px; font-size: 13px; font-weight: 600; letter-spacing: .03em; color: var(--muted); min-height: 18px; line-height: 18px;
@@ -198,11 +209,11 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 /* ── orb only ────────────────────────────────────────────────────────── */
 .mode-mini .stage > :not(.orb, .voiceline) { display: none !important; }
 /* No room for the line: the mic sits on the orb's centre. */
-.mode-mini .voiceline { position: absolute; left: 18px; top: 18px; width: 84px; height: 84px; pointer-events: none; }
+.mode-mini .voiceline { position: absolute; left: 42px; top: 42px; width: 84px; height: 84px; pointer-events: none; }
 .mode-mini .voiceline canvas { display: none; }
 .mode-mini .mic { width: 26px; height: 26px; pointer-events: auto; }
 .mode-mini .mic svg { width: 13px; height: 13px; }
-.mode-mini .orb { position: absolute; left: 18px; top: 18px; width: 84px; height: 84px; }
+.mode-mini .orb { position: absolute; left: 42px; top: 42px; width: 84px; height: 84px; --gb: 26px; --gs: 10px; }
 
 /* ── maximized view ──────────────────────────────────────────────────── */
 .mode-max { background: var(--view); }
