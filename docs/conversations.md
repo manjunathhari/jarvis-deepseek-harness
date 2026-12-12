@@ -63,8 +63,10 @@ and revise them.
 
 Each artefact remembers the request (chat turn) that made it, and the last five later requests
 that made a new version of it (`update_artifact`; a live view's in-place refresh does not
-count). A helper's artefact names no request, since the request running when it lands is not
-the one that started the helper. Artefacts made before this was added have none.
+count). A helper's artefact names the request that started the helper, and Alfred's plan and
+receipt the request that started his job (both land later, while other requests run); their own
+revisions are not put on whatever request is running then. Alfred's Jobs board belongs to no
+request. Artefacts made before this was added have none.
 
 - In the chat, Dan's reply carries a chip for each artefact its request made (**made**) or
   changed (**updated**). Tapping a chip opens the artefact.

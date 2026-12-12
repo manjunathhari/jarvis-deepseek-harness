@@ -197,8 +197,8 @@ export class ConversationStore {
     if (this.index.links[artifactId]) return
     const c = (conversationId && this.meta(conversationId) ? conversationId : undefined) || (requestId && this.requestConv.get(requestId)) || this.index.current
     const parent = parentId !== undefined && this.index.links[parentId]?.c === c ? parentId : undefined
-    // A helper's artefact (conversationId given) was not made by the request running now.
-    const r = requestId && !conversationId ? requestId : undefined
+    // The caller says which request: the running one for Dan's own, the starting one for a helper's.
+    const r = requestId || undefined
     this.index.links[artifactId] = { c, ...(parent ? { p: parent } : {}), ...(r ? { r } : {}) }
     this.touch(c)
     this.save()

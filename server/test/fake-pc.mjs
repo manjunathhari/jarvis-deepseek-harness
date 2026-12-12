@@ -1469,6 +1469,12 @@ await check('helpers: review, sketch and quiz run side by side; Dan announces ea
   assert.match(text, /Drew g = GM\/r² .*not shown yet/)
   // The builder's sketch stays hidden until Dan shows it.
   assert.equal([...c.windows.values()].filter(w => w.title === 'g = GM/r²').length, 0)
+  // ...and names the request that started the builder (Dan's reply carries its chip).
+  c.send({ type: 'tray.do', action: 'get' })
+  const tray = await c.next(f => f.type === 'tray' && f.artifacts.some(a => a.title === 'g = GM/r²'), 5_000)
+  const sketch = tray.artifacts.find(a => a.title === 'g = GM/r²')
+  assert.equal(sketch.requestId, t.requestId, "a helper's artefact names the request that started it")
+  assert.equal(sketch.request, 'gravity review, sketch and quiz please')
   // Each role was offered only its own tools.
   assert.match(text, /review[^\n]*Offered tools: none\./)
   assert.match(text, /Drew[^\n]*Offered tools: get_artifact,open_artifact,update_artifact\./)
@@ -2106,6 +2112,9 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(t1.conversation.title, 'make me a calculator')
     assert.deepEqual(t1.artifacts.map(a => [a.title, a.kind, a.version]), [['Calculator', 'app', 1]])
     const calc = t1.artifacts[0].artifactId
+    // The request that made it, for the chat chip and the tray's "from" line.
+    assert.equal(t1.artifacts[0].requestId, made.requestId, 'the artefact names the request that made it')
+    assert.equal(t1.artifacts[0].request, 'make me a calculator')
     assert.ok(!t1.artifacts.some(a => a.title === 'Voice path'), 'artefacts from earlier work are not here')
 
     // New conversation: empty tray, the earlier one listed with its count, Dan's brain starts afresh.
