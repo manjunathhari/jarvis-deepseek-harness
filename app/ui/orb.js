@@ -116,7 +116,7 @@ function addMessage(who, text, { requestId = null, pending = false, id = null, a
   const meta = document.createElement('div');
   meta.className = 'meta';
   const name = document.createElement('b');
-  name.textContent = who === 'me' ? prefs.userName : 'Jarvis';
+  name.textContent = who === 'me' ? prefs.userName : 'Dan';
   const time = document.createElement('time');
   time.textContent = timeText(m.at);
   meta.append(name, time);

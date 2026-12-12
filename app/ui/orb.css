@@ -395,3 +395,17 @@ button.no { background: rgba(148,163,184,.25); color: var(--text); }
 .mode-max.log-in-stage .stage { justify-content: flex-start; }
 .mode-max.log-in-stage .orb { width: 170px; height: 170px; }
 .mode-max.log-in-stage .stage > .log { width: min(560px, 90%); height: min(34vh, 360px); }
+
+/* Full view: Dan's deep-field sky behind the orb (same in light and dark; the normal and mini
+   views keep their see-through look). The stage takes the dark colours so text on it stays legible. */
+.mode-max .stage {
+  background: #01020a url(deep-field.jpg) center / cover no-repeat;
+  --surface: rgba(8, 14, 28, .72);
+  --line: rgba(var(--jarvis-rgb), .32);
+  --text: #e0f2fe;
+  --muted: rgba(186, 230, 253, .7);
+  --field: rgba(255, 255, 255, .06);
+  --panel: rgba(12, 16, 22, .9);
+  --panel-solid: #0c1016;
+  color: var(--text);
+}

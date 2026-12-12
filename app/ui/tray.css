@@ -137,4 +137,7 @@
 @media (prefers-color-scheme: light) {
   .art-chip { color: #0b1a3a; background: rgba(56,189,248,.12); }
   .art-chip.act, .art-chip.act:hover { color: rgba(11,26,58,.8); background: rgba(11,26,58,.04); border-color: rgba(11,26,58,.2); }
+  /* The PC full view's sky stays dark in light mode: chips on it keep their dark-mode colours. */
+  .mode-max .stage .art-chip { color: #e0f2fe; background: rgba(56,189,248,.1); }
+  .mode-max .stage .art-chip.act, .mode-max .stage .art-chip.act:hover { color: rgba(230,236,255,.82); background: rgba(222,226,255,.05); border-color: rgba(222,226,255,.22); }
 }
