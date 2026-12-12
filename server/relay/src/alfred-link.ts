@@ -13,12 +13,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import {
-  ENDED, JobStore, alfredOff, isLiveCheck, noticeLine, planBranch, planBudgetUsd, planModelName, planTitle, readAlfredSettings, sha256, statusLine,
+  ENDED, JobStore, alfredOff, askKey, isLiveCheck, noticeLine, openDuplicate, planBranch, planBudgetUsd, planModelName, planTitle, readAlfredSettings, sha256, statusLine,
   type AlfredJob, type AlfredSettings, type JobState, type PlanCost,
-} from './alfred.js'
+} from './alfred.ts'
 import type { ArtifactStore } from './artifacts.js'
-import { BOARD_TITLE, cleanBoard, planCostLabel, renderJobsBoard } from './alfred-board.js'
-import { failureEntry, isLasting, readFailure, readProbe, type ModelFailure, type ProbeResult } from './alfred-model.js'
+import { BOARD_TITLE, cleanBoard, planCostLabel, renderJobsBoard } from './alfred-board.ts'
+import { failureEntry, isLasting, readFailure, readProbe, type ModelFailure, type ProbeResult } from './alfred-model.ts'
 import type { ErrorInput } from './errors.js'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -451,11 +451,36 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   for (const j of store.open()) if (j.state === 'checking') void checkLoop(j)
   for (const j of store.open()) void watch(j)
 
+  /** Asks being opened now (J-18), by askKey. */
+  const opening = new Set<string>()
+  /** What to tell Dan about a twin: what he can do with it in its state. */
+  const duplicateMessage = (twin: AlfredJob): string => {
+    const next = twin.state === 'discussing' || twin.state === 'awaiting_review'
+      ? `add to it with alfred_say, or ask the user whether to cancel it and start again`
+      : `wait for it (answer any question he asks there with alfred_answer), or ask the user whether to cancel it (alfred_cancel) and start again`
+    return `Alfred already has this exact request open as ${twin.id} (${statusLine(twin)}). No second job was opened. Follow it with alfred_status; ${next}.`
+  }
+
   async function openJob(request: string, context: string | undefined, trusted: boolean, owner: unknown): Promise<{ ok: boolean; message: string; jobId?: string }> {
-    // Fail fast and free: no job number, no budget and no checkout until his model answers.
-    const probe = await probeModel('start')
-    if (isLasting(probe)) return { ok: false, message: `Alfred's model call failed: ${probe.line}. No job was opened and nothing was spent.` }
-    const j = store.create(request.slice(0, 20_000), context?.slice(0, 20_000), trusted)
+    // The same ask already open (J-18): say which job has it instead of opening a second copy.
+    // `opening` holds asks between this check and the job being created (the model probe waits),
+    // so two calls at once cannot both pass it.
+    const req = request.slice(0, 20_000)
+    const ctxText = context?.slice(0, 20_000)
+    const twin = openDuplicate(store.open(), req, ctxText)
+    if (twin !== undefined) return { ok: false, jobId: twin.id, message: duplicateMessage(twin) }
+    const key = askKey(req, ctxText)
+    if (key !== '' && opening.has(key)) return { ok: false, message: 'Alfred is opening a job for this exact request right now. No second job was opened; its id comes in a moment.' }
+    if (key !== '') opening.add(key)
+    let j: AlfredJob
+    try {
+      // Fail fast and free: no job number, no budget and no checkout until his model answers.
+      const probe = await probeModel('start')
+      if (isLasting(probe)) return { ok: false, message: `Alfred's model call failed: ${probe.line}. No job was opened and nothing was spent.` }
+      j = store.create(req, ctxText, trusted)
+    } finally {
+      if (key !== '') opening.delete(key)
+    }
     owners.set(j.id, owner)
     // The plan and receipt arrive later, while other requests run: file them under this one.
     const askedIn = host.requestId?.(), conversationId = host.conversation?.()

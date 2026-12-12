@@ -185,6 +185,23 @@ with no restart or redeploy:
   primary, width, height, scalePercent, workArea }`.
 - Unknown id: `ok: false`, `error: "no Jarvis window w-…"`. No PC: the relay
   answers "the PC is offline" itself.
+- Quiet PC (J-14): if nothing (any frame, including the 15 s `ping`) has come
+  from the PC for 30 s, the relay first sends a `list` and waits up to 3 s for
+  any frame or its answer. If none comes it refuses at once with "the PC is
+  connected but not answering: nothing heard from it for N s, and no answer to a
+  quick check in 3 s ... The command was not sent". The command's own timeout
+  starts only after that check, and a timeout names the device and its real
+  wait ("the PC did not answer in time (X s; last heard from N s ago and its
+  link is still open)"). `list` itself is never pre-checked. Every `window.open`
+  the relay sends uses the same check and timeout wording: window commands through
+  the bridge, the reminder note (a quiet device keeps the note waiting for the next
+  try) and an artefact opened from the tray. The check is a `list` because the apps
+  do not answer the server's pings (only the gate does).
+- Old app (J-15): an app that sent `client.hello` reports its build; one that
+  was sent `ready` over 10 s ago without a hello is reported as "does not report its
+  build: it is older than 10 Dec (or its hello was not accepted)". A window kind
+  missing from its hello is refused before sending. `health_check` shows this as
+  `pc.app` / `phone.app`.
 
 ### Timings
 

@@ -7,6 +7,7 @@
  * and window tools that open real windows on the PC.
  */
 
+import { FrameGate } from './frame-gate.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
@@ -55,7 +56,7 @@ import { HELPER_RULES, type Helper } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
 import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
-import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, type ApprovalHow } from './activity.js'
+import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, turnLegs, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
 import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
@@ -94,6 +95,8 @@ import { ChangeJournal } from './changes.js'
 import { cgroupUse } from './cgroup.js'
 import { FIRST_WORD_BUDGET_MS } from './performance.js'
 import { buildChecks } from './health.js'
+import { appStatus, tooOld, type AppInfo } from './app-version.js'
+import { quietCheck, timeoutText } from './quiet-pc.js'
 import { SEED_CASES, isolatedRunner, listRuns, readRun, registerEvalTools, type EvalHandle, type EvalRun } from './eval.js'
 import { ADVERSARY_RULES, EvalNotices, registerAdversaryTools } from './adversary.js'
 import { apprenticePrompt, listSkills, registerApprenticeTools } from './apprentice.js'
@@ -149,9 +152,17 @@ interface Client {
   linkId?: number
   /** Set when the relay itself ends the link, so the log says why. */
   ownEnd?: 'silent' | 'replaced' | 'restart'
+  /** When the device last sent anything (its app pings every 15 s). */
+  lastSeen: number
+  /** What its app said in client.hello on this link (build, commit, window kinds). */
+  hello?: { build: string; commit: string; windowKinds: string[] }
+  /** Set once the app's hello has had time to arrive (a few seconds after connecting). */
+  helloSeen?: boolean
   /** The last chat line this device has been sent (history.get or a push); unset until it asks. */
   chatSeq?: number
 }
+
+const PC_TIMEOUT = 'the PC did not answer in time'
 
 /** How long a stop waits for a new message from the same device while a card is up. */
 const CANCEL_GRACE_MS = 1_500
@@ -167,6 +178,8 @@ interface ActiveTurn {
   client: Client
   received: number
   firstText: number | null
+  /** When the model was first asked, its first token, and the step that began the first word (server clock). */
+  legs: { firstStart?: number; firstChunk?: number; stepStart?: number; textStart?: number; steps: number; frames: FrameGate }
   /** Dan's reply as streamed, for filing in long-term memory after the turn. */
   reply: string
   endReason: string | undefined
@@ -225,6 +238,11 @@ function statusOf(reason: string | undefined): TurnStatus {
   if (reason === 'completed' || reason === 'max-tokens') return 'completed'
   if (reason === 'aborted') return 'cancelled'
   return 'failed'
+}
+
+/** The first word's legs for the log line: ask/token/text-step in ms, then the step count. */
+function legsText(l: { ask: number | null; token: number | null; textStep: number | null; steps: number }): string {
+  return `ask ${l.ask ?? '-'} token ${l.token ?? '-'} step ${l.textStep ?? '-'} steps ${l.steps}`
 }
 
 function errorText(error: unknown): string {
@@ -464,6 +482,30 @@ export function apply(ctx: Context): void {
     return open.find(c => !c.phone) ?? open[0]
   }
 
+  /** J-15: what the device's app said about itself (undefined when not connected). */
+  const appOf = (c: Client | undefined): AppInfo | undefined =>
+    c === undefined || !isOpen(c) ? undefined : { device: c.device, phone: c.phone, ...(c.hello === undefined ? {} : { hello: c.hello }) }
+  const appOfKind = (kind: 'pc' | 'phone'): AppInfo | undefined => appOf([...clients.values()].find(c => isOpen(c) && c.phone === (kind === 'phone')))
+  /** J-14 (quiet-pc.ts): undefined when the command may go to this device; otherwise why not. */
+  const pcAnswers = async (target: Client | undefined): Promise<string | undefined> => {
+    if (target === undefined || !isOpen(target)) return undefined
+    const why = await quietCheck(target, {
+      now: () => Date.now(),
+      sleep: ms => new Promise(resolve => { setTimeout(resolve, ms).unref() }),
+      send: (answered) => {
+        const requestId = randomUUID()
+        deskWaiters.set(requestId, () => answered())
+        if (!sendTo(target, { v: 1, type: 'desk.command', requestId, op: 'list', args: {} })) { deskWaiters.delete(requestId); return undefined }
+        return () => { deskWaiters.delete(requestId) }
+      },
+    })
+    if (why !== undefined) ctx.logger.warn(`jarvis-relay: ${target.device}: ${why}`)
+    return why
+  }
+  /** A timeout names the device, its budget and when it was last heard from. */
+  const timedOut = <T extends { ok: boolean; error?: string }>(r: T, target: Client | undefined, timeoutMs: number): T =>
+    r.ok || r.error !== PC_TIMEOUT || target === undefined ? r : { ...r, error: timeoutText(target, timeoutMs, Date.now()) }
+
   // ── window bridge used by the window tools ──────────────────────────────
   const windowAcks = new WindowAcks()
   const openWindows = new Map<string, { kind: string; title: string; owner?: WebSocket }>()
@@ -473,16 +515,23 @@ export function apply(ctx: Context): void {
     openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, kind: w.kind, title: w.title })),
     async command(frame, timeoutMs = 5_000, to) {
       const windowId = frame.windowId
-      const ack = windowAcks.wait(windowId, timeoutMs)
       // A window lives on the device that opened it; later commands for it go there too.
       const owner = openWindows.get(windowId)?.owner
       const asked = fromTarget(to)
       const target = owner !== undefined ? clients.get(owner) : isOpen(asked) ? asked : deskTarget()
+      // Only an app that lists its window kinds is refused one it lacks; a silent (older) app is still asked.
+      const app = appOf(target)
+      const old = frame.type === 'window.open' && app?.hello !== undefined && !(app.phone && (PC_ONLY_KINDS as readonly string[]).includes(frame.kind)) ? tooOld(app, frame.kind) : undefined
+      if (old !== undefined) return { ok: false, error: old }
+      const quiet = await pcAnswers(target)
+      if (quiet !== undefined) return { ok: false, error: quiet }
+      // The command's own time starts now, after the check, so it gets all of it.
+      const ack = windowAcks.wait(windowId, timeoutMs)
       if (!sendTo(target, frame)) {
         ack.drop()
         return { ok: false, error: 'no device is connected' }
       }
-      const result = await ack.done
+      const result = timedOut(await ack.done, target, timeoutMs)
       if (result.ok && frame.type === 'window.open') openWindows.set(windowId, { kind: frame.kind, title: frame.title, owner: target?.ws })
       // Sightglass's "trace" reads what happened to each window (surfaces.ts).
       if (frame.type === 'window.open') surfaces.window({ kind: frame.kind, windowId, device: target?.device ?? 'unknown', event: result.ok ? 'opened' : 'refused', ...(result.ok || result.error === undefined ? {} : { detail: result.error }) })
@@ -498,23 +547,24 @@ export function apply(ctx: Context): void {
       return result
     },
     async desk(op, args, timeoutMs = 5_000) {
+      const target = deskTarget()
+      if (target?.phone) return { ok: false, onPhone: true, error: 'the user is on the phone, where windows are full-screen cards and cannot be moved or arranged' }
+      // A list is its own check: it is not checked twice.
+      const quiet = op === 'list' ? undefined : await pcAnswers(target)
+      if (quiet !== undefined) return { ok: false, error: quiet }
+      // The command's own time starts after the check.
       const requestId = randomUUID()
       const answer = new Promise<DeskAnswer>((resolve) => {
         deskWaiters.set(requestId, resolve)
         setTimeout(() => {
-          if (deskWaiters.delete(requestId)) resolve({ ok: false, error: 'the PC did not answer in time' })
+          if (deskWaiters.delete(requestId)) resolve({ ok: false, error: PC_TIMEOUT })
         }, timeoutMs).unref()
       })
-      const target = deskTarget()
-      if (target?.phone) {
-        deskWaiters.delete(requestId)
-        return { ok: false, onPhone: true, error: 'the user is on the phone, where windows are full-screen cards and cannot be moved or arranged' }
-      }
       if (!sendTo(target, { v: 1, type: 'desk.command', requestId, op, args })) {
         deskWaiters.delete(requestId)
         return { ok: false, error: 'the PC is offline' }
       }
-      return await answer
+      return timedOut(await answer, target, timeoutMs)
     },
     remember(windowId, kind, title) {
       if (!openWindows.has(windowId)) openWindows.set(windowId, { kind, title })
@@ -600,6 +650,12 @@ export function apply(ctx: Context): void {
   const kindOf = (c: Client | undefined): Device | undefined => (isOpen(c) ? (c.phone ? 'phone' : 'pc') : undefined)
   const roomBridge: RoomBridge = {
     windows: bridge,
+    appAge: (device) => {
+      const c = [...clients.values()].find(x => isOpen(x) && x.phone === (device === 'phone'))
+      if (c === undefined || (c.hello === undefined && c.helloSeen !== true)) return { state: 'unknown' }
+      const why = tooOld(appOf(c))
+      return why === undefined ? { state: 'new' } : { state: 'old', why }
+    },
     askerDevice: () => kindOf(deskTarget()),
     deviceOf: (windowId) => {
       const owner = openWindows.get(windowId)?.owner
@@ -1151,7 +1207,7 @@ export function apply(ctx: Context): void {
     try { result = await next() } finally { if (video) videoRunning-- }
     if (active !== undefined) { active.lastActivity = Date.now(); if (active.tool === exec.name) active.tool = undefined }
     ctx.logger.info(`jarvis-relay: tool ${exec.name} ${result.isError ? 'threw' : 'returned'} in ${Date.now() - t} ms`)
-    const value = result.isError ? undefined : result.value as { ok?: unknown; message?: unknown } | null
+    const value = result.isError ? undefined : result.value as { ok?: unknown; message?: unknown; error?: unknown } | null
     const failed = result.isError || (typeof value === 'object' && value !== null && value.ok === false)
     const call = shortCall(exec.callId)
     const target = toolTarget(exec.arguments)
@@ -1168,7 +1224,7 @@ export function apply(ctx: Context): void {
       kind: 'tool', name: exec.name, ok: !failed, ms: Date.now() - t,
       ...(call === undefined ? {} : { call }),
       ...(target === undefined ? {} : { target }),
-      ...(failed ? { error: result.isError ? result.error.message : String(value?.message ?? 'failed') } : {}),
+      ...(failed ? { error: result.isError ? result.error.message : String(value?.message ?? value?.error ?? 'failed') } : {}),
       ...(aborted ? { aborted: true } : {}),
       ...(active === undefined ? {} : { req: active.requestId }),
       ...(active?.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
@@ -1257,6 +1313,12 @@ export function apply(ctx: Context): void {
         summary: () => todoStore.summary(clockOf(morningZone(), Date.now())),
       },
       devices: () => [...clients.values()].filter(c => isOpen(c)).map(c => c.device),
+      app: (kind: 'pc' | 'phone') => {
+        const a = appOfKind(kind)
+        const c = [...clients.values()].find(x => isOpen(x) && x.phone === (kind === 'phone'))
+        // Too soon after connecting to tell: report it as unknown rather than old.
+        return a !== undefined && a.hello === undefined && c?.helloSeen !== true ? { status: 'skipped' as const, detail: 'just connected; its build is not known yet' } : appStatus(a, WINDOW_KINDS, PC_ONLY_KINDS)
+      },
       ...(errorBook === undefined ? {} : { errors: { recent: (hours: number) => errorBook!.recent(hours) } }),
       turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
     }
@@ -1470,10 +1532,12 @@ export function apply(ctx: Context): void {
       const windowId = `w-rem-${randomUUID().slice(0, 8)}`
       const title = due.length > 1 ? `${due.length} reminders` : due[0]!.kind === 'todo' ? 'To-do due' : 'Reminder'
       const content = due.map(d => `${d.time}  ${d.kind === 'todo' ? `${d.id}: ` : ''}${d.text}${d.late === undefined ? '' : ` (late, ${d.late})`}${d.task === undefined ? '' : `\nthen: ${d.task}`}`).join('\n')
+      // A quiet device is checked first (J-14); the note waits and is tried again.
+      if (await pcAnswers(target) !== undefined) return false
       const ack = windowAcks.wait(windowId, 5_000)
       if (!sendTo(target, { v: 1, type: 'window.open', windowId, kind: 'note', title, content })) { ack.drop(); return false }
       // Delivered only when the device showed the note; otherwise it stays waiting and is tried again.
-      const shown = await ack.done
+      const shown = timedOut(await ack.done, target, 5_000)
       if (!shown.ok) {
         ctx.logger.warn(`jarvis-relay: reminder note on ${target.device} not shown: ${shown.error ?? 'no answer'}`)
         return false
@@ -1719,10 +1783,16 @@ export function apply(ctx: Context): void {
       if (res.ok) return r.windowId
     }
     const windowId = `w-${randomUUID().slice(0, 8)}`
+    // The same quiet-device check as the window tools (J-14), then the full 10 s for the open.
+    const quiet = await pcAnswers(client)
+    if (quiet !== undefined) {
+      surfaces.window({ kind: 'artifact', windowId, device: client.device, event: 'refused', detail: quiet })
+      return undefined
+    }
     const ack = windowAcks.wait(windowId, 10_000)
     const frame = openFrame(r, windowId)
     if (!sendTo(client, frame)) { ack.drop(); return undefined }
-    const result = await ack.done
+    const result = timedOut(await ack.done, client, 10_000)
     if (result.ok) {
       openWindows.set(windowId, { kind: 'artifact', title: r.title, owner: client.ws })
       artifacts.setWindow(r.artifactId, windowId)
@@ -2062,11 +2132,37 @@ export function apply(ctx: Context): void {
     return agent
   }
 
+  /** A number per agent object, so a fresh conversation's steps are not taken for the old one's (J-26). */
+  const agentNumbers = new WeakMap<object, number>()
+  let agentCount = 0
+  const agentNumber = (a: object): number => {
+    let n = agentNumbers.get(a)
+    if (n === undefined) { n = ++agentCount; agentNumbers.set(a, n) }
+    return n
+  }
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     if (!ownsAgent(agent) || turn === undefined) return
-    turn.lastActivity = Date.now()
+    const at = Date.now()
+    turn.lastActivity = at
+    // Where the first word goes (J-26): server clock only, timestamps and counts, no text.
+    // Only frames of this request's own turn count (frame-gate.ts): a late frame of a stopped
+    // request adds no step, moves no leg and puts no text into this reply.
+    const frames = turn.legs.frames
+    if (frame.type === 'start') {
+      const took = frames.start(agentNumber(agent), frame.attemptId, frame.turn, frame.step)
+      if (took === 'ignored') return
+      if (turn.firstText === null) {
+        if (took === 'rebound') { turn.legs.firstStart = undefined; turn.legs.firstChunk = undefined }
+        turn.legs.steps = frames.stepCount
+        turn.legs.stepStart = at
+        turn.legs.firstStart ??= at
+      }
+      return
+    }
+    if (!frames.owns(frame.attemptId)) return
+    if (frame.type === 'chunk' && turn.firstText === null) turn.legs.firstChunk ??= at
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
-    turn.firstText ??= Date.now()
+    if (turn.firstText === null) { turn.firstText = at; turn.legs.textStart = turn.legs.stepStart }
     if (turn.reply.length < 20_000) turn.reply += frame.chunk.text
     sendTo(turn.client, { v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
   }, { global: true })
@@ -2413,7 +2509,7 @@ export function apply(ctx: Context): void {
       timings: { received: t.received, firstText: t.firstText === null ? null : t.firstText - t.received, total: now - t.received },
     })
     chat.add({ id: `${t.requestId}:dan`, who: 'dan', text: t.reply, device: t.client.device, status: 'failed' })
-    activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received, ...failureOf(t, 'TURN_STUCK', `stuck and stopped (${why})`), req: t.requestId, ...(t.rerunOf === undefined ? {} : { rerunOf: t.rerunOf }) })
+    activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received, legs: turnLegs(t.received, t.legs), ...failureOf(t, 'TURN_STUCK', `stuck and stopped (${why})`), req: t.requestId, ...(t.rerunOf === undefined ? {} : { rerunOf: t.rerunOf }) })
   }
   setInterval(() => {
     if (turn !== undefined && overLimit(life(turn), guard)) void stopTurn(`no sign of life for ${Math.round(guard.limitMs / 60_000)} min`)
@@ -2455,7 +2551,7 @@ export function apply(ctx: Context): void {
     const route = routeOf(chosen, fallback.provider)
     agent.model.select(route)
     model = `${route.provider}/${route.model}`
-    turn = { requestId, origin, client, received: Date.now(), firstText: null, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
+    turn = { requestId, origin, client, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
     const active = turn
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started${size === undefined ? '' : ` (~${size} tokens before)`}: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
@@ -2520,10 +2616,10 @@ export function apply(ctx: Context): void {
         total: now - active.received,
       },
     })
-    ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}) ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms`)
+    ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}) ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms legs=${legsText(turnLegs(active.received, active.legs))}`)
     activity.record({
       kind: 'turn', device: client.device, via, status, totalMs: now - active.received,
-      firstTextMs: active.firstText === null ? null : active.firstText - active.received, ...(origin === 'user' ? {} : { origin }),
+      firstTextMs: active.firstText === null ? null : active.firstText - active.received, legs: turnLegs(active.received, active.legs), ...(origin === 'user' ? {} : { origin }),
       ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`, text) : {}),
       req: requestId,
       ...(active.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
@@ -2618,7 +2714,7 @@ export function apply(ctx: Context): void {
         other.ws.close(4000, 'replaced by a newer connection')
       }
     }
-    const client: Client = { ws, device, phone: isPhone(device) }
+    const client: Client = { ws, device, phone: isPhone(device), lastSeen: Date.now() }
     surfaces.seen(device, client.phone)
     try { client.linkId = linkLog?.up(device, client.phone) } catch (error) { ctx.logger.warn(`jarvis-relay: link log: ${errorText(error)}`) }
     clients.set(ws, client)
@@ -2641,6 +2737,8 @@ export function apply(ctx: Context): void {
     void (async () => {
       if (handle === undefined) handle = await openSession()
       send({ v: 1, type: 'ready', relayVersion: RELAY_VERSION, dshVersion, sessionId: sessionName, model })
+      // The app says hello when it gets ready: one silent 10 s after that is older than the hello (J-15).
+      setTimeout(() => { client.helloSeen = true }, 10_000).unref()
       sendBrain(client)
       sendHelpers(client)
       sendJeeves(client)
@@ -2673,6 +2771,7 @@ export function apply(ctx: Context): void {
 
     ws.on('message', (data) => {
       lastSeen = Date.now()
+      client.lastSeen = lastSeen
       if (!clients.has(ws)) return
       let frame
       try {
@@ -2876,6 +2975,8 @@ export function apply(ctx: Context): void {
           }
           return
         case 'client.hello':
+          client.hello = { build: frame.build, commit: frame.commit, windowKinds: frame.windowKinds }
+          client.helloSeen = true
           surfaces.hello(client.device, client.phone, { platform: frame.platform, build: frame.build, commit: frame.commit, windowKinds: frame.windowKinds, notifyKinds: frame.notifyKinds })
           return
         case 'window.ack': {

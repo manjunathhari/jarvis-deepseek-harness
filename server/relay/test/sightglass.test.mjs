@@ -118,7 +118,8 @@ test('T2: Dan has no opener; asking before the user opens returns closed', async
   assert.ok(!/\.close\(/.test(src('sightglass-tools.ts')), 'no tool calls board.close')
   const r = await board.ask('plugins', {})
   assert.equal(r.status, 'closed')
-  assert.match(r.text, /^Closed: the board is not open\. The user opens it at/)
+  assert.match(r.text, /^Closed: the board has not been opened since the relay started\. The user opens it at https:\/\/x\/jarvis-sightglass\/|^Closed: the board has not been opened since the relay started\. The user opens it at/)
+  assert.match(r.text, /Tell the user once/)
 })
 
 test('T3: plugins lists each bundle with version and load state; the broken one is failed with its load line', async () => {
@@ -657,4 +658,93 @@ test('review fixes: no close on pagehide (a reload re-attaches); the cookie is S
   const { board } = fixture()
   const r = handle(board, { method: 'GET', url: `${BASE}/`, body: '', headers: { 'x-forwarded-proto': 'https' } })
   assert.match(r.headers['set-cookie'], /; Secure$/)
+})
+
+// ── J-25: why the board closed, and Dan's questions count as use ─────────
+
+test('J-25: a closed answer says why the board closed (idle, page gone, user)', async () => {
+  const f = fixture()
+  const id = openIt(f.board)
+  for (let i = 0; i < 61; i++) { f.clock.t += 15_000; f.board.tick(); if (!f.board.status().open) break; post(f.board, `/session/${id}/heartbeat`, { interacted: false }) }
+  f.clock.t += 120_000
+  const r = await f.board.ask('model', {})
+  assert.equal(r.status, 'closed')
+  assert.match(r.text, /^Closed: the board closed 2 min ago because nobody used the board page for 15 minutes\./)
+  assert.match(f.board.status().lastClosed.why, /nobody used the board page/)
+  const g = fixture()
+  openIt(g.board)
+  g.clock.t += 91_000
+  assert.match((await g.board.ask('model', {})).text, /because its page stopped checking in for 90 s/)
+  const h = fixture()
+  const hid = openIt(h.board)
+  post(h.board, `/session/${hid}/close`, { reason: 'user' })
+  assert.match((await h.board.ask('model', {})).text, /because the user closed it\./)
+})
+
+test('J-25: Dan asking keeps the idle clock from closing the board mid-conversation, never past a dead page', async () => {
+  const f = fixture()
+  const id = openIt(f.board)
+  // 14 min without a click, page still checking in; Dan asks; another 14 min: still open.
+  for (let i = 0; i < 56; i++) { f.clock.t += 15_000; post(f.board, `/session/${id}/heartbeat`, { interacted: false }) }
+  assert.equal((await f.board.ask('model', {})).status === 'closed', false)
+  for (let i = 0; i < 56; i++) { f.clock.t += 15_000; post(f.board, `/session/${id}/heartbeat`, { interacted: false }) }
+  f.board.tick()
+  assert.equal(f.board.status().open, true, "Dan's question counted as use")
+  // The page goes away: asking does not keep it open.
+  await f.board.ask('model', {})
+  f.clock.t += 45_000
+  await f.board.ask('model', {})
+  f.clock.t += 46_000
+  f.board.tick()
+  assert.equal(f.board.status().open, false)
+  assert.equal(f.board.status().lastClosed.reason, 'no-heartbeat')
+})
+
+test('J-25: Dan asking holds the idle close off for one idle period at most; the page shows both clocks', async () => {
+  const f = fixture()
+  const id = openIt(f.board)
+  let closedAt
+  for (let i = 1; i <= 160 && f.board.status().open; i++) {
+    f.clock.t += 15_000
+    post(f.board, `/session/${id}/heartbeat`, { interacted: false })
+    if (i % 20 === 0) await f.board.ask('model', {}) // every 5 min, nobody touches the page
+    f.board.tick()
+    if (!f.board.status().open) closedAt = i * 15
+  }
+  assert.equal(f.board.status().lastClosed.reason, 'idle')
+  assert.ok(closedAt >= 1800 && closedAt <= 1815, `closed at ${closedAt} s, i.e. two idle periods after the user's last use`)
+  const g = fixture()
+  const gid = openIt(g.board)
+  g.clock.t += 60_000
+  post(g.board, `/session/${gid}/heartbeat`, { interacted: false })
+  await g.board.ask('model', {})
+  const st = state(g.board).session
+  assert.equal(st.lastInteractionAgeSec, 60, "the user's own clock is not reset by Dan")
+  assert.equal(st.lastAskAgeSec, 0)
+})
+
+test('J-25: closed and reopened while Dan asked: the answer points at the new board, not "do not ask again"', async () => {
+  const f = fixture()
+  const id = openIt(f.board)
+  const pending = f.board.ask('model', {})
+  post(f.board, `/session/${id}/close`, { reason: 'user' })
+  const next = openIt(f.board)
+  assert.notEqual(next, id)
+  const r = await pending
+  assert.equal(r.status, 'closed')
+  assert.match(r.text, /a new board is open now\. Ask the question again/)
+  assert.doesNotMatch(r.text, /do not ask again|opens it at/)
+  assert.equal((await f.board.ask('model', {})).status === 'closed', false, 'the new board answers')
+})
+
+test('J-25: closed while Dan asked (no new board): the answer was dropped and may be asked again; never "do not ask again"', async () => {
+  const f = fixture()
+  const id = openIt(f.board)
+  const pending = f.board.ask('model', {})
+  post(f.board, `/session/${id}/close`, { reason: 'user' })
+  const r = await pending
+  assert.equal(r.status, 'closed')
+  assert.match(r.text, /^Closed while answering: the board closed just now because the user closed it\. The answer was dropped; it can be asked again\./)
+  assert.doesNotMatch(r.text, /do not ask again/)
+  assert.doesNotMatch((await f.board.ask('model', {})).text, /do not ask again/)
 })
