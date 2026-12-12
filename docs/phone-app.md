@@ -143,7 +143,7 @@ nothing shows twice. Offline, the saved chat shows with an "Offline" note. Alfre
 and plans waiting for you show in a "Waiting for you" strip, and an approval card that was up
 when the app closed comes back while it is still open. Settings > "Clear chat on this phone"
 clears only the phone's copy; Dan's memory and the server keep the conversation. The phone
-shows only its own chat, not the PC's. Details: [relay-protocol.md](relay-protocol.md#chat-history).
+and the PC show one shared chat: lines said on the PC appear on the phone too. Details: [relay-protocol.md](relay-protocol.md#chat-history).
 
 ## Build
 

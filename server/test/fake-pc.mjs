@@ -1994,9 +1994,11 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     return client.next(f => f.type === 'history', 5_000)
   }
 
-  await check('history: a reopened phone gets its own chat back, in order, and none of the PC\'s', async () => {
+  await check('history: one chat for PC and phone; a reopened phone gets it back in order, and the PC gets the phone\'s lines pushed', async () => {
     const reopened = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
     await reopened.next(x => x.type === 'ready')
+    // The PC has synced, so new lines from the phone are sent to it as they are kept.
+    await history(c)
     const said = []
     for (let i = 1; i <= 5; i++) {
       const requestId = randomUUID()
@@ -2005,9 +2007,11 @@ if (process.env.JARVIS_PHONE_TOKEN) {
       assert.equal(end.status, 'completed')
       said.push(requestId)
     }
+    const pushed = await c.next(f => f.type === 'history' && f.lines.some(l => l.id === `${said.at(-1)}:dan`), 5_000)
+    assert.ok(pushed.lines.every(l => l.device === 'phone-test'), 'the PC is sent the phone\'s new lines')
+    assert.equal(pushed.lines.find(l => l.id === `${said.at(-1)}:dan`).device, 'phone-test')
     const h = await history(reopened)
     assert.equal(h.reset, false)
-    assert.ok(h.lines.every(l => l.device === 'phone-test'), 'only the phone\'s own lines')
     const seqs = h.lines.map(l => l.seq)
     assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), 'in order')
     const last10 = h.lines.slice(-10).map(l => l.id)

@@ -10,8 +10,10 @@ ever made?".
 
 An id (`c-YYYYMMDD-xxxxxxxx`), a title (its first request, cut to 40 characters, which the
 user may rename), when it started, its chat lines and the artefacts made in it. There is one
-**current** conversation, shared by the PC and the phone, because Dan has one brain. Each
-device still shows only its own lines of it ([history.md](history.md), PR 54).
+**current** conversation, shared by the PC and the phone, because Dan has one brain. Both
+devices show the whole chat: a line said on the phone appears on the PC too, and the other
+way round ([relay-protocol.md](relay-protocol.md#chat-history)). Until 12 Dec each device
+showed only its own lines (PR 54); `JARVIS_SHARED_CHAT=0` on the relay brings that back.
 
 Every artefact records the conversation that made it, and optionally a **parent** (Dan's
 `open_artifact` takes `parentId` for something built inside another artefact, such as a

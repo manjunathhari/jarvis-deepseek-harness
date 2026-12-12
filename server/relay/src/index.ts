@@ -57,7 +57,7 @@ import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
-import { ChatLog } from './chat-log.js'
+import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
 import { cardsFor, expiredLine, parkedLine, parkedNote, readNamedReply, rerunText, waitingLine, whichLine } from './card-voice.js'
 
@@ -149,6 +149,8 @@ interface Client {
   linkId?: number
   /** Set when the relay itself ends the link, so the log says why. */
   ownEnd?: 'silent' | 'replaced' | 'restart'
+  /** The last chat line this device has been sent (history.get or a push); unset until it asks. */
+  chatSeq?: number
 }
 
 /** How long a stop waits for a new message from the same device while a card is up. */
@@ -399,6 +401,7 @@ export function apply(ctx: Context): void {
     void drainHeld()
   }
   // What the devices show as the chat, so a device that was closed can show it again.
+  const sharedChat = process.env.JARVIS_SHARED_CHAT !== '0'
   const chat = new ChatLog(
     process.env.JARVIS_CHAT_LOG ?? join(settings.dshHome, 'jarvis-chat', 'chat.jsonl'),
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
@@ -531,7 +534,22 @@ export function apply(ctx: Context): void {
     () => ({ lines: chat.all(), artifacts: [...artifacts.allSummaries().values()] }),
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
-  chat.onAdd = line => conversations.addLine(line)
+  chat.onAdd = line => { conversations.addLine(line); if (sharedChat) queueMicrotask(() => pushChat(line.device)) }
+  /**
+   * One chat for the PC and the phone (docs/history.md): every device gets every line. A line
+   * one device added goes at once to the other connected devices that have synced, as a
+   * `history` frame after the last line each was sent (its own device saw it live).
+   * JARVIS_SHARED_CHAT=0 goes back to each device showing only its own lines.
+   */
+  function pushChat(fromDevice: string): void {
+    for (const c of clients.values()) {
+      if (!isOpen(c) || c.chatSeq === undefined || c.device === fromDevice) continue
+      const { lines, reset } = conversations.since(undefined, c.chatSeq, chat.latestSeq, MAX_HISTORY_LIMIT)
+      if (lines.length === 0 && !reset) continue
+      c.chatSeq = chat.latestSeq
+      sendTo(c, { v: 1, type: 'history', lines, latestSeq: chat.latestSeq, reset, pending: pendingFor(c), conversationId: conversations.currentId })
+    }
+  }
   let trayTimer: NodeJS.Timeout | undefined
   const trayFrame = (): ServerFrame => ({ v: 1, type: 'tray', ...conversations.tray(id => artifacts.summary(id)) })
   /** Every device's tray again, soon (a burst of changes sends one frame). */
@@ -2884,7 +2902,8 @@ export function apply(ctx: Context): void {
           return
         }
         case 'history.get': {
-          const { lines, reset } = conversations.since(client.device, frame.afterSeq, chat.latestSeq, frame.limit, frame.conversationId)
+          const { lines, reset } = conversations.since(sharedChat ? undefined : client.device, frame.afterSeq, chat.latestSeq, frame.limit, frame.conversationId)
+          client.chatSeq = chat.latestSeq
           send({ v: 1, type: 'history', lines, latestSeq: chat.latestSeq, reset, pending: pendingFor(client), conversationId: conversations.currentId })
           return
         }

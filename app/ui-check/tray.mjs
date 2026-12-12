@@ -279,7 +279,7 @@ const linked = trayFrame({ id: C1, title: 'Hernia case report', created: T - 7_2
   art('art-a4', 'Helper figure', 'picture', 1),
 ], []);
 const chat2 = [['me', 'We have consent. Right lobe, open, hernia at three months.'], ['dan', 'Then I have enough, sir.'], ['me', 'Write it up.'], ['dan', 'Drafted, sir.']];
-for (const [file, viewport, label, mode] of [['phone.html', { width: 412, height: 892 }, 'phone', 'max'], ['orb.html', { width: 300, height: 440 }, 'pc-normal', 'normal']]) {
+for (const [file, viewport, label, mode] of [['phone.html', { width: 412, height: 892 }, 'phone', 'max'], ['orb.html', { width: 300, height: 560 }, 'pc-normal', 'normal']]) {
   const { p, errors, calls, emit, history } = await page(file, viewport, 'dark', mode);
   await history(C1, chat2);
   await emit(linked);
