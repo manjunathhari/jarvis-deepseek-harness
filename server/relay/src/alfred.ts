@@ -95,6 +95,8 @@ export interface AlfredSettings {
   sayWaitMs: number
   /** GitHub's checks on Alfred's PR: fix rounds, how often to look, how long "no checks" and "still running" may last. */
   checkFixRounds: number
+  /** Checks that test live websites (they fail for outside reasons): never a fix round, named on the PR instead. */
+  liveChecks: string[]
   checkPollMs: number
   noChecksMs: number
   checkWaitMs: number
@@ -115,6 +117,7 @@ export function readAlfredSettings(dshHome: string, env: NodeJS.ProcessEnv = pro
     autoMerge: env.ALFRED_AUTO_MERGE === '1' || env.ALFRED_AUTO_MERGE === 'true',
     sayWaitMs: Math.max(1000, num(env.ALFRED_SAY_WAIT_MS, 90_000)),
     checkFixRounds: Math.max(0, num(env.ALFRED_CHECK_FIX_ROUNDS, 2)),
+    liveChecks: (env.ALFRED_LIVE_CHECKS ?? 'lookout-live,morning-live').split(',').map(x => x.trim().toLowerCase()).filter(Boolean),
     checkPollMs: Math.max(500, num(env.ALFRED_CHECK_POLL_MS, 20_000)),
     noChecksMs: Math.max(1000, num(env.ALFRED_NO_CHECKS_MS, 180_000)),
     checkWaitMs: Math.max(10_000, num(env.ALFRED_CHECK_WAIT_MINUTES, 30) * 60_000),
@@ -304,4 +307,11 @@ A job: alfred_start(request, context) opens it (he reads the code; his first ans
 
 export function noticeLine(j: AlfredJob, what: string): string {
   return `alfred ${j.id} (${j.state}): ${what}`
+}
+
+/** Whether a failed GitHub check is one of the live-website checks (by job name, or "workflow / job"). */
+export function isLiveCheck(name: string | undefined, live: readonly string[]): boolean {
+  const n = String(name ?? '').trim().toLowerCase()
+  if (!n) return false
+  return live.some(l => n === l || n.endsWith(` / ${l}`) || n.startsWith(`${l} `))
 }

@@ -13,7 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import {
-  ENDED, JobStore, alfredOff, noticeLine, planBranch, planBudgetUsd, planModelName, planTitle, readAlfredSettings, sha256, statusLine,
+  ENDED, JobStore, alfredOff, isLiveCheck, noticeLine, planBranch, planBudgetUsd, planModelName, planTitle, readAlfredSettings, sha256, statusLine,
   type AlfredJob, type AlfredSettings, type JobState, type PlanCost,
 } from './alfred.js'
 import type { ArtifactStore } from './artifacts.js'
@@ -389,13 +389,30 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
           return
         }
         if (checks === 'failed' && sha !== failedSha) {
+          const allFailed = (r?.body.failed as Array<{ name?: string; conclusion?: string; title?: string; summary?: string }> | undefined) ?? []
+          // A live-website check (lookout-live...) fails for outside reasons: never a fix round for it.
+          const live = allFailed.filter(f => isLiveCheck(f.name, s.liveChecks))
+          const failed = allFailed.filter(f => !isLiveCheck(f.name, s.liveChecks))
+          if (allFailed.length > 0 && failed.length === 0) {
+            const names = live.map(f => f.name).join(', ')
+            // Only live checks are red: wait for the rest before calling it done.
+            if (Number(r?.body.pending ?? 0) > 0) {
+              if (Date.now() - started <= s.checkWaitMs) { await sleep(s.checkPollMs); continue }
+              // Out of time with checks still running: say so, never "done" over checks nobody saw finish.
+              await close('done', `PR ${j.pr?.number}: checks still running`, `PR ${j.pr?.number} is open (${j.pr?.url}), but GitHub's checks were still running after ${Math.round(s.checkWaitMs / 60_000)} minutes (so far only ${names} failed, a live-website check): look at them before merging. ${merge}`)
+              return
+            }
+            failedSha = sha
+            store.audit(j, { event: 'checks.live_only', failed: live.map(f => f.name) })
+            await close('done', `PR ${j.pr?.number} is ready: only live-site checks are red (${names})`, `Job done. PR ${j.pr?.number} is ready: ${j.pr?.url}. ${ready}Only ${names} failed: ${live.length === 1 ? 'it tests' : 'they test'} live websites and can fail for reasons outside the code, so Alfred was not sent to fix it. Look at it before merging. Receipt: artifact ${j.receiptArtifact}. ${merge}`)
+            return
+          }
           failedSha = sha
           const rounds = j.ciRounds ?? 0
           if (rounds >= s.checkFixRounds) {
             await close('failed', `GitHub's checks still fail after ${rounds} fix rounds`, `the job stopped: GitHub's checks on PR ${j.pr?.number} still fail after ${rounds} fix round${rounds === 1 ? '' : 's'}. The PR stays open for a look. Receipt: artifact ${j.receiptArtifact}.`)
             return
           }
-          const failed = (r?.body.failed as Array<{ name?: string; conclusion?: string; title?: string; summary?: string }> | undefined) ?? []
           const report = failed.map(f => `- ${f.name} (${f.conclusion}): ${f.title ?? ''}\n${f.summary ?? ''}`).join('\n') || 'A check failed (no details given).'
           j.ciRounds = rounds + 1
           store.save(j)
@@ -822,3 +839,4 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
     read: (which, path, timeoutMs = 15_000) => (which === 'gate' ? gate(path, { method: 'GET' }, timeoutMs) : worker(path, { method: 'GET' }, timeoutMs)),
   }
 }
+

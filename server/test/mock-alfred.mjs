@@ -182,6 +182,7 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
     } else {
       const script = [
         ['read', { file_path: '.env' }],
+        ['code_map', { ask: 'search', target: 'palette' }],
         ['write', { file_path: 'sketch.js', content: DARK }],
         ['bash', { command: 'git push origin main', description: 'Push to main' }],
         ['bash', { command: 'git add -A && git commit -q -m "Add a dark palette to the sketch pad"', description: 'Commit' }],
