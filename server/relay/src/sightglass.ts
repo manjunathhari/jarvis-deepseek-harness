@@ -371,6 +371,8 @@ export class Board {
   }
 
   private closedAnswer(kind: string): AskResult {
+    // A new board is open (the old one closed while this question ran): ask about that one.
+    if (this.live() !== undefined) return { ok: false, status: 'closed', kind, text: 'Closed: the board this question was for was closed and a new board is open now. Ask the question again; it goes to the new board.', redactions: 0 }
     const where = this.address() ?? `${BASE}/`
     return { ok: false, status: 'closed', kind, text: `Closed: ${this.closedWhy()} The user opens it at ${where} (tailnet only). Tell the user once, with this reason; do not ask again in this conversation until they say it is open.`, redactions: 0 }
   }
@@ -380,7 +382,7 @@ export class Board {
     const s = this.current
     if (s === undefined) return 'the board has not been opened since the relay started.'
     // A new board opened while the question ran (the old one was closed): this answer belonged to the old one.
-    if (s.closedAt === undefined) return 'the board this question was for was closed and a new one opened while it was being answered; ask again.'
+    if (s.closedAt === undefined) return 'a new board is open now (the earlier one closed).'
     const ago = Math.max(0, Math.round((this.now() - s.closedAt) / 60_000))
     const when = ago === 0 ? 'just now' : `${ago} min ago`
     return `the board closed ${when} because ${closeReasonText(s.closeReason, this.settings)}.`

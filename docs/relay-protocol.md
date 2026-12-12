@@ -192,10 +192,13 @@ with no restart or redeploy:
   quick check in 3 s ... The command was not sent". The command's own timeout
   starts only after that check, and a timeout names the device and its real
   wait ("the PC did not answer in time (X s; last heard from N s ago and its
-  link is still open)"). `list` itself is never pre-checked. Window commands to
-  the PC (`window.open`) use the same check.
+  link is still open)"). `list` itself is never pre-checked. Every `window.open`
+  the relay sends uses the same check and timeout wording: window commands through
+  the bridge, the reminder note (a quiet device keeps the note waiting for the next
+  try) and an artefact opened from the tray. The check is a `list` because the apps
+  do not answer the server's pings (only the gate does).
 - Old app (J-15): an app that sent `client.hello` reports its build; one that
-  connected over 10 s ago without a hello is reported as "does not report its
+  was sent `ready` over 10 s ago without a hello is reported as "does not report its
   build: it is older than 10 Dec (or its hello was not accepted)". A window kind
   missing from its hello is refused before sending. `health_check` shows this as
   `pc.app` / `phone.app`.

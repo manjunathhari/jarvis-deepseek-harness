@@ -31,3 +31,11 @@ test('J-27 chooseCases: exact id wins, a unique start picks one, a shared start 
   assert.match(chooseCases(cases, 'zzz').error, /^No case matches/)
   assert.equal(chooseCases(cases, '').chosen.length, 5)
 })
+
+test('J-27 limitRefusal: a count of cases is refused, with or without a name', async () => {
+  const { limitRefusal } = await import('../src/eval.ts')
+  assert.equal(limitRefusal({}), undefined)
+  assert.equal(limitRefusal({ only: 'c06' }), undefined)
+  assert.match(limitRefusal({ limit: 3 }), /does not pick cases by count.*Nothing was run\. Ask the user which case/)
+  assert.match(limitRefusal({ only: 'c06', limit: 1 }), /Nothing was run/)
+})

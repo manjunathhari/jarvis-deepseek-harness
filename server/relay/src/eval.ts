@@ -698,6 +698,16 @@ export interface EvalOutcome {
   message: string
 }
 
+/**
+ * J-27: run_eval runs every case, or the one the user named, never a count of cases by position:
+ * "the first 3" would run cases the user did not name. A limit is refused (with or without a name).
+ */
+export function limitRefusal(args: { only?: string; limit?: number }): string | undefined {
+  if (args.limit === undefined || args.limit === null) return undefined
+  return 'run_eval does not pick cases by count: it runs every case, or the one case the user named (only). '
+    + 'Nothing was run. Ask the user which case to run, or whether to run them all.'
+}
+
 /** What registerEvalTools hands back: the same run the tool does, for the nightly run. */
 export interface EvalHandle {
   /** Run the cases (or those matching `only`); undefined while another run is going. */
@@ -755,12 +765,14 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       + 'Slow: about one short reply per case. Use it only when the user asks for it.',
     parameters: {
       only: { type: 'string', description: 'Run the one case the user named: its exact id, or a start of it that fits only that case (e.g. "c06"). Never a case the user did not name.' },
-      limit: { type: 'integer', description: `Only when the user asked for a number of cases: run the first this many (default all, at most ${MAX_RUN}).` },
+      limit: { type: 'integer', description: 'Not supported: run_eval never picks cases by count. Leave it out; a call with it is refused and runs nothing.' },
     },
     output,
     async execute(args: { only?: string; limit?: number }, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
-      const r = await runCases(args)
+      const refused = limitRefusal(args)
+      if (refused !== undefined) return { ok: false, message: refused }
+      const r = await runCases({ only: args.only })
       if (r === undefined) return { ok: false, message: 'An eval run is already going.' }
       if ('error' in r) return { ok: false, message: r.error }
       return r.dead ? { ok: false, message: `No test turn completed (first: ${r.run.results[0]!.status}): the model or its route is not working.\n${r.message}` } : { ok: true, message: r.message }

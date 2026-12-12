@@ -7,6 +7,7 @@
  * and window tools that open real windows on the PC.
  */
 
+import { FrameGate } from './frame-gate.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
@@ -178,7 +179,7 @@ interface ActiveTurn {
   received: number
   firstText: number | null
   /** When the model was first asked, its first token, and the step that began the first word (server clock). */
-  legs: { firstStart?: number; firstChunk?: number; stepStart?: number; textStart?: number; steps: number; stepKeys: Set<string>; attempts: Set<unknown> }
+  legs: { firstStart?: number; firstChunk?: number; stepStart?: number; textStart?: number; steps: number; frames: FrameGate }
   /** Dan's reply as streamed, for filing in long-term memory after the turn. */
   reply: string
   endReason: string | undefined
@@ -1531,10 +1532,12 @@ export function apply(ctx: Context): void {
       const windowId = `w-rem-${randomUUID().slice(0, 8)}`
       const title = due.length > 1 ? `${due.length} reminders` : due[0]!.kind === 'todo' ? 'To-do due' : 'Reminder'
       const content = due.map(d => `${d.time}  ${d.kind === 'todo' ? `${d.id}: ` : ''}${d.text}${d.late === undefined ? '' : ` (late, ${d.late})`}${d.task === undefined ? '' : `\nthen: ${d.task}`}`).join('\n')
+      // A quiet device is checked first (J-14); the note waits and is tried again.
+      if (await pcAnswers(target) !== undefined) return false
       const ack = windowAcks.wait(windowId, 5_000)
       if (!sendTo(target, { v: 1, type: 'window.open', windowId, kind: 'note', title, content })) { ack.drop(); return false }
       // Delivered only when the device showed the note; otherwise it stays waiting and is tried again.
-      const shown = await ack.done
+      const shown = timedOut(await ack.done, target, 5_000)
       if (!shown.ok) {
         ctx.logger.warn(`jarvis-relay: reminder note on ${target.device} not shown: ${shown.error ?? 'no answer'}`)
         return false
@@ -1779,10 +1782,16 @@ export function apply(ctx: Context): void {
       if (res.ok) return r.windowId
     }
     const windowId = `w-${randomUUID().slice(0, 8)}`
+    // The same quiet-device check as the window tools (J-14), then the full 10 s for the open.
+    const quiet = await pcAnswers(client)
+    if (quiet !== undefined) {
+      surfaces.window({ kind: 'artifact', windowId, device: client.device, event: 'refused', detail: quiet })
+      return undefined
+    }
     const ack = windowAcks.wait(windowId, 10_000)
     const frame = openFrame(r, windowId)
     if (!sendTo(client, frame)) { ack.drop(); return undefined }
-    const result = await ack.done
+    const result = timedOut(await ack.done, client, 10_000)
     if (result.ok) {
       openWindows.set(windowId, { kind: 'artifact', title: r.title, owner: client.ws })
       artifacts.setWindow(r.artifactId, windowId)
@@ -2135,20 +2144,24 @@ export function apply(ctx: Context): void {
     const at = Date.now()
     turn.lastActivity = at
     // Where the first word goes (J-26): server clock only, timestamps and counts, no text.
-    // Steps are distinct (agent, turn, step): a retried attempt of one step is not a new step.
-    // A chunk counts only for an attempt that started in this request, so a late frame of a
-    // stopped request cannot move this one's legs.
+    // Only frames of this request's own turn count (frame-gate.ts): a late frame of a stopped
+    // request adds no step, moves no leg and puts no text into this reply.
+    const frames = turn.legs.frames
     if (frame.type === 'start') {
-      turn.legs.attempts.add(frame.attemptId)
+      const took = frames.start(agentNumber(agent), frame.attemptId, frame.turn, frame.step)
+      if (took === 'ignored') return
       if (turn.firstText === null) {
-        turn.legs.stepKeys.add(`${agentNumber(agent)}:${frame.turn}:${frame.step}`)
-        turn.legs.steps = turn.legs.stepKeys.size
+        if (took === 'rebound') { turn.legs.firstStart = undefined; turn.legs.firstChunk = undefined }
+        turn.legs.steps = frames.stepCount
         turn.legs.stepStart = at
         turn.legs.firstStart ??= at
       }
-    } else if (frame.type === 'chunk' && turn.firstText === null && turn.legs.attempts.has(frame.attemptId)) turn.legs.firstChunk ??= at
+      return
+    }
+    if (!frames.owns(frame.attemptId)) return
+    if (frame.type === 'chunk' && turn.firstText === null) turn.legs.firstChunk ??= at
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
-    if (turn.firstText === null) { turn.firstText = at; if (turn.legs.attempts.has(frame.attemptId)) turn.legs.textStart = turn.legs.stepStart }
+    if (turn.firstText === null) { turn.firstText = at; turn.legs.textStart = turn.legs.stepStart }
     if (turn.reply.length < 20_000) turn.reply += frame.chunk.text
     sendTo(turn.client, { v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
   }, { global: true })
@@ -2537,7 +2550,7 @@ export function apply(ctx: Context): void {
     const route = routeOf(chosen, fallback.provider)
     agent.model.select(route)
     model = `${route.provider}/${route.model}`
-    turn = { requestId, origin, client, received: Date.now(), firstText: null, legs: { steps: 0, stepKeys: new Set(), attempts: new Set() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
+    turn = { requestId, origin, client, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
     const active = turn
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started${size === undefined ? '' : ` (~${size} tokens before)`}: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.

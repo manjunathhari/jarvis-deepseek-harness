@@ -722,3 +722,17 @@ test('J-25: Dan asking holds the idle close off for one idle period at most; the
   assert.equal(st.lastInteractionAgeSec, 60, "the user's own clock is not reset by Dan")
   assert.equal(st.lastAskAgeSec, 0)
 })
+
+test('J-25: closed and reopened while Dan asked: the answer points at the new board, not "do not ask again"', async () => {
+  const f = fixture()
+  const id = openIt(f.board)
+  const pending = f.board.ask('model', {})
+  post(f.board, `/session/${id}/close`, { reason: 'user' })
+  const next = openIt(f.board)
+  assert.notEqual(next, id)
+  const r = await pending
+  assert.equal(r.status, 'closed')
+  assert.match(r.text, /a new board is open now\. Ask the question again/)
+  assert.doesNotMatch(r.text, /do not ask again|opens it at/)
+  assert.equal((await f.board.ask('model', {})).status === 'closed', false, 'the new board answers')
+})

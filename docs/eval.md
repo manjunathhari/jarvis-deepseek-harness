@@ -71,8 +71,8 @@ the tool never ran.
 
 `run_eval()` runs every case; `run_eval({ only: "c03" })` runs one: the exact id, or a start
 that fits exactly one id. A start shared by several ids (`c1` for c10-c14) runs nothing and
-lists them, so only a case the user named is run. `run_eval({ limit: 3 })` runs the first three
-(at most 40), only when the user asked for a number. One run at a time. A name that matches no
+lists them, so only a case the user named is run. A `limit` (a count of cases) is refused and
+runs nothing: "the first three" would run cases nobody named, so Dan asks which ones. One run at a time. A name that matches no
 case names the closest ones (by number, then shared words) and lists the rest; it never picks
 one itself.
 Each case has 2 minutes. Each run is kept in `runs/`, and the result says what regressed or
