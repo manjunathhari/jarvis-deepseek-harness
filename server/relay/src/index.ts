@@ -42,6 +42,7 @@ import { qualityLoop, qualityLoopLine } from './quality-loop.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
+import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, openFrame, refuse, registerArtifactTools, showArtifact, updateFrame } from './artifacts.js'
@@ -638,6 +639,7 @@ export function apply(ctx: Context): void {
   }
   const fileSaver = registerFileTools(ctx, fileBridge, fileApprovals)
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
+  registerNetworkInfoTool(ctx)
 
   // ── sync between the two folders: only while both devices are connected; each device
   // runs sync steps only with its own Settings switch on (sync.ts, dan-files sync.rs).
@@ -1893,6 +1895,13 @@ export function apply(ctx: Context): void {
       name: 'deployment:device-info',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
       text: DEVICE_INFO_RULES,
+      interpolate: false,
+    })
+    // Network info: one read-only line, its own section.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:network-info',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9,
+      text: NETWORK_INFO_RULES,
       interpolate: false,
     })
     // What Dan may claim, and what he must look up first.

@@ -33,7 +33,7 @@ export const MANIFEST: Manifest = {
   groups: {
     sightglass: ['sightglass_status', 'sightglass_ask', 'sightglass_propose'],
     files: ['fs_read', 'fs_list', 'fs_info', 'fs_search', 'fs_write', 'fs_append', 'fs_copy', 'fs_move', 'fs_mkdir', 'fs_delete'],
-    system: ['device_info'],
+    system: ['device_info', 'network_info'],
     errors: ['errors_find', 'errors_summary', 'errors_report', 'errors_forget', 'errors_panel'],
     health: ['health_check', 'performance', 'verify', 'verify_log'],
     video: ['video_probe', 'video_storyboard', 'video_subtitles', 'video_zoom'],
