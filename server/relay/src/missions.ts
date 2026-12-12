@@ -244,6 +244,56 @@ export function missionPrompt(dir: string, today: string): string {
   return `${MISSION_RULES}\nYour missions:\n${lines.join('\n')}${more}`
 }
 
+/* ------------------------------------------------------ the morning brief */
+
+/** How far ahead the brief looks: due today, or in the next two days. */
+export const SOON_DAYS = 2
+/** At most this many missions are read out; the rest are counted. */
+export const MAX_BRIEFED = 3
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const dayNumber = (date: string): number => Math.round(Date.parse(`${date}T00:00:00Z`) / 86_400_000)
+
+/** "10 December" for a past or far date; "tomorrow" or the weekday for one in the next days. */
+export function spokenDate(date: string, today: string): string {
+  const diff = dayNumber(date) - dayNumber(today)
+  if (diff === 1) return 'tomorrow'
+  const d = new Date(`${date}T00:00:00Z`)
+  if (diff > 1 && diff < 7) return WEEKDAYS[d.getUTCDay()]!
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`
+}
+
+/**
+ * The spoken lines for the morning brief: active missions that are overdue, due today or due
+ * in the next SOON_DAYS days, most urgent first (at most MAX_BRIEFED, the rest counted). Paused,
+ * done and undated missions are left out, and nothing at all is said when none is due: the
+ * brief stays the news unless something needs the user's eye.
+ */
+export function missionDueLines(store: MissionStore, today: string): string[] {
+  const horizon = dayNumber(today) + SOON_DAYS
+  const due = store.missions
+    .filter(m => m.status === 'active' && m.due !== undefined && dayNumber(m.due) <= horizon && !progress(m).all)
+    .sort((a, b) => a.due!.localeCompare(b.due!) || b.updatedAt - a.updatedAt)
+  if (due.length === 0) return []
+  const lines = due.slice(0, MAX_BRIEFED).map(m => {
+    const p = progress(m)
+    const title = oneLine(m.title, 80)
+    const when = m.due! < today ? `was due on ${spokenDate(m.due!, today)} and is still open`
+      : m.due === today ? 'is due today' : `is due ${spokenDate(m.due!, today)}`
+    const next = p.next === undefined ? '' : ` Next: ${oneLine(p.next.text, 80)}.`
+    return `${title} ${when}, with ${p.done} of ${p.total} steps done.${next}`
+  })
+  const more = due.length - MAX_BRIEFED
+  const head = due.length === 1 ? 'One mission needs your eye.' : `${due.length} missions need your eye.`
+  return [head, ...lines, ...(more > 0 ? [`And ${more} more; ask me for your missions to hear them.`] : [])]
+}
+
+/** The same, read from the store on disk; an unreadable store says nothing (the prompt reports it). */
+export function missionDueLinesFrom(dir: string, today: string): string[] {
+  try { return missionDueLines(loadStore(dir), today) } catch { return [] }
+}
+
 /* ----------------------------------------------------------------- tools */
 
 export interface MissionHost {

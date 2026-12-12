@@ -293,3 +293,19 @@ test('frames: spoken, morning.set and review buttons are checked', () => {
   assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'review', action: 'install' })))
   assert.throws(() => parseClientFrame(JSON.stringify({ v: 1, type: 'room.event', windowId: 'w-1', event: 'player', action: 'next' })))
 })
+
+test('withMissions puts the due missions right after the weather, and nothing when none is due', async () => {
+  const { withMissions } = await import('../src/review.ts')
+  const line = text => ({ text, item: null, title: '', url: '', source: '' })
+  const review = { length: 3, asOf: 1, seconds: 60, segments: [
+    { kind: 'weather', label: 'Weather', tile: 't-weather', channel: '', lines: [line('Good morning.')] },
+    { kind: 'top', label: 'Most covered', tile: 't-top', channel: '', lines: [line('The story.')] },
+  ] }
+  assert.equal(withMissions(review, []), review)
+  const r = withMissions(review, ['One mission needs your eye.', 'Mission m1 is due today, with 0 of 2 steps done.'])
+  assert.deepEqual(r.segments.map(s => s.kind), ['weather', 'missions', 'top'])
+  assert.equal(r.segments[1].tile, '', 'no tile to light up')
+  assert.equal(r.segments[1].hold, undefined, 'no pause: the news follows')
+  assert.ok(r.seconds > review.seconds)
+  assert.equal(review.segments.length, 2, 'the original is left alone')
+})

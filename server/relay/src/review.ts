@@ -51,6 +51,23 @@ export interface ReviewHost {
   log(message: string): void
 }
 
+/**
+ * Put the user's due missions into a review, right after the weather (before the news): one
+ * part with no tile and no pause. No lines, no part. The seconds estimate grows to match.
+ */
+export function withMissions(review: Review, lines: readonly string[]): Review {
+  if (lines.length === 0) return review
+  const part: ReviewSegment = {
+    kind: 'missions', label: 'Missions', tile: '', channel: '',
+    lines: lines.map(text => ({ text, item: null, title: '', url: '', source: '' })),
+  }
+  const at = review.segments.findIndex(s => s.kind === 'weather')
+  const segments = [...review.segments]
+  segments.splice(at === -1 ? 0 : at + 1, 0, part)
+  const words = lines.reduce((n, l) => n + l.split(/\s+/).length, 0)
+  return { ...review, segments, seconds: review.seconds + Math.round(words / 150 * 60 + lines.length * 0.6) }
+}
+
 export interface Timers {
   set(fn: () => void, ms: number): unknown
   clear(handle: unknown): void

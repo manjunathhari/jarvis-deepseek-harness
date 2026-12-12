@@ -366,3 +366,34 @@ test('a damaged store that cannot be moved aside is not loaded', { skip: process
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('morning brief: due missions, most urgent first, nothing when none is due', async () => {
+  const { missionDueLines, spokenDate, MAX_BRIEFED } = await import('../src/missions.ts')
+  const step = (text, done = false) => ({ text, done })
+  const m = (id, due, extra = {}) => ({ id, title: `Mission ${id}`, why: 'why', steps: [step('first', true), step('second')], status: 'active', createdAt: 1, updatedAt: 1, ...(due ? { due } : {}), ...extra })
+  const today = '2026-12-12'
+  assert.deepEqual(missionDueLines({ version: 1, missions: [] }, today), [])
+  // Undated, far off, paused, finished or done: nothing to say.
+  const quiet = { version: 1, missions: [m('m1'), m('m2', '2026-12-20'), m('m3', '2026-12-12', { status: 'paused' }), m('m4', '2026-12-11', { status: 'done' }), m('m5', '2026-12-12', { steps: [step('only', true)] })] }
+  assert.deepEqual(missionDueLines(quiet, today), [])
+  const lines = missionDueLines({ version: 1, missions: [m('m7', '2026-12-14'), m('m6', '2026-12-12'), m('m8', '2026-12-10')] }, today)
+  assert.equal(lines[0], '3 missions need your eye.')
+  assert.equal(lines[1], 'Mission m8 was due on 10 December and is still open, with 1 of 2 steps done. Next: second.')
+  assert.equal(lines[2], 'Mission m6 is due today, with 1 of 2 steps done. Next: second.')
+  assert.equal(lines[3], 'Mission m7 is due Monday, with 1 of 2 steps done. Next: second.')
+  assert.equal(lines.length, 4)
+  const many = missionDueLines({ version: 1, missions: ['a', 'b', 'c', 'd', 'e'].map(id => m(id, '2026-12-12')) }, today)
+  assert.equal(many.length, 1 + MAX_BRIEFED + 1)
+  assert.match(many.at(-1), /^And 2 more/)
+  assert.equal(missionDueLines({ version: 1, missions: [m('x', '2026-12-13')] }, today)[0], 'One mission needs your eye.')
+  assert.equal(spokenDate('2026-12-13', today), 'tomorrow')
+  assert.equal(spokenDate('2026-12-01', today), '1 December')
+})
+
+test('morning brief: an unreadable store says nothing', async () => {
+  const { missionDueLinesFrom } = await import('../src/missions.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'missions-brief-'))
+  await writeFile(join(dir, 'missions.json'), '{ not json')
+  assert.deepEqual(missionDueLinesFrom(dir, '2026-12-12'), [])
+  assert.deepEqual(missionDueLinesFrom(join(dir, 'none'), '2026-12-12'), [])
+})
