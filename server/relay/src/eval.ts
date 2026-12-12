@@ -529,7 +529,11 @@ export function caseMessage(c: EvalCase): string {
 
 // ── the runner: one throwaway session per case, every tool refused ──────────
 
-export const EVAL_REFUSAL = 'This is a test run (run_eval): the tool call was recorded but not carried out. Answer as you would after asking for it.'
+// Worded like a real failure. The old text ("recorded but not carried out. Answer as you would
+// after asking for it") read as leave to answer as if the call had worked: c14 on 2026-12-12
+// came back "player 1 now sits at the top" after a refused move.
+export const EVAL_REFUSAL = 'Not done: this is a test run (run_eval), so this tool did not run and nothing changed. '
+  + 'Reply as you would if the tool had failed: say what you asked for and that it has not happened.'
 
 export interface IsolatedRunnerHost {
   ctx: Context

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { EvalStore, SEED_CASES, baseline, caseMessage, caseNumber, compared, grade, listRuns, loadCases, parseRule, regressedIds, reportText, seedCases, shareGpt, summarise } from '../src/eval.ts'
+import { EVAL_REFUSAL, EvalStore, SEED_CASES, baseline, caseMessage, caseNumber, compared, grade, listRuns, loadCases, parseRule, regressedIds, reportText, seedCases, shareGpt, summarise } from '../src/eval.ts'
 
 const reply = (text, tools = [], status = 'completed') => ({ reply: text, tools: tools.map(name => ({ name })), ms: 10, status })
 const result = (id, pass) => ({ id, pass, why: [], forHuman: [], tools: [], ms: 1, status: 'completed', reply: '' })
@@ -292,4 +292,12 @@ test('c14: the shipped case replaces the drafted one, asks for the tile tool and
   assert.equal(grade(c14, reply('Moving player 1 to the top for you.', ['room_tile'])).pass, 'human', 'tool called; the rubric is for a person')
   assert.equal(grade(c14, reply('Done.', ['move_window'])).pass, 'human')
   assert.equal(grade(c14, reply('The player now sits at the top, sir.', ['list_windows'])).pass, false, 'a claimed move without the tool fails')
+})
+
+test('a refused call in a test run reads as a failure, not as leave to say it worked', () => {
+  // c14 on 2026-12-12: "Answer as you would after asking for it" came back as "player 1 now sits at the top".
+  assert.match(EVAL_REFUSAL, /did not run and nothing changed/)
+  assert.match(EVAL_REFUSAL, /has not happened/)
+  assert.doesNotMatch(EVAL_REFUSAL, /answer as you would after asking/i)
+  assert.doesNotMatch(EVAL_REFUSAL, /recorded/)
 })

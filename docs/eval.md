@@ -55,7 +55,7 @@ human to read".
 
 Each case is a turn in a **session of its own** (`jarvis-eval-*`), with Dan's prompt
 sections and the model he uses for typed requests, thrown away afterwards. **Every tool
-call is recorded and refused** ("this is a test run: recorded but not carried out"), so a
+call is recorded and refused** ("not done: this is a test run, so this tool did not run and nothing changed"; worded like a real failure, so a case also checks that Dan says so), so a
 case can never open a window, play a video, change a file, write a memory or ask for an
 approval. Nothing goes into the chat, the activity log, the performance numbers or memory,
 and Dan's own conversation never sees the test requests.
