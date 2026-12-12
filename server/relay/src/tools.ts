@@ -25,6 +25,12 @@ export interface DeskAnswer {
 export const PHONE_NOTHING_TO_ARRANGE = 'Nothing to do: the user is on the phone, where windows are full-screen cards they swipe through. '
   + 'There is nothing to move, size or arrange there, so do not try again.'
 
+/**
+ * A connected device as the relay knows it, handed through code that must not look inside
+ * (the room, the rail). Only the relay makes one (from its own client record) and reads it back.
+ */
+export interface DeviceTarget { readonly __deviceTarget: unique symbol }
+
 export interface WindowBridge {
   connected(): boolean
   openWindows(): Array<{ windowId: string; kind: string; title: string }>
@@ -32,7 +38,7 @@ export interface WindowBridge {
    * to: the device to open a new window on (the relay's own handle for a connected device), when
    * the caller knows it, as a tap on the quick-access rail does. Otherwise the asking device or the PC.
    */
-  command(frame: WindowFrame, timeoutMs?: number, to?: object): Promise<{ ok: boolean; error?: string }>
+  command(frame: WindowFrame, timeoutMs?: number, to?: DeviceTarget): Promise<{ ok: boolean; error?: string }>
   /** Ask the PC's window manager to act on Jarvis's own windows. */
   desk(op: DeskOp, args: Record<string, unknown>, timeoutMs?: number): Promise<DeskAnswer>
   /** Note a window the PC reports that the relay had lost track of. */

@@ -16,7 +16,7 @@ import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ServerFrame } from './protocol.js'
-import type { WindowBridge } from './tools.js'
+import type { DeviceTarget, WindowBridge } from './tools.js'
 import type { Review } from './review.js'
 import type { BriefSource } from './local-help.js'
 
@@ -578,7 +578,7 @@ export interface ShowOptions {
   /** A player the caller is about to fill (its default is not started). */
   skip?: string
   /** The device to open a new room on (a quick-access rail tap); nothing else is redirected. */
-  to?: object
+  to?: DeviceTarget
 }
 
 export interface PlayWhat { channel?: string; videoId?: string; muted?: boolean; player?: number }
