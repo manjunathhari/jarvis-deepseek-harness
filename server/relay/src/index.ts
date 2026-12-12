@@ -25,6 +25,7 @@ import type {} from '@deepseek-ai/dsh-web-app'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { actionOf, addAction, type ActionChip } from './actions.js'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
 import { reportOldIdentity } from './diagnose.js'
 import { BrainStore, DEFAULT_CHOICES, HOUSE_RULES, isClaude, matchModel, ollamaChoices, parseChoices, routeOf, type Via } from './brain.js'
@@ -186,6 +187,8 @@ interface ActiveTurn {
   hadCard?: boolean
   /** Its card was kept for later when the user moved on: the reply ends as completed. */
   parked?: boolean
+  /** What Dan did in this reply besides artefacts, for its chips (actions.ts). */
+  actions?: ActionChip[]
 }
 
 interface PendingApproval {
@@ -1136,6 +1139,13 @@ export function apply(ctx: Context): void {
     const target = toolTarget(exec.arguments)
     // Ended because its reply was cancelled or stopped: not a fault of the tool (errors.ts skips it).
     const aborted = failed && ((exec as { signal?: AbortSignal }).signal?.aborted === true || active?.stopping === true)
+    // A chip under this reply for what the call did (a page read, a file saved...): Dan's own calls only.
+    if (!failed && active !== undefined && turn === active && ownsAgent(exec.agent)) {
+      const action = actionOf(exec.name, exec.arguments)
+      if (action !== undefined && addAction(active.actions ??= [], action)) {
+        sendTo(active.client, { v: 1, type: 'actions', requestId: active.requestId, actions: active.actions })
+      }
+    }
     activity.record({
       kind: 'tool', name: exec.name, ok: !failed, ms: Date.now() - t,
       ...(call === undefined ? {} : { call }),
@@ -2507,6 +2517,7 @@ export function apply(ctx: Context): void {
       chat.add({
         id: `${requestId}:dan`, who: 'dan', text: active.reply, device: active.client.device,
         ...(status === 'completed' ? {} : { status }), ...(origin === 'user' ? {} : { origin: 'helper' as const }),
+        ...(active.actions === undefined ? {} : { actions: active.actions }),
       })
     }
     if (turn === active) turn = undefined

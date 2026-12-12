@@ -190,10 +190,12 @@ async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) 
   if (cancelAfterMs !== undefined) setTimeout(() => c.send({ type: 'cancel', requestId }), cancelAfterMs)
   let reply = ''
   let firstWordAt = null
+  let actions = []
   for (;;) {
     const f = await c.next(x => x.requestId === requestId)
     if (f.type === 'text') { firstWordAt ??= Date.now(); reply += f.delta }
-    if (f.type === 'turn.end') return { ...f, reply, firstWordMs: firstWordAt && firstWordAt - sentAt }
+    if (f.type === 'actions') actions = f.actions
+    if (f.type === 'turn.end') return { ...f, reply, actions, firstWordMs: firstWordAt && firstWordAt - sentAt }
     if (f.type === 'busy' || f.type === 'error') throw new Error(`${f.type}: ${f.message ?? ''}`)
   }
 }
@@ -265,11 +267,20 @@ await check('a second window carries its text style', async () => {
   assert.equal(c.windows.size, 2)
   const second = [...c.windows.values()][1]
   assert.deepEqual(second.style, { fontSize: 13, monospace: true })
+  // Its action chip came through the gate, live (docs/conversations.md "Action chips").
+  assert.deepEqual(t.actions, [{ kind: 'note', label: 'note: Second window' }])
+  // ...and kept with the reply in the chat history.
+  c.drain()
+  c.send({ type: 'history.get', limit: 300 })
+  const h = await c.next(f => f.type === 'history', 5_000)
+  assert.deepEqual(h.lines.find(l => l.id === `${t.requestId}:dan`)?.actions, [{ kind: 'note', label: 'note: Second window' }])
+  return 'chip "note: Second window", live and in history'
 })
 
 await check('move the window to the top-right corner (flush)', async () => {
   const t = await turn(c, 'Move the window to the top-right corner')
   assert.equal(t.status, 'completed')
+  assert.deepEqual(t.actions, [], 'moving a window is not a chip')
   const id = [...c.windows.keys()][1]
   assert.match(t.reply, new RegExp(`Moved ${id} to top-right \\(1360, 0, 560x460\\)\\.`))
   return t.reply.trim()
