@@ -446,8 +446,6 @@ export function apply(ctx: Context): void {
    * for on the phone opens on the phone), otherwise the PC, otherwise any connected device.
    */
   const deskTarget = (): Client | undefined => {
-    // A rail tap (Morning Room) opens on the device that tapped, for the moment it takes.
-    if (isOpen(railAsker)) return railAsker
     const asker = turn?.client
     if (isOpen(asker)) return asker
     const open = [...clients.values()].filter(c => isOpen(c))
@@ -461,12 +459,13 @@ export function apply(ctx: Context): void {
   const bridge: WindowBridge = {
     connected: () => deskTarget() !== undefined,
     openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, kind: w.kind, title: w.title })),
-    async command(frame, timeoutMs = 5_000) {
+    async command(frame, timeoutMs = 5_000, to) {
       const windowId = frame.windowId
       const ack = windowAcks.wait(windowId, timeoutMs)
       // A window lives on the device that opened it; later commands for it go there too.
       const owner = openWindows.get(windowId)?.owner
-      const target = owner !== undefined ? clients.get(owner) : deskTarget()
+      const asked = to as Client | undefined
+      const target = owner !== undefined ? clients.get(owner) : isOpen(asked) ? asked : deskTarget()
       if (!sendTo(target, frame)) {
         ack.drop()
         return { ok: false, error: 'no device is connected' }
@@ -1692,6 +1691,7 @@ export function apply(ctx: Context): void {
   let lastRail = ''
   /** The rail's addresses and badges: to one device as it connects, or to all when they change. */
   const sendRail = (to?: Client): void => {
+    if (to === undefined && clients.size === 0) return
     const frame = railFrame(railSources)
     const text = JSON.stringify(frame)
     if (to !== undefined) { sendTo(to, frame); return }
@@ -1704,14 +1704,10 @@ export function apply(ctx: Context): void {
     timer.unref()
     ctx.effect(() => () => clearInterval(timer))
   }
-  /** A tap that opens a window goes to the device that tapped, not the PC by default. */
-  let railAsker: Client | undefined
   async function onRailOpen(client: Client, panel: RailOpenPanel): Promise<void> {
     const answer = await railOpen(panel, {
-      openRoom: async () => {
-        railAsker = client
-        try { return await roomOps.show(client.phone ? 'phone' : 'pc') } finally { railAsker = undefined }
-      },
+      // The room opens on the device that tapped; only this one window.open is sent there.
+      openRoom: () => roomOps.show(client.phone ? 'phone' : 'pc', undefined, { to: client }),
       showArtifact: id => showOnDevice(client, id),
       jeeves: () => jeeves?.rail(),
     })

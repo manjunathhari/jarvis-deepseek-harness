@@ -938,3 +938,12 @@ export function costOf(prices: ReturnType<typeof parsePrices>, model: string, in
     ?? prices.find(x => x.model === 'default') ?? { input: 5, output: 25 }
   return (input * p.input + output * p.output) / 1_000_000
 }
+
+/**
+ * Ideas and reflections waiting on the user's yes or no (the quick-access rail's Jeeves badge).
+ * An idea stays 'new' after Dan raises it (its raised list holds the days); a reflection turns
+ * 'raised' when a brief shows it, so a 'new' reflection has not been shown to anyone yet.
+ */
+export function undecidedCount(backlog: readonly BacklogEntry[], reflections: readonly ReflectionEntry[]): number {
+  return backlog.filter(e => e.status === 'new' && e.raised.length > 0).length + reflections.filter(r => r.status === 'raised').length
+}

@@ -470,3 +470,24 @@ test('findTile knows a player by its number', async () => {
   assert.equal(findTile(layout, 'player 3'), undefined, 'no third player in this room')
   assert.equal(findTile(layout, 'player')?.id, 't-player')
 })
+
+test('a quick-access rail tap opens the room on the device that tapped, and only that window', async () => {
+  const snapshot = { layout: { tiles: [] }, view: 'home', weather: null, top: null, feeds: [], ticker: [], channels: [], youtube: false, asOf: 1 }
+  const sent = []
+  const phone = { name: 'the phone that tapped' }
+  const bridge = {
+    windows: { openWindows: () => [], async command(frame, _timeout, to) { sent.push({ type: frame.type, to }); return { ok: true } } },
+    askerDevice: () => 'pc', deviceOf: () => 'phone', send: () => true,
+  }
+  const room = { windows: new Map(), players: new Map() }
+  const ops = makeRoomOps({ snapshot: async () => snapshot }, bridge, room)
+  const r = await ops.show('phone', undefined, { to: phone, defaults: false })
+  assert.equal(r.ok, true)
+  assert.deepEqual(sent, [{ type: 'window.open', to: phone }])
+  assert.equal(room.windows.get('phone'), r.windowId)
+  // Without a target (Dan's own room_open), nothing is pinned to a device.
+  sent.length = 0
+  room.windows.clear()
+  await ops.show('pc', undefined, { defaults: false })
+  assert.deepEqual(sent, [{ type: 'window.open', to: undefined }])
+})

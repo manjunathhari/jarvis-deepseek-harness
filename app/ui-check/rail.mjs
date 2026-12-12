@@ -28,7 +28,7 @@ async function page(file, viewport, mode = 'max', ctx = null) {
       chat: { dock: 'right', sideSize: 420, bottomSize: 300, state: 'open' } };
     window.__emit = (n, payload) => (listeners[n] || []).forEach((f) => f({ payload }));
     window.__TAURI__ = {
-      core: { invoke: async (cmd, args) => { calls.push({ cmd, args }); if (cmd === 'orb_side_tray') return null; return cmd === 'orb_state' ? { ...state } : null; }, convertFileSrc: (s) => s },
+      core: { invoke: async (cmd, args) => { calls.push({ cmd, args }); if (cmd === 'rail_open' && window.__failRail) throw new Error("The Errors panel isn't being served right now."); if (cmd === 'orb_side_tray') return null; return cmd === 'orb_state' ? { ...state } : null; }, convertFileSrc: (s) => s },
       event: { listen: async (n, f) => { (listeners[n] ||= []).push(f); return () => {}; } },
       window: { getCurrentWindow: () => new Proxy({}, { get: () => async () => {} }) },
     };
@@ -165,7 +165,7 @@ async function noOverlap(t, label, topSel, bottomSel) {
   // No address yet: says so, still no claim.
   await emit(railFrame({ board: undefined, errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
   await p.click(btn('board'));
-  assert.match(await p.textContent('.rail-sheet'), /has not sent the board's address yet/);
+  assert.match(await p.textContent('.rail-sheet'), /not serving the board page right now/);
   assert.equal(await p.locator('.rail-copy').count(), 0);
   await p.click('.rail-sheet-x');
   await emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
@@ -230,6 +230,49 @@ for (const [w, h] of [[360, 640], [412, 915]]) {
   if (shots && w === 360) await t.p.screenshot({ path: `${shots}/phone-360-keyboard.png` });
   assert.deepEqual(t.errors, []);
   await t.context.close();
+}
+
+// ── the Errors badge: seen only once the panel opens, never from an empty list, private mode ──
+{
+  const t = await page('phone.html', { width: 412, height: 915 });
+  const { p, emit, badge, btn } = t;
+  // A tap before any rail frame: nothing is stored, so classes are not all "new" afterwards.
+  await p.evaluate(() => window.danRail.close(true));
+  await p.evaluate(() => { document.querySelector('.rail').hidden = false; for (const b of document.querySelectorAll('.rail-btn')) b.hidden = false; });
+  await p.click(btn('errors'), { force: true });
+  await p.waitForTimeout(60);
+  assert.equal(await p.evaluate(() => localStorage.getItem('dan.rail.errorsSeen')), null, 'errors: nothing marked before the first frame');
+  await p.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); });
+  assert.deepEqual(await t.pressed(), []);
+  await emit(railFrame());
+  assert.equal(await badge('errors'), null, 'errors: the first frame is the baseline');
+  await emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
+  assert.equal(await badge('errors'), '1');
+  // The panel does not open (no address, a refused address): the badge stays.
+  await p.evaluate(() => { window.__failRail = true; });
+  await p.click(btn('errors'));
+  await p.waitForTimeout(80);
+  assert.equal(await badge('errors'), '1', 'errors: a refused open leaves the badge');
+  assert.match(await p.textContent('#toast'), /isn't being served/);
+  assert.deepEqual(await t.pressed(), []);
+  await p.evaluate(() => { window.__failRail = false; });
+  await p.click(btn('errors'));
+  await p.waitForTimeout(80);
+  assert.equal(await badge('errors'), null, 'errors: opened, now seen');
+  await t.context.close();
+
+  // Private mode: storage refuses writes; the badges still work for the session.
+  const u = await page('phone.html', { width: 412, height: 915 });
+  await u.p.evaluate(() => { localStorage.clear(); Storage.prototype.setItem = () => { throw new Error('QuotaExceededError'); }; });
+  await u.p.reload();
+  await u.p.waitForTimeout(300);
+  await u.p.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('QuotaExceededError'); }; window.__emit('jarvis-status', 'online'); document.getElementById('setup').hidden = true; });
+  await u.emit(railFrame());
+  assert.equal(await u.badge('errors'), null);
+  await u.emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
+  assert.equal(await u.badge('errors'), '1', 'private mode: a new class still shows');
+  assert.deepEqual(u.errors, []);
+  await u.context.close();
 }
 
 // ── the PC's full view ──────────────────────────────────────────────────────

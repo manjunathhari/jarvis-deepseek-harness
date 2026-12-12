@@ -577,6 +577,8 @@ export interface ShowOptions {
   defaults?: boolean
   /** A player the caller is about to fill (its default is not started). */
   skip?: string
+  /** The device to open a new room on (a quick-access rail tap); nothing else is redirected. */
+  to?: object
 }
 
 export interface PlayWhat { channel?: string; videoId?: string; muted?: boolean; player?: number }
@@ -619,7 +621,7 @@ export function makeRoomOps(client: MorningClient, bridge: RoomBridge, room: Roo
     // An app built before a room field existed refuses the whole room ("unknown room field
     // quota"); send it the fields it knows instead, so a server update never blocks the room.
     const send = (frame: (room: Record<string, unknown>) => Record<string, unknown>, timeout: number) =>
-      sendRoom(roomData => bridge.windows.command(frame(roomData) as never, timeout), full, e => noteOlderApp(device, e))
+      sendRoom(roomData => bridge.windows.command(frame(roomData) as never, timeout, opts.to), full, e => noteOlderApp(device, e))
     const existing = openOn(device)
     if (existing) {
       const r = await send(room => ({ v: 1, type: 'window.update', windowId: existing, room }), 8_000)

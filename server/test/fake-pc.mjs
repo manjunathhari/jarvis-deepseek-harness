@@ -2154,6 +2154,44 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(refused.message, /action/)
     return `conversations ${first} and ${second}`
   })
+
+  // The quick-access rail (docs/quick-rail.md): addresses and badges on connect; a tap opens what
+  // exists on the device that tapped (not the PC); the board and the Errors panel are never asked of the server.
+  await check('rail: the frame arrives on connect; Morning Room opens on the tapping phone only; Jeeves answers; board is refused', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await p.next(x => x.type === 'ready')
+    const rail = await p.next(f => f.type === 'rail', 5_000)
+    assert.ok(Array.isArray(rail.errorClasses), 'class keys list')
+    assert.ok(rail.errorClasses.every(k => /^[a-z0-9]{1,32}$/.test(k)))
+    for (const k of ['board', 'errors']) if (rail[k] !== undefined) assert.match(rail[k], /^https?:\/\//)
+    const notes = [`${rail.errorClasses.length} new class(es)`, rail.board ? 'board address' : 'no board address', rail.errors ? 'errors address' : 'no errors address']
+    if (process.env.EXPECT_MORNING) {
+      const pcFrom = c.seen.length
+      p.drain()
+      p.send({ type: 'rail.open', panel: 'morning' })
+      const opened = await p.next(f => (f.type === 'window.open' && f.kind === 'morning') || (f.type === 'window.update' && f.room !== undefined) || f.type === 'rail.opened', 15_000)
+      const answer = opened.type === 'rail.opened' ? opened : await p.next(f => f.type === 'rail.opened', 15_000)
+      assert.equal(answer.ok, true, answer.message)
+      assert.equal(answer.panel, 'morning')
+      assert.equal(answer.windowId, opened.windowId ?? answer.windowId)
+      assert.ok(opened.type !== 'rail.opened', 'the room window came to this phone')
+      await new Promise(r => setTimeout(r, 300))
+      assert.ok(!c.seen.slice(pcFrom).some(raw => raw.includes(answer.windowId)), 'nothing of it went to the PC')
+      notes.push(`room ${answer.windowId} on the phone`)
+    }
+    p.drain()
+    p.send({ type: 'rail.open', panel: 'jeeves' })
+    const j = await p.next(f => f.type === 'rail.opened', 15_000)
+    assert.equal(j.panel, 'jeeves')
+    if (j.ok) assert.match(j.windowId, /^w-/)
+    else assert.match(j.message, /brief|switched off/)
+    notes.push(j.ok ? 'brief shown' : `jeeves: ${j.message}`)
+    p.drain()
+    p.send({ type: 'rail.open', panel: 'board' })
+    const refused = await p.next(f => f.type === 'error', 5_000)
+    assert.match(refused.message, /morning or jeeves/)
+    return notes.join(', ')
+  })
 }
 
 ws.close()

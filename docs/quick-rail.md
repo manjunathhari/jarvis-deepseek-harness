@@ -8,9 +8,9 @@ quick-access panel buttons"). The tray on the left is untouched and the two neve
 
 | Button | Opens | How |
 |---|---|---|
-| Morning Room (`#d9a15b`) | The room, full screen on the phone, its own window on the PC | `rail.open {panel: morning}` → the relay's own room opener (`roomOps.show`) on the device that tapped → `rail.opened` with the window |
+| Morning Room (`#d9a15b`) | The room, full screen on the phone, its own window on the PC | `rail.open {panel: morning}` → the relay's own room opener (`roomOps.show(device, view, { to: client })`) → `rail.opened` with the window. Only that one `window.open` is addressed to the tapping device (`WindowBridge.command(frame, timeout, to)`); Dan's own windows and desk commands in a running turn are not redirected |
 | Jeeves (`#9b8cd0`) | The latest brief (the `jeeves_brief` artefact), plus a line "N ideas wait on your yes or no" | `rail.open {panel: jeeves}` → the tray's `showOnDevice` for the brief's artefact → `rail.opened` |
-| Board (`#68b3b0`) | Sightglass's address with Copy, and "Only you can open the board ... Dan cannot open it." | Nothing is sent. The address comes from the `rail` frame (the page's live address), never from the client. The rail never opens it and never says whether it is open. |
+| Board (`#68b3b0`) | Sightglass's address with Copy, and "Only you can open the board ... Dan cannot open it." | Nothing is sent. The address comes from the `rail` frame (the page's live address), never from the client. The rail never opens it and never says whether it is open. With no address it says only that the page is not being served (or that the address has not arrived yet). "Dan cannot open it" rests on his browser refusing private and tailnet addresses (`browse-policy.ts`: `.ts.net` and CGNAT are off limits), not on this rail. |
 | Errors (`#d1736a`) | The existing Errors panel, read-only, in the browser | The app opens the address it kept from the `rail` frame (`rail_open errors`), like the admin screen; on the phone only a `*.ts.net` address |
 
 One list (`REGISTRY` in `app/ui/rail.js`) holds `{id, name, icon, accent, opener, badge}`: a
@@ -29,9 +29,11 @@ fifth button is one more entry. No placeholder slots. The rail scrolls if it eve
   the chat; on the PC it brings the window forward.
 - Over a window card (phone) only the active button stays, as the way back. Settings, the
   screenshot viewer and the tray drawer hide the rail.
-- Badges: Jeeves = ideas raised with the user and still `new`, plus `new` reflections. Errors =
+- Badges: Jeeves = ideas raised with the user and still `new`, plus reflections in state `raised` (a brief showed them; `new` means not yet shown) (`undecidedCount` in jeeves.ts). Errors =
   error classes in the `rail` frame this device has not seen since it last opened the panel
   (kept in `localStorage dan.rail.errorsSeen`; the first time, what is already there is not new).
+  They count as seen only once the panel has actually opened, and only from a list the server
+  sent. Where storage is unavailable, a per-session map keeps the same behaviour until the app closes.
   No badge at zero; none on Morning Room or Board.
 - Settings > Conversation: "Show the quick-access buttons", per device (`localStorage dan.rail`),
   on by default; app updates keep it.
@@ -40,7 +42,10 @@ fifth button is one more entry. No placeholder slots. The rail scrolls if it eve
 ## Tests
 
 - `server/relay/test/rail.test.mjs`: the frame, what a tap opens, `rail.open` refuses board and
-  errors, the error book's new-class list.
+  errors, the error book's new-class list. `jeeves.test.mjs`: the badge count through the real
+  idea and reflection states. `morning.test.mjs`: a tap's room goes to the tapping device only.
+- `server/test/fake-pc.mjs` (end to end): the rail frame on connect, Morning Room from the phone
+  lands on the phone and nothing of it on the PC, Jeeves answers, `board` is refused by the gate.
 - `server/gate` `rail_frames`: the gate's checks for the three frames.
 - `app/src-tauri` `rail_urls`; `node app/ui-check/rail.mjs [shots]`: each button opens the right
   thing only, Board never claims a state, badges, no overlap at 360x640, 412x915, with the

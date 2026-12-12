@@ -197,6 +197,7 @@ export class ErrorBook {
         PRIMARY KEY (key, day, source));
       CREATE TABLE IF NOT EXISTS book_cursors (file TEXT PRIMARY KEY, offset INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS book_meta (key TEXT PRIMARY KEY, value TEXT);
+      CREATE INDEX IF NOT EXISTS book_classes_first ON book_classes (first_at);
     `)
     this.importLegacy()
   }

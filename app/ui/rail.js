@@ -38,9 +38,18 @@
 
   const SEEN_KEY = 'dan.rail.errorsSeen';
   const SHOWN_KEY = 'dan.rail';
+  // localStorage where the WebView allows it; otherwise (private mode, storage off) a map that
+  // lasts as long as the page, so the badges and the setting still work until the app closes.
+  const memory = new Map();
   const store = {
-    get(k) { try { return root.localStorage?.getItem(k) ?? null; } catch { return null; } },
-    set(k, v) { try { root.localStorage?.setItem(k, v); } catch { /* private mode: the session keeps it */ } },
+    get(k) {
+      try { const v = root.localStorage?.getItem(k); if (v !== null && v !== undefined) return v; } catch { /* fall through */ }
+      return memory.has(k) ? memory.get(k) : null;
+    },
+    set(k, v) {
+      memory.set(k, v);
+      try { root.localStorage?.setItem(k, v); } catch { /* the map above keeps it for this session */ }
+    },
   };
 
   /** Is the rail shown on this device? A setting kept per device (default on), never reset by an update. */
@@ -82,7 +91,8 @@
    *   settingsBox   a checkbox in Settings > Conversation: show the rail on this device
    */
   function create(opts) {
-    const state = { frame: { errorClasses: [] }, active: null, pending: null, covered: 'none', errorsAway: false };
+    // haveFrame: a rail frame has come from the server since the page started.
+    const state = { frame: { errorClasses: [] }, haveFrame: false, active: null, pending: null, covered: 'none', errorsAway: false };
     const nav = el('nav', 'rail');
     nav.setAttribute('aria-label', 'Quick access');
     nav.hidden = true;
@@ -150,12 +160,14 @@
       sheet(panel) { openSheet(panel); return { id: panel }; },
       browser(panel) {
         opts.invoke('rail_open', { panel }).then(() => {
+          // The panel opened: what it shows now counts as seen (not before; a refused open leaves the badge).
+          markErrorsSeen();
+          render();
           // The panel is in the browser now: the button stays selected until the app is back.
           state.errorsAway = false;
           clearTimeout(ctx.browser.t);
           ctx.browser.t = setTimeout(() => { if (state.active?.id === panel && !state.errorsAway) { state.active = null; render(); } }, 4000);
         }).catch((e) => { if (state.active?.id === panel) state.active = null; opts.toast?.(String(e)); render(); });
-        markErrorsSeen();
         return { id: panel };
       },
       newErrors() {
@@ -167,7 +179,11 @@
     function seenErrors() {
       try { return new Set(JSON.parse(store.get(SEEN_KEY) ?? '[]')); } catch { return new Set(); }
     }
-    function markErrorsSeen() { store.set(SEEN_KEY, JSON.stringify(state.frame.errorClasses ?? [])); }
+    /** Only from a list the server actually sent: an empty list before the first frame would make every class "new". */
+    function markErrorsSeen() {
+      if (!state.haveFrame) return;
+      store.set(SEEN_KEY, JSON.stringify(state.frame.errorClasses ?? []));
+    }
 
     function tap(entry) {
       // The PC: a window already open comes to the front again and stays selected.
@@ -213,7 +229,10 @@
         copy.addEventListener('click', () => opts.copy?.(address));
         sheet.append(a, copy);
       } else {
-        sheet.append(el('div', 'rail-address none', 'The server has not sent the board\'s address yet.'));
+        // About the address only: whether the page is served, never whether the board is open.
+        sheet.append(el('div', 'rail-address none', state.haveFrame
+          ? 'No address to copy: the server is not serving the board page right now.'
+          : 'Waiting for the server to send the board\'s address.'));
       }
       sheet.append(el('div', 'rail-sheet-note', 'Only you can open the board, in a browser on your tailnet. Dan cannot open it.'));
       sheet.hidden = false;
@@ -225,6 +244,7 @@
       if (f.type === 'rail') {
         const first = store.get(SEEN_KEY) === null;
         state.frame = { ...f, errorClasses: Array.isArray(f.errorClasses) ? f.errorClasses : [] };
+        state.haveFrame = true;
         // The first time this device sees the book, what is there already is not "new".
         if (first) markErrorsSeen();
         if (state.active?.id === 'board' && !sheet.hidden) openSheet('board');

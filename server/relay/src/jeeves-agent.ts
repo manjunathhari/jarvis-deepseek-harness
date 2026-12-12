@@ -29,7 +29,7 @@ import type { AlfredRuntime } from './alfred-link.js'
 import type { ArtifactStore } from './artifacts.js'
 import {
   Backlog, DAN_SETUP, DEFAULT_SOURCES, HORIZON_SEED, HORIZON_TOPICS, JeevesSettingsStore, MAX_FIXES, Reflections, SOURCE_KINDS, TOPICS, TOPIC_LABELS, checkBrief, describeSettings, jeevesWritePath,
-  costOf, parsePrices, readText, renderBrief, renderScorecard, suspectInjection, writeFileAtomic,
+  costOf, parsePrices, readText, renderBrief, renderScorecard, suspectInjection, undecidedCount, writeFileAtomic,
   type BriefDoc, type Decision, type Evidence, type Horizon, type Idea, type Reflection, type ScoreRow, type SettingsChange,
 } from './jeeves.js'
 import { Scheduler, WEEKDAYS, localDate, localParts, shiftTime } from './scheduler.js'
@@ -1043,8 +1043,7 @@ Then call submit_brief: FIX (at most ${MAX_FIXES} ideas with evidence, or nothin
     owns: agent => agents.has(agent),
     update(change) { settings.update(change); audit({ event: 'settings', change, via: 'orb' }) },
     rail() {
-      const undecided = backlog.all().filter(e => e.status === 'new' && e.raised.length > 0).length
-        + reflections.all().filter(r => r.status === 'new').length
+      const undecided = undecidedCount(backlog.all(), reflections.all())
       const date = briefNames().at(-1)?.slice(0, -3)
       const art = date === undefined ? undefined : arts[`brief:${date}`]
       const live = art !== undefined && host.artifacts.get(art) !== undefined
