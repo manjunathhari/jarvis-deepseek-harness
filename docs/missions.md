@@ -167,3 +167,15 @@ store is read and written with no `await` between, so parallel tool calls cannot
 6. Tests for every probe case (unrelated words, unrelated verdict, "I verified it myself" with and
    without a verdict, 2/4, non-array store, unmovable store); the e2e verifies the step's own claim
    and shows the other task's verdict refused.
+
+## In the morning brief
+
+The spoken morning review (and the written brief) says which missions need the user's eye,
+right after the weather and before the news: active missions that are overdue, due today or
+due in the next two days, most urgent first, at most three (the rest are counted: "and 2
+more; ask me for your missions"). Each line gives the title, when it is due, the steps done
+and the next step, e.g. "Write the clinic page is due today, with 1 of 3 steps done. Next:
+draft the opening." Paused, finished and undated missions are left out, and when none is due
+nothing is said, so the brief stays the news. The part has no tile and no pause. It is code
+(`missionDueLines` in missions.ts, `withMissions` in review.ts), no model call, and it is off
+with the rest of missions (`JARVIS_MISSIONS=0` or `JARVIS_QUALITY_LOOP=0`).

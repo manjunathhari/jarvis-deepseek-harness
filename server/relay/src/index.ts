@@ -76,7 +76,7 @@ import { ARTICLE_WORDS, registerLocalHelpTool, startLocalHelp, type LocalHelp } 
 import { createReader } from './lookout/read.ts'
 import { createFetcher } from './lookout/net.ts'
 import { guardText } from './lookout/guard.ts'
-import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
+import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength, withMissions } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
 import { EVIDENCE_RULES, Evidence, EvidenceClient, registerEvidenceTools } from './evidence.js'
 import { ERROR_RULES, ErrorBook, echoes, registerErrorTools, takeReport } from './errors.js'
@@ -94,7 +94,7 @@ import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, registerEvalTools, type EvalHandle } from './eval.js'
 import { ADVERSARY_RULES, registerAdversaryTools } from './adversary.js'
 import { apprenticePrompt, registerApprenticeTools } from './apprentice.js'
-import { missionPrompt, registerMissionTools } from './missions.js'
+import { missionDueLinesFrom, missionPrompt, registerMissionTools } from './missions.js'
 import { registerHistoryTools } from './history.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 import { LIST_OPEN_LINE, Listing, NOTED_MARK, VOICE_TURN_RULES, finishNow, readBackRequest } from './listing.js'
@@ -978,7 +978,9 @@ export function apply(ctx: Context): void {
   const review: ReviewRunner = new ReviewRunner({
     fetch: async (device, length) => {
       const r = await morning.review(device, length)
-      return localHelp === undefined ? r : localHelp.polish(r)
+      const read = localHelp === undefined ? r : localHelp.polish(r)
+      // Missions due soon go right after the weather (missions.ts missionDueLines); none, nothing said.
+      return missionsOn ? withMissions(read, missionDueLinesFrom(missionsDir, localDate(morningZone(), Date.now()))) : read
     },
     show: device => roomOps.show(device),
     play: async (channel, device) => {
