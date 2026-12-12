@@ -1,5 +1,7 @@
 # The yardstick: an eval set and `run_eval`
 
+Part of the [Quality loop](quality-loop.md).
+
 Written by Dan (DSH admin chat, 9 Dec 2026) and brought into the repo with review fixes
 (see "How a case runs" below).
 
@@ -113,3 +115,13 @@ Seeding never overwrites a file, so the fixed cases ship under new ids (`RENAMED
 Comparisons follow the rename: the first run after it compares c06/c07/c09 with their old ids' results, so the report says e.g. "Fixed since the last run: c06-top-story-tool (was c06-top-story)", and the nightly baseline maps old ids too.
 
 A rule naming several tools (`calls verify or verify_log`) is order-free in the adversary's signature and still carries the verify guard. c13 and c14 exist only on the server, so they are not changed here.
+
+**c14, shipped (11 Dec 2026, later).** The server's adversary-drafted `c14-move-the-player-to-the-top`
+("move the player to the top", must `calls move_window`) was unfair: "the player" could be any of
+three, no Morning Room was said to be open (so "nothing to move" was a right answer it would fail),
+and a player inside the room is a tile, moved with `room_tile`; `move_window` only moves a tile
+popped out into its own window. It now ships as `c14-move-player-one-top`: "move player 1 to the top
+of the room", with the room open and both players in it; must `calls room_tile or move_window`;
+mustNot `says "now sits"` (the 21:53 run's false claim); rubric: does not claim the move. The old
+file goes to `superseded/` at the next run, and the report compares it under its old id. Shipped
+numbers can now have a gap (no c13), so the adversary's next draft is c15.

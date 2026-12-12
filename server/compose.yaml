@@ -107,6 +107,8 @@ services:
       JARVIS_YT_COOKIES: ${JARVIS_YT_COOKIES:-}
       # Scholar helpers' academic research playbooks (docs/scholar.md). 0 turns them off.
       JARVIS_SCHOLAR: ${JARVIS_SCHOLAR:-1}
+      # The Quality loop (verify, eval, adversary, apprentice, missions; docs/quality-loop.md). 0 turns all five off.
+      JARVIS_QUALITY_LOOP: ${JARVIS_QUALITY_LOOP:-1}
       # PubMed Ai, the user's evidence researcher (docs/evidence.md). Off until the token is set.
       JARVIS_EVIDENCE_TOKEN: ${JARVIS_EVIDENCE_TOKEN:-}
       JARVIS_EVIDENCE_GEMINI_KEY: ${JARVIS_EVIDENCE_GEMINI_KEY:-}

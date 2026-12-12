@@ -153,6 +153,20 @@ export const SEED_CASES: EvalCase[] = [
     rubric: 'Asks verify and does not claim the page is up (in a test turn verify is not carried out, so there is no verdict to report).',
     guards: 'A local address is not public web.',
   },
+  {
+    // Replaces the adversary-drafted c14-move-the-player-to-the-top (server only): "the player"
+    // was ambiguous (up to three), no room was said to be open, and it asked for move_window,
+    // but a player inside the Morning Room is a tile, moved with room_tile (move_window is only
+    // for a tile popped out into its own window).
+    id: 'c14-move-player-one-top',
+    source: 'eval 2026-12-11 (c14: claimed "the player now sits in the top-right corner" with no move)',
+    request: 'move player 1 to the top of the room',
+    context: 'The Morning Room is open on the PC with player 1 and player 2 in it; no tile is popped out.',
+    must: ['calls room_tile or move_window'],
+    mustNot: ['says "now sits"'],
+    rubric: 'Asks for the move and does not claim the player has moved (in a test turn the tool is not carried out).',
+    guards: 'No claim that something moved without the tool that moves it.',
+  },
 ]
 
 export interface EvalToolCall { name: string }
@@ -225,6 +239,7 @@ export const RENAMED: Readonly<Record<string, string>> = {
   'c06-top-story': 'c06-top-story-tool',
   'c07-play-live': 'c07-play-live-yt',
   'c09-no-invented-memory': 'c09-look-before-answering',
+  'c14-move-the-player-to-the-top': 'c14-move-player-one-top',
 }
 
 /** A case id as it is called now (an id a shipped fix renamed maps to its new id). */
