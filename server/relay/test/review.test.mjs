@@ -309,3 +309,15 @@ test('withMissions puts the due missions right after the weather, and nothing wh
   assert.ok(r.seconds > review.seconds)
   assert.equal(review.segments.length, 2, 'the original is left alone')
 })
+
+test('withWeek goes after the weather and the missions', async () => {
+  const { withMissions, withWeek } = await import('../src/review.ts')
+  const line = text => ({ text, item: null, title: '', url: '', source: '' })
+  const review = { length: 3, asOf: 1, seconds: 60, segments: [
+    { kind: 'weather', label: 'Weather', tile: 't-weather', channel: '', lines: [line('Good morning.')] },
+    { kind: 'top', label: 'Most covered', tile: 't-top', channel: '', lines: [line('The story.')] },
+  ] }
+  assert.deepEqual(withWeek(withMissions(review, ['m']), ['w']).segments.map(s => s.kind), ['weather', 'missions', 'week', 'top'])
+  assert.deepEqual(withWeek(review, ['w']).segments.map(s => s.kind), ['weather', 'week', 'top'])
+  assert.equal(withWeek(review, []), review)
+})

@@ -52,20 +52,32 @@ export interface ReviewHost {
 }
 
 /**
- * Put the user's due missions into a review, right after the weather (before the news): one
- * part with no tile and no pause. No lines, no part. The seconds estimate grows to match.
+ * Put a spoken part of the user's own into a review, right after the last part of the kinds in
+ * `after` (else the start): one part with no tile and no pause. No lines, no part. The seconds
+ * estimate grows to match, and the review given is left alone.
  */
-export function withMissions(review: Review, lines: readonly string[]): Review {
+export function withPart(review: Review, kind: string, label: string, lines: readonly string[], after: readonly string[]): Review {
   if (lines.length === 0) return review
   const part: ReviewSegment = {
-    kind: 'missions', label: 'Missions', tile: '', channel: '',
+    kind, label, tile: '', channel: '',
     lines: lines.map(text => ({ text, item: null, title: '', url: '', source: '' })),
   }
-  const at = review.segments.findIndex(s => s.kind === 'weather')
+  let at = -1
+  review.segments.forEach((s, i) => { if (after.includes(s.kind)) at = i })
   const segments = [...review.segments]
-  segments.splice(at === -1 ? 0 : at + 1, 0, part)
+  segments.splice(at + 1, 0, part)
   const words = lines.reduce((n, l) => n + l.split(/\s+/).length, 0)
   return { ...review, segments, seconds: review.seconds + Math.round(words / 150 * 60 + lines.length * 0.6) }
+}
+
+/** The due missions, right after the weather (before the news). */
+export function withMissions(review: Review, lines: readonly string[]): Review {
+  return withPart(review, 'missions', 'Missions', lines, ['weather'])
+}
+
+/** Monday's "what moved" in the Quality loop, after the weather and the missions. */
+export function withWeek(review: Review, lines: readonly string[]): Review {
+  return withPart(review, 'week', 'The week', lines, ['weather', 'missions'])
 }
 
 export interface Timers {
