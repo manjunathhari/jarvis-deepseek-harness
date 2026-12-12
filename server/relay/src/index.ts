@@ -95,7 +95,7 @@ import { cgroupUse } from './cgroup.js'
 import { FIRST_WORD_BUDGET_MS } from './performance.js'
 import { buildChecks } from './health.js'
 import { SEED_CASES, isolatedRunner, listRuns, readRun, registerEvalTools, type EvalHandle, type EvalRun } from './eval.js'
-import { ADVERSARY_RULES, registerAdversaryTools } from './adversary.js'
+import { ADVERSARY_RULES, EvalNotices, registerAdversaryTools } from './adversary.js'
 import { apprenticePrompt, listSkills, registerApprenticeTools } from './apprentice.js'
 import { loadStore as loadMissions, missionDueLinesFrom, missionPrompt, registerMissionTools } from './missions.js'
 import { WEEK_DAY, weekLines } from './quality-week.js'
@@ -1595,10 +1595,11 @@ export function apply(ctx: Context): void {
   /** PubMed Ai updates, with the device that asked. */
   const evidenceNotices: Array<{ line: string; owner: unknown }> = []
   /**
-   * The nightly eval run's line, only when a case regressed (adversary.ts). It waits for the user's
-   * next turn: never spoken at 03:30, never a voice turn of its own. Only the newest line is kept.
+   * The nightly eval run's line, only when a case regressed, and the Sunday case list's line
+   * (adversary.ts). They wait for the user's next turn: never spoken at night, never a voice turn of
+   * their own. Only the newest line of each kind is kept.
    */
-  const evalNotices: string[] = []
+  const evalNotices = new EvalNotices()
   let announceTimer: NodeJS.Timeout | undefined
   helpers.manager.onSettled((h) => {
     // Dan stopped it himself, or already read its result: nothing to announce.
@@ -1627,14 +1628,14 @@ export function apply(ctx: Context): void {
     const evidenceLines = evidenceNotices.splice(0)
     const jeevesLines = jeevesNotices.splice(0)
     const reminderLines = reminderNotices.splice(0).map(n => n.line)
-    const evalLines = forUser ? evalNotices.splice(0) : []
+    const evalBlock = evalNotices.take(forUser)
     const parts: string[] = []
     if (reminderLines.length > 0) parts.push(reminderLines.join('\n'))
     if (jeevesLines.length > 0) parts.push(`[jeeves update]\n${jeevesLines.join('\n')}\n[/jeeves update]`)
     if (fresh.length > 0) parts.push(`[helper update]\n${fresh.map(h => helpers.manager.noticeLine(h)).join('\n')}\n[/helper update]`)
     if (alfred.length > 0) parts.push(`[alfred update]\n${alfred.map(n => n.line).join('\n')}\n[/alfred update]`)
     if (evidenceLines.length > 0) parts.push(`[evidence update]\n${evidenceLines.map(n => n.line).join('\n')}\n[/evidence update]`)
-    if (evalLines.length > 0) parts.push(`[eval update]\n${evalLines.join('\n')}\n[/eval update]`)
+    if (evalBlock !== '') parts.push(evalBlock)
     return parts.join('\n')
   }
   function scheduleAnnounce(delayMs: number): void {
@@ -2353,7 +2354,7 @@ export function apply(ctx: Context): void {
       isDan: agent => ownsAgent(agent),
       personSaidYes: callId => cardOutcomes.get(callId) === 'allowed',
       eval: evalHandle,
-      announce: (line) => { evalNotices.splice(0, evalNotices.length, line) },
+      announce: (line, kind) => { evalNotices.set(line, kind) },
       bindCard: (callId, binding) => { if (binding === undefined) cardBindings.delete(callId); else cardBindings.set(callId, binding) },
       ...(Number.isFinite(max) && max >= 1 ? { max } : {}),
     })
