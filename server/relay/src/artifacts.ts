@@ -120,9 +120,9 @@ export class ArtifactStore {
   /** What the tray lists, without the content: built from every file once, then kept up to date. */
   private summaries: Map<string, ArtifactSummary> | undefined
   /** Called once for each new artefact (conversations.ts files it under the current conversation). */
-  onCreate: ((r: ArtifactRecord, parentId?: string, conversationId?: string) => void) | undefined
+  onCreate: ((r: ArtifactRecord, parentId?: string, conversationId?: string, requestId?: string) => void) | undefined
   /** A new version was added (update_artifact; not a live view's in-place refresh). */
-  onUpdate: ((r: ArtifactRecord) => void) | undefined
+  onUpdate: ((r: ArtifactRecord, requestId?: string | null) => void) | undefined
   private readonly dir: string
   private readonly warn: (m: string) => void
   constructor(dir: string, warn: (m: string) => void = () => {}) {
@@ -133,7 +133,8 @@ export class ArtifactStore {
 
   private file(id: string): string { return join(this.dir, `${id}.json`) }
 
-  create(type: ArtifactType, title: string, content: string, language?: string, source?: string, parentId?: string, conversationId?: string): ArtifactRecord {
+  /** conversationId / requestId: where a helper's artefact belongs (Dan's own go to the running request). */
+  create(type: ArtifactType, title: string, content: string, language?: string, source?: string, parentId?: string, conversationId?: string, requestId?: string): ArtifactRecord {
     const now = Date.now()
     const r: ArtifactRecord = {
       artifactId: `art-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
@@ -143,7 +144,7 @@ export class ArtifactStore {
       versions: [{ version: 1, content, at: now }], updated: now,
     }
     this.save(r)
-    try { this.onCreate?.(r, parentId, conversationId) } catch (error) { this.warn(`artifact ${r.artifactId} not filed: ${String(error)}`) }
+    try { this.onCreate?.(r, parentId, conversationId, requestId) } catch (error) { this.warn(`artifact ${r.artifactId} not filed: ${String(error)}`) }
     return r
   }
 
@@ -162,7 +163,8 @@ export class ArtifactStore {
   }
 
   /** Add a version (the whole new content). */
-  update(id: string, content: string, title?: string, source?: string): ArtifactRecord | undefined {
+  /** requestId: the request a helper's revision belongs to (null: none); left out, the running one. */
+  update(id: string, content: string, title?: string, source?: string, requestId?: string | null): ArtifactRecord | undefined {
     const r = this.get(id)
     if (!r) return undefined
     const now = Date.now()
@@ -173,7 +175,7 @@ export class ArtifactStore {
     if (title?.trim()) r.title = title.trim().slice(0, MAX_TITLE)
     r.updated = now
     this.save(r)
-    try { this.onUpdate?.(r) } catch (error) { this.warn(`artifact ${r.artifactId} update not noted: ${String(error)}`) }
+    try { this.onUpdate?.(r, requestId) } catch (error) { this.warn(`artifact ${r.artifactId} update not noted: ${String(error)}`) }
     return r
   }
 
@@ -504,7 +506,7 @@ export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store:
  * get_artifact(show: true). A helper may revise only artifacts it made itself, so
  * it cannot change what is on the user's screen.
  */
-export function helperArtifactTools(store: ArtifactStore, made: Set<string>, note: (text: string) => void, conversationId?: string): ToolDefinition[] {
+export function helperArtifactTools(store: ArtifactStore, made: Set<string>, note: (text: string) => void, conversationId?: string, requestId?: string): ToolDefinition[] {
   return [
     defineTool({
       name: 'open_artifact',
@@ -520,8 +522,9 @@ export function helperArtifactTools(store: ArtifactStore, made: Set<string>, not
       async execute(args) {
         const why = refuse(args.content)
         if (why) return { ok: false, message: why }
-        // Filed under the conversation the helper was started in, even if the user moved on since.
-        const r = store.create(args.type, args.title, args.content, args.language, undefined, undefined, conversationId)
+        // Filed under the conversation the helper was started in, even if the user moved on since,
+        // and named after the request that asked for it (the chat chip and the tray's "from" line).
+        const r = store.create(args.type, args.title, args.content, args.language, undefined, undefined, conversationId, requestId)
         made.add(r.artifactId)
         note(`made ${r.artifactId}`)
         return { ok: true, artifactId: r.artifactId, version: 1, message: `Saved artifact ${r.artifactId} "${r.title}" (v1). It stays hidden until Dan shows it.` }
@@ -540,7 +543,7 @@ export function helperArtifactTools(store: ArtifactStore, made: Set<string>, not
         if (!made.has(args.artifactId) || !store.get(args.artifactId)) return { ok: false, message: `You can only revise artifacts you made (${[...made].join(', ') || 'none yet'}).` }
         const why = refuse(args.content)
         if (why) return { ok: false, message: why }
-        const r = store.update(args.artifactId, args.content, args.title)!
+        const r = store.update(args.artifactId, args.content, args.title, undefined, requestId ?? null)!
         note(`revised ${r.artifactId}`)
         return { ok: true, artifactId: r.artifactId, version: latest(r).version, message: `Saved v${latest(r).version} of ${r.artifactId}.` }
       },

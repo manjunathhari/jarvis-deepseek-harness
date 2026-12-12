@@ -536,8 +536,13 @@ export function apply(ctx: Context): void {
     if (trayTimer) return
     trayTimer = setTimeout(() => { trayTimer = undefined; broadcast(trayFrame()) }, 150)
   }
-  artifacts.onCreate = (r, parentId, conversationId) => { conversations.addArtifact(r.artifactId, parentId, turn?.requestId, conversationId); trayChanged() }
-  artifacts.onUpdate = r => { if (conversations.updatedBy(r.artifactId, turn?.requestId)) trayChanged() }
+  // Dan's own artefacts name the request running now; a helper's or Alfred's, the request that
+  // started it (given; '' for none), since they land later while other requests run.
+  artifacts.onCreate = (r, parentId, conversationId, requestId) => {
+    conversations.addArtifact(r.artifactId, parentId, requestId !== undefined ? requestId : conversationId === undefined ? turn?.requestId : undefined, conversationId)
+    trayChanged()
+  }
+  artifacts.onUpdate = (r, requestId) => { if (conversations.updatedBy(r.artifactId, requestId === undefined ? turn?.requestId : requestId ?? undefined)) trayChanged() }
   registerArtifactTools(ctx, bridge, artifacts, settings.workspace, {
     current: () => ({ title: conversations.current().title, ids: conversations.artifactsOf(), deleted: conversations.artifactsOf(undefined, true).filter(id => conversations.link(id)?.d !== undefined) }),
   })
@@ -780,6 +785,7 @@ export function apply(ctx: Context): void {
     asker: () => turn?.client,
     artifacts,
     conversation: () => conversations.currentId,
+    requestId: () => turn?.requestId,
     auditFile: process.env.JARVIS_HELPER_AUDIT ?? join(settings.dshHome, 'jarvis-helpers', 'audit.log'),
     ...(scholarDefs ? { scholarTools: () => scholarDefs } : {}),
   })
@@ -803,6 +809,8 @@ export function apply(ctx: Context): void {
     ctx, dshHome: settings.dshHome, artifacts,
     isDan: agent => ownsAgent(agent),
     asker: () => turn?.client,
+    requestId: () => turn?.requestId,
+    conversation: () => conversations.currentId,
     notify: (line, owner) => { alfredNotices.push({ line, owner }); scheduleAnnounce(400) },
     show: async (id, onlyIfOpen) => {
       const r = artifacts.get(id)

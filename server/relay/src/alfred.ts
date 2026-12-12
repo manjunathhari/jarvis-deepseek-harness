@@ -39,6 +39,9 @@ export interface AlfredJob {
   context?: string
   /** The user marked it trusted: auto-merge when tests pass (if the server allows it). */
   trusted: boolean
+  /** The user's request (chat turn) that started the job, and its conversation: the plan and receipt are filed there. */
+  askedIn?: string
+  conversationId?: string
   state: JobState
   note: string
   /** Messages Dan has sent Alfred in the discussion. */

@@ -31,6 +31,9 @@ export interface AlfredHost {
   isDan(agent: unknown): boolean
   /** The device that asked for the current turn: the approver's name, and where updates go. */
   asker(): { device: string } | undefined
+  /** The user's request running now, and the conversation (docs/conversations.md). */
+  requestId?(): string | undefined
+  conversation?(): string
   /** A line for Dan's next turn (or a turn of his own when idle). */
   notify(line: string, owner: unknown): void
   /**
@@ -182,8 +185,8 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
   /** The job's plan artifact: one per job, a version per plan version. */
   const showPlan = (j: AlfredJob, version: number, text: string): string => {
     const title = `Alfred plan ${j.id} v${version}: ${planTitle(text)}`.slice(0, 60)
-    if (j.planArtifact && host.artifacts.get(j.planArtifact)) host.artifacts.update(j.planArtifact, text, title)
-    else j.planArtifact = host.artifacts.create('markdown', title, text).artifactId
+    if (j.planArtifact && host.artifacts.get(j.planArtifact)) host.artifacts.update(j.planArtifact, text, title, undefined, j.askedIn ?? null)
+    else j.planArtifact = host.artifacts.create('markdown', title, text, undefined, undefined, undefined, j.conversationId, j.askedIn ?? '').artifactId
     store.save(j)
     return j.planArtifact
   }
@@ -210,7 +213,8 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
     const html = renderJobsBoard(store.all(), { now: Date.now(), timeZone: host.timeZone?.() ?? 'Asia/Kolkata' })
     if (boardId === undefined || !host.artifacts.get(boardId)) {
       if (!open) return { ok: false, error: 'no dashboard yet' }
-      boardId = host.artifacts.create('html', BOARD_TITLE, html).artifactId
+      // One board for every job: it belongs to no single request.
+      boardId = host.artifacts.create('html', BOARD_TITLE, html, undefined, undefined, undefined, undefined, '').artifactId
       try { writeFileSync(boardFile, JSON.stringify({ artifactId: boardId })) } catch { /* shown anyway */ }
     } else {
       host.artifacts.replace(boardId, html, BOARD_TITLE)
@@ -277,8 +281,8 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
       case 'receipt': {
         store.saveReceipt(j, e.text ?? '')
         const title = `Alfred receipt ${j.id}${e.partial ? ' (partial)' : ''}`
-        if (j.receiptArtifact && host.artifacts.get(j.receiptArtifact)) host.artifacts.update(j.receiptArtifact, e.text ?? '', title)
-        else j.receiptArtifact = host.artifacts.create('markdown', title, e.text ?? '').artifactId
+        if (j.receiptArtifact && host.artifacts.get(j.receiptArtifact)) host.artifacts.update(j.receiptArtifact, e.text ?? '', title, undefined, j.askedIn ?? null)
+        else j.receiptArtifact = host.artifacts.create('markdown', title, e.text ?? '', undefined, undefined, undefined, j.conversationId, j.askedIn ?? '').artifactId
         j.receiptPartial = !!e.partial
         store.save(j)
         if (!e.partial) {
@@ -436,6 +440,11 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
     if (isLasting(probe)) return { ok: false, message: `Alfred's model call failed: ${probe.line}. No job was opened and nothing was spent.` }
     const j = store.create(request.slice(0, 20_000), context?.slice(0, 20_000), trusted)
     owners.set(j.id, owner)
+    // The plan and receipt arrive later, while other requests run: file them under this one.
+    const askedIn = host.requestId?.(), conversationId = host.conversation?.()
+    if (askedIn !== undefined) j.askedIn = askedIn
+    if (conversationId !== undefined) j.conversationId = conversationId
+    store.save(j)
     store.audit(j, { event: 'start', request: j.request.slice(0, 300), trusted: j.trusted, by: (owner as { device?: string } | undefined)?.device })
     try {
       const b = await gate(`/jobs/${j.id}`, { method: 'POST', body: JSON.stringify({ budget_usd: s.budgetUsd }) })
