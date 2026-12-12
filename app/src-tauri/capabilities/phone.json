@@ -26,6 +26,7 @@
     "allow-review-spoken",
     "allow-chat-history",
     "allow-tray-action",
+    "allow-rail-open",
     "allow-report-error",
     "allow-net-changed",
     "allow-open-admin",

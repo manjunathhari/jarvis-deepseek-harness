@@ -1,0 +1,105 @@
+/* The quick-access rail (rail.js, docs/quick-rail.md): the agreed mock's spacing and colours. */
+.rail {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+  border-radius: 18px;
+  background: rgba(16, 21, 29, 0.72);
+  border: 1px solid #1e2632;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.rail::-webkit-scrollbar { display: none; }
+.rail[hidden] { display: none; }
+.rail-btn {
+  position: relative;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #10151d;
+  border: 1px solid #1e2632;
+  color: #8ea0b5;
+  padding: 0;
+  cursor: pointer;
+  transition: background 120ms, border-color 120ms, color 120ms;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.rail-btn[hidden] { display: none; }
+.rail-btn svg { stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+.rail-btn:hover { border-color: #2c3a4f; color: #b4c2d2; }
+.rail-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Selected: the accent at 17 per cent, a solid accent border, the icon in the accent. */
+.rail-btn.on { background: var(--accent-fill); border-color: var(--accent); color: var(--accent); }
+.rail-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #1e2632;
+  border: 1px solid var(--accent);
+  color: #dbe4ee;
+  font: 600 10px/14px system-ui, sans-serif;
+  text-align: center;
+  pointer-events: none;
+}
+.rail-badge[hidden] { display: none; }
+
+.rail-tip, .rail-note, .rail-sheet {
+  position: fixed;
+  z-index: 31;
+  background: #10151d;
+  border: 1px solid #1e2632;
+  color: #dbe4ee;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.rail-tip[hidden], .rail-note[hidden], .rail-sheet[hidden] { display: none; }
+.rail-tip { padding: 4px 9px; border-radius: 8px; font-size: 12px; white-space: nowrap; pointer-events: none; }
+.rail-note { padding: 7px 11px; border-radius: 12px; font-size: 12.5px; max-width: 220px; border-color: #9b8cd066; }
+.rail-sheet { width: min(280px, calc(100vw - 80px)); padding: 12px; border-radius: 16px; border-color: #68b3b055; font-size: 13px; }
+.rail-sheet-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.rail-sheet-title { flex: 1; font-weight: 600; }
+.rail-sheet-x { background: none; border: 0; color: #8ea0b5; font-size: 14px; cursor: pointer; padding: 4px 6px; }
+.rail-address {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  user-select: text;
+  -webkit-user-select: text;
+  padding: 8px;
+  border-radius: 10px;
+  background: #0b0e13;
+  border: 1px solid #1e2632;
+}
+.rail-address.none { font-family: inherit; color: #8ea0b5; }
+.rail-copy {
+  margin-top: 8px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid #68b3b0;
+  background: #68b3b02b;
+  color: #dbe4ee;
+  font: inherit;
+  cursor: pointer;
+}
+.rail-sheet-note { margin-top: 8px; color: #8ea0b5; font-size: 12px; line-height: 1.45; }
+
+/* Room for the rail: the conversation keeps clear of it. */
+body .rail-on .log, body .rail-on .chat-offline { padding-right: 58px; }
+body .rail-on .waiting { margin-right: 58px; }
+.rail { margin-right: env(safe-area-inset-right, 0px); }

@@ -1,0 +1,284 @@
+// Checks the quick-access rail (rail.js, docs/quick-rail.md) on the phone page and the PC orb's
+// full view, in a headless Chromium with a Tauri stand-in that records the commands the page sends.
+// Run from the repo root: node app/ui-check/rail.mjs [screenshot-dir]
+import { createRequire } from 'node:module';
+const { chromium } = createRequire(import.meta.url)('playwright');
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+const shots = process.argv[2];
+const browser = await chromium.launch();
+const BOARD = 'https://jarvis-brain.tail1234.ts.net/jarvis-sightglass/';
+const railFrame = (over = {}) => ({ v: 1, type: 'rail', board: BOARD, errors: true, errorClasses: ['a1b2c3d4e5f6', '0123456789ab'], jeeves: { undecided: 3, brief: true }, ...over });
+const C1 = 'c-20261212-aaaa1111';
+const T = Date.now();
+
+async function page(file, viewport, mode = 'max', ctx = null) {
+  const context = ctx ?? await browser.newContext({ viewport, colorScheme: 'dark' });
+  const p = await context.newPage();
+  const errors = [];
+  p.on('pageerror', (e) => { if (!/convertFileSrc/.test(String(e))) errors.push(String(e)); });
+  await p.addInitScript((mode) => {
+    const listeners = {};
+    const calls = (window.__calls = []);
+    window.__railEvents = [];
+    document.addEventListener('dan-rail', (e) => window.__railEvents.push(e.detail.panel));
+    const state = { mode, sideTray: null, alwaysOnTop: true, closeAction: null, userName: 'Manj', replyExtra: 0, windows: [],
+      chat: { dock: 'right', sideSize: 420, bottomSize: 300, state: 'open' } };
+    window.__emit = (n, payload) => (listeners[n] || []).forEach((f) => f({ payload }));
+    window.__TAURI__ = {
+      core: { invoke: async (cmd, args) => { calls.push({ cmd, args }); if (cmd === 'orb_side_tray') return null; return cmd === 'orb_state' ? { ...state } : null; }, convertFileSrc: (s) => s },
+      event: { listen: async (n, f) => { (listeners[n] ||= []).push(f); return () => {}; } },
+      window: { getCurrentWindow: () => new Proxy({}, { get: () => async () => {} }) },
+    };
+  }, mode);
+  await p.goto(pathToFileURL(path.resolve(`app/ui/${file}`)).href);
+  await p.waitForTimeout(300);
+  await p.evaluate(() => { window.__emit('jarvis-status', 'online'); const s = document.getElementById('setup'); if (s) s.hidden = true; });
+  const calls = (cmd) => p.evaluate((cmd) => window.__calls.filter((c) => !cmd || c.cmd === cmd).map((c) => (cmd ? c.args : c.cmd)), cmd);
+  const emit = (frame) => p.evaluate((f) => window.__emit('jarvis-frame', f), frame);
+  const history = (lines) => emit({ v: 1, type: 'history', reset: true, pending: [], latestSeq: 10, conversationId: C1,
+    lines: lines.map(([who, text], i) => ({ seq: i + 1, id: `r${i >> 1}:${who}`, who, text, at: T - 60_000 * (lines.length - i), device: 'x' })) });
+  const box = (sel) => p.$eval(sel, (e) => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }; });
+  const shown = (sel) => p.$eval(sel, (e) => !e.hidden && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden');
+  const btn = (id) => `.rail-btn[data-id="${id}"]`;
+  const badge = (id) => p.$eval(`${btn(id)} .rail-badge`, (b) => (b.hidden ? null : b.textContent));
+  const pressed = () => p.$$eval('.rail-btn', (bs) => bs.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.id));
+  const visibleButtons = () => p.$$eval('.rail-btn', (bs) => bs.filter((b) => !b.hidden).map((b) => b.dataset.id));
+  const after = async (fn) => { const n = (await p.evaluate(() => window.__calls.length)); await fn(); await p.waitForTimeout(60); return p.evaluate((n) => window.__calls.slice(n), n); };
+  return { p, context, errors, calls, emit, history, box, shown, btn, badge, pressed, visibleButtons, after };
+}
+
+/** The rail sits under the header, above the composer, inside the right edge. */
+async function noOverlap(t, label, topSel, bottomSel) {
+  if (!(await t.shown('.rail'))) return 'hidden';
+  const r = await t.box('.rail'), top = await t.box(topSel), bottom = await t.box(bottomSel);
+  assert.ok(r.top >= top.bottom, `${label}: rail under the header (${r.top} >= ${top.bottom})`);
+  assert.ok(r.bottom <= bottom.top, `${label}: rail above the composer (${r.bottom} <= ${bottom.top})`);
+  return r;
+}
+
+// ── the phone ──────────────────────────────────────────────────────────────
+{
+  const t = await page('phone.html', { width: 412, height: 915 });
+  const { p, emit, calls, badge, btn, pressed, visibleButtons, after, shown, box } = t;
+  await t.history([['me', 'Morning room, and where did the errors go?'], ['dan', 'Both are a tap away now, sir: the buttons on the right.']]);
+  await emit(railFrame());
+  await p.waitForTimeout(80);
+
+  // Order, names (the visible label is the icon alone), no placeholder slots.
+  assert.deepEqual(await p.$$eval('.rail-btn', (bs) => bs.map((b) => [b.dataset.id, b.getAttribute('aria-label').replace(/ \(.*\)$/, ''), b.textContent.replace(/\d+/g, '').trim()])),
+    [['morning', 'Morning Room', ''], ['jeeves', 'Jeeves', ''], ['board', 'Board', ''], ['errors', 'Errors', '']], 'phone: four buttons in order, icons only');
+  const sizes = await p.$$eval('.rail-btn', (bs) => bs.map((b) => [b.offsetWidth, b.offsetHeight]));
+  assert.ok(sizes.every(([w, h]) => w >= 44 && w <= 48 && h >= 44 && h <= 48), `phone: 44-48 px targets ${JSON.stringify(sizes)}`);
+  const ys = await p.$$eval('.rail-btn', (bs) => bs.map((b) => b.getBoundingClientRect()));
+  assert.equal(Math.round(ys[1].top - ys[0].bottom), 8, 'phone: 8 px apart');
+  const r = await box('.rail');
+  assert.equal(Math.round(412 - r.right), 6, 'phone: 6 px in from the edge');
+  assert.equal(await p.$eval(btn('board'), (b) => getComputedStyle(b).backgroundColor), 'rgb(16, 21, 29)', 'phone: rail colour');
+
+  // Badges: Jeeves counts undecided ideas; Errors starts from what is already in the book.
+  assert.equal(await badge('jeeves'), '3');
+  assert.equal(await badge('errors'), null, 'phone: no badge for classes already there when first seen');
+  assert.equal(await badge('morning'), null);
+  assert.equal(await badge('board'), null);
+  await emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
+  assert.equal(await badge('errors'), '1', 'phone: one new error class');
+  await emit(railFrame({ jeeves: { undecided: 0, brief: true }, errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
+  assert.equal(await badge('jeeves'), null, 'phone: no badge at zero');
+  await emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
+  await noOverlap(t, 'phone 412x915', '#conv-title', '#chat-box');
+  if (shots) await p.screenshot({ path: `${shots}/phone-rail.png` });
+
+  // Morning Room: asks the server to open the room, nothing else; the card comes up, the button
+  // is selected and stays the only one visible; tapping it goes back to the chat.
+  let sent = await after(() => p.click(btn('morning')));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'morning' } }], 'phone: Morning Room opens the room only');
+  await p.evaluate(() => window.__emit('phone-note', { windowId: 'w-room0001', op: 'open', title: 'Morning Room', content: 'Morning Room', kind: 'note' }));
+  await emit({ v: 1, type: 'rail.opened', panel: 'morning', ok: true, windowId: 'w-room0001' });
+  await p.waitForTimeout(80);
+  assert.ok(await shown('#note-sheet'), 'phone: the room is full screen');
+  assert.deepEqual(await pressed(), ['morning']);
+  assert.deepEqual(await visibleButtons(), ['morning'], 'phone: only the active button over a panel');
+  if (shots) await p.screenshot({ path: `${shots}/phone-morning-open.png` });
+  await p.click(btn('morning'));
+  await p.waitForTimeout(60);
+  assert.equal(await shown('#note-sheet'), false, 'phone: back to the chat');
+  assert.deepEqual(await pressed(), [], 'phone: the highlight goes with the panel');
+  assert.deepEqual(await visibleButtons(), ['morning', 'jeeves', 'board', 'errors']);
+
+  // Swiping back (‹ Chat) also lets go of the button.
+  await p.click(btn('morning'));
+  await emit({ v: 1, type: 'rail.opened', panel: 'morning', ok: true, windowId: 'w-room0001' });
+  await p.waitForTimeout(60);
+  assert.deepEqual(await pressed(), ['morning']);
+  await p.click('#note-hide');
+  await p.waitForTimeout(60);
+  assert.deepEqual(await pressed(), [], 'phone: ‹ Chat clears the highlight');
+
+  // Jeeves: the brief card, with a line saying how many ideas wait.
+  sent = await after(() => p.click(btn('jeeves')));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'jeeves' } }], 'phone: Jeeves opens the brief only');
+  await p.evaluate(() => window.__emit('phone-note', { windowId: 'w-brief001', op: 'open', title: "Jeeves's brief 2026-12-12", content: '# Brief', kind: 'note' }));
+  await emit({ v: 1, type: 'rail.opened', panel: 'jeeves', ok: true, windowId: 'w-brief001' });
+  await p.waitForTimeout(80);
+  assert.ok(await shown('.rail-note'));
+  assert.equal(await p.textContent('.rail-note'), '3 ideas wait on your yes or no.');
+  assert.deepEqual(await pressed(), ['jeeves']);
+  if (shots) await p.screenshot({ path: `${shots}/phone-jeeves-open.png` });
+  await p.click('#note-close');
+  await p.waitForTimeout(60);
+  assert.deepEqual(await pressed(), [], 'phone: closing the card clears the highlight');
+  assert.equal(await shown('.rail-note'), false);
+  // The room card is still open behind it: only a window, no active button, so no rail over it.
+  assert.deepEqual(await t.visibleButtons(), []);
+  assert.equal(await shown('.rail'), false, 'phone: no rail over a window it did not open');
+  await p.click('#note-hide');
+  await p.waitForTimeout(60);
+
+  // No brief yet: a plain line, nothing pretends to open.
+  await p.click(btn('jeeves'));
+  await emit({ v: 1, type: 'rail.opened', panel: 'jeeves', ok: false, message: 'Jeeves has not written a brief yet.' });
+  await p.waitForTimeout(60);
+  assert.match(await p.textContent('#toast'), /not written a brief yet\. 3 ideas wait/);
+  assert.deepEqual(await pressed(), []);
+
+  // Board: the address and a copy action; nothing sent anywhere, and no claim about the board's state.
+  sent = await after(() => p.click(btn('board')));
+  assert.deepEqual(sent, [], 'phone: Board sends nothing and opens nothing');
+  assert.ok(await shown('.rail-sheet'));
+  assert.equal(await p.textContent('.rail-address'), BOARD);
+  assert.ok(await shown('.rail-copy'));
+  const sheetText = await p.textContent('.rail-sheet');
+  assert.doesNotMatch(sheetText, /board is (now )?(open|closed|running|live)|is open|is closed|opened|closed/i, 'phone: never claims the board is open or closed');
+  assert.match(sheetText, /Only you can open the board/);
+  assert.equal(await p.locator('.rail-sheet a, .rail-sheet [href]').count(), 0, 'phone: no link that opens it');
+  assert.deepEqual(await pressed(), ['board']);
+  if (shots) await p.screenshot({ path: `${shots}/phone-board.png` });
+  await p.click('.rail-copy');
+  await p.waitForTimeout(80);
+  assert.match(await p.textContent('#toast'), /Address copied/);
+  await p.click(btn('board'));
+  assert.equal(await shown('.rail-sheet'), false);
+  assert.deepEqual(await pressed(), []);
+  // No address yet: says so, still no claim.
+  await emit(railFrame({ board: undefined, errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
+  await p.click(btn('board'));
+  assert.match(await p.textContent('.rail-sheet'), /has not sent the board's address yet/);
+  assert.equal(await p.locator('.rail-copy').count(), 0);
+  await p.click('.rail-sheet-x');
+  await emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
+
+  // Errors: the app opens the panel from the address it holds; the badge is now seen.
+  sent = await after(() => p.click(btn('errors')));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'errors' } }], 'phone: Errors opens the panel only');
+  assert.equal(await badge('errors'), null, 'phone: opening the panel clears its badge');
+  assert.deepEqual(await pressed(), ['errors']);
+  await p.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); });
+  await p.waitForTimeout(40);
+  assert.deepEqual(await pressed(), [], 'phone: back from the browser, the highlight goes');
+  assert.deepEqual(await p.evaluate(() => window.__railEvents), ['morning', 'morning', 'jeeves', 'jeeves', 'board', 'board', 'errors'], 'phone: the rail reports what it opened');
+
+  // The tray drawer: the rail steps aside; it never overlaps the drawer.
+  await p.click('#tray-btn');
+  await p.waitForTimeout(260);
+  assert.equal(await shown('.rail'), false, 'phone: no rail over the open tray');
+  await p.click('.tray-backdrop').catch(() => p.keyboard.press('Escape'));
+  await p.waitForTimeout(260);
+  assert.ok(await shown('.rail'), 'phone: back when the tray closes');
+
+  // Settings hides it; the setting turns it off on this phone only and survives a restart.
+  await p.click('#gear');
+  await p.waitForTimeout(80);
+  assert.equal(await shown('.rail'), false, 'phone: hidden under Settings');
+  assert.equal(await p.isChecked('#rail-shown'), true, 'phone: on by default');
+  sent = await after(() => p.uncheck('#rail-shown'));
+  assert.deepEqual(sent.filter((c) => c.cmd !== 'report_error'), [], 'phone: the setting stays on this device (nothing sent)');
+  assert.equal(await p.evaluate(() => localStorage.getItem('dan.rail')), 'off');
+  await p.reload();
+  await p.waitForTimeout(300);
+  await p.evaluate(() => { window.__emit('jarvis-status', 'online'); document.getElementById('setup').hidden = true; });
+  await emit(railFrame());
+  assert.equal(await shown('.rail'), false, 'phone: still off after a restart');
+  assert.equal(await p.isChecked('#rail-shown'), false);
+  assert.ok(!(await p.evaluate(() => document.getElementById('app').classList.contains('rail-on'))));
+  await p.evaluate(() => { const c = document.getElementById('rail-shown'); c.checked = true; c.dispatchEvent(new Event('change')); });
+  assert.ok(await shown('.rail'), 'phone: back on');
+  assert.deepEqual(t.errors, [], 'phone: no page errors');
+  await t.context.close();
+}
+
+// ── small phones, the keyboard ──────────────────────────────────────────────
+for (const [w, h] of [[360, 640], [412, 915]]) {
+  const t = await page('phone.html', { width: w, height: h });
+  await t.history([['me', 'Hello'], ['dan', 'Good morning, sir.']]);
+  await t.emit(railFrame());
+  await t.p.waitForTimeout(60);
+  const r = await noOverlap(t, `phone ${w}x${h}`, '#conv-title', '#chat-box');
+  assert.notEqual(r, 'hidden', `phone ${w}x${h}: shown`);
+  if (shots && w === 360) await t.p.screenshot({ path: `${shots}/phone-360x640.png` });
+  // The keyboard takes the bottom of the screen (the page resizes to what is left).
+  await t.p.focus('#chat-input');
+  await t.p.setViewportSize({ width: w, height: Math.round(h * 0.55) });
+  await t.p.waitForTimeout(120);
+  const k = await noOverlap(t, `phone ${w}x${h} keyboard`, '#conv-title', '#chat-box');
+  if (k !== 'hidden') {
+    const scroll = await t.p.$eval('.rail', (n) => n.scrollHeight > n.clientHeight);
+    console.log(`phone ${w}x${h} with keyboard: rail ${Math.round(k.height)} px${scroll ? ', scrolls' : ''}`);
+  } else console.log(`phone ${w}x${h} with keyboard: rail hidden (no room)`);
+  if (shots && w === 360) await t.p.screenshot({ path: `${shots}/phone-360-keyboard.png` });
+  assert.deepEqual(t.errors, []);
+  await t.context.close();
+}
+
+// ── the PC's full view ──────────────────────────────────────────────────────
+{
+  const t = await page('orb.html', { width: 1280, height: 800 }, 'max');
+  const { p, emit, badge, btn, pressed, after, shown, box } = t;
+  await t.history([['me', 'Morning room, and where did the errors go?'], ['dan', 'Both are a tap away now, sir: the buttons on the right.']]);
+  await emit(railFrame());
+  await p.waitForTimeout(200);
+  assert.ok(await shown('.rail'), 'pc: the strip shows in the full view');
+  const r = await noOverlap(t, 'pc', '#chat-head', '#chat-box');
+  const chat = await box('#chat');
+  assert.ok(r.right <= chat.right && r.left >= chat.left, 'pc: inside the chat column');
+  assert.equal(Math.round(chat.right - r.right), 6, 'pc: 6 px in from the column edge');
+  const drawer = await p.$('.tray:not([hidden])');
+  if (drawer) { const d = await drawer.boundingBox(); assert.ok(r.right <= d.x + 0.5, 'pc: not over the docked tray'); }
+  assert.deepEqual(await p.$$eval('.rail-btn', (bs) => bs.map((b) => b.dataset.id)), ['morning', 'jeeves', 'board', 'errors']);
+  assert.equal(await p.$eval(btn('jeeves'), (b) => b.title), 'Jeeves', 'pc: hover shows the name');
+  assert.equal(await badge('jeeves'), '3');
+  // Morning Room: selected while its window is open; a click again brings it forward.
+  let sent = await after(() => p.click(btn('morning')));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'morning' } }]);
+  await p.evaluate(() => window.__emit('orb-windows', [{ windowId: 'w-room0001', title: 'Morning Room' }]));
+  sent = await after(() => emit({ v: 1, type: 'rail.opened', panel: 'morning', ok: true, windowId: 'w-room0001' }));
+  assert.deepEqual(sent, [{ cmd: 'orb_focus_window', args: { windowId: 'w-room0001' } }]);
+  assert.deepEqual(await pressed(), ['morning']);
+  await p.waitForTimeout(200); // the colour fades in over 120 ms
+  const sel = await p.$eval(btn('morning'), (b) => [getComputedStyle(b).backgroundColor, getComputedStyle(b).borderColor]);
+  assert.deepEqual(sel, ['rgba(217, 161, 91, 0.17)', 'rgb(217, 161, 91)'], 'pc: accent at 17 per cent, solid accent border');
+  if (shots) await p.screenshot({ path: `${shots}/pc-rail-morning.png` });
+  sent = await after(() => p.click(btn('morning')));
+  assert.deepEqual(sent, [{ cmd: 'orb_focus_window', args: { windowId: 'w-room0001' } }], 'pc: a second click brings it forward');
+  await p.evaluate(() => window.__emit('orb-windows', []));
+  await p.waitForTimeout(40);
+  assert.deepEqual(await pressed(), [], 'pc: the window closed, the highlight goes');
+  // Board on the PC too: address and copy, nothing sent.
+  sent = await after(() => p.click(btn('board')));
+  assert.deepEqual(sent, []);
+  assert.equal(await p.textContent('.rail-address'), BOARD);
+  if (shots) await p.screenshot({ path: `${shots}/pc-rail-board.png` });
+  await p.keyboard.press('Escape');
+  assert.deepEqual(await pressed(), []);
+  // The normal view has no chat column: no strip.
+  await p.evaluate(() => window.__emit('orb-state', { mode: 'normal', sideTray: null, alwaysOnTop: true, closeAction: null, userName: 'Manj', replyExtra: 0, windows: [], chat: { dock: 'right', sideSize: 420, bottomSize: 300, state: 'open' } }));
+  await p.waitForTimeout(500);
+  assert.equal(await shown('.rail'), false, 'pc: no strip in the normal view');
+  assert.deepEqual(t.errors, [], 'pc: no page errors');
+  await t.context.close();
+}
+
+await browser.close();
+console.log('rail: ok');

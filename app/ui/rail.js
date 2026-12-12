@@ -1,0 +1,353 @@
+// The quick-access rail (docs/quick-rail.md), shared by the phone page and the PC orb.
+//
+// A column of square-ish buttons on the right of the conversation: places to go (Morning Room,
+// Jeeves, Board, Errors). Things Dan made stay in the tray on the left; the two never merge.
+// Every button opens what already exists:
+//   Morning Room  the room, through the server's own room opener (rail.open → rail.opened).
+//   Jeeves        the latest brief artefact, the same way, with a line saying how many ideas
+//                 wait on a yes or no.
+//   Board         Sightglass's address with a copy action. Dan cannot open the board and the
+//                 rail never does either: only the user opens it, in a browser.
+//   Errors        the Errors panel, read-only, opened by the app in the browser from the
+//                 address the server sent (the page never holds it).
+// A fifth button is one more REGISTRY entry, not a new layout.
+(function (root) {
+  const ICONS = {
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/>',
+    spark: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z"/>',
+    eye: '<path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.6"/>',
+    bolt: '<path d="M13.5 3L6 13.5h5l-.9 7.5L19 10.5h-5.2L13.5 3z"/>',
+  };
+
+  /**
+   * The buttons, in order. opener(ctx) opens the panel; badge(state, ctx) is a count or 0.
+   * The colours are the agreed mock's (12 Dec 2026).
+   */
+  const REGISTRY = [
+    { id: 'morning', name: 'Morning Room', icon: 'sun', accent: '#d9a15b', opener: (c) => c.server('morning') },
+    {
+      id: 'jeeves', name: 'Jeeves', icon: 'spark', accent: '#9b8cd0', opener: (c) => c.server('jeeves'),
+      badge: (s) => s.jeeves?.undecided ?? 0,
+    },
+    { id: 'board', name: 'Board', icon: 'eye', accent: '#68b3b0', opener: (c) => c.sheet('board') },
+    {
+      id: 'errors', name: 'Errors', icon: 'bolt', accent: '#d1736a', opener: (c) => c.browser('errors'),
+      badge: (s, c) => c.newErrors(),
+    },
+  ];
+
+  const SEEN_KEY = 'dan.rail.errorsSeen';
+  const SHOWN_KEY = 'dan.rail';
+  const store = {
+    get(k) { try { return root.localStorage?.getItem(k) ?? null; } catch { return null; } },
+    set(k, v) { try { root.localStorage?.setItem(k, v); } catch { /* private mode: the session keeps it */ } },
+  };
+
+  /** Is the rail shown on this device? A setting kept per device (default on), never reset by an update. */
+  const shown = () => store.get(SHOWN_KEY) !== 'off';
+  const setShown = (on) => store.set(SHOWN_KEY, on ? 'on' : 'off');
+
+  const ideas = (n) => (n === 0 ? 'No ideas wait on a yes or no.' : `${n} idea${n === 1 ? '' : 's'} wait${n === 1 ? 's' : ''} on your yes or no.`);
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function svg(icon) {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('width', '20');
+    s.setAttribute('height', '20');
+    s.setAttribute('aria-hidden', 'true');
+    s.innerHTML = ICONS[icon] ?? '';
+    return s;
+  }
+
+  /**
+   * opts:
+   *   host          the element the rail is added to (the page's main element)
+   *   invoke        Tauri's invoke
+   *   top()         the element the rail starts under (the header), or its bottom in px
+   *   bottom()      the element the rail must stay above (the composer)
+   *   edge()        the element whose right edge the rail sits inside (the chat column)
+   *   gutter        the element that gets the `rail-on` class (room for the rail)
+   *   showWindow(windowId)   bring a window the server opened forward
+   *   isShowing(windowId)    is that window still open and in front (the button stays selected)
+   *   hideWindow(windowId)   the active button tapped again on the phone: back to the chat
+   *   toast(text), copy(text)
+   *   longPress     show the name on a long press (the phone); hover titles do it on the PC
+   *   focusAgain    tapping the selected button brings its window forward (the PC) instead of closing
+   *   settingsBox   a checkbox in Settings > Conversation: show the rail on this device
+   */
+  function create(opts) {
+    const state = { frame: { errorClasses: [] }, active: null, pending: null, covered: 'none', errorsAway: false };
+    const nav = el('nav', 'rail');
+    nav.setAttribute('aria-label', 'Quick access');
+    nav.hidden = true;
+    const note = el('div', 'rail-note');
+    note.hidden = true;
+    note.setAttribute('role', 'status');
+    const sheet = el('section', 'rail-sheet');
+    sheet.hidden = true;
+    sheet.setAttribute('role', 'dialog');
+    const tip = el('div', 'rail-tip');
+    tip.hidden = true;
+    opts.host.append(nav, note, sheet, tip);
+
+    const buttons = new Map();
+    for (const entry of REGISTRY) {
+      const b = el('button', 'rail-btn');
+      b.type = 'button';
+      b.dataset.id = entry.id;
+      b.style.setProperty('--accent', entry.accent);
+      b.style.setProperty('--accent-fill', `${entry.accent}2b`); // 17 per cent
+      b.setAttribute('aria-label', entry.name);
+      b.setAttribute('aria-pressed', 'false');
+      if (!opts.longPress) b.title = entry.name;
+      b.append(svg(entry.icon));
+      const badge = el('span', 'rail-badge');
+      badge.hidden = true;
+      b.append(badge);
+      b.addEventListener('click', () => {
+        if (b.dataset.pressed === 'long') { delete b.dataset.pressed; return; }
+        tap(entry);
+      });
+      if (opts.longPress) longPress(b, entry);
+      buttons.set(entry.id, { entry, b, badge });
+      nav.append(b);
+    }
+
+    // ── the long-press name (phone) ──
+    function longPress(b, entry) {
+      let t = null;
+      const cancel = () => { clearTimeout(t); t = null; };
+      b.addEventListener('pointerdown', () => {
+        cancel();
+        t = setTimeout(() => { b.dataset.pressed = 'long'; showTip(b, entry.name); t = null; }, 450);
+      });
+      for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, cancel);
+      b.addEventListener('contextmenu', (e) => e.preventDefault());
+    }
+    function showTip(b, text) {
+      tip.textContent = text;
+      tip.hidden = false;
+      const r = b.getBoundingClientRect();
+      tip.style.top = `${Math.round(r.top + r.height / 2 - 14)}px`;
+      tip.style.right = `${Math.round(innerWidth - r.left + 8)}px`;
+      clearTimeout(showTip.t);
+      showTip.t = setTimeout(() => { tip.hidden = true; }, 1400);
+    }
+
+    // ── what the buttons do ──
+    const ctx = {
+      server(panel) {
+        state.pending = panel;
+        opts.invoke('rail_open', { panel }).catch((e) => { state.pending = null; opts.toast?.(String(e)); render(); });
+        return { id: panel };
+      },
+      sheet(panel) { openSheet(panel); return { id: panel }; },
+      browser(panel) {
+        opts.invoke('rail_open', { panel }).then(() => {
+          // The panel is in the browser now: the button stays selected until the app is back.
+          state.errorsAway = false;
+          clearTimeout(ctx.browser.t);
+          ctx.browser.t = setTimeout(() => { if (state.active?.id === panel && !state.errorsAway) { state.active = null; render(); } }, 4000);
+        }).catch((e) => { if (state.active?.id === panel) state.active = null; opts.toast?.(String(e)); render(); });
+        markErrorsSeen();
+        return { id: panel };
+      },
+      newErrors() {
+        const seen = seenErrors();
+        return (state.frame.errorClasses ?? []).filter((k) => !seen.has(k)).length;
+      },
+    };
+
+    function seenErrors() {
+      try { return new Set(JSON.parse(store.get(SEEN_KEY) ?? '[]')); } catch { return new Set(); }
+    }
+    function markErrorsSeen() { store.set(SEEN_KEY, JSON.stringify(state.frame.errorClasses ?? [])); }
+
+    function tap(entry) {
+      // The PC: a window already open comes to the front again and stays selected.
+      if (state.active?.id === entry.id && opts.focusAgain && state.active.windowId) { opts.showWindow?.(state.active.windowId); return; }
+      if (state.active?.id === entry.id) { close(); return; }
+      close(true);
+      state.active = { id: entry.id };
+      entry.opener(ctx);
+      render();
+      // The rail reports what it opened (the page's tests listen for it).
+      document.dispatchEvent(new CustomEvent('dan-rail', { detail: { panel: entry.id } }));
+    }
+
+    /** The active panel closes (or the user tapped its button again): the highlight goes. */
+    function close(quiet = false) {
+      const a = state.active;
+      if (!a) return;
+      state.active = null;
+      state.pending = null;
+      sheet.hidden = true;
+      note.hidden = true;
+      if (a.windowId && !quiet) opts.hideWindow?.(a.windowId);
+      render();
+    }
+
+    function openSheet(panel) {
+      sheet.replaceChildren();
+      const head = el('div', 'rail-sheet-head');
+      const title = el('div', 'rail-sheet-title', panel === 'board' ? 'Board' : panel);
+      const x = el('button', 'rail-sheet-x', '✕');
+      x.type = 'button';
+      x.setAttribute('aria-label', 'Close');
+      x.addEventListener('click', () => close());
+      head.append(title, x);
+      sheet.append(head);
+      sheet.setAttribute('aria-label', 'Board address');
+      const address = state.frame.board;
+      if (address) {
+        const a = el('div', 'rail-address', address);
+        a.setAttribute('aria-label', 'The board\'s address');
+        const copy = el('button', 'rail-copy', 'Copy address');
+        copy.type = 'button';
+        copy.addEventListener('click', () => opts.copy?.(address));
+        sheet.append(a, copy);
+      } else {
+        sheet.append(el('div', 'rail-address none', 'The server has not sent the board\'s address yet.'));
+      }
+      sheet.append(el('div', 'rail-sheet-note', 'Only you can open the board, in a browser on your tailnet. Dan cannot open it.'));
+      sheet.hidden = false;
+      place();
+    }
+
+    // ── from the server ──
+    function onFrame(f) {
+      if (f.type === 'rail') {
+        const first = store.get(SEEN_KEY) === null;
+        state.frame = { ...f, errorClasses: Array.isArray(f.errorClasses) ? f.errorClasses : [] };
+        // The first time this device sees the book, what is there already is not "new".
+        if (first) markErrorsSeen();
+        if (state.active?.id === 'board' && !sheet.hidden) openSheet('board');
+        render();
+        return;
+      }
+      if (f.type === 'rail.opened') {
+        if (state.pending !== f.panel) return;
+        state.pending = null;
+        if (!f.ok) {
+          if (state.active?.id === f.panel) state.active = null;
+          const extra = f.panel === 'jeeves' && state.frame.jeeves ? ` ${ideas(state.frame.jeeves.undecided)}` : '';
+          opts.toast?.(`${f.message ?? 'That did not open.'}${extra}`);
+          render();
+          return;
+        }
+        if (state.active?.id !== f.panel) return; // the user moved on meanwhile
+        // Bring it forward first: the page's own refresh while it does so must not let go of a
+        // window that is only now coming to the front.
+        opts.showWindow?.(f.windowId);
+        if (state.active?.id !== f.panel) return;
+        state.active.windowId = f.windowId;
+        if (f.panel === 'jeeves') { note.textContent = ideas(state.frame.jeeves?.undecided ?? 0); note.hidden = false; }
+        render();
+      }
+    }
+
+    /** Called by the page when its windows or sheets change: a closed panel lets go of its button. */
+    function refresh() {
+      const a = state.active;
+      if (a?.windowId && !opts.isShowing?.(a.windowId)) { state.active = null; note.hidden = true; }
+      render();
+    }
+
+    /**
+     * Something covers the conversation: 'panel' (a window, a full-screen artefact) keeps only the
+     * active button as the way back; 'all' (Settings, the tray drawer, the viewer) hides the rail.
+     */
+    function setCovered(how) {
+      if (state.covered === how) return;
+      state.covered = how;
+      // The Board sheet belongs to the conversation: anything covering it closes it.
+      if (how !== 'none' && state.active?.id === 'board') { close(true); return; }
+      render();
+    }
+
+    function render() {
+      const on = shown();
+      opts.gutter?.classList.toggle('rail-on', on);
+      if (opts.settingsBox) opts.settingsBox.checked = on;
+      const active = state.active?.id ?? null;
+      for (const { entry, b, badge } of buttons.values()) {
+        const sel = entry.id === active;
+        b.classList.toggle('on', sel);
+        b.setAttribute('aria-pressed', String(sel));
+        b.hidden = state.covered === 'panel' && !sel;
+        const n = entry.badge ? Math.max(0, Number(entry.badge(state.frame, ctx)) || 0) : 0;
+        badge.hidden = n === 0;
+        badge.textContent = n > 99 ? '99+' : String(n);
+        b.setAttribute('aria-label', n > 0 ? `${entry.name} (${n} new)` : entry.name);
+      }
+      const visible = on && state.covered !== 'all' && !(state.covered === 'panel' && active === null);
+      nav.hidden = !visible;
+      if (!visible) { tip.hidden = true; }
+      if (!on || state.covered === 'all') { sheet.hidden = true; note.hidden = true; }
+      else if (active === 'board' && sheet.hidden && state.covered === 'none') sheet.hidden = false;
+      if (active !== 'jeeves') note.hidden = true;
+      nav.dataset.active = active ?? '';
+      place();
+    }
+
+    /** Pin the rail under the header, inside the edge, above the composer; scroll if it must. */
+    function place() {
+      if (nav.hidden) return;
+      const rect = (x) => (typeof x === 'function' ? x() : x)?.getBoundingClientRect?.();
+      const topR = rect(opts.top), botR = rect(opts.bottom), edgeR = rect(opts.edge);
+      const top = Math.round((topR ? topR.bottom : 0) + 8);
+      const bottom = Math.round((botR && botR.height > 0 ? botR.top : innerHeight) - 8);
+      const right = Math.round(innerWidth - (edgeR && edgeR.width > 0 ? edgeR.right : innerWidth) + 6);
+      const room = bottom - top;
+      // Too little room for one button (a small window, a keyboard): no rail, never an overlap.
+      if (room < 48 || (edgeR && edgeR.width < 160)) { nav.style.visibility = 'hidden'; return; }
+      nav.style.visibility = '';
+      nav.style.top = `${top}px`;
+      nav.style.right = `${right}px`;
+      nav.style.maxHeight = `${room}px`;
+      const r = nav.getBoundingClientRect();
+      const beside = (box, h) => {
+        box.style.right = `${Math.round(innerWidth - r.left + 8)}px`;
+        const t = Math.min(Math.max(top, h), Math.max(top, bottom - box.offsetHeight));
+        box.style.top = `${t}px`;
+      };
+      const b = state.active ? buttons.get(state.active.id)?.b : null;
+      const at = b ? b.getBoundingClientRect().top : top;
+      if (!sheet.hidden) beside(sheet, at);
+      if (!note.hidden) beside(note, at);
+    }
+
+    // The app came back from the browser (Errors): the panel is "closed" as far as the app knows.
+    const back = () => {
+      if (state.active?.id !== 'errors') return;
+      if (document.visibilityState === 'hidden') { state.errorsAway = true; return; }
+      if (state.errorsAway) { state.errorsAway = false; state.active = null; render(); }
+    };
+    document.addEventListener('visibilitychange', back);
+    root.addEventListener?.('blur', () => { if (state.active?.id === 'errors') state.errorsAway = true; });
+    root.addEventListener?.('focus', back);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.active?.id === 'board') close(); });
+    root.addEventListener?.('resize', place);
+    root.visualViewport?.addEventListener('resize', place);
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => place());
+      for (const x of [opts.top, opts.bottom, opts.edge]) { const e = typeof x === 'function' ? x() : x; if (e?.nodeType === 1) ro.observe(e); }
+    }
+    opts.settingsBox?.addEventListener('change', () => { setShown(opts.settingsBox.checked); if (!opts.settingsBox.checked) close(true); render(); });
+
+    render();
+    return {
+      onFrame, refresh, setCovered, place, close,
+      get active() { return state.active?.id ?? null; },
+      get element() { return nav; },
+    };
+  }
+
+  root.DanRail = { create, REGISTRY, shown, setShown };
+})(typeof window !== 'undefined' ? window : globalThis);

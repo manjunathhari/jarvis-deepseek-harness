@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="orb.css">
   <link rel="stylesheet" href="phone.css">
   <link rel="stylesheet" href="tray.css">
+  <link rel="stylesheet" href="rail.css">
   <link rel="stylesheet" href="morning/morning.css">
 </head>
 <body>
@@ -163,6 +164,10 @@
         <label class="check"><input type="checkbox" id="files-sync"> Keep in sync with the PC's Dan folder</label>
         <div class="setup-note" id="files-note"></div>
 
+        <div class="card-title sub">Conversation</div>
+        <label class="check"><input type="checkbox" id="rail-shown"> Show the quick-access buttons (Morning Room, Jeeves, Board, Errors) on the right</label>
+        <div class="setup-note">Kept on this phone only.</div>
+
         <div class="card-title sub">Chat on this phone</div>
         <div class="setup-note">The last 200 messages are kept on this phone so the chat is there when you reopen the app. Clearing removes them from this phone only; Dan's memory and the server keep the conversation.</div>
         <div class="card-buttons"><button type="button" class="no" id="chat-clear">Clear chat on this phone</button></div>
@@ -296,6 +301,7 @@
   <script src="chat-store.js"></script>
   <script src="card-voice.js"></script>
   <script src="tray.js"></script>
+  <script src="rail.js"></script>
   <script src="phone.js"></script>
   <script src="jeeves.js"></script>
   <script src="morning-settings.js"></script>

@@ -444,6 +444,17 @@ export class ErrorBook {
     }
   }
 
+  /**
+   * The keys of the classes first seen in the last `days`, newest first (at most `max`): the
+   * quick-access rail's Errors badge counts the ones a device has not seen since it last
+   * opened the panel (docs/quick-rail.md).
+   */
+  newClassKeys(days = 14, max = 99): string[] {
+    const since = this.now() - days * 24 * HOUR_MS
+    const rows = this.db.prepare('SELECT key FROM book_classes WHERE first_at >= ? ORDER BY first_at DESC, key LIMIT ?').all(since, max) as Row[]
+    return rows.map(r => String(r.key))
+  }
+
   /** Counts for health_check: entries and classes in the last `hours`, and the worst of them. */
   recent(hours: number): { entries: number; fatal: number; classes: number; newClasses: number; top?: { kind: string; message: string; count: number } } {
     const since = this.now() - hours * HOUR_MS
