@@ -1,10 +1,11 @@
 # Sightglass · the board
 
-A read-only window into Dan's own harness. While the user has it open, Dan can ask the DeepSeek
-Harness platform a **fixed set of factual questions** (which plugins loaded, which tools are
-registered, what a few allowed settings say, the newest errors, whether a capability exists) and
-the platform answers from its own state. No model writes an answer. The user sees every question
-and answer as it happens. Nothing on the board changes the system.
+A read-only window into Dan's own harness. Dan can ask the DeepSeek Harness platform a **fixed set
+of factual questions** (which plugins loaded, which tools are registered, what a few allowed settings
+say, the newest errors, whether a capability exists) at will, and the platform answers from its own
+state. No model writes an answer. While the user has the page open they see every question and answer
+as it happens; with it closed, Dan's asks are answered read-only and logged apart. Nothing on the
+board changes the system.
 
 The everyday word is "the board": "open the board", "ask the board". The code name is `sightglass`
 (a sightglass is the small window on the side of a machine: you can look, you cannot reach in).
@@ -27,26 +28,31 @@ tab on the tailnet, on the PC or the phone (a browser tab is the phone's v1; the
 | Who | Can | Cannot |
 |---|---|---|
 | The user | open the board (the page's **Open the board** button), watch, approve or reject proposals, close it | — |
-| Dan | `sightglass_status`, `sightglass_ask` freely (several kinds in one turn), `sightglass_propose` only after asking the user | open it, close it, apply anything, ask free text |
+| Dan | `sightglass_status`, `sightglass_ask` at will (board open or not; a closed board's answers are not shown on the page), `sightglass_propose` only after asking the user and only with a board open | open it, close it, apply anything, ask free text |
 | The platform | answer from its own state, in fixed shapes | call a model, write anywhere but its own session log and summary |
 
 There is **no tool that opens the board**. Only `POST /jarvis-sightglass/session` from the page (a
 user action on a tailnet device) creates a session.
 
-## Dan's access (policy, 10 Dec 2026)
+## Dan's access (policy, 11 Dec 2026)
 
-Dan may call `sightglass_ask` freely. For status questions ("what's going on?", "anything wrong?")
-he starts with `now`; for a narrow question he goes straight to the kind that answers it (Manj's
-choice, 10 Dec: `now` runs every health check, so it is not a preamble to every ask). He asks whichever
-kinds answer the question — `capability`, `tools`, `plugins`, `errors`, `config`, `model`, `logs`, `health`, `ui`,
-`resources`, `code`, `changes`, `secrets`, `sessions`, `trace` — several in one turn. A question
-about health, plugins or errors is reason enough for him to ask on his own, without being told. He
-quotes each answer as given.
+Dan may call `sightglass_ask` at will, whether or not the board is open. For status questions
+("what's going on?", "anything wrong?") he starts with `now`; for a narrow question he goes straight
+to the kind that answers it (Manj's choice, 10 Dec: `now` runs every health check, so it is not a
+preamble to every ask). He asks whichever kinds answer the question — `capability`, `tools`,
+`plugins`, `errors`, `config`, `model`, `logs`, `health`, `ui`, `resources`, `code`, `changes`,
+`secrets`, `sessions`, `trace` — several in one turn. A question about health, plugins or errors is
+reason enough for him to ask on his own, without being told. He quotes each answer as given.
 
 The permission is read-only. Dan never proposes a change to the board, and never acts on a proposal,
-without asking the user in conversation first; a proposal remains a record for the user's decision.
-If the board is closed, he says so plainly and gives the address instead of guessing what it would
-have said. Findings may be used in Dan's answers and shared with Alfred's jobs and Jeeves's brief.
+without asking the user in conversation first; a proposal needs an open board and remains a record
+for the user's decision. Findings may be used in Dan's answers and shared with Alfred's jobs and
+Jeeves's brief.
+
+With the board closed the answer is read-only and does not appear on the user's page: it is written
+to `$DSH_HOME/sightglass/sessions/headless/<YYYY-MM-DD>.jsonl`, one file a day, kept like the session
+logs (30 days). Dan says the board was not open if it matters, and gives the address if the user
+wants to watch.
 
 ## Presence: it closes when you go
 

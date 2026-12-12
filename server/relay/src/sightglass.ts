@@ -1,7 +1,6 @@
 /**
- * Sightglass · the board (docs/sightglass.md): a read-only console, open only while the user is
- * present, in which Dan asks the platform a fixed set of factual questions and the user watches
- * every line. This file is the session service: one session at a time, the two presence clocks
+ * Sightglass · the board (docs/sightglass.md): a read-only console in which Dan asks the platform
+ * a fixed set of factual questions at will, and the user watches every line while the page is open. This file is the session service: one session at a time, the two presence clocks
  * (heartbeat and idle), the JSONL audit log, the summary at close, and the page's HTTP routes.
  *
  * The rules this file enforces (SPEC §5):
@@ -153,6 +152,9 @@ export class Board {
   private readonly sessionsDir: string
   private current?: Session
   private asking = 0
+  /** Headless asks: numbered apart, so their audit never touches a live session's log. */
+  private headlessSeq = 0
+  private readonly headlessFindings = new Set<string>()
   private timer?: NodeJS.Timeout
   private readonly secrets: string[]
   /** Set once at startup: how many old session files retention removed. */
@@ -194,11 +196,29 @@ export class Board {
         if (statSync(join(this.sessionsDir, name)).mtimeMs < cutoff) { rmSync(join(this.sessionsDir, name), { force: true }); n++ }
       } catch { /* gone already */ }
     }
+    // Headless asks: one file per day, pruned by its last write.
+    try {
+      const dir = join(this.sessionsDir, 'headless')
+      for (const name of readdirSync(dir)) {
+        if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)) continue
+        const file = join(this.sessionsDir, 'headless', name)
+        if (statSync(file).mtimeMs < cutoff) { rmSync(join(this.sessionsDir, 'headless', name), { force: true }); n++ }
+      }
+    } catch { /* no headless asks yet */ }
     return n
   }
 
   private log(s: Session, type: string, payload: Record<string, unknown> = {}): void {
     appendFileSync(join(this.sessionsDir, `${s.id}.jsonl`), `${JSON.stringify({ t: this.now(), session: s.id, seq: s.seq++, type, ...payload })}\n`)
+  }
+
+  /** A question asked with no board open: answered read-only, audited apart from any session. */
+  private headlessLog(type: string, payload: Record<string, unknown> = {}): void {
+    try {
+      mkdirSync(join(this.sessionsDir, 'headless'), { recursive: true })
+      const day = new Date(this.now()).toISOString().slice(0, 10)
+      appendFileSync(join(this.sessionsDir, 'headless', `${day}.jsonl`), `${JSON.stringify({ t: this.now(), session: 'headless', seq: this.headlessSeq++, type, ...payload })}\n`)
+    } catch { /* the answer stands; the audit is best effort */ }
   }
 
   private live(): Session | undefined {
@@ -311,13 +331,16 @@ export class Board {
     return { ok: true, view, cached: false }
   }
 
-  /** Dan's question. Closed (or closed while asking) → `closed`; nothing is logged for it. */
+  /**
+   * Dan's question. With a board open the exchange joins its transcript and log; with none it is
+   * answered read-only and audited apart (`sessions/headless/<day>.jsonl`), so asking at will never
+   * writes into a session the user is watching. A board that closes mid-ask still drops the answer.
+   */
   async ask(rawKind: string, params: AskParams, why?: string): Promise<AskResult> {
     // Only a known kind name is ever logged or shown; anything else is refused by the router as "other".
     const kind = (KINDS as readonly string[]).includes(rawKind) ? rawKind : 'other'
     this.tick()
     const s = this.live()
-    if (s === undefined) return this.closedAnswer(kind)
     this.asking++
     let answer: Awaited<ReturnType<typeof askQuestion>>
     try {
@@ -326,9 +349,20 @@ export class Board {
       this.asking--
     }
     this.tick()
-    // The user closed it, or it timed out, while the answer was being read: the answer is dropped.
-    if (this.live() !== s) return this.closedAnswer(kind)
+    // The user closed it, or it timed out, while the answer was being read: that answer is dropped.
+    if (s !== undefined && this.live() !== s) return this.closedAnswer(kind)
     const whyLine = why === undefined ? undefined : this.safe(this.clean(why, 200))
+    if (s === undefined) {
+      this.headlessLog('ask', { kind, question: answer.question, ...(whyLine ? { why: whyLine } : {}) })
+      this.headlessLog('answer', { kind, status: answer.status, text: answer.text, redactions: answer.redactions })
+      if (answer.failed) this.file('warn', 'sightglass.ask.failed', `headless: ${kind} failed (${answer.failed})`)
+      for (const f of answer.findings ?? []) {
+        if (this.headlessFindings.has(f)) continue
+        this.headlessFindings.add(f)
+        this.file('info', 'sightglass.finding', `headless: ${f}`)
+      }
+      return { ok: answer.status === 'ok', status: answer.status, kind, session: 'headless', text: answer.text, redactions: answer.redactions }
+    }
     const ex: Exchange = {
       seq: s.seq, at: this.now(), kind, question: answer.question, status: answer.status, text: answer.text, redactions: answer.redactions,
       ...(whyLine ? { why: whyLine } : {}), ...(answer.facts ? { facts: answer.facts } : {}),

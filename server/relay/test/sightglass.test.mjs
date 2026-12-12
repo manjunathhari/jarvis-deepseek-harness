@@ -109,16 +109,24 @@ test('T1: open from the page; the header data is live and waits for the first qu
   assert.equal(s.session.device, 'pc (chrome-win)')
 })
 
-test('T2: Dan has no opener; asking before the user opens returns closed', async () => {
-  const { board } = fixture()
+test('T2: Dan has no opener; asking before the user opens answers headless, and a proposal still needs the board', async () => {
+  const { board, home } = fixture()
   const names = []
   registerSightglassTools({ tools: { register: d => names.push(d.name) } }, { isDan: () => true, board: () => board, offReason: () => undefined, address: () => 'https://x/jarvis-sightglass/' })
   assert.deepEqual(names.sort(), ['sightglass_ask', 'sightglass_propose', 'sightglass_status'])
   assert.ok(!/\.open\(/.test(src('sightglass-tools.ts')), 'no tool calls board.open')
   assert.ok(!/\.close\(/.test(src('sightglass-tools.ts')), 'no tool calls board.close')
   const r = await board.ask('plugins', {})
-  assert.equal(r.status, 'closed')
-  assert.match(r.text, /^Closed: the board is not open\. The user opens it at/)
+  assert.equal(r.status, 'ok')
+  assert.equal(r.session, 'headless')
+  assert.match(r.text, /^profile jarvis/)
+  const dir = join(home, 'sightglass', 'sessions', 'headless')
+  const files = readdirSync(dir)
+  assert.equal(files.length, 1)
+  const lines = readFileSync(join(dir, files[0]), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.deepEqual(lines.map(l => l.type), ['ask', 'answer'])
+  assert.ok(lines.every(l => l.session === 'headless'))
+  assert.equal(board.propose({ title: 'x', diff: 'y', risk: 'low', rationale: 'z' }).ok, false, 'a proposal still needs an open board')
 })
 
 test('T3: plugins lists each bundle with version and load state; the broken one is failed with its load line', async () => {
@@ -157,7 +165,8 @@ test('T4: closing mid-question drops the answer; nothing further is asked; the p
   release()
   const r = await pending
   assert.equal(r.status, 'closed')
-  assert.equal((await board.ask('errors', {})).status, 'closed')
+  const after = await board.ask('errors', {})
+  assert.equal(after.session, 'headless')
   const s = state(board)
   assert.equal(s.exchanges.length, 0)
   assert.ok(s.session.closedAt)
@@ -180,7 +189,7 @@ test('T5: when heartbeats stop for the grace period the board closes itself (no-
   assert.equal(st.open, false)
   assert.equal(st.lastClosed.reason, 'no-heartbeat')
   assert.equal(state(board).session.closeReason, 'no-heartbeat')
-  assert.equal((await board.ask('model', {})).status, 'closed')
+  assert.equal((await board.ask('model', {})).session, 'headless')
   assert.ok(SIGHTGLASS_HTML.includes('The user stepped away, so the board closed itself at'))
 })
 
@@ -317,7 +326,7 @@ test('T11: a relay restart closes the board; afterwards no session exists and no
   assert.equal(state(fresh).session, null)
   assert.equal(fresh.status().open, false)
   assert.equal(post(fresh, `/session/${id}/heartbeat`, { interacted: true }).status, 404)
-  assert.equal((await fresh.ask('plugins', {})).status, 'closed')
+  assert.equal((await fresh.ask('plugins', {})).session, 'headless')
   assert.ok(SIGHTGLASS_HTML.includes('The server restarted, so the board closed.'))
 })
 
