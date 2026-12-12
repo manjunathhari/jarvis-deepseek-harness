@@ -25,6 +25,7 @@ import type {} from '@deepseek-ai/dsh-web-app'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { actionOf, addAction, type ActionChip } from './actions.js'
 import { matchDevice, parseDeviceTokens, tailscaleWhois } from './auth.js'
 import { reportOldIdentity } from './diagnose.js'
 import { BrainStore, DEFAULT_CHOICES, HOUSE_RULES, isClaude, matchModel, ollamaChoices, parseChoices, routeOf, type Via } from './brain.js'
@@ -41,6 +42,7 @@ import { VERIFY_RULES, prepareRoots, readVerdicts, registerVerifyTools } from '.
 import { qualityLoop, qualityLoopLine } from './quality-loop.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
+import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, openFrame, refuse, registerArtifactTools, showArtifact, updateFrame } from './artifacts.js'
@@ -200,6 +202,8 @@ interface ActiveTurn {
   hadCard?: boolean
   /** Its card was kept for later when the user moved on: the reply ends as completed. */
   parked?: boolean
+  /** What Dan did in this reply besides artefacts, for its chips (actions.ts). */
+  actions?: ActionChip[]
 }
 
 interface PendingApproval {
@@ -603,8 +607,13 @@ export function apply(ctx: Context): void {
     if (trayTimer) return
     trayTimer = setTimeout(() => { trayTimer = undefined; broadcast(trayFrame()) }, 150)
   }
-  artifacts.onCreate = (r, parentId, conversationId) => { conversations.addArtifact(r.artifactId, parentId, turn?.requestId, conversationId); trayChanged() }
-  artifacts.onUpdate = r => { if (conversations.updatedBy(r.artifactId, turn?.requestId)) trayChanged() }
+  // Dan's own artefacts name the request running now; a helper's or Alfred's, the request that
+  // started it (given; '' for none), since they land later while other requests run.
+  artifacts.onCreate = (r, parentId, conversationId, requestId) => {
+    conversations.addArtifact(r.artifactId, parentId, requestId !== undefined ? requestId : conversationId === undefined ? turn?.requestId : undefined, conversationId)
+    trayChanged()
+  }
+  artifacts.onUpdate = (r, requestId) => { if (conversations.updatedBy(r.artifactId, requestId === undefined ? turn?.requestId : requestId ?? undefined)) trayChanged() }
   registerArtifactTools(ctx, bridge, artifacts, settings.workspace, {
     current: () => ({ title: conversations.current().title, ids: conversations.artifactsOf(), deleted: conversations.artifactsOf(undefined, true).filter(id => conversations.link(id)?.d !== undefined) }),
   })
@@ -703,6 +712,7 @@ export function apply(ctx: Context): void {
     },
   }
   const fileSaver = registerFileTools(ctx, fileBridge, fileApprovals)
+  registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
 
   // ── sync between the two folders: only while both devices are connected; each device
   // runs sync steps only with its own Settings switch on (sync.ts, dan-files sync.rs).
@@ -850,6 +860,7 @@ export function apply(ctx: Context): void {
     asker: () => turn?.client,
     artifacts,
     conversation: () => conversations.currentId,
+    requestId: () => turn?.requestId,
     auditFile: process.env.JARVIS_HELPER_AUDIT ?? join(settings.dshHome, 'jarvis-helpers', 'audit.log'),
     ...(scholarDefs ? { scholarTools: () => scholarDefs } : {}),
   })
@@ -873,6 +884,8 @@ export function apply(ctx: Context): void {
     ctx, dshHome: settings.dshHome, artifacts,
     isDan: agent => ownsAgent(agent),
     asker: () => turn?.client,
+    requestId: () => turn?.requestId,
+    conversation: () => conversations.currentId,
     notify: (line, owner) => { alfredNotices.push({ line, owner }); scheduleAnnounce(400) },
     show: async (id, onlyIfOpen) => {
       const r = artifacts.get(id)
@@ -1198,6 +1211,13 @@ export function apply(ctx: Context): void {
     const target = toolTarget(exec.arguments)
     // Ended because its reply was cancelled or stopped: not a fault of the tool (errors.ts skips it).
     const aborted = failed && ((exec as { signal?: AbortSignal }).signal?.aborted === true || active?.stopping === true)
+    // A chip under this reply for what the call did (a page read, a file saved...): Dan's own calls only.
+    if (!failed && active !== undefined && turn === active && ownsAgent(exec.agent)) {
+      const action = actionOf(exec.name, exec.arguments)
+      if (action !== undefined && addAction(active.actions ??= [], action)) {
+        sendTo(active.client, { v: 1, type: 'actions', requestId: active.requestId, actions: active.actions })
+      }
+    }
     activity.record({
       kind: 'tool', name: exec.name, ok: !failed, ms: Date.now() - t,
       ...(call === undefined ? {} : { call }),
@@ -1956,6 +1976,13 @@ export function apply(ctx: Context): void {
       text: HEALTH_RULES,
       interpolate: false,
     })
+    // Server status: one read-only line, its own section.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:device-info',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
+      text: DEVICE_INFO_RULES,
+      interpolate: false,
+    })
     // What Dan may claim, and what he must look up first.
     agentCtx.systemPrompt.section({
       name: 'deployment:honesty',
@@ -2574,6 +2601,7 @@ export function apply(ctx: Context): void {
       chat.add({
         id: `${requestId}:dan`, who: 'dan', text: active.reply, device: active.client.device,
         ...(status === 'completed' ? {} : { status }), ...(origin === 'user' ? {} : { origin: 'helper' as const }),
+        ...(active.actions === undefined ? {} : { actions: active.actions }),
       })
     }
     if (turn === active) turn = undefined

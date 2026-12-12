@@ -260,8 +260,9 @@ test("a helper's artefact goes to the conversation it was started in, even after
 test('each artefact knows the request that made it and the ones that changed it', () => {
   const s = setup()
   let running
-  s.arts.onCreate = (r, parent, conversationId) => s.conv.addArtifact(r.artifactId, parent, running, conversationId)
-  s.arts.onUpdate = (r) => s.conv.updatedBy(r.artifactId, running)
+  // As index.ts: Dan's own name the running request; a helper's, the request that started it.
+  s.arts.onCreate = (r, parent, conversationId, requestId) => s.conv.addArtifact(r.artifactId, parent, requestId !== undefined ? requestId : conversationId === undefined ? running : undefined, conversationId)
+  s.arts.onUpdate = (r, requestId) => s.conv.updatedBy(r.artifactId, requestId === undefined ? running : requestId ?? undefined)
   running = 'r1'
   s.conv.beginRequest('r1')
   s.chat.add({ id: 'r1:me', who: 'me', text: `Make me a weekly plan   for the clinic,\nwith ${'theatre lists '.repeat(8)}`, device: 'pc' })
@@ -271,15 +272,28 @@ test('each artefact knows the request that made it and the ones that changed it'
   s.chat.add({ id: 'r2:me', who: 'me', text: 'add Friday', device: 'phone' })
   s.arts.update(plan.artifactId, '# v2')
   s.arts.update(plan.artifactId, '# v3') // the same request twice: noted once
+  // A builder helper started by r1 finishes while r2 runs: its artefact names r1, not r2.
+  const helper = s.arts.create('svg', 'Helper figure', '<svg/>', undefined, undefined, undefined, s.conv.currentId, 'r1')
+  s.arts.update(helper.artifactId, '<svg>2</svg>', undefined, undefined, null) // a helper's own revision names no other request
+  const loose = s.arts.create('svg', 'Old helper figure', '<svg/>', undefined, undefined, undefined, s.conv.currentId)
+  // Alfred's plan lands while r2 runs but names the request that started the job; his board names none.
+  const plan2 = s.arts.create('markdown', 'Alfred plan a1 v1', '# plan', undefined, undefined, undefined, undefined, 'r1')
+  const board = s.arts.create('html', "Alfred's jobs", '<p/>', undefined, undefined, undefined, undefined, '')
   running = undefined
-  const helper = s.arts.create('svg', 'Helper figure', '<svg/>', undefined, undefined, undefined, s.conv.currentId)
-  const [p, h] = s.tray().artifacts
+  const [p, h, old, ap, ab] = s.tray().artifacts
+  assert.equal(ap.artifactId, plan2.artifactId)
+  assert.equal(ap.requestId, 'r1', "Alfred's plan names the request that started his job")
+  assert.equal(ab.artifactId, board.artifactId)
+  assert.equal(ab.requestId, undefined, "Alfred's board names no request")
   assert.equal(p.requestId, 'r1')
   assert.ok(p.request.startsWith('Make me a weekly plan for the clinic, with theatre'))
   assert.ok(p.request.length <= 80 && p.request.endsWith('…'))
   assert.deepEqual(p.updatedBy, ['r2'])
   assert.equal(h.artifactId, helper.artifactId)
-  assert.equal(h.requestId, undefined, "a helper's artefact names no request")
+  assert.equal(h.requestId, 'r1', "a helper's artefact names the request that started the helper")
+  assert.equal(h.updatedBy, undefined, "a helper's revision is not put on the request running then")
+  assert.equal(old.artifactId, loose.artifactId)
+  assert.equal(old.requestId, undefined, 'a helper with no request behind it names none')
   for (let i = 3; i < 12; i++) s.conv.updatedBy(plan.artifactId, `r${i}`)
   assert.deepEqual(s.tray().artifacts[0].updatedBy, ['r7', 'r8', 'r9', 'r10', 'r11'], 'the last five')
   // Kept across a restart.

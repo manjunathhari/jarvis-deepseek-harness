@@ -812,7 +812,7 @@ const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
-    "rail", "rail.opened",
+    "rail", "rail.opened", "actions",
 ];
 
 const RAIL_OPEN_PANELS: &[&str] = &["morning", "jeeves"];
@@ -947,6 +947,32 @@ const MAX_PENDING_ITEMS: usize = 20;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// The chat lines a device shows again (`history`): plain text with ids, nothing else.
+const ACTION_KINDS: &[&str] = &["web", "search", "note", "file", "document", "room", "work", "video", "reminder", "todo"];
+const MAX_ACTIONS: usize = 8;
+const MAX_ACTION_LABEL: usize = 60;
+
+/// A reply's action chips (relay actions.ts): a known kind and one short plain line each.
+fn check_actions(v: Option<&Value>) -> Result<(), String> {
+    let list = v.and_then(Value::as_array).ok_or("actions must be a list")?;
+    if list.len() > MAX_ACTIONS {
+        return Err("too many actions".into());
+    }
+    for item in list {
+        let a = item.as_object().ok_or("an action must be an object")?;
+        only_keys(a, &["kind", "label"])?;
+        if !a.get("kind").and_then(Value::as_str).is_some_and(|k| ACTION_KINDS.contains(&k)) {
+            return Err("an action's kind is not allowed".into());
+        }
+        let ok = a.get("label").and_then(Value::as_str).is_some_and(|l| {
+            !l.trim().is_empty() && l.chars().count() <= MAX_ACTION_LABEL && !l.chars().any(char::is_control)
+        });
+        if !ok {
+            return Err("an action's label must be one short line".into());
+        }
+    }
+    Ok(())
+}
+
 fn check_history(obj: &Map<String, Value>) -> Result<(), String> {
     only_keys(obj, &["v", "type", "lines", "latestSeq", "reset", "pending", "conversationId"])?;
     if obj.get("conversationId").is_some_and(|c| !c.as_str().is_some_and(conversation_id_ok)) {
@@ -964,7 +990,10 @@ fn check_history(obj: &Map<String, Value>) -> Result<(), String> {
     }
     for line in lines {
         let l = line.as_object().ok_or("a history line must be an object")?;
-        only_keys(l, &["seq", "id", "who", "text", "at", "device", "status", "origin"])?;
+        only_keys(l, &["seq", "id", "who", "text", "at", "device", "status", "origin", "actions"])?;
+        if l.contains_key("actions") {
+            check_actions(l.get("actions"))?;
+        }
         id(l, "id")?;
         if !l.get("seq").and_then(Value::as_u64).is_some_and(|n| n <= MAX_SAFE_INTEGER) || !l.get("at").is_some_and(|n| n.as_u64().is_some()) {
             return Err("a history line needs seq and at".into());
@@ -1059,6 +1088,12 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         "tray" => {
             check_tray(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        "actions" => {
+            only_keys(obj, &["v", "type", "requestId", "actions"])?;
+            id(obj, "requestId")?;
+            check_actions(obj.get("actions"))?;
             Ok(ServerFrame::Other)
         }
         "rail" => {
@@ -1706,5 +1741,12 @@ mod tests {
         assert!(check_server(&ok.replace(r#""request":"make me a list""#, &format!(r#""request":"{}""#, "x".repeat(81)))).is_err(), "the request is shortened");
         assert!(check_server(&ok.replace(r#""requestId":"r-1""#, r#""requestId":7"#)).is_err());
         assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[],"pending":[],"conversationId":"c-20261211-ab12cd34"}"#).is_ok());
+        // Action chips: live and in history; kinds and labels checked.
+        assert!(check_server(r#"{"v":1,"type":"actions","requestId":"r1","actions":[{"kind":"web","label":"read bbc.co.uk"},{"kind":"file","label":"saved report.pdf"}]}"#).is_ok());
+        assert!(check_server(r#"{"v":1,"type":"actions","requestId":"r1","actions":[{"kind":"shell","label":"ran rm"}]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"actions","requestId":"r1","actions":[{"kind":"web","label":"a\nb"}]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"actions","requestId":"r1","actions":[{"kind":"web","label":"x","url":"https://x"}]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[{"seq":1,"id":"r1:dan","who":"dan","text":"ok","at":1,"device":"pc","actions":[{"kind":"note","label":"note: list"}]}],"pending":[]}"#).is_ok());
+        assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[{"seq":1,"id":"r1:dan","who":"dan","text":"ok","at":1,"device":"pc","actions":"x"}],"pending":[]}"#).is_err());
     }
 }

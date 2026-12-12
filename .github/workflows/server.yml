@@ -54,11 +54,23 @@ jobs:
       - name: Alfred gate unit tests
         run: cargo test --locked
         working-directory: server/alfred-gate
-      - name: Alfred worker rules tests
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Alfred's code map (code-review-graph, the image's pinned set)
+        run: |
+          python -m venv /tmp/codemap
+          /tmp/codemap/bin/pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r server/alfred/codemap-requirements.txt
+          mkdir -p /tmp/codemap-path && ln -s /tmp/codemap/bin/code-review-graph /tmp/codemap-path/code-review-graph
+      - name: Alfred worker rules tests (the real code map included)
         run: npm ci --ignore-scripts && npm run typecheck && npm test
         working-directory: server/alfred
-      - name: Alfred end to end (8 acceptance checks; mock model, fake GitHub)
-        run: server/test/run-alfred-e2e.sh
+        env:
+          CRG_BIN: /tmp/codemap/bin/code-review-graph
+      - name: Alfred end to end (mock model, fake GitHub; the worker builds the real code map)
+        run: PATH="/tmp/codemap-path:$PATH" server/test/run-alfred-e2e.sh
+        env:
+          E2E_CODEMAP: '1'
 
   voice-test:
     runs-on: ubuntu-24.04

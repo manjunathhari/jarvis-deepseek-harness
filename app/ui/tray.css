@@ -128,9 +128,14 @@
 .art-chip .st { flex: none; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(56,189,248,.18); color: #7dd3fc; }
 .art-chip.upd .st { background: rgba(167,139,250,.18); color: #c4b5fd; }
 .phone .art-chip { height: 32px; font-size: 13.5px; }
+/* What Dan did besides artefacts (a page read, a file saved): quieter, not a button. */
+.art-chip.act { cursor: default; border-style: dashed; border-color: rgba(222,226,255,.22); background: rgba(222,226,255,.05); color: rgba(230,236,255,.82); font-weight: 500; }
+.art-chip.act:hover { background: rgba(222,226,255,.05); border-color: rgba(222,226,255,.22); }
+.art-chip.act .ic { font-size: 12px; }
 @keyframes art-flash { 0%, 100% { box-shadow: none; } 20%, 60% { box-shadow: 0 0 0 2px rgba(56,189,248,.75), 0 0 18px rgba(56,189,248,.35); } }
 .msg.art-flash .bubble { animation: art-flash 1.6s ease-out; }
 @media (prefers-color-scheme: light) {
   .art-chip { color: #0b1a3a; background: rgba(56,189,248,.12); }
+  .art-chip.act, .art-chip.act:hover { color: rgba(11,26,58,.8); background: rgba(11,26,58,.04); border-color: rgba(11,26,58,.2); }
   .art-row .from { color: rgba(20,30,70,.65); }
 }

@@ -1,5 +1,6 @@
 /** Jarvis relay wire protocol v1. See docs/relay-protocol.md. */
 
+import type { ActionChip } from './actions.ts'
 import type { Where } from './place.ts'
 import type { NotifyKind } from './notifications.ts'
 import type { Tray } from './conversations.ts'
@@ -162,6 +163,8 @@ export type TurnStatus = 'completed' | 'cancelled' | 'failed'
 export interface HistoryLine {
   seq: number; id: string; who: 'me' | 'dan'; text: string; at: number; device: string
   status?: 'cancelled' | 'failed'; origin?: 'helper'
+  /** What Dan did in that reply besides artefacts (actions.ts), for its chips. */
+  actions?: ActionChip[]
 }
 
 /**
@@ -274,6 +277,8 @@ export type ServerFrame =
   | { v: 1; type: 'history'; lines: HistoryLine[]; latestSeq: number; reset: boolean; pending: PendingItem[]; conversationId?: string }
   /** The current conversation's tray, and the earlier conversations (conversations.ts). */
   | ({ v: 1; type: 'tray' } & Tray)
+  /** A reply's action chips so far (actions.ts): sent each time one is added. */
+  | { v: 1; type: 'actions'; requestId: string; actions: ActionChip[] }
   /** The quick-access rail's addresses and badges, and the answer to a rail.open (rail.ts). */
   | RailFrame
   | RailOpened

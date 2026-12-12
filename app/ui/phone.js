@@ -81,7 +81,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { cle
 /** Keep a message in the phone's copy of the chat (only messages with an id; never notices). */
 function remember(m) {
   if (!m.keep || !m.id || (m.who === 'jarvis' && !m.text && !m.status)) return;
-  const kept = { id: m.id, who: m.who === 'me' ? 'me' : 'dan', text: m.text, at: m.at, ...(m.status ? { status: m.status } : {}), ...(m.origin ? { origin: m.origin } : {}) };
+  const kept = { id: m.id, who: m.who === 'me' ? 'me' : 'dan', text: m.text, at: m.at, ...(m.status ? { status: m.status } : {}), ...(m.origin ? { origin: m.origin } : {}), ...(m.actions ? { actions: m.actions } : {}) };
   const had = chat.messages.find((x) => x.id === m.id);
   if (had) Object.assign(had, kept);
   else chat.messages = DanChat.merge(chat.messages, [kept]);
@@ -153,6 +153,7 @@ function renderChat() {
       requestId: streaming ? requestId : null,
     });
     if (s.status) finishMessage(m, STATUS_NOTE[s.status], s.status === 'failed');
+    if (s.actions && requestId) { m.actions = s.actions; window.danTray?.setActions(requestId, s.actions); }
   }
   if (messages.length === 0) app.classList.remove('talked');
   window.danTray?.decorate();
@@ -465,6 +466,14 @@ listen('jarvis-frame', ({ payload: f }) => {
     case 'tray':
       tray.onFrame(f);
       break;
+    case 'actions': {
+      // What Dan did in this reply besides artefacts: chips under it, kept with the message.
+      const acts = DanChat.cleanActions(f.actions);
+      tray.setActions(f.requestId, acts);
+      if (m && acts) { m.actions = acts; remember(m); }
+      tray.decorate();
+      break;
+    }
     case 'rail':
     case 'rail.opened':
       rail.onFrame(f);

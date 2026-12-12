@@ -49,6 +49,8 @@ export interface HelperHost {
   artifacts: ArtifactStore
   /** The conversation the user is in now (docs/conversations.md): a helper's artefacts are filed there. */
   conversation?(): string
+  /** The user's request running now: a helper's artefacts name the request that started it. */
+  requestId?(): string | undefined
   auditFile: string
   /** A scholar helper's own tools (scholar.ts), or undefined when the playbooks are not installed. */
   scholarTools?: () => ToolDefinition[]
@@ -113,6 +115,8 @@ export function startHelpers(host: HelperHost): HelperRuntime {
   const { ctx } = host
   const byAgent = new Map<unknown, Helper>()
   const bySession = new Map<string, { helper: Helper; last: string; end?: string; error?: string }>()
+  /** Where each helper was started: the conversation and the user's request then. */
+  const origins = new Map<string, { conversationId?: string | undefined; requestId?: string | undefined }>()
 
   const audit = (line: Record<string, unknown>) => {
     try {
@@ -150,7 +154,9 @@ export function startHelpers(host: HelperHost): HelperRuntime {
       agentCtx.tools.restrict({ allow: [] })
       const base: ToolDefinition[] = []
       if (h.role === 'builder') {
-        base.push(...helperArtifactTools(host.artifacts, h.artifacts, note => manager.setNote(h.id, note), host.conversation?.()))
+        // Filed where the helper was started (its conversation and the request that asked for it).
+        const o = origins.get(h.id)
+        base.push(...helperArtifactTools(host.artifacts, h.artifacts, note => manager.setNote(h.id, note), o?.conversationId ?? host.conversation?.(), o?.requestId))
       } else {
         if (h.role === 'scholar') base.push(...(host.scholarTools?.() ?? []))
         for (const name of ROLE_TOOLS[h.role]) {
@@ -285,6 +291,8 @@ export function startHelpers(host: HelperHost): HelperRuntime {
           ...(args.model === undefined ? {} : { model: args.model as HelperModel }),
           ...(args.timeout_s === undefined ? {} : { timeoutS: args.timeout_s }),
         }, host.asker())
+        origins.set(h.id, { conversationId: host.conversation?.(), requestId: host.requestId?.() })
+        if (origins.size > 200) origins.delete(origins.keys().next().value!)
         ctx.logger.info(`jarvis-relay: spawn_helper ${h.id} ${h.role} (${h.model}) ${h.state}`)
         return {
           ok: true,

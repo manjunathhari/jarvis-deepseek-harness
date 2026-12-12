@@ -63,8 +63,10 @@ and revise them.
 
 Each artefact remembers the request (chat turn) that made it, and the last five later requests
 that made a new version of it (`update_artifact`; a live view's in-place refresh does not
-count). A helper's artefact names no request, since the request running when it lands is not
-the one that started the helper. Artefacts made before this was added have none.
+count). A helper's artefact names the request that started the helper, and Alfred's plan and
+receipt the request that started his job (both land later, while other requests run); their own
+revisions are not put on whatever request is running then. Alfred's Jobs board belongs to no
+request. Artefacts made before this was added have none.
 
 - In the chat, Dan's reply carries a chip for each artefact its request made (**made**) or
   changed (**updated**). Tapping a chip opens the artefact.
@@ -72,6 +74,30 @@ the one that started the helper. Artefacts made before this was added have none.
   Tapping it scrolls the chat back to that request, and the request and Dan's reply glow for a
   moment. On the phone the drawer closes first. On the PC's normal view the full view opens
   first, because that is where the chat is. Deleted artefacts get no chip.
+
+### Action chips
+
+What Dan did in a reply besides making an artefact also gets a chip under that reply, after
+the artefact chips: a quieter, dashed chip that is not a button (relay `src/actions.ts`).
+
+| Kind | Tools | Chip |
+|---|---|---|
+| 🌐 web | `browse_open`, `lookout_read`, `lookout_capture` | opened / read / captured bbc.co.uk (the host only) |
+| 🔎 search | `lookout_search`, `web_search`, `lookout_news` | searched “…”, headlines |
+| 📝 note | `open_window` | note: its title |
+| 💾 file | `fs_write`, `fs_append`, `fs_copy`, `fs_move`, `fs_mkdir`, `fs_delete`, `evidence_save_pdf` | saved report.pdf (the file name only) |
+| 📚 document | `documents_save` | filed its title |
+| ☀️ room, 🧭 work, ▶️ video | `morning_open`, `work_open`, `yt_play` | opened Morning Room, playing DW |
+| ⏰ reminder, ✅ to-do | `reminder`, `todo` (not list or settings) | reminder: its text, ticked off |
+
+- Only Dan's own calls that succeeded, in the reply running then. A helper's or Alfred's work
+  shows through its artefacts. Reads, lists and window moves are not chips.
+- At most 8 per reply, no repeats, each label one plain line of up to 60 characters. Only the
+  host of an address and the name of a file are kept, never a call's other arguments or result.
+- The relay sends `{type:"actions", requestId, actions:[{kind,label}]}` each time one is
+  added, and keeps them on Dan's chat line (`actions` in `history`), so a reopened app shows
+  them again. The gate allows only the kinds above and short plain labels.
+- Replies from before this was added have none.
 
 ## Rules
 
