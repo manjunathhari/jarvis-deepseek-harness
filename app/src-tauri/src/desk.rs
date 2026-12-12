@@ -323,8 +323,9 @@ pub struct OrbLayout {
     pub orb_center: (f64, f64),
 }
 
-/// Orb only: the glowing circle (84 px) plus room for its glow.
-pub const ORB_MINI: OrbLayout = OrbLayout { size: (120.0, 120.0), orb_center: (60.0, 60.0) };
+/// Orb only: the glowing circle (84 px) plus 42 px round it, so its glow fades out round
+/// instead of being cut off by the window's square edge.
+pub const ORB_MINI: OrbLayout = OrbLayout { size: (168.0, 168.0), orb_center: (84.0, 84.0) };
 /// Orb with its status line, reply, approval card and message box.
 pub const ORB_NORMAL: OrbLayout = OrbLayout { size: (300.0, 440.0), orb_center: (150.0, 105.0) };
 /// The most the grip under the reply can add to the normal view, logical px.
@@ -617,8 +618,8 @@ mod tests {
         assert_eq!(orb_center(normal, &ORB_NORMAL, &s), center);
         let mini = orb_window(orb_center(normal, &ORB_NORMAL, &s), &ORB_MINI, &s);
         assert_eq!(orb_center(mini, &ORB_MINI, &s), center);
-        // Sizes follow the monitor's scaling: 120 logical = 180 physical at 150%.
-        assert_eq!((mini.w, mini.h), (180, 180));
+        // Sizes follow the monitor's scaling: 168 logical = 252 physical at 150%.
+        assert_eq!((mini.w, mini.h), (252, 252));
         assert_eq!((normal.w, normal.h), (450, 660));
     }
 
