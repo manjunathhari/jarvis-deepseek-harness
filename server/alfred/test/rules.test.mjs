@@ -147,6 +147,8 @@ test('the plan\'s own checks count as test runs (a docs-only job, a repo with no
   const docs = plan.replace('## Tests\n`npm test`\n', '## Tests\nNo suite covers docs. Checks:\n- `git diff --stat`\n- `grep -n "went live on 6 December" docs/alfred.md`\n\n```sh\n$ node --test server/alfred/test\n```\n')
   assert.equal(checkPlan('j3', docs).ok, true)
   assert.deepEqual(planTestCommands(docs), ['node --test server/alfred/test', 'git diff --stat', 'grep -n "went live on 6 December" docs/alfred.md'])
+  const prose = plan.replace('## Tests\n`npm test`\n', '## Tests\n- `npm test`\n- `./run.sh`\n\nThis tool touches no app, so no `fake-pc.mjs` row is needed.\n')
+  assert.deepEqual(planTestCommands(prose), ['npm test', './run.sh'])
   const checks = planTestCommands(docs)
   assert.equal(isTestRun('grep -n "went live on 6 December" docs/alfred.md', checks), true)
   assert.equal(isTestRun('cd /work/repo && git diff --stat', checks), true)

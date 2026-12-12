@@ -340,7 +340,9 @@ export function planTestCommands(markdown: string): string[] {
     for (const line of (block[1] ?? '').split('\n')) found.push(line.replace(/^\s*\$\s+/, ''))
   }
   const inline = tests.replace(/```[\s\S]*?```/g, '')
-  for (const m of inline.matchAll(/`([^`\n]+)`/g)) found.push(m[1] ?? '')
+  // An inline span that is only a file name ("no `fake-pc.mjs` row is needed") names a file, not a
+  // command: run as one it fails with "command not found" (j17). Fenced blocks are always commands.
+  for (const m of inline.matchAll(/`([^`\n]+)`/g)) if (!/^[\w.-]+\.[A-Za-z0-9]+$/.test((m[1] ?? '').trim())) found.push(m[1] ?? '')
   const out = found.map(squash).filter(c => c.length >= 3 && /^[\w.\/]/.test(c) && !/^#/.test(c))
   return [...new Set(out)].slice(0, 20)
 }
