@@ -3,13 +3,13 @@
 // registry, a hand-driven clock, and the page's HTTP routes called directly.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ErrorBook } from '../src/errors.ts'
-import { Board, BASE, deviceOf, handle, nodeHandler, readSettings } from '../src/sightglass.ts'
+import { Board, BASE, HEADLESS_DAY_BYTES, deviceOf, handle, nodeHandler, readSettings } from '../src/sightglass.ts'
 import { CONFIG_KEYS, ask, check, lineTime, scrub } from '../src/sightglass-questions.ts'
 import { MANIFEST, lookup } from '../src/sightglass-capabilities.ts'
 import { SIGHTGLASS_HTML } from '../src/sightglass-page.ts'
@@ -575,6 +575,40 @@ test('the tools: Dan only; status hands the address and the last summary; ask an
   const { board: offBoard } = fixture()
   registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => offBoard, offReason: () => 'no admin web server', address: () => undefined })
   assert.equal((await run('sightglass_status', {})).message, 'Sightglass is unavailable: no admin web server.')
+})
+
+test('at will: closed status says asking still works; the ask tool answers headless even without the admin page', async () => {
+  const { board } = fixture()
+  const defs = {}
+  registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => board, offReason: () => 'no admin web server', address: () => undefined })
+  const run = (name, args) => defs[name].execute(args, { agent: 'dan' })
+  const a = await run('sightglass_ask', { kind: 'plugins' })
+  assert.equal(a.ok, true)
+  assert.match(a.message, /^\[board \(not open\) · plugins · ok\]\n/)
+  assert.equal((await run('sightglass_propose', { title: 'T', diff: 'd', risk: 'low', rationale: 'r' })).ok, false, 'a proposal still needs a board')
+  registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => board, offReason: () => undefined, address: () => 'https://x/jarvis-sightglass/' })
+  assert.match((await run('sightglass_status', {})).message, /You can still use sightglass_ask: answers are read-only and not shown on the user's page; a proposal needs an open board\./)
+  registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => undefined, offReason: () => 'board off (SIGHTGLASS=0)', address: () => undefined })
+  assert.equal((await run('sightglass_ask', { kind: 'plugins' })).ok, false, 'off means off')
+})
+
+test('at will: a day of headless asks is capped, said once in the error book, and old days are swept on a new day', async () => {
+  const { board, home, clock, reports } = fixture()
+  const dir = join(home, 'sightglass', 'sessions', 'headless')
+  mkdirSync(dir, { recursive: true })
+  const day = new Date(clock.t).toISOString().slice(0, 10)
+  writeFileSync(join(dir, `${day}.jsonl`), 'x'.repeat(HEADLESS_DAY_BYTES))
+  const r = await board.ask('model', {})
+  assert.equal(r.status, 'ok', 'the answer still goes to Dan')
+  await board.ask('model', {})
+  assert.equal(readFileSync(join(dir, `${day}.jsonl`), 'utf8').length, HEADLESS_DAY_BYTES, 'nothing more is written that day')
+  assert.equal(reports.filter(e => e.kind === 'sightglass.headless.full').length, 1, 'said once')
+  // 31 days later: the full day is swept when the first headless ask of the new day is logged.
+  clock.t += 31 * 86_400_000
+  utimesSync(join(dir, `${day}.jsonl`), new Date(clock.t - 31 * 86_400_000), new Date(clock.t - 31 * 86_400_000))
+  await board.ask('model', {})
+  const left = readdirSync(dir)
+  assert.deepEqual(left, [`${new Date(clock.t).toISOString().slice(0, 10)}.jsonl`])
 })
 
 test('over real HTTP: the prefix route serves the page, sets the cookie, and takes a POST', async () => {

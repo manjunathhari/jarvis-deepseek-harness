@@ -25,6 +25,8 @@ import { surfaces } from './surfaces.ts'
 export const BASE = '/jarvis-sightglass'
 /** The page's Now screen reads the live state at most this often. */
 const NOW_CACHE_MS = 15_000
+/** One day's headless audit file stops growing past this size. */
+export const HEADLESS_DAY_BYTES = 4 * 1024 * 1024
 export type CloseReason = 'user' | 'no-heartbeat' | 'idle' | 'relay-restart'
 export type Risk = 'low' | 'medium' | 'high'
 export type ProposalStatus = 'pending' | 'approved' | 'rejected'
@@ -155,6 +157,9 @@ export class Board {
   /** Headless asks: numbered apart, so their audit never touches a live session's log. */
   private headlessSeq = 0
   private readonly headlessFindings = new Set<string>()
+  /** The day of the last headless write: a new day runs the retention sweep once (not only at start). */
+  private headlessDay = ''
+  private headlessFull = ''
   private timer?: NodeJS.Timeout
   private readonly secrets: string[]
   /** Set once at startup: how many old session files retention removed. */
@@ -215,9 +220,20 @@ export class Board {
   /** A question asked with no board open: answered read-only, audited apart from any session. */
   private headlessLog(type: string, payload: Record<string, unknown> = {}): void {
     try {
-      mkdirSync(join(this.sessionsDir, 'headless'), { recursive: true })
+      const dir = join(this.sessionsDir, 'headless')
+      mkdirSync(dir, { recursive: true })
       const day = new Date(this.now()).toISOString().slice(0, 10)
-      appendFileSync(join(this.sessionsDir, 'headless', `${day}.jsonl`), `${JSON.stringify({ t: this.now(), session: 'headless', seq: this.headlessSeq++, type, ...payload })}\n`)
+      if (day !== this.headlessDay) { this.headlessDay = day; this.retention() }
+      const file = join(dir, `${day}.jsonl`)
+      // A day's audit is capped: asks at will must not fill the disk. Past the cap the answer still
+      // goes to Dan; the audit stops for the day and says so once in the error book.
+      let size = 0
+      try { size = statSync(file).size } catch { /* first write today */ }
+      if (size >= HEADLESS_DAY_BYTES) {
+        if (this.headlessFull !== day) { this.headlessFull = day; this.file('warn', 'sightglass.headless.full', `headless audit for ${day} reached ${HEADLESS_DAY_BYTES} bytes; later asks today are answered but not logged`) }
+        return
+      }
+      appendFileSync(file, `${JSON.stringify({ t: this.now(), session: 'headless', seq: this.headlessSeq++, type, ...payload })}\n`)
     } catch { /* the answer stands; the audit is best effort */ }
   }
 
