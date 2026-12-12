@@ -71,6 +71,8 @@ the tool never ran.
 
 `run_eval()` runs every case; `run_eval({ only: "c03" })` runs one (or every id starting
 with it); `run_eval({ limit: 3 })` runs the first three (at most 40). One run at a time.
+A name that matches no case names the closest ones (by number, then shared words) and lists
+the rest; it never picks one itself.
 Each case has 2 minutes. Each run is kept in `runs/`, and the result says what regressed or
 was fixed since the previous run. `eval_cases()` lists the cases without running anything.
 Only Dan can use these tools.

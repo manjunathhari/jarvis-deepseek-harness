@@ -513,6 +513,28 @@ export function readRun(dir: string, name: string): EvalRun | undefined {
 }
 
 /** Plain text for Dan: what passed, what did not, what a human should read, and how it compares. */
+/**
+ * J-27: a name that matches no case names the closest ones and lists the rest, so a renamed case
+ * is one step away. It only suggests: running a case is always the caller's choice.
+ */
+export function noMatch(asked: string, ids: readonly string[]): string {
+  const words = (t: string) => new Set(t.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1))
+  const want = words(asked)
+  const num = /^c?(\d{1,3})\b/.exec(asked.toLowerCase())?.[1]
+  const score = (id: string) => {
+    const have = words(id)
+    let n = [...want].filter(w => have.has(w)).length
+    if (num !== undefined && new RegExp(`^c0*${Number(num)}-`).test(id)) n += 10
+    return n
+  }
+  const close = ids.map(id => ({ id, n: score(id) })).filter(x => x.n > 0).sort((a, b) => b.n - a.n).slice(0, 3).map(x => x.id)
+  const rest = ids.filter(id => !close.includes(id))
+  const shown = rest.slice(0, 30)
+  return `No case matches "${asked}".${close.length ? ` Closest: ${close.join(', ')}.` : ''}`
+    + `${shown.length ? ` ${close.length ? 'Other cases' : 'Cases'}: ${shown.join(', ')}${rest.length > shown.length ? `, and ${rest.length - shown.length} more` : ''}.` : ''}`
+    + ' Ask the user which one, or run it by its exact name (a unique start like c14 also works).'
+}
+
 export function reportText(run: EvalRun, before: EvalRun | undefined, broken: string[], duplicates: string[] = []): string {
   const parts: string[] = []
   parts.push(`Eval: ${run.passed} passed, ${run.failed} failed${run.human > 0 ? `, ${run.human} passed the checks but need a human to read` : ''} of ${run.results.length} cases in ${(run.ms / 1000).toFixed(0)} s.`)
@@ -679,7 +701,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       if (cases.length === 0) return { error: 'There are no eval cases.' }
       const only = opts.only?.trim().toLowerCase() ?? ''
       const chosen = only === '' ? cases : cases.filter(c => c.id === only || c.id.startsWith(only))
-      if (chosen.length === 0) return { error: `No case matches "${only}".` }
+      if (chosen.length === 0) return { error: noMatch(only, cases.map(c => c.id)) }
       const limit = Math.max(1, Math.min(MAX_RUN, Math.round(opts.limit ?? MAX_RUN)))
       const list = chosen.slice(0, limit)
       const started = Date.now()
