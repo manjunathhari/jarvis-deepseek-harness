@@ -64,6 +64,7 @@ Each feature has its own `docs/<feature>.md` that says how it works: read that o
 
 ## Gotchas
 - A stray service on a test port makes an end-to-end run talk to the wrong process: check `ss -ltnp` first.
+- Relay `npm test`: `test/errors-panel.test.mjs` fails when `DSH_WEB_URL` is set (Alfred's box sets it to `http://127.0.0.1:3081`; the test hardcodes a `:3080` mock origin). Run `env -u DSH_WEB_URL npm test` for a clean run.
 - clippy is not installed in Alfred's box by default: `rustup component add clippy` first, then `cargo clippy --locked --all-targets`.
 - The mock model (`server/test/mock-llm.mjs`) streams text word by word: match accumulated text.
 - `lookout-live` and `morning-live` on GitHub read live websites and may fail for reasons outside the code.
