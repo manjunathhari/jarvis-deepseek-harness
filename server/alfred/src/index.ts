@@ -726,7 +726,7 @@ export function apply(ctx: Context): void {
   function codeMapTool(j: Job) {
     return defineTool({
       name: 'code_map',
-      description: 'Ask the code map of this checkout (every function, import, call and test; kept current by the worker after every edit) instead of reading or grepping to find your way. '
+      description: 'Ask the code map of this checkout (every function, import, call and test; kept current by the worker: it updates when you ask it, after a quiet minute, and before the receipt) instead of reading or grepping to find your way. '
         + 'ask: impact (target = the files you will change, space-separated: what else they reach), callers | callees | tests (target = a function or class name), '
         + 'importers | imports | file (target = a file path), search (target = words or a name), changes (target = base branch, default main: what your change touches and what is untested). '
         + 'Answers are short lines "name (Kind) path:start-end": open just those lines. It cannot see links made by name (Dan\'s tool names, app frames, env vars): grep those.',

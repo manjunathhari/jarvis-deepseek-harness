@@ -314,7 +314,7 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   no embedding extras, so no model downloads and no network) holds a graph of his checkout:
   functions, imports, calls and tests, TypeScript and Rust included. Nobody updates it by
   hand: the worker builds it with each job's checkout (beside the warm setup), updates it
-  when the build starts (after the stash) and after every edit Alfred or a helper makes
+  when the build starts (after the stash) and updates it when he asks it, after a quiet minute, and before the receipt
   (`src/codemap.ts`; calls never overlap, a burst of edits folds into one update of ~4 s,
   a failed or lock-busy update is tried once more, full builds take turns across jobs, two
   parser processes). Edits count whether the command then failed or not, and shell writes

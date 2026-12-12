@@ -9,7 +9,7 @@ for a in "$@"; do
   case "$a" in
     query|impact|search|detect-changes|status|flows|flow|communities|community|architecture|large-functions|dead-code|hook-status) break ;;
     install|init|uninstall|build|update|postprocess|embed|watch|context-history|forget|visualize|wiki|register|unregister|repos|eval|enrich|hook-update|refactor|serve|mcp|daemon)
-      echo "code-review-graph $a is the worker's job (it keeps the map current after every edit): ask with the code_map tool, or query / impact / search / detect-changes" >&2
+      echo "code-review-graph $a is the worker's job (the worker updates the map when you ask it, after a quiet minute, and before the receipt): ask with the code_map tool, or query / impact / search / detect-changes" >&2
       exit 2 ;;
   esac
 done

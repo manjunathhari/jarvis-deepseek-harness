@@ -6,6 +6,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { CodeMap, LOCK_WAIT_S, MAP_BUSY, runGroup, MAP_DIR, MAP_LOCK, MapError, askMap, compactAnswer, countCall, countsLine, defaultReader, emptyCounts, emptyMapStats, isMapCall, lookupArgs, mapEnv, mapRefusal, mapStatusLine, planFiles, prepareMapDir, reasonOf } from '../src/codemap.ts'
 
 test('map calls are told apart from other commands', () => {
@@ -147,11 +148,23 @@ test('idle waits for an update in flight, but never longer than its cap', async 
 
 test('only the worker may write the map: Alfred\'s build, update, install, watch, serve are refused; lookups are not', () => {
   for (const c of ['code-review-graph build', 'code-review-graph update -q', 'cd x && code-review-graph install --platform claude-code', 'code-review-graph watch', 'code-review-graph serve', 'code-review-graph mcp', 'code-review-graph embed']) {
-    assert.match(mapRefusal(c) ?? '', /is not for you: the worker builds and updates the map/, c)
+    assert.match(mapRefusal(c) ?? '', /is not for you: the worker builds and updates the map itself: it updates when you ask it/, c)
   }
   for (const c of ['code-review-graph impact --files a.ts --detail-level compact', 'code-review-graph query callers_of x', 'code-review-graph search room', 'code-review-graph detect-changes --base main --brief', 'grep -rn "code-review-graph build" docs']) {
     assert.equal(mapRefusal(c), undefined, c)
   }
+})
+
+test('the tool description, the docs, and the skill say when the map updates, not "after every edit"', () => {
+  const index = readFileSync(fileURLToPath(new URL('../src/index.ts', import.meta.url)), 'utf8')
+  const docs = readFileSync(fileURLToPath(new URL('../../../docs/alfred.md', import.meta.url)), 'utf8')
+  const skill = readFileSync(fileURLToPath(new URL('../skills/code-map/SKILL.md', import.meta.url)), 'utf8')
+  assert.match(index, /kept current by the worker: it updates when you ask it, after a quiet minute, and before the receipt/)
+  assert.match(docs, /and updates it when he asks it, after a quiet minute, and before the receipt/)
+  assert.match(skill, /updates it when you ask it, after a quiet minute, and before the receipt/)
+  assert.doesNotMatch(index, /after every edit/)
+  assert.doesNotMatch(docs, /after every edit/)
+  assert.doesNotMatch(skill, /after every edit/)
 })
 
 test('the reason for a failure is the first real line of stderr', () => {

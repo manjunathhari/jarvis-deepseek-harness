@@ -5,7 +5,7 @@
  *
  * Nobody updates it by hand. The worker builds it with the checkout (start of every job), brings
  * it up to date when the build starts (after anything changed while discussing is set aside) and
- * after every edit Alfred or a helper makes. It runs offline with no keys: the core package makes
+ * updates it when he asks it, after a quiet minute, and before the receipt. It runs offline with no keys: the core package makes
  * no network calls (embeddings, the only part that would, are not installed).
  *
  * The graph lives in the checkout's own .code-review-graph/ folder, which the tool marks
@@ -151,7 +151,7 @@ function subcommandOf(args: string[]): string {
 export function mapRefusal(cmd: string): string | undefined {
   const bad = mapParts(cmd).find(sub => sub !== '' && !MAP_READERS.has(sub))
   return bad === undefined ? undefined
-    : `code-review-graph ${bad === '?' ? 'without a reading subcommand' : bad} is not for you: the worker builds and updates the map itself after every edit. Ask it with the code_map tool (or code-review-graph query, impact, search, detect-changes) instead`
+    : `code-review-graph ${bad === '?' ? 'without a reading subcommand' : bad} is not for you: the worker builds and updates the map itself: it updates when you ask it, after a quiet minute, and before the receipt. Ask it with the code_map tool (or code-review-graph query, impact, search, detect-changes) instead`
 }
 
 /**
