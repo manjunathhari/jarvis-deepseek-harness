@@ -69,6 +69,7 @@ export function describeCall(name: string, args: Record<string, unknown>, repo: 
     case 'todo_write': return 'updating the checklist'
     case 'github_read': return `reading GitHub ${cut(String(args.path ?? ''), 60)}`
     case 'ask_dan': return 'waiting for an answer from Dan'
+    case 'code_map': return `asking the code map: ${cut(`${String(args.ask ?? '')} ${String(args.target ?? '')}`.trim(), 60)}`
     case 'write_receipt': return 'writing the receipt'
     case 'web_search': return `searching the web for ${cut(String(args.query ?? ''), 60)}`
     case 'web_fetch': return `reading ${cut(String(args.url ?? ''), 80)}`

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { JobStore, alfredOff, planBranch, planTitle, readAlfredSettings, sha256, statusLine, approvalMarkdown } from '../src/alfred.ts'
+import { JobStore, alfredOff, isLiveCheck, planBranch, planTitle, readAlfredSettings, sha256, statusLine, approvalMarkdown } from '../src/alfred.ts'
 
 const plan = '# Dark mode for the sketch pad\n\n## Goal\nx\n\n## Branch\nalfred/j1-sketch-dark-mode\n'
 

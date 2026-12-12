@@ -40,7 +40,7 @@ test('the receipt section names every command, its result and time, and the tail
     { cmd: 'sleep 999', pass: false, code: null, ms: 600000, timedOut: true, tail: [] },
     { cmd: 'npm test', pass: false, code: null, ms: 0, timedOut: false, skipped: 'time', tail: [] },
     { cmd: 'npm run e2e', pass: false, code: null, ms: 0, timedOut: false, skipped: 'limit', tail: [] },
-  ], [{ cmd: 'cd server/alfred && npm test', by: 'alfred' }, { cmd: 'npm run lint', by: 'worker' }])
+  ], [{ cmd: 'cd server/alfred && npm test', by: 'alfred' }, { cmd: 'npm run lint', by: 'worker', ms: 44800 }])
   assert.match(text, /^## Checks run by the worker/)
   assert.match(text, /- pass: `true` \(12 ms\)/)
   assert.match(text, /- pass: `grep -n x README.md` \(1\.5 s\)/)
@@ -49,7 +49,7 @@ test('the receipt section names every command, its result and time, and the tail
   assert.match(text, /- not run \(out of the worker's time for checks\): `npm test`/)
   assert.match(text, /- not run \(over the limit of 10 checks\): `npm run e2e`/)
   assert.match(text, /- pass \(Alfred's run after the last change, not repeated\): `cd server\/alfred && npm test`/)
-  assert.match(text, /- pass \(the worker's earlier run after the last change, not repeated\): `npm run lint`/)
+  assert.match(text, /- pass \(the worker's earlier run after the last change, not repeated\): `npm run lint` \(44\.8 s\)/)
   assert.match(receiptSection([]), /\(none: the plan names no command to run\)/)
 })
 

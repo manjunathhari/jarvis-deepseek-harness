@@ -86,8 +86,8 @@ impl GitHub {
 
     /// "passed", "failed", "pending" or "none" for the pull request's latest commit.
     /// The PR head's check runs: a summary, the head commit, and the failed runs
-    /// (name and a short reason) for Alfred to fix.
-    pub async fn checks(&self, number: u64) -> anyhow::Result<(&'static str, String, Vec<serde_json::Value>)> {
+    /// (name and a short reason) for Alfred to fix, and how many runs are still going.
+    pub async fn checks(&self, number: u64) -> anyhow::Result<(&'static str, String, Vec<serde_json::Value>, usize)> {
         let pr = self.get_pr(number).await?;
         let sha = pr.pointer("/head/sha").and_then(|s| s.as_str()).context("no head commit")?.to_string();
         let (status, v) = self.send(self.req(reqwest::Method::GET, &format!("/commits/{sha}/check-runs?per_page=100"))?).await?;
@@ -102,7 +102,8 @@ impl GitHub {
             let text = |p: &str| r.pointer(p).and_then(|s| s.as_str()).unwrap_or("").chars().take(1500).collect::<String>();
             serde_json::json!({ "name": text("/name"), "conclusion": text("/conclusion"), "title": text("/output/title"), "summary": text("/output/summary") })
         }).collect();
-        Ok((checks_summary(&runs), sha, failed))
+        let pending = runs.iter().filter(|r| r.get("status").and_then(|s| s.as_str()) != Some("completed")).count();
+        Ok((checks_summary(&runs), sha, failed, pending))
     }
 
     /// Squash-merge, only an open pull request whose head is exactly `branch`.

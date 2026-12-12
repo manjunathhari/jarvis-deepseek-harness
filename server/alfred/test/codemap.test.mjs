@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { CodeMap, MAP_BUSY, MAP_DIR, MAP_LOCK, MapError, countCall, countsLine, emptyCounts, isMapCall, mapEnv, mapRefusal, prepareMapDir, reasonOf } from '../src/codemap.ts'
+import { CodeMap, MAP_BUSY, MAP_DIR, MAP_LOCK, MapError, askMap, compactAnswer, countCall, countsLine, defaultReader, emptyCounts, emptyMapStats, isMapCall, lookupArgs, mapEnv, mapRefusal, mapStatusLine, planFiles, prepareMapDir, reasonOf } from '../src/codemap.ts'
 
 test('map calls are told apart from other commands', () => {
   assert.equal(isMapCall('code-review-graph impact --files a.ts'), true)
@@ -192,4 +192,86 @@ test('the real tool: build, an edit, then the edit is in the map', { skip: !proc
   const out = String(execFileSync(process.env.CRG_BIN, ['query', 'callers_of', 'helper'], { cwd: repo, env: mapEnv({ ...process.env, HOME: dir }) }))
   assert.match(out, /b\.ts/)
   assert.match(out, /c\.ts/, 'the new caller is in the map after the refresh')
+})
+
+test('code_map questions become the tool\'s commands; options and unknown asks are refused', () => {
+  assert.deepEqual(lookupArgs('callers', 'startMap'), ['query', 'callers_of', 'startMap'])
+  assert.deepEqual(lookupArgs('file', 'src/a.ts'), ['query', 'file_summary', 'src/a.ts'])
+  assert.deepEqual(lookupArgs('impact', 'a.ts, b.ts'), ['impact', '--files', 'a.ts', 'b.ts', '--detail-level', 'standard'])
+  assert.deepEqual(lookupArgs('search', 'room tile'), ['search', 'room tile', '--limit', '25'])
+  assert.deepEqual(lookupArgs('changes', ''), ['detect-changes', '--base', 'main', '--brief'])
+  assert.ok('error' in lookupArgs('callers', '--repo /etc'))
+  assert.ok('error' in lookupArgs('callers', 'a b'))
+  assert.ok('error' in lookupArgs('impact', ''))
+  assert.ok('error' in lookupArgs('build', ''))
+})
+
+test('answers are cut to short lines with paths relative to the checkout', () => {
+  const repo = '/work/jobs/j1/repo'
+  const json = JSON.stringify({ status: 'ok', summary: `Found 1 for callers_of('${repo}/src/a.ts::f')`, results: [
+    { kind: 'Function', name: 'g', file_path: `${repo}/src/b.ts`, line_start: 3, line_end: 9, call_site: { line: 5 } },
+    { importer: `${repo}/src/c.ts`, file: `${repo}/src/c.ts` },
+  ] })
+  const out = compactAnswer(json, repo)
+  assert.equal(out, "Found 1 for callers_of('src/a.ts::f')\n- g (Function) src/b.ts:3-9, call at 5\n- src/c.ts")
+  const impact = compactAnswer(JSON.stringify({ status: 'ok', summary: 's', impacted_nodes: [
+    { kind: 'Function', name: 'low', file_path: `${repo}/x.ts`, line_start: 1, impact_score: 0.1 },
+    { kind: 'Function', name: 'high', file_path: `${repo}/y.ts`, line_start: 2, impact_score: 0.9 },
+  ], impacted_files: [`${repo}/y.ts`] }), repo)
+  assert.match(impact, /high[\s\S]*low/, 'most affected first')
+  assert.match(impact, /Other files affected: y\.ts/)
+  assert.match(compactAnswer('Analyzed 2 files\n┌── box ──┐\n│ x │\n└──┘', repo), /^Analyzed 2 files$/)
+  assert.match(compactAnswer('x'.repeat(9000), repo, 100), /cut: ask a narrower question/)
+})
+
+test('askMap: no graph yet, a busy lock and a failure are said plainly', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'alfred-map-ask-'))
+  assert.match((await askMap(async () => 'never', dir, 'search', 'x')).text, /not built yet/)
+  mkdirSync(join(dir, MAP_DIR), { recursive: true })
+  writeFileSync(join(dir, MAP_DIR, 'graph.db'), '')
+  const ok = await askMap(async (args) => JSON.stringify({ status: 'ok', summary: args.join(' ') }), dir, 'tests', 'f')
+  assert.deepEqual([ok.ok, ok.text], [true, 'query tests_for f'])
+  const busy = await askMap(async () => { throw new MapError('locked', MAP_BUSY) }, dir, 'search', 'x')
+  assert.deepEqual([busy.ok, /still updating/.test(busy.text)], [false, true])
+  const bad = await askMap(async () => { throw new MapError('boom', 1) }, dir, 'search', 'x')
+  assert.match(bad.text, /could not answer \(boom\)/)
+})
+
+test('a plan\'s files to change: existing paths only, from its own section', () => {
+  const plan = '## Goal\nsee `server/x.ts`\n\n## Files to change\n- `server/relay/src/a.ts`: add\n- server/relay/test/new.test.mjs (new)\n- ./server/relay/src/b.ts\n\n## Tests\n`server/y.ts`'
+  const have = new Set(['server/relay/src/a.ts', 'server/relay/src/b.ts', 'server/x.ts', 'server/y.ts'])
+  assert.deepEqual(planFiles(plan, p => have.has(p)), ['server/relay/src/a.ts', 'server/relay/src/b.ts'])
+  assert.deepEqual(planFiles('## Goal\nnothing', () => true), [])
+})
+
+test('the receipt says how the map fared, so "never there" and "ignored" look different', () => {
+  assert.equal(mapStatusLine(false, undefined), 'Code map: off in this box.')
+  assert.equal(mapStatusLine(true, undefined), 'Code map: its first build had not finished; no updates.')
+  const m = emptyMapStats()
+  m.build = { ok: true, ms: 9800 }; m.updates = 3; m.failed = 1; m.lastError = 'timeout'
+  assert.equal(mapStatusLine(true, m), 'Code map: built in 9.8 s; 3 updates after edits, 1 failed (last: timeout).')
+  assert.match(mapStatusLine(true, { build: { ok: false, ms: 1, error: 'no python' }, updates: 0, failed: 0 }), /first build FAILED \(no python\)/)
+  const c = emptyCounts()
+  countCall(c, 'code_map', { ask: 'callers', target: 'f' })
+  assert.equal(c.mapCalls, 1)
+})
+
+test('the real tool through code_map: callers and impact', { skip: !process.env.CRG_BIN && 'set CRG_BIN to run' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'alfred-map-real-'))
+  const repo = join(dir, 'repo')
+  mkdirSync(repo)
+  writeFileSync(join(repo, 'a.ts'), 'export function helper(x: number): number { return x + 1 }\n')
+  writeFileSync(join(repo, 'b.ts'), "import { helper } from './a'\nexport function main(): number { return helper(1) }\n")
+  const git = (...a) => execFileSync('git', a, { cwd: repo, env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1' } })
+  git('init', '-q'); git('add', '-A'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'seed')
+  const env = { ...process.env, HOME: dir }
+  assert.equal((await new CodeMap({ bin: process.env.CRG_BIN, env }).build(repo)).ok, true)
+  const read = defaultReader(process.env.CRG_BIN, mapEnv(env))
+  const callers = await askMap(read, repo, 'callers', 'helper')
+  assert.equal(callers.ok, true, callers.text)
+  assert.match(callers.text, /- main \(Function\) b\.ts:2/)
+  assert.doesNotMatch(callers.text, new RegExp(repo))
+  const impact = await askMap(read, repo, 'impact', 'a.ts')
+  assert.equal(impact.ok, true, impact.text)
+  assert.match(impact.text, /main/)
 })

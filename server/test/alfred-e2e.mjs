@@ -169,7 +169,15 @@ await check('3. the user approves: plan.approved.md has the hash; a new branch, 
   assert.match(receipt, /sketch\.js/)
   assert.match(receipt, /Finding the way: \d+ code-map lookups, \d+ file reads, \d+ searches, \d+ shell commands/)
   // With code-review-graph on PATH (E2E_CODEMAP=1), the worker built j1's map with the checkout.
-  if (process.env.E2E_CODEMAP === '1') assert.match(readFileSync(file('j1', 'audit.log'), 'utf8'), /"event":"map","what":"build","ok":true/)
+  assert.match(receipt, /Finding the way: [1-9]\d* code-map lookups/, 'the code_map tool call is counted')
+  assert.match(receipt, /Code map: /)
+  if (process.env.E2E_CODEMAP === '1') {
+    const log = readFileSync(file('j1', 'audit.log'), 'utf8')
+    assert.match(log, /"event":"map","what":"build","ok":true/)
+    // The worker asked the map about the plan's files for the build brief.
+    assert.match(log, /"event":"map","what":"plan-impact","ok":true/)
+    assert.match(receipt, /Code map: built in [\d.]+ s/)
+  }
   assert.match(receipt, /https:\/\/github\.com\/owner\/repo\/pull\/42/)
   const pr = (await github()).prs[0]
   assert.equal(pr.head.ref, 'alfred/j1-dark-mode-for-the-sketch-pad')

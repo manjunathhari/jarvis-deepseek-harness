@@ -216,6 +216,7 @@ const SEARCHERS = new Set(['grep', 'rg', 'ag', 'find', 'fd', 'git-grep'])
 
 /** Count one tool call (Alfred's or a helper's). */
 export function countCall(c: WorkCounts, tool: string, args: Record<string, unknown>): void {
+  if (tool === 'code_map') { c.mapCalls += 1; return }
   if (tool === 'read') { c.reads += 1; return }
   if (tool === 'grep' || tool === 'glob') { c.searches += 1; return }
   if (tool !== 'bash') return
@@ -234,4 +235,138 @@ export function countCall(c: WorkCounts, tool: string, args: Record<string, unkn
 export function countsLine(c: WorkCounts | undefined): string {
   if (c === undefined) return ''
   return `Finding the way: ${c.mapCalls} code-map lookups, ${c.reads} file reads, ${c.searches} searches, ${c.shell} shell commands in all, lookups included (whole job, helpers included).`
+}
+
+// ── Asking the map (the code_map tool) ──────────────────────────────────────
+
+/** What the code_map tool can ask, and the code-review-graph command behind each. */
+export const MAP_ASKS = ['impact', 'callers', 'callees', 'importers', 'imports', 'tests', 'file', 'search', 'changes'] as const
+export type MapAsk = typeof MAP_ASKS[number]
+
+const QUERY_OF: Partial<Record<MapAsk, string>> = { callers: 'callers_of', callees: 'callees_of', importers: 'importers_of', imports: 'imports_of', tests: 'tests_for', file: 'file_summary' }
+
+/** The tool's arguments for one question, or why the question can't be asked. */
+export function lookupArgs(ask: string, target: string): string[] | { error: string } {
+  const t = target.trim()
+  const words = t.split(/[\s,]+/).filter(Boolean)
+  if (words.some(w => w.startsWith('-'))) return { error: 'names, paths and words only: no options' }
+  switch (ask) {
+    case 'impact':
+      if (words.length === 0) return { error: 'impact needs the files, e.g. "server/relay/src/index.ts server/relay/src/x.ts"' }
+      return ['impact', '--files', ...words.slice(0, 20), '--detail-level', 'standard']
+    case 'search':
+      if (!t) return { error: 'search needs words' }
+      return ['search', t.slice(0, 200), '--limit', '25']
+    case 'changes':
+      return ['detect-changes', '--base', words[0] ?? 'main', '--brief']
+    default: {
+      const q = QUERY_OF[ask as MapAsk]
+      if (q === undefined) return { error: `ask one of: ${MAP_ASKS.join(', ')}` }
+      if (words.length !== 1) return { error: `${ask} needs one name or path` }
+      return ['query', q, words[0]!]
+    }
+  }
+}
+
+type Node = Record<string, unknown>
+
+/** A JSON answer as short lines: the summary, then one line per node ("name (Kind) path:12-40, call at 20"). */
+export function compactAnswer(stdout: string, repo: string, maxChars = 6000): string {
+  const root = repo.endsWith('/') ? repo : `${repo}/`
+  const rel = (p: unknown) => String(p ?? '').split(root).join('')
+  const name = (n: Node) => String(n.name ?? n.importer ?? n.file ?? n.qualified_name ?? '?')
+  const line = (n: Node) => {
+    const where = n.file_path ?? n.file
+    const span = n.line_start !== undefined ? `:${n.line_start}${n.line_end !== undefined && n.line_end !== n.line_start ? `-${n.line_end}` : ''}` : ''
+    const call = (n.call_site as { line?: unknown } | undefined)?.line
+    const kind = n.kind ? ` (${String(n.kind)})` : ''
+    return `- ${rel(name(n))}${kind}${where !== undefined && rel(where) !== rel(name(n)) ? ` ${rel(where)}${span}` : span}${call !== undefined ? `, call at ${String(call)}` : ''}${n.is_test === true && n.kind !== 'Test' ? ' [test]' : ''}`
+  }
+  let d: Node
+  try { d = JSON.parse(stdout) as Node } catch {
+    // Text answers (detect-changes --brief): drop the token-savings box.
+    const text = stdout.split('\n').filter(l => !/^[┌│└├─]/.test(l.trim())).join('\n').trim()
+    return cut(rel(text), maxChars)
+  }
+  if (d.status !== undefined && d.status !== 'ok') return cut(`The map answered ${String(d.status)}: ${String(d.error ?? d.summary ?? '')}`, maxChars)
+  const out: string[] = []
+  if (d.summary) out.push(rel(d.summary))
+  const lists: Array<[string, unknown]> = [['', d.results], ['Reached (outside the changed nodes), most affected first:', d.impacted_nodes]]
+  for (const [head, v] of lists) {
+    if (!Array.isArray(v) || v.length === 0) continue
+    let nodes = v as Node[]
+    if (head) nodes = [...nodes].sort((a, b) => Number(b.impact_score ?? 0) - Number(a.impact_score ?? 0))
+    if (head) out.push(head)
+    for (const n of nodes.slice(0, 60)) out.push(line(n))
+    if (nodes.length > 60) out.push(`- ... and ${nodes.length - 60} more`)
+  }
+  if (Array.isArray(d.impacted_files) && d.impacted_files.length) out.push(`Other files affected: ${(d.impacted_files as unknown[]).map(rel).join(', ')}`)
+  if (Array.isArray(d.unmatched_files) && d.unmatched_files.length) out.push(`Not in the map (new, or not code): ${(d.unmatched_files as unknown[]).map(rel).join(', ')}`)
+  if (out.length === 0) out.push('No answer from the map.')
+  return cut(out.join('\n'), maxChars)
+}
+
+function cut(s: string, max: number): string {
+  return s.length <= max ? s : `${s.slice(0, max)}\n... (cut: ask a narrower question)`
+}
+
+/** Runs a lookup and gives its output; rejects with a MapError. */
+export type MapReader = (args: string[], cwd: string, timeoutMs: number) => Promise<string>
+
+/** A lookup waits (up to 15 s) for the worker's exclusive lock, like the shell wrapper, then reads. */
+export function defaultReader(bin: string, env: NodeJS.ProcessEnv): MapReader {
+  return (args, cwd, timeout) => new Promise((resolve, reject) => {
+    const lock = prepareMapDir(cwd)
+    const [cmd, argv] = FLOCK ? [FLOCK, ['-s', '-w', '15', '-E', String(MAP_BUSY), lock, bin, ...args]] : [bin, args]
+    execFile(cmd, argv, { cwd, timeout, env, maxBuffer: 16 * 1024 * 1024 }, (e, stdout, stderr) => {
+      if (!e) return resolve(String(stdout ?? ''))
+      const x = e as NodeJS.ErrnoException & { killed?: boolean; signal?: string }
+      const code = typeof x.code === 'number' ? x.code : x.killed ? 'timeout' : x.code ?? x.signal
+      reject(new MapError(reasonOf(String(stderr ?? ''), x.message), code))
+    })
+  })
+}
+
+/** One code_map question, answered in short lines. ok false carries the reason. */
+export async function askMap(read: MapReader, repo: string, ask: string, target: string, timeoutMs = 60_000): Promise<{ ok: boolean; text: string; ms: number }> {
+  const t0 = Date.now()
+  const args = lookupArgs(ask, target)
+  if (!Array.isArray(args)) return { ok: false, text: args.error, ms: 0 }
+  if (!existsSync(join(repo, MAP_DIR, 'graph.db'))) return { ok: false, text: 'The code map is not built yet (the worker builds it at the start of the job): grep meanwhile and ask again in a minute.', ms: 0 }
+  try {
+    return { ok: true, text: compactAnswer(await read(args, repo, timeoutMs), repo), ms: Date.now() - t0 }
+  } catch (e) {
+    const code = e instanceof MapError ? e.code : undefined
+    const why = e instanceof Error ? e.message : String(e)
+    return { ok: false, text: code === MAP_BUSY ? 'The map is still updating after the last edit: ask again in a few seconds.' : `The map could not answer (${why}): grep instead.`, ms: Date.now() - t0 }
+  }
+}
+
+/**
+ * The files a plan's "## Files to change" section names that exist in the checkout (any word that
+ * looks like a path with an extension). New files are left out (the map can't know them yet).
+ */
+export function planFiles(plan: string, exists: (rel: string) => boolean): string[] {
+  const m = /^##\s*Files to change\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im.exec(plan)
+  if (!m) return []
+  const found = new Set<string>()
+  for (const w of m[1]!.match(/[A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@-]+)*\.[A-Za-z0-9]+/g) ?? []) {
+    const p = w.replace(/^\.\//, '')
+    if (exists(p)) found.add(p)
+  }
+  return [...found].slice(0, 20)
+}
+
+/** How the map itself fared in one job: its first build and the updates after edits. */
+export interface MapStats { build?: MapResult; updates: number; failed: number; lastError?: string }
+
+export function emptyMapStats(): MapStats { return { updates: 0, failed: 0 } }
+
+/** The receipt's line on the map, so a map that was never there can't pass for one that was ignored. */
+export function mapStatusLine(enabled: boolean, m: MapStats | undefined): string {
+  if (!enabled) return 'Code map: off in this box.'
+  const b = m?.build
+  const built = b === undefined ? 'its first build had not finished' : b.ok ? `built in ${(b.ms / 1000).toFixed(1)} s` : `first build FAILED (${b.error ?? 'no reason given'})`
+  const ups = m === undefined || m.updates === 0 ? 'no updates' : `${m.updates} update${m.updates === 1 ? '' : 's'} after edits, ${m.failed} failed${m.failed > 0 && m.lastError ? ` (last: ${m.lastError})` : ''}`
+  return `Code map: ${built}; ${ups}.`
 }

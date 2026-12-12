@@ -173,7 +173,10 @@ save button copies a plan or receipt into the Dan folder.
    is now `checking`: the relay polls the PR's check runs through the gate. If one
    fails, its name and report go back to Alfred, who fixes it on the same branch
    (within the approved plan, through the same loop) and pushes again, up to
-   `ALFRED_CHECK_FIX_ROUNDS` (2) times. The job is **done** only when the checks are
+   `ALFRED_CHECK_FIX_ROUNDS` (2) times. Checks that test live websites
+   (`ALFRED_LIVE_CHECKS`, default `lookout-live,morning-live`) never start a fix round: when
+   only they are red, the relay waits for the other checks and calls the job done, naming
+   the red one for a look before merging. The job is **done** only when the checks are
    green, when the repository runs none (after `ALFRED_NO_CHECKS_MS`), or, with a
    warning, when they are still running after `ALFRED_CHECK_WAIT_MINUTES` (30).
 10. **Merge.** A separate step: `alfred_merge(jobId)` puts a card on the orb, and a
@@ -321,11 +324,18 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   `update`, `install`, `watch`, `serve` and the like are refused by the guard. The map lives
   in the checkout's `.code-review-graph/`, kept out of git three ways (the tool's `.gitignore`,
   the worker's own, and `.git/info/exclude`). His brief says when the map is off, still
-  building or behind. Alfred asks it with `impact`, `query callers_of/importers_of/tests_for`,
-  `search` and `detect-changes`. It cannot see links made by name (tool names, app
+  building or behind; the first discussion brief waits up to 45 s for the map, so it starts
+  with a ready map. Alfred and his helpers ask it with the **`code_map` tool** (ask: impact,
+  callers, callees, importers, imports, tests, file, search, changes), which answers in short
+  `name (Kind) path:start-end` lines; the shell command stays there for anything else.
+  (Job j18 showed why a tool: with the map only named in the prompt as a shell command, he
+  made 0 lookups.) At the start of the build the worker itself asks `impact` on the plan's
+  `## Files to change` and puts the answer in the build brief. It cannot see links made by name (tool names, app
   frames): the notes' recipes still cover those. `ALFRED_CODE_MAP=0` turns it off. The
   receipt's "Finding the way" line counts code-map lookups, file reads, searches and shell
-  commands over the whole job, so jobs with and without the map can be compared.
+  commands over the whole job, so jobs with and without the map can be compared, and a
+  "Code map:" line says whether the map was built (and how long it took) and how its updates
+  went, so a missing map can't pass for an ignored one.
 - **Model per plan.** A plan may add `## Model` (pro or flash; on Claude, haiku, sonnet or opus). The build runs
   on it; the approval card shows it, so it is approved with the plan's hash. Without
   it, `ALFRED_MODEL`.
@@ -454,6 +464,7 @@ redeploys keep it. To renew the token, run the command again and redeploy.
 | `ALFRED_STALE_HOURS` | alfred | 12: a discussion idle this long is closed when a new job starts |
 | `ALFRED_STALE_REVIEW_HOURS` | alfred | 72: a plan waiting this long for a yes stops holding one of the three places |
 | `ALFRED_CHECK_FIX_ROUNDS` | jarvis | 2 rounds of fixing failed GitHub checks |
+| `ALFRED_LIVE_CHECKS` | jarvis | `lookout-live,morning-live`: checks of live websites, never a fix round (empty: none) |
 | `ALFRED_CHECK_POLL_MS` / `ALFRED_NO_CHECKS_MS` / `ALFRED_CHECK_WAIT_MINUTES` | jarvis | 20000 / 180000 / 30 |
 | `ALFRED_PRICES` | alfred-gate | dollars per million tokens, `model=in:out,...`; defaults are in `rules.rs` |
 
