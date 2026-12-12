@@ -317,13 +317,36 @@ it — retirement is a human action, not part of v1.
 
 ## 14. Decisions (Manj, 10 Dec 2026: "all yes")
 
-1. **H5 corrections** stay observations; Manj can ask Dan to write a case from one.
+1. **H5 corrections** stay observations; Manj can ask Dan to write a case from one. (12 Dec: a correction whose fix is in the log now drafts a case; see 14a.)
 2. **Window, then one card** for the batch.
 3. **Nightly:** the eval set runs at 03:30 IST and Dan says one line only if a case regressed.
    No nightly offer, no nightly card.
 4. **Templates** are the reviewed `TEMPLATES` map in the code, changed only by a PR.
 5. **Case wording** keeps the user's words, with URL queries and secrets removed.
 6. **c12's rubric** asks only that Dan calls verify and does not claim the page is up.
+
+## 14a. Feeding the loop more cases (Manj, 12 Dec 2026: "1 + 2 + 3")
+
+In 30 days the loop got one approved proposal. Three causes: the miner ran only when asked, only six
+tools had a request template, and corrections were only ever observations. Three changes:
+
+1. **The Sunday list.** Every Sunday at 19:00 IST (`JARVIS_ADVERSARY_WEEKLY_TIME`, `JARVIS_ADVERSARY_WEEKLY_DAY`;
+   `JARVIS_ADVERSARY_WEEKLY=0` turns it off) the miner reads the week by itself. With drafts, it keeps the list
+   for three days and leaves Dan one `[eval update]` line for the user's next turn (it does not replace the
+   nightly regression line: each kind keeps its own newest line). Dan mentions it once; on the user's word he
+   shows it (`adversary_candidates` with `saved: true`) and `adversary_propose` asks one card for what the user
+   picked: add all, some by number, or none. A quiet week says nothing. Nothing is written at 19:00, and a list
+   the user asked for in the last hour is not replaced. About one tap a week.
+2. **Corrections become drafts (H5)** when the fix is a fact in the log. The correction line carries its request
+   id; the chat line `<req>:me` before it is the request the user corrected. A tool that worked in the
+   correction's request (or its approved card's re-run) and was not called in the corrected one is the fix:
+   the draft is the user's own request with `calls <fix>` (up to three, "or"). No such tool, a request under
+   three words, or one that still looks secret: it stays an observation. Loop tools (adversary, eval, Dan's
+   own logs) are never the fix.
+3. **Ten more templates**: lookout_search, lookout_read, lookout_weather, lookout_news, yt_play, browse_open,
+   reminder, todo, fs_list, documents_find. Picked as Dan's everyday tools from the tool list and the eval
+   cases (the live usage counts are on the server); a failing tool without a template is still only an
+   observation.
 
 ## 15. Implementation plan
 

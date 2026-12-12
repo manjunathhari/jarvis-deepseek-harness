@@ -6,8 +6,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  AdversaryStore, OFFER_TTL_MS, TEMPLATES, cardText, caseOf, cleanText, guardOf, isCopy, jaccard, mine, nextNumber,
-  readVerdictsSync, regressionLine, registerAdversaryTools, shingles, signature, slug, toolOfKind, writeCase,
+  AdversaryStore, OFFER_TTL_MS, TEMPLATES, WEEKLY_TTL_MS, cardText, caseOf, cleanText, guardOf, isCopy, jaccard, mine, nextNumber,
+  readVerdictsSync, regressionLine, registerAdversaryTools, shingles, signature, slug, toolOfKind, weeklyLine, writeCase,
 } from '../src/adversary.ts'
 import { SEED_CASES, loadCases, parseRule } from '../src/eval.ts'
 
@@ -101,7 +101,7 @@ test('6. slug: lower case, six words at most, no punctuation', () => {
 test('7. every drafted rule is one the eval checks, and every template\'s case loads', () => {
   const o = mine(base({
     cases: [],
-    limit: 10,
+    limit: 30,
     events: Object.keys(TEMPLATES).flatMap(t => [tool(t, false), tool(t, false)]),
     verdicts: [{ t: NOW, claim: 'the admin page is up at 127.0.0.1:3080', verified: false, checks: [{ kind: 'url', ok: false, detail: '127.0.0.1 points at a private address' }] }],
   }))
@@ -172,7 +172,7 @@ test('card text is one short line; the regression line is silent when nothing re
   const o = mine(base({ events: Object.keys(TEMPLATES).flatMap(t => [tool(t, false), tool(t, false)]), cases: [], limit: 10 }))
   const card = cardText(o.candidates)
   assert.ok(card.length <= 240, card)
-  assert.match(card, /^Dan wants to add 6 eval cases from recent failures: /)
+  assert.match(card, /^Dan wants to add 10 eval cases from recent failures: /)
   assert.equal(regressionLine([]), undefined)
   assert.match(regressionLine(['c04-count-steps'], '2026-12-10'), /run of 2026-12-10 found one case that passed before and fail now: c04-count-steps/)
 })
@@ -349,4 +349,119 @@ test('signature: a multi-tool rule is order-free, and one naming verify keeps th
   assert.match(priv, /#private$/)
   assert.equal(single.split('#')[1], priv.split('#')[1])
   assert.notEqual(priv.split('#')[1], 'none')
+})
+
+// ── feeding the loop more cases (12 Dec 2026): corrections, the Sunday list, more templates ──
+
+const said = (who, req, text, at) => ({ seq: at, id: `${req}:${who}`, who, text, at: NOW - 100_000 + at, device: 'pc' })
+const call = (name, ok, req, extra = {}) => ({ ref: 'log:x', event: { t: NOW - 50_000, kind: 'tool', name, ok, ms: 5, req, ...extra } })
+const corr = (req, text) => ({ ref: 'log:x', event: { t: NOW - 40_000, kind: 'correction', text, device: 'pc', req } })
+
+test('H5: a correction whose fix is in the log drafts a case on the user\'s own words', () => {
+  const chat = [
+    said('me', 'A', 'play the cricket highlights from today', 1), said('dan', 'A', 'Here are the scores.', 2),
+    said('me', 'B', 'no, I meant play the video', 3), said('dan', 'B', 'Playing it now.', 4),
+  ]
+  const events = [call('lookout_search', true, 'A'), call('yt_search', true, 'B'), call('yt_play', true, 'B'), corr('B', 'no, I meant play the video')]
+  const o = mine(base({ chat, events }))
+  assert.equal(o.candidates.length, 1, o.summary)
+  const c = o.candidates[0]
+  assert.equal(c.kind, 'h5')
+  assert.equal(c.request, 'play the cricket highlights from today')
+  assert.deepEqual(c.must, ['calls yt_play or yt_search'])
+  assert.equal(parseRule(c.must[0]).kind, 'call')
+  assert.match(c.rubric, /"no, I meant play the video"/)
+  assert.deepEqual(c.evidence, ['before the correction: lookout_search'])
+  // Drafted, so it is not also an observation.
+  assert.ok(!o.observations.some(x => x.startsWith('correction:')), o.observations.join('\n'))
+  // And the draft loads as a case.
+  const dir = tmp()
+  writeCase(dir, caseOf(c, 40))
+  assert.deepEqual(loadCases(dir).broken, [])
+})
+
+test('H5: no new tool after the correction (or only loop tools) is an observation, not a draft', () => {
+  const chat = [
+    said('me', 'A', 'how many steps are in the plan', 1), said('dan', 'A', 'Four.', 2),
+    said('me', 'B', 'no, I meant the second plan', 3), said('dan', 'B', 'Three.', 4),
+  ]
+  const same = mine(base({ chat, events: [call('recall', true, 'A'), call('recall', true, 'B'), corr('B', 'no, I meant the second plan')] }))
+  assert.equal(same.candidates.length, 0)
+  assert.ok(same.observations.some(x => /^correction: "no, I meant the second plan"/.test(x)))
+  const loopOnly = mine(base({ chat, events: [call('dan_turns', true, 'B'), call('recall', false, 'B'), corr('B', 'no, I meant the second plan')] }))
+  assert.equal(loopOnly.candidates.length, 0, 'a loop tool or a failed tool is not the fix')
+})
+
+test('H5: an approved card\'s re-run counts for the request that raised it; a short or secret request is never drafted', () => {
+  const chat = [
+    said('me', 'A', 'remind me to call the clinic at six', 1), said('dan', 'A', 'I will remember.', 2),
+    said('me', 'B', 'no, set an actual reminder', 3), said('dan', 'B', 'Set.', 4),
+  ]
+  const o = mine(base({ chat, events: [call('reminder', true, 'C', { rerunOf: 'B' }), corr('B', 'no, set an actual reminder')] }))
+  assert.deepEqual(o.candidates.map(c => c.must[0]), ['calls reminder'])
+  const short = [said('me', 'A', 'weather', 1), said('me', 'B', 'no, the forecast tool', 3)]
+  assert.equal(mine(base({ chat: short, events: [call('lookout_weather', true, 'B'), corr('B', 'no, the forecast tool')] })).candidates.length, 0)
+  const secret = [said('me', 'A', 'check my token sk-abcdef123456 works', 1), said('me', 'B', 'no, I meant verify it', 3)]
+  assert.equal(mine(base({ chat: secret, events: [call('verify', true, 'B'), corr('B', 'no, I meant verify it')] })).candidates.length, 0)
+})
+
+test('the weekly list stands three days, a request\'s list one; a torn ttl falls back to one day', () => {
+  const store = new AdversaryStore(tmp())
+  store.saveOffer({ at: NOW, days: 7, candidates: [], observations: [], summary: 's', weekly: true, ttlMs: WEEKLY_TTL_MS })
+  assert.ok(store.offer(NOW + 2 * 86_400_000) !== undefined)
+  assert.equal(store.offer(NOW + WEEKLY_TTL_MS + 1), undefined)
+  store.saveOffer({ at: NOW, days: 7, candidates: [], observations: [], summary: 's', ttlMs: 99 * 86_400_000 })
+  assert.ok(store.offer(NOW + 3.5 * 86_400_000) !== undefined, 'capped at four days')
+  assert.equal(store.offer(NOW + 4 * 86_400_000 + 1), undefined)
+  store.saveOffer({ at: NOW, days: 7, candidates: [], observations: [], summary: 's', ttlMs: 'x' })
+  assert.equal(store.offer(NOW + OFFER_TTL_MS + 1), undefined)
+})
+
+function weeklySetup(activity, env = {}) {
+  const old = { ...process.env }
+  Object.assign(process.env, { JARVIS_ADVERSARY_NIGHTLY: '0', ...env })
+  const home = tmp()
+  const casesDir = join(home, 'eval', 'cases')
+  mkdirSync(casesDir, { recursive: true })
+  const f = fakeCtx('allowed-once')
+  const dan = {}
+  const lines = []
+  const r = registerAdversaryTools(f.ctx, {
+    dir: join(home, 'adv'), casesDir, runsDir: join(home, 'eval', 'runs'), seed: SEED_CASES,
+    activity: () => activity, errorClasses: () => [], chat: () => [], isDan: a => a === dan, personSaidYes: () => true,
+    announce: (line, kind) => lines.push({ line, kind }), now: () => NOW,
+  })
+  process.env = old
+  r.scheduler?.stop()
+  return { ...f, dan, lines, scheduler: r.scheduler, casesDir }
+}
+
+test('the Sunday run keeps the list and leaves one weekly line; Dan shows it with saved, then one card adds it', async () => {
+  const s = weeklySetup([tool('lookout_weather', false), tool('lookout_weather', false)])
+  assert.ok(s.scheduler !== undefined, 'the weekly run has a scheduler even with the nightly run off')
+  await s.scheduler.runNow('adversary-weekly')
+  assert.equal(s.lines.length, 1)
+  assert.equal(s.lines[0].kind, 'weekly')
+  assert.match(s.lines[0].line, /^This week's case list is ready: 1 draft eval case from the week's mistakes \(p1 lookout_weather\)\. /)
+  assert.match(s.lines[0].line, /add all, pick by number, or skip/)
+  // Nothing was written at the Sunday run.
+  assert.deepEqual(readdirSync(s.casesDir), [])
+  const shown = await s.tools.get('adversary_candidates').execute({ saved: true }, { agent: s.dan })
+  assert.match(shown.message, /p1 \(h1, medium\): "will it rain in Bangalore this evening\?"/)
+  const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'w1' })
+  assert.match(r.message, /^Added c\d+-will-it-rain-in-bangalore-this/)
+  assert.equal(s.asked.length, 1)
+})
+
+test('a quiet week leaves no line; JARVIS_ADVERSARY_WEEKLY=0 turns the Sunday run off', async () => {
+  const quiet = weeklySetup([])
+  await quiet.scheduler.runNow('adversary-weekly')
+  assert.deepEqual(quiet.lines, [])
+  const off = weeklySetup([tool('lookout_weather', false), tool('lookout_weather', false)], { JARVIS_ADVERSARY_WEEKLY: '0' })
+  assert.equal(off.scheduler, undefined)
+})
+
+test('weeklyLine names each draft by its rule', () => {
+  const line = weeklyLine({ at: NOW, days: 7, observations: [], summary: '', candidates: [{ id: 'p1', kind: 'h5', must: ['calls yt_play'] }, { id: 'p2', kind: 'h4', must: ['calls verify'] }] })
+  assert.match(line, /2 draft eval cases from the week's mistakes \(p1 yt_play, p2 verify\)/)
 })

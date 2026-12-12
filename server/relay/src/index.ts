@@ -1549,10 +1549,11 @@ export function apply(ctx: Context): void {
   /** PubMed Ai updates, with the device that asked. */
   const evidenceNotices: Array<{ line: string; owner: unknown }> = []
   /**
-   * The nightly eval run's line, only when a case regressed (adversary.ts). It waits for the user's
-   * next turn: never spoken at 03:30, never a voice turn of its own. Only the newest line is kept.
+   * The nightly eval run's line, only when a case regressed, and the Sunday case list's line
+   * (adversary.ts). They wait for the user's next turn: never spoken at night, never a voice turn of
+   * their own. Only the newest line of each kind is kept.
    */
-  const evalNotices: string[] = []
+  const evalNotices = new Map<'nightly' | 'weekly', string>()
   let announceTimer: NodeJS.Timeout | undefined
   helpers.manager.onSettled((h) => {
     // Dan stopped it himself, or already read its result: nothing to announce.
@@ -1581,7 +1582,8 @@ export function apply(ctx: Context): void {
     const evidenceLines = evidenceNotices.splice(0)
     const jeevesLines = jeevesNotices.splice(0)
     const reminderLines = reminderNotices.splice(0).map(n => n.line)
-    const evalLines = forUser ? evalNotices.splice(0) : []
+    const evalLines = forUser ? [...evalNotices.values()] : []
+    if (forUser) evalNotices.clear()
     const parts: string[] = []
     if (reminderLines.length > 0) parts.push(reminderLines.join('\n'))
     if (jeevesLines.length > 0) parts.push(`[jeeves update]\n${jeevesLines.join('\n')}\n[/jeeves update]`)
@@ -2300,7 +2302,7 @@ export function apply(ctx: Context): void {
       isDan: agent => ownsAgent(agent),
       personSaidYes: callId => cardOutcomes.get(callId) === 'allowed',
       eval: evalHandle,
-      announce: (line) => { evalNotices.splice(0, evalNotices.length, line) },
+      announce: (line, kind = 'nightly') => { evalNotices.set(kind, line) },
       bindCard: (callId, binding) => { if (binding === undefined) cardBindings.delete(callId); else cardBindings.set(callId, binding) },
       ...(Number.isFinite(max) && max >= 1 ? { max } : {}),
     })
