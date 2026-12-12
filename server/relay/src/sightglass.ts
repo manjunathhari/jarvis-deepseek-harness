@@ -1,7 +1,6 @@
 /**
- * Sightglass · the board (docs/sightglass.md): a read-only console, open only while the user is
- * present, in which Dan asks the platform a fixed set of factual questions and the user watches
- * every line. This file is the session service: one session at a time, the two presence clocks
+ * Sightglass · the board (docs/sightglass.md): a read-only console in which Dan asks the platform
+ * a fixed set of factual questions at will, and the user watches every line while the page is open. This file is the session service: one session at a time, the two presence clocks
  * (heartbeat and idle), the JSONL audit log, the summary at close, and the page's HTTP routes.
  *
  * The rules this file enforces (SPEC §5):
@@ -13,7 +12,7 @@
  */
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { appendFileSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, writeSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -26,6 +25,20 @@ import { surfaces } from './surfaces.ts'
 export const BASE = '/jarvis-sightglass'
 /** The page's Now screen reads the live state at most this often. */
 const NOW_CACHE_MS = 15_000
+/** One day's headless audit file stops growing past this size. */
+export const HEADLESS_DAY_BYTES = 4 * 1024 * 1024
+/** With no board open, Dan may ask at most this many questions a minute. */
+export const HEADLESS_PER_MINUTE = 30
+/** Kinds that read a lot of live state: with no board open, one answer serves for this long. */
+const HEADLESS_CACHED = new Set(['now', 'health', 'resources'])
+/**
+ * Kinds asked only with a board open (the user watching). `sessions` reads earlier boards'
+ * transcripts back, so with no page it would be a way to replay them unseen; `now` lists the user's
+ * own pending work (Alfred's questions, approval cards and their reasons). Manj, 12 Dec.
+ */
+export const BOARD_ONLY_KINDS: readonly string[] = ['sessions', 'now']
+/** An audit write that fails is said in the error book at most this often. */
+const AUDIT_FAILED_EVERY_MS = 10 * 60_000
 export type CloseReason = 'user' | 'no-heartbeat' | 'idle' | 'relay-restart'
 
 /** A close reason in plain words, for Dan's closed answer and status (J-25). */
@@ -150,7 +163,10 @@ export type OpenResult =
   | { ok: false; error: 'open_elsewhere'; session: { id: string; openedAt: number; device: string } }
   | { ok: false; error: 'off' }
 
-export interface AskResult { ok: boolean; status: Answer['status']; kind: string; session?: string; text: string; redactions: number }
+export interface AskResult { ok: boolean; status: Answer['status']; kind: string; session?: string; text: string; redactions: number; cachedAgeSec?: number }
+
+/** Where a headless ask came from: Dan's conversation, its turn, and that turn's start in the log. */
+export interface AskOrigin { chat?: string; turn?: number; turnSeq?: number }
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 const hex = (n: number) => randomBytes(n).toString('hex')
@@ -165,6 +181,19 @@ export class Board {
   private readonly sessionsDir: string
   private current?: Session
   private asking = 0
+  /**
+   * Headless asks: numbered apart, so their audit never touches a live session's log. The numbers
+   * start again at each relay start; `boot` on every line tells one start's run from the next.
+   */
+  private headlessSeq = 0
+  private readonly bootId = hex(4)
+  private readonly headlessFindings = new Set<string>()
+  /** The day of the last headless write: a new day runs the retention sweep once (not only at start). */
+  private headlessDay = ''
+  private headlessFull = ''
+  private auditFailedAt = 0
+  private headlessAsks: number[] = []
+  private readonly headlessCache = new Map<string, { at: number; answer: Awaited<ReturnType<typeof askQuestion>> }>()
   private timer?: NodeJS.Timeout
   private readonly secrets: string[]
   /** Set once at startup: how many old session files retention removed. */
@@ -189,6 +218,7 @@ export class Board {
     // A relay start has no session: whatever was open before the restart is gone (SPEC §6).
     rmSync(join(opts.settings.dir, 'state.json'), { force: true })
     this.removedOnStart = this.retention()
+    this.headlessDay = new Date(this.now()).toISOString().slice(0, 10)
     const tick = opts.tickMs ?? 2_000
     if (tick > 0) {
       this.timer = setInterval(() => this.tick(), tick)
@@ -206,11 +236,78 @@ export class Board {
         if (statSync(join(this.sessionsDir, name)).mtimeMs < cutoff) { rmSync(join(this.sessionsDir, name), { force: true }); n++ }
       } catch { /* gone already */ }
     }
+    // Headless asks: one file per day, pruned by its last write.
+    try {
+      const dir = join(this.sessionsDir, 'headless')
+      for (const name of readdirSync(dir)) {
+        if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)) continue
+        const file = join(this.sessionsDir, 'headless', name)
+        if (statSync(file).mtimeMs < cutoff) { rmSync(join(this.sessionsDir, 'headless', name), { force: true }); n++ }
+      }
+    } catch { /* no headless asks yet */ }
     return n
   }
 
   private log(s: Session, type: string, payload: Record<string, unknown> = {}): void {
     appendFileSync(join(this.sessionsDir, `${s.id}.jsonl`), `${JSON.stringify({ t: this.now(), session: s.id, seq: s.seq++, type, ...payload })}\n`)
+  }
+
+  /**
+   * A question asked with no board open: answered read-only, audited apart from any session. The ask
+   * and its answer go in one write with one size check, so the cap never splits an exchange.
+   */
+  private headlessLog(lines: Array<Record<string, unknown>>, origin: AskOrigin): void {
+    try {
+      const dir = join(this.sessionsDir, 'headless')
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      const day = new Date(this.now()).toISOString().slice(0, 10)
+      if (day !== this.headlessDay) { this.headlessDay = day; this.retention() }
+      const file = join(dir, `${day}.jsonl`)
+      // A day's audit is capped: asks at will must not fill the disk. Past the cap the answer still
+      // goes to Dan; the audit stops for the day and says so once, in the error book and in the file
+      // itself (a "full" line, so a relay restart later that day does not say it again).
+      let size = 0
+      try { size = statSync(file).size } catch { /* first write today */ }
+      if (size >= HEADLESS_DAY_BYTES) {
+        if (this.headlessFull !== day) {
+          this.headlessFull = day
+          if (!tailHas(file, '"type":"full"')) {
+            appendFileSync(file, `${JSON.stringify({ t: this.now(), session: 'headless', boot: this.bootId, type: 'full', bytes: HEADLESS_DAY_BYTES })}\n`, { mode: 0o600 })
+            this.file('warn', 'sightglass.headless.full', `headless audit for ${day} reached ${HEADLESS_DAY_BYTES} bytes; later asks today are answered but not logged`)
+          }
+        }
+        return
+      }
+      const who = {
+        ...(origin.chat !== undefined ? { chat: origin.chat } : {}),
+        ...(origin.turn !== undefined ? { turn: origin.turn } : {}),
+        ...(origin.turnSeq !== undefined ? { turnSeq: origin.turnSeq } : {}),
+      }
+      const at = this.now()
+      const body = lines.map((l, i) => `${JSON.stringify({ t: at, session: 'headless', boot: this.bootId, seq: this.headlessSeq + i, ...who, ...l })}\n`).join('')
+      // A torn last line (an earlier write cut short) is ended first, so this exchange still parses.
+      const data = Buffer.from(size > 0 && !tailEndsWithNewline(file) ? `\n${body}` : body)
+      const fd = openSync(file, 'a', 0o600)
+      let written = 0
+      try {
+        while (written < data.length) written += writeSync(fd, data, written, data.length - written)
+      } catch (error) {
+        // Part of the exchange may be in the file: its numbers are used up, never handed out again.
+        if (written > 0) this.headlessSeq += lines.length
+        throw error
+      } finally {
+        closeSync(fd)
+      }
+      // Numbers move on only once the lines are written: a write that put nothing in leaves no gap.
+      this.headlessSeq += lines.length
+    } catch (error) {
+      // The answer stands; the audit is best effort, but a failing one is said (at most every 10 min).
+      const at = this.now()
+      if (at - this.auditFailedAt >= AUDIT_FAILED_EVERY_MS) {
+        this.auditFailedAt = at
+        this.file('warn', 'sightglass.audit.failed', `headless audit could not be written: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
   }
 
   private live(): Session | undefined {
@@ -332,28 +429,63 @@ export class Board {
     return { ok: true, view, cached: false }
   }
 
-  /** Dan's question. Closed (or closed while asking) → `closed`; nothing is logged for it. */
-  async ask(rawKind: string, params: AskParams, why?: string): Promise<AskResult> {
+  /**
+   * Dan's question. With a board open the exchange joins its transcript and log; with none it is
+   * answered read-only and audited apart (`sessions/headless/<day>.jsonl`), so asking at will never
+   * writes into a session the user is watching. A board that closes mid-ask still drops the answer.
+   */
+  async ask(rawKind: string, params: AskParams, why?: string, origin: AskOrigin = {}): Promise<AskResult> {
     // Only a known kind name is ever logged or shown; anything else is refused by the router as "other".
     const kind = (KINDS as readonly string[]).includes(rawKind) ? rawKind : 'other'
     this.tick()
     const s = this.live()
-    if (s === undefined) return this.closedAnswer(kind)
     // Dan asking while the page is still checking in means the user is likely talking about it:
     // that holds the idle clock off (J-25), but only for one idle period past the user's own last
-    // click or key, so a page left alone still closes. The heartbeat clock is unchanged.
-    s.lastAsk = this.now()
-    this.asking++
+    // click or key, so a page left alone still closes. Only an open board has a clock to hold.
+    if (s !== undefined) s.lastAsk = this.now()
+    if (s === undefined) {
+      const refused = this.headlessRefusal(kind)
+      if (refused !== undefined) return refused
+    }
+    const cacheKey = s === undefined && HEADLESS_CACHED.has(kind) ? `${kind} ${JSON.stringify(params ?? {})}` : undefined
+    const hit = cacheKey === undefined ? undefined : this.headlessCache.get(cacheKey)
     let answer: Awaited<ReturnType<typeof askQuestion>>
-    try {
-      answer = await askQuestion(rawKind, params, { ...this.deps, now: this.now })
-    } finally {
-      this.asking--
+    let cached = false
+    let cachedAgeSec = 0
+    if (hit !== undefined && this.now() - hit.at < NOW_CACHE_MS) {
+      answer = hit.answer
+      cached = true
+      cachedAgeSec = Math.floor((this.now() - hit.at) / 1000)
+    } else {
+      this.asking++
+      try {
+        answer = await askQuestion(rawKind, params, { ...this.deps, now: this.now })
+      } finally {
+        this.asking--
+      }
+      // Only a clean answer is kept: a "Not known", a refusal or a failed read is asked fresh next time.
+      if (cacheKey !== undefined && answer.status === 'ok' && answer.failed === undefined) {
+        this.headlessCache.clear()
+        this.headlessCache.set(cacheKey, { at: this.now(), answer })
+      }
     }
     this.tick()
-    // The user closed it, or it timed out, while the answer was being read: the answer is dropped.
-    if (this.live() !== s) return this.closedAnswer(kind, true)
+    // The user closed it, or it timed out, while the answer was being read: that answer is dropped.
+    if (s !== undefined && this.live() !== s) return this.closedAnswer(kind, s)
     const whyLine = why === undefined ? undefined : this.safe(this.clean(why, 200))
+    if (s === undefined) {
+      this.headlessLog([
+        { type: 'ask', kind, question: answer.question, ...(whyLine ? { why: whyLine } : {}) },
+        { type: 'answer', kind, status: answer.status, text: answer.text, redactions: answer.redactions, ...(cached ? { cached: true } : {}) },
+      ], origin)
+      if (answer.failed) this.file('warn', 'sightglass.ask.failed', `headless: ${kind} failed (${answer.failed})`)
+      for (const f of answer.findings ?? []) {
+        if (this.headlessFindings.has(f)) continue
+        this.headlessFindings.add(f)
+        this.file('info', 'sightglass.finding', `headless: ${f}`)
+      }
+      return { ok: answer.status === 'ok', status: answer.status, kind, session: 'headless', text: answer.text, redactions: answer.redactions, ...(cached ? { cachedAgeSec } : {}) }
+    }
     const ex: Exchange = {
       seq: s.seq, at: this.now(), kind, question: answer.question, status: answer.status, text: answer.text, redactions: answer.redactions,
       ...(whyLine ? { why: whyLine } : {}), ...(answer.facts ? { facts: answer.facts } : {}),
@@ -371,16 +503,35 @@ export class Board {
   }
 
   /**
-   * The answer when no board takes the question. `during`: the board closed while this question
-   * was being answered, so the answer was dropped and may be asked again. Never "do not ask again":
-   * Dan may ask whenever it helps (SIGHTGLASS_RULES); the user is told the reason once.
+   * A closed answer. For a proposal: no board is open. For a question whose board closed while it was
+   * being answered (`dropped`): why it closed, and that the question can simply be asked again.
    */
-  private closedAnswer(kind: string, during = false): AskResult {
-    // A new board is open (the old one closed while this question ran): ask about that one.
-    if (this.live() !== undefined) return { ok: false, status: 'closed', kind, text: 'Closed: the board this question was for was closed and a new board is open now. Ask the question again; it goes to the new board.', redactions: 0 }
+  private closedAnswer(kind: string, dropped?: Session): AskResult {
     const where = this.address() ?? `${BASE}/`
-    if (during) return { ok: false, status: 'closed', kind, text: `Closed while answering: ${this.closedWhy()} The answer was dropped; it can be asked again. The user opens a board at ${where} (tailnet only); tell them the reason once.`, redactions: 0 }
-    return { ok: false, status: 'closed', kind, text: `Closed: ${this.closedWhy()} The user opens it at ${where} (tailnet only). Tell the user once, with this reason.`, redactions: 0 }
+    if (dropped !== undefined) {
+      const next = this.live()
+      const again = next !== undefined
+        ? `ask again and it goes to the open board ${next.id}`
+        : 'ask again and it is answered with no board open (read-only, not on the page)'
+      return { ok: false, status: 'closed', kind, text: `Closed while answering: board ${dropped.id} closed before the answer was ready, because ${closeReasonText(dropped.closeReason, this.settings)}. The answer was dropped; ${again}. Tell the user the reason once.`, redactions: 0 }
+    }
+    return { ok: false, status: 'closed', kind, text: `Closed: ${this.closedWhy()} ${kind === 'propose' ? 'A proposal' : 'This'} needs an open board. The user opens it at ${where} (tailnet only).`, redactions: 0 }
+  }
+
+  /** With no board open: a board-only kind, or too many asks in a minute, is refused before any work. */
+  private headlessRefusal(kind: string): AskResult | undefined {
+    const where = this.address() ?? `${BASE}/`
+    // Every attempt counts toward the minute's cap, a refused one too.
+    const at = this.now()
+    this.headlessAsks = this.headlessAsks.filter(t => at - t < 60_000)
+    if (this.headlessAsks.length >= HEADLESS_PER_MINUTE) {
+      return { ok: false, status: 'refused', kind, text: `Refused: ${HEADLESS_PER_MINUTE} questions in the last minute with no board open. Wait a minute, then ask again.`, redactions: 0 }
+    }
+    this.headlessAsks.push(at)
+    if (BOARD_ONLY_KINDS.includes(kind)) {
+      return { ok: false, status: 'refused', kind, text: `Refused: ${kind} is asked only with a board open, so the user sees it. The user opens it at ${where} (tailnet only).`, redactions: 0 }
+    }
+    return undefined
   }
 
   /** Why the board is not open, in one sentence, from the last session's close (J-25). */
@@ -717,4 +868,38 @@ export function registerSightglassPage(ctx: Context, board: Board | undefined, e
   })
   if (board !== undefined) board.addressFn = address
   return { address, served: () => served }
+}
+
+/** Whether the last few hundred bytes of a file contain a marker. */
+function tailHas(file: string, marker: string): boolean {
+  let fd: number | undefined
+  try {
+    fd = openSync(file, 'r')
+    const size = statSync(file).size
+    const n = Math.min(512, size)
+    const buf = Buffer.alloc(n)
+    readSync(fd, buf, 0, n, size - n)
+    return buf.toString('utf8').includes(marker)
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+/** Whether a non-empty file's last byte is a newline. */
+function tailEndsWithNewline(file: string): boolean {
+  let fd: number | undefined
+  try {
+    fd = openSync(file, 'r')
+    const size = statSync(file).size
+    if (size === 0) return true
+    const buf = Buffer.alloc(1)
+    readSync(fd, buf, 0, 1, size - 1)
+    return buf[0] === 0x0a
+  } catch {
+    return true
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
 }

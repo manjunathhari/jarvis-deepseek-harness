@@ -1,10 +1,11 @@
 # Sightglass · the board
 
-A read-only window into Dan's own harness. While the user has it open, Dan can ask the DeepSeek
-Harness platform a **fixed set of factual questions** (which plugins loaded, which tools are
-registered, what a few allowed settings say, the newest errors, whether a capability exists) and
-the platform answers from its own state. No model writes an answer. The user sees every question
-and answer as it happens. Nothing on the board changes the system.
+A read-only window into Dan's own harness. Dan can ask the DeepSeek Harness platform a **fixed set
+of factual questions** (which plugins loaded, which tools are registered, what a few allowed settings
+say, the newest errors, whether a capability exists) at will, and the platform answers from its own
+state. No model writes an answer. While the user has the page open they see every question and answer
+as it happens; with it closed, Dan's asks are answered read-only and logged apart. Nothing on the
+board changes the system.
 
 The everyday word is "the board": "open the board", "ask the board". The code name is `sightglass`
 (a sightglass is the small window on the side of a machine: you can look, you cannot reach in).
@@ -27,26 +28,58 @@ tab on the tailnet, on the PC or the phone (a browser tab is the phone's v1; the
 | Who | Can | Cannot |
 |---|---|---|
 | The user | open the board (the page's **Open the board** button), watch, approve or reject proposals, close it | — |
-| Dan | `sightglass_status`, `sightglass_ask` freely (several kinds in one turn), `sightglass_propose` only after asking the user | open it, close it, apply anything, ask free text |
+| Dan | `sightglass_status`, `sightglass_ask` at will (board open or not; a closed board's answers are not shown on the page), `sightglass_propose` only after asking the user and only with a board open | open it, close it, apply anything, ask free text |
 | The platform | answer from its own state, in fixed shapes | call a model, write anywhere but its own session log and summary |
 
 There is **no tool that opens the board**. Only `POST /jarvis-sightglass/session` from the page (a
 user action on a tailnet device) creates a session.
 
-## Dan's access (policy, 10 Dec 2026)
+## Dan's access (policy, 11 Dec 2026)
 
-Dan may call `sightglass_ask` freely. For status questions ("what's going on?", "anything wrong?")
-he starts with `now`; for a narrow question he goes straight to the kind that answers it (Manj's
-choice, 10 Dec: `now` runs every health check, so it is not a preamble to every ask). He asks whichever
-kinds answer the question — `capability`, `tools`, `plugins`, `errors`, `config`, `model`, `logs`, `health`, `ui`,
-`resources`, `code`, `changes`, `secrets`, `sessions`, `trace` — several in one turn. A question
-about health, plugins or errors is reason enough for him to ask on his own, without being told. He
-quotes each answer as given.
+Dan may call `sightglass_ask` at will, whether or not the board is open. For status questions
+("what's going on?", "anything wrong?") he starts with `now`; for a narrow question he goes straight
+to the kind that answers it (Manj's choice, 10 Dec: `now` runs every health check, so it is not a
+preamble to every ask). He asks whichever kinds answer the question — `capability`, `tools`,
+`plugins`, `errors`, `config`, `model`, `logs`, `health`, `ui`, `resources`, `code`, `changes`,
+`secrets`, `sessions`, `trace` — several in one turn. A question about health, plugins or errors is
+reason enough for him to ask on his own, without being told. He quotes each answer as given.
 
 The permission is read-only. Dan never proposes a change to the board, and never acts on a proposal,
-without asking the user in conversation first; a proposal remains a record for the user's decision.
-If the board is closed, he says so plainly and gives the address instead of guessing what it would
-have said. Findings may be used in Dan's answers and shared with Alfred's jobs and Jeeves's brief.
+without asking the user in conversation first; a proposal needs an open board and remains a record
+for the user's decision. Findings may be used in Dan's answers and shared with Alfred's jobs and
+Jeeves's brief.
+
+With the board closed the answer is read-only and does not appear on the user's page: it is written
+to `$DSH_HOME/sightglass/sessions/headless/<YYYY-MM-DD>.jsonl`, one file a day (mode 0600), kept like
+the session logs (30 days). Dan says the board was not open if it matters, and gives the address if
+the user wants to watch.
+
+- **The audit.** Each ask and its answer are one write of two lines (`ask`, `answer`), each with
+  `boot` (an id for this relay start: `seq` starts at 0 again after a restart), `seq`, and where it
+  came from: `chat` (Dan's conversation id), `turn` (its turn number) and `turnSeq` (the seq of that
+  turn's `turn/start` in the conversation log, absent between turns). A field that is not known is
+  left out. A day's file stops at 4 MB: one `full` line, one `sightglass.headless.full` warning, and
+  later asks that day are answered but not logged. A write that fails is said as
+  `sightglass.audit.failed` (at most every 10 min); the answer still goes to Dan. A write cut short
+  uses up its numbers (never reused), and the next write first ends the torn line. The question is
+  scrubbed and secret-checked like the answer (it can hold Dan's grep text or capability name), in
+  both logs and on the page.
+- **Limits with no board open.** `now`, `health` and `resources` read a lot of live state, so one
+  clean answer serves for 15 s (a "Not known", refused or failed one is asked fresh; the audit marks
+  a reuse `cached` and Dan's result says "cached N s ago"); at most 30 questions a minute, refused
+  ones included;
+  `sessions` (earlier boards' transcripts) and `now` (the user's pending work: Alfred's questions,
+  approval cards) are asked only with a board open (Manj, 12 Dec), so neither is read unseen; for a
+  status question with no board Dan asks `health` and `errors` instead. An open board is never cached or rate-limited.
+- **What the user does not see.** Headless asks are not on the page and not in the `sessions` kind
+  (which reads board sessions only). The record is the day file above and the error book's
+  `headless:` findings. Residual risk, accepted: a read-only answer Dan gets with nobody watching can
+  still end up in his reply, or in Alfred's or Jeeves's work; the kinds never return a secret value.
+- **No admin web server.** `sightglass_status` says the page is not served (status `no-page`) and
+  that asking still works; only `SIGHTGLASS=0` or a board that failed to start is "unavailable".
+- **Closed mid-ask.** If the board closes while an answer is read, the answer is dropped and Dan is
+  told why (`Closed while answering: board … closed (reason) …`) and that he can simply ask again
+  (on the new board if the user opened one, otherwise with none open).
 
 ## Presence: it closes when you go
 
@@ -59,12 +92,13 @@ have said. Findings may be used in Dan's answers and shared with Alfred's jobs a
   user's last click or key (so at most 30 min after it), so the board does not close in the middle
   of a conversation about it. It never keeps a board open without its page (the heartbeat still
   decides). The header shows both clocks: "your last interaction ... · Dan asked N s ago · closes in ...".
-- **Dan says why it closed.** A question to a closed board answers with the reason and when
-  ("the board closed 4 min ago because its page stopped checking in for 90 s ..."), and tells Dan
-  to tell the user the reason once. It never tells Dan not to ask again. A question whose board
-  closed while it was being answered gets "Closed while answering: ... The answer was dropped; it can be asked again". `sightglass_status` says the same.
-  If the board closed while Dan's question ran and the user has already opened a new one, the
-  answer says so and tells Dan to ask again (it goes to the new board).
+- **Dan says why it closed.** With no board open a question is answered headless (see Dan's
+  access); a proposal gets the reason and when ("the board closed 4 min ago because its page
+  stopped checking in for 90 s ..."). A question whose board closed while it was being answered
+  gets "Closed while answering: board … closed before the answer was ready, because … The answer
+  was dropped; ask again …" (on the new board if the user has opened one, otherwise with none
+  open), and Dan tells the user the reason once. It never tells Dan not to ask again.
+  `sightglass_status` gives the same reason.
 - **Close is final.** A closed board is never reopened; **Open a new board** starts a new session.
 - **One at a time.** A second device gets "A board is already open since …. Close it there first."
   It sees the holder, not the transcript, and cannot heartbeat or close it.
@@ -96,8 +130,8 @@ own wording of the question, plus Dan's one-line "why" labelled as his.
 | `trace` | `item` (a check id, window kind or `room.*`) | the chain behind it from records only: the window journal (opened, refused, closed from the app, closed by Dan, lost with the link; newest 60, in `jarvis-surfaces.json`), each app's hello, the health checks and the error book's text. A cause when the records give one, "Fine" for a working item, otherwise "Not known" |
 
 Every answer has a status: `ok`, `unknown` ("Not known: …", the system being honest, never a
-guess), `refused` (one line saying what is allowed), or `closed` (the board is not open, with the
-address).
+guess), `refused` (one line saying what is allowed), or `closed` (the board closed while the answer
+was read, or a proposal with no board open; with the reason or the address).
 
 The seven kinds after `ui` were added 10 Dec (Manj's "now view and six more kinds"). They are
 read-only like the rest; a test (`server/relay/test/sightglass-more.test.mjs`, A8) asks each one and
@@ -149,8 +183,8 @@ tokens, passwords, cookies, device ids or paths. Extend it by review.
 ### What the board refuses
 
 Free text, globs, commands, and paths outside `code`; a `code` op other than files, grep or read; `logs` without a pattern from the list; whole-log dumps; config
-keys off the allowlist ("all config" is the allowlist); a text search in `errors`; anything while
-the board is closed.
+keys off the allowlist ("all config" is the allowlist); a text search in `errors`; with the board closed, a proposal,
+`sessions`, and more than 30 questions a minute.
 
 ### No secrets
 

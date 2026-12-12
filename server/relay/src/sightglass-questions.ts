@@ -660,10 +660,15 @@ export async function ask(kind: string, p: AskParams, deps: QuestionDeps): Promi
   if (!checked.ok) {
     const question = (KINDS as readonly string[]).includes(kind) ? `${kind[0]!.toUpperCase()}${kind.slice(1)}: with parameters the board does not take` : `A kind the board does not answer ("${scrub(kind.slice(0, 40)).text}")`
     const r = scrub(checked.refusal)
+    if (leaksSecret(question, secretValues(deps.env))) return { status: 'refused', kind, question: 'A kind the board does not answer ([withheld: secret match])', text: 'Refused: that is not a kind the board answers.', redactions: r.redactions }
     if (leaksSecret(r.text, secretValues(deps.env))) return { status: 'refused', kind, question, text: 'Refused: those parameters are not allowed (refusal withheld: secret match).', redactions: r.redactions }
     return { status: 'refused', kind, question, text: r.text, redactions: r.redactions }
   }
-  const question = questionText(kind, checked.params)
+  // The question embeds Dan's own text (a grep pattern, a capability name): it is scrubbed and
+  // secret-checked like the answer, so the page and both audit logs never hold a value he typed.
+  const secrets = secretValues(deps.env)
+  const q = scrub(questionText(kind, checked.params)).text
+  const question = leaksSecret(q, secrets) ? `${kind[0]!.toUpperCase()}${kind.slice(1)}: [question withheld: secret match]` : q
   let raw: Raw
   let failed: string | undefined
   try {
@@ -674,7 +679,6 @@ export async function ask(kind: string, p: AskParams, deps: QuestionDeps): Promi
   }
   const { text, redactions } = scrub(raw.text)
   const facts = scrubFacts(raw.facts) as Record<string, unknown>
-  const secrets = secretValues(deps.env)
   if (leaksSecret(text, secrets) || leaksSecret(JSON.stringify(facts), secrets)) {
     return { status: 'unknown', kind, question, text: 'Not known: answer withheld (secret match).', facts: { withheld: true }, redactions }
   }
