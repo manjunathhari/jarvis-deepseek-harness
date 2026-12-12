@@ -40,15 +40,18 @@
   const SHOWN_KEY = 'dan.rail';
   // localStorage where the WebView allows it; otherwise (private mode, storage off) a map that
   // lasts as long as the page, so the badges and the setting still work until the app closes.
+  // Once a write has failed, localStorage may hold an older value: from then on the map is read first.
   const memory = new Map();
+  let writeFailed = false;
   const store = {
     get(k) {
+      if (writeFailed && memory.has(k)) return memory.get(k);
       try { const v = root.localStorage?.getItem(k); if (v !== null && v !== undefined) return v; } catch { /* fall through */ }
       return memory.has(k) ? memory.get(k) : null;
     },
     set(k, v) {
       memory.set(k, v);
-      try { root.localStorage?.setItem(k, v); } catch { /* the map above keeps it for this session */ }
+      try { root.localStorage?.setItem(k, v); } catch { writeFailed = true; /* the map above keeps it for this session */ }
     },
   };
 
@@ -92,7 +95,7 @@
    */
   function create(opts) {
     // haveFrame: a rail frame has come from the server since the page started.
-    const state = { frame: { errorClasses: [] }, haveFrame: false, active: null, pending: null, covered: 'none', errorsAway: false };
+    const state = { frame: { errorClasses: [] }, haveFrame: false, active: null, pending: null, covered: 'none', errorsAway: false, seenNext: 0 };
     const nav = el('nav', 'rail');
     nav.setAttribute('aria-label', 'Quick access');
     nav.hidden = true;
@@ -162,6 +165,9 @@
         opts.invoke('rail_open', { panel }).then(() => {
           // The panel opened: what it shows now counts as seen (not before; a refused open leaves the badge).
           markErrorsSeen();
+          // The list here can be up to 20 s old: the next list the server sends (made after this
+          // open) counts as seen too, so a class the panel already showed does not come back as new.
+          state.seenNext = Date.now();
           render();
           // The panel is in the browser now: the button stays selected until the app is back.
           state.errorsAway = false;
@@ -180,9 +186,11 @@
       try { return new Set(JSON.parse(store.get(SEEN_KEY) ?? '[]')); } catch { return new Set(); }
     }
     /** Only from a list the server actually sent: an empty list before the first frame would make every class "new". */
-    function markErrorsSeen() {
+    function markErrorsSeen(add = false) {
       if (!state.haveFrame) return;
-      store.set(SEEN_KEY, JSON.stringify(state.frame.errorClasses ?? []));
+      const keys = new Set(add ? seenErrors() : []);
+      for (const k of state.frame.errorClasses ?? []) keys.add(k);
+      store.set(SEEN_KEY, JSON.stringify([...keys].slice(-200)));
     }
 
     function tap(entry) {
@@ -231,7 +239,7 @@
       } else {
         // About the address only: whether the page is served, never whether the board is open.
         sheet.append(el('div', 'rail-address none', state.haveFrame
-          ? 'No address to copy: the server is not serving the board page right now.'
+          ? 'No address to copy right now.'
           : 'Waiting for the server to send the board\'s address.'));
       }
       sheet.append(el('div', 'rail-sheet-note', 'Only you can open the board, in a browser on your tailnet. Dan cannot open it.'));
@@ -247,6 +255,9 @@
         state.haveFrame = true;
         // The first time this device sees the book, what is there already is not "new".
         if (first) markErrorsSeen();
+        // The first list after the Errors panel opened (within a minute) is what the panel showed.
+        else if (state.seenNext && Date.now() - state.seenNext < 60_000) markErrorsSeen(true);
+        state.seenNext = 0;
         if (state.active?.id === 'board' && !sheet.hidden) openSheet('board');
         render();
         return;

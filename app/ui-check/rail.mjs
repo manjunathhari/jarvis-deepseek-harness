@@ -165,7 +165,7 @@ async function noOverlap(t, label, topSel, bottomSel) {
   // No address yet: says so, still no claim.
   await emit(railFrame({ board: undefined, errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
   await p.click(btn('board'));
-  assert.match(await p.textContent('.rail-sheet'), /not serving the board page right now/);
+  assert.match(await p.textContent('.rail-sheet'), /No address to copy right now\./);
   assert.equal(await p.locator('.rail-copy').count(), 0);
   await p.click('.rail-sheet-x');
   await emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab'] }));
@@ -259,6 +259,11 @@ for (const [w, h] of [[360, 640], [412, 915]]) {
   await p.click(btn('errors'));
   await p.waitForTimeout(80);
   assert.equal(await badge('errors'), null, 'errors: opened, now seen');
+  // The list in hand was up to 20 s old: a class the panel already showed arrives in the next frame.
+  await emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab', 'bbbbbbbbbbbb'] }));
+  assert.equal(await badge('errors'), null, 'errors: the first list after opening counts as seen');
+  await emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6', '0123456789ab', 'bbbbbbbbbbbb', 'cccccccccccc'] }));
+  assert.equal(await badge('errors'), '1', 'errors: a class after that is new again');
   await t.context.close();
 
   // Private mode: storage refuses writes; the badges still work for the session.
@@ -273,6 +278,23 @@ for (const [w, h] of [[360, 640], [412, 915]]) {
   assert.equal(await u.badge('errors'), '1', 'private mode: a new class still shows');
   assert.deepEqual(u.errors, []);
   await u.context.close();
+
+  // Storage holds an older list and then refuses writes: the session's own value wins.
+  const v = await page('phone.html', { width: 412, height: 915 });
+  await v.p.evaluate(() => { localStorage.setItem('dan.rail.errorsSeen', '[]'); });
+  await v.p.reload();
+  await v.p.waitForTimeout(300);
+  await v.p.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('QuotaExceededError'); }; window.__emit('jarvis-status', 'online'); document.getElementById('setup').hidden = true; });
+  await v.emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6'] }));
+  assert.equal(await v.badge('errors'), '2', 'stale storage: both classes new');
+  await v.p.click(v.btn('errors'));
+  await v.p.waitForTimeout(80);
+  assert.equal(await v.badge('errors'), null, 'stale storage: opened, seen');
+  await v.emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6'] }));
+  await v.emit(railFrame({ errorClasses: ['ffffffffffff', 'a1b2c3d4e5f6'] }));
+  assert.equal(await v.badge('errors'), null, 'stale storage: the older stored list does not win');
+  assert.deepEqual(v.errors, []);
+  await v.context.close();
 }
 
 // ── the PC's full view ──────────────────────────────────────────────────────

@@ -33,7 +33,7 @@ import { deviceLine, placesStatus, type Where } from './place.js'
 
 /** chatText: what the chat shows as the user's words, when the request itself is a note for Dan. */
 interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string; rerunOf?: string }
-import { registerWindowTools, type DeskAnswer, type WindowBridge } from './tools.js'
+import { registerWindowTools, type DeskAnswer, type DeviceTarget, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
 import { PERFORMANCE_RULES, registerPerformanceTool } from './performance.js'
@@ -404,6 +404,9 @@ export function apply(ctx: Context): void {
   let model = 'unknown'
 
   const isOpen = (c: Client | undefined): c is Client => c !== undefined && clients.has(c.ws) && c.ws.readyState === c.ws.OPEN
+  // A device handed to the room or the rail as an opaque target, and read back only here.
+  const asTarget = (c: Client): DeviceTarget => c as unknown as DeviceTarget
+  const fromTarget = (t: DeviceTarget | undefined): Client | undefined => t as unknown as Client | undefined
   const sendTo = (client: Client | undefined, frame: ServerFrame): boolean => {
     if (!isOpen(client)) return false
     client.ws.send(JSON.stringify(frame))
@@ -465,7 +468,7 @@ export function apply(ctx: Context): void {
       const ack = windowAcks.wait(windowId, timeoutMs)
       // A window lives on the device that opened it; later commands for it go there too.
       const owner = openWindows.get(windowId)?.owner
-      const asked = to as Client | undefined
+      const asked = fromTarget(to)
       const target = owner !== undefined ? clients.get(owner) : isOpen(asked) ? asked : deskTarget()
       if (!sendTo(target, frame)) {
         ack.drop()
@@ -1712,7 +1715,7 @@ export function apply(ctx: Context): void {
   async function onRailOpen(client: Client, panel: RailOpenPanel): Promise<void> {
     const answer = await railOpen(panel, {
       // The room opens on the device that tapped; only this one window.open is sent there.
-      openRoom: () => roomOps.show(client.phone ? 'phone' : 'pc', undefined, { to: client }),
+      openRoom: () => roomOps.show(client.phone ? 'phone' : 'pc', undefined, { to: asTarget(client) }),
       showArtifact: id => showOnDevice(client, id),
       jeeves: () => jeeves?.rail(),
     })

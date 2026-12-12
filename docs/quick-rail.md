@@ -33,7 +33,10 @@ fifth button is one more entry. No placeholder slots. The rail scrolls if it eve
   error classes in the `rail` frame this device has not seen since it last opened the panel
   (kept in `localStorage dan.rail.errorsSeen`; the first time, what is already there is not new).
   They count as seen only once the panel has actually opened, and only from a list the server
-  sent. Where storage is unavailable, a per-session map keeps the same behaviour until the app closes.
+  sent. The list in hand can be up to 20 s old, so the first list the server sends after the panel
+  opened (within a minute) counts as seen too. Where storage is unavailable, a per-session map keeps
+  the same behaviour until the app closes; once a write has failed, that map is read first, so an
+  older stored list never wins.
   No badge at zero; none on Morning Room or Board.
 - Settings > Conversation: "Show the quick-access buttons", per device (`localStorage dan.rail`),
   on by default; app updates keep it.
