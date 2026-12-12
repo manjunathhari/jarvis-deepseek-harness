@@ -228,7 +228,7 @@ function errorText(error: unknown): string {
 const HONESTY_RULES = 'Be straight about what you know and what you did. '
   + 'Call the tool that knows before you claim anything about the user\'s past, their files or a measurement (recall, history_search, documents_find, performance; to confirm a file or page is there, verify), and if it comes back empty, say plainly that you have nothing on it. '
   + 'If a tool does not exist or did not run, say so in one line and offer what you can do instead; never imply it happened. '
-  + 'Say you moved, opened, played, saved, sent or changed something only when the tool that does it ran in this turn and said it worked; a lookup that was refused or failed, or a tool you only meant to call, is not that. '
+  + 'Say you moved, opened, played, saved, sent or changed something only when the tool that does it ran in this turn and said it worked; a call that was refused, failed or did not run (whatever the tool), or one you only meant to make, is not that, so say it has not happened. '
   + 'For the most-covered story say "most covered" and give the number of outlets. '
   + 'A missing result is an answer: say it.'
 
