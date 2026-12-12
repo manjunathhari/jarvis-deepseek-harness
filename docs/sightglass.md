@@ -136,7 +136,7 @@ was read, or a proposal with no board open; with the reason or the address).
 The seven kinds after `ui` were added 10 Dec (Manj's "now view and six more kinds"). They are
 read-only like the rest; a test (`server/relay/test/sightglass-more.test.mjs`, A8) asks each one and
 checks that no file but the board's session log changed and that Alfred only got GETs. The gate's
-`/board/code`, `/board/ci`, `/board/secrets` and `/board/prs` and the worker's `/resources` are relay-only reads.
+`/board/code`, `/board/ci`, `/board/secrets`, `/board/prs` and `/board/audit` (Dan's `alfred_audit`) and the worker's `/resources` are relay-only reads.
 
 ### ui: the surfaces
 

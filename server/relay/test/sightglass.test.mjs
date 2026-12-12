@@ -49,7 +49,7 @@ function fixture(opts = {}) {
   ].join('\n') + '\n')
   const book = new ErrorBook(join(home, 'errors'), { now: () => clock.t })
   const clock = { t: T0 }
-  const registered = new Set(['sightglass_status', 'sightglass_ask', 'sightglass_propose', 'fs_read', 'fs_write', 'errors_find', 'health_check', 'lookout_search', 'device_info'])
+  const registered = new Set(['sightglass_status', 'sightglass_ask', 'sightglass_propose', 'fs_read', 'fs_write', 'errors_find', 'health_check', 'lookout_search', 'device_info', 'alfred_audit'])
   const env = {
     DSH_HOME: home, OPENAI_API_KEY: SECRET, JARVIS_UPSTREAM_TOKEN: PLANTED_TOKEN, JARVIS_VIDEO: '0',
     JARVIS_MEMORY_URL: 'http://mempalace:8080', JARVIS_MEMORY_TOKEN: 'memtoken-abcdef123', ...opts.env,
@@ -456,6 +456,9 @@ test('tools compares the expected groups with the registry, and never claims a c
   const sys = await board.ask('tools', { group: 'system' })
   assert.match(sys.text, /^1 of 1 expected tools registered \(the manifest lists what is expected/)
   assert.match(sys.text, /system\s+1 of 1/)
+  const alfred = await board.ask('tools', { group: 'alfred' })
+  assert.match(alfred.text, /alfred\s+1 of 8\s+missing: alfred_start/)
+  assert.ok(!/missing:[^\n]*alfred_audit/.test(alfred.text), 'alfred_audit counts as registered')
   assert.equal((await board.ask('tools', { group: 'everything' })).status, 'refused')
 })
 
@@ -479,6 +482,7 @@ test('capability lookup: exact id, then whole words in the label; no fuzzy match
   assert.deepEqual(lookup('fax').map(c => c.id), ['fax.send'])
   assert.deepEqual(lookup('faxes'), [])
   assert.deepEqual(lookup('teleport'), [])
+  assert.deepEqual(lookup('alfred audit log').map(c => c.id), ['alfred.audit'])
   for (const c of MANIFEST.capabilities) {
     if (c.present === false) assert.ok(c.reason && c.reason.length <= 120, `${c.id} has a short reason`)
     else assert.match(c.evidence, /^(tool|env|plugin):\S+$/)

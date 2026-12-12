@@ -17,7 +17,7 @@
 
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -42,6 +42,25 @@ import { warm, type WarmResult } from './warm.js'
 import { askMap, CodeMap, countCall, countsLine, defaultReader, emptyCounts, emptyMapStats, MAP_ASKS, MAP_BIN, MAP_DIR, mapEnv, mapRefusal, mapStatusLine, planFiles, REAL_BIN, type MapResult, type MapStats, type WorkCounts } from './codemap.js'
 import { addCmd, addHelper, addRun, describeCall, emptyBoard, failureOf, helperAction, helperDone, helpersReceipt, renameHelper, tailLines, todosFrom, type Board } from './board.js'
 import { checksToRun, fixBrief, MAX_CHECKS, receiptSection, sameCheck, time as secs, verdict, type CheckRun } from './verify.js'
+
+/** The most of a job's audit log one tail read returns (Dan's alfred_audit reads at most 8 MB). */
+const AUDIT_TAIL_MAX = 8 * 1024 * 1024
+/** The file's last `max` bytes and its size; a missing file is empty. Opens for reading only. */
+function tailBytes(file: string, max: number): { data: Buffer; size: number } {
+  let fd: number | undefined
+  try {
+    fd = openSync(file, 'r')
+    const size = fstatSync(fd).size
+    const n = Math.min(size, max)
+    const data = Buffer.alloc(n)
+    readSync(fd, data, 0, n, size - n)
+    return { data, size }
+  } catch {
+    return { data: Buffer.alloc(0), size: 0 }
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
 
 export const name = 'jarvis-alfred-worker'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'systemPrompt']
@@ -1522,8 +1541,16 @@ export function apply(ctx: Context): void {
           return send(res, 200, view(j, after))
         }
         if (req.method === 'GET' && action === 'audit') {
+          // ?bytes=N: only the log's last N bytes (Dan's alfred_audit while a job runs), never the whole file.
+          const file = join(dirOf(j.id), 'audit.log')
+          const want = Number(url.searchParams.get('bytes') ?? 0)
+          if (Number.isInteger(want) && want > 0) {
+            const t = tailBytes(file, Math.min(want, AUDIT_TAIL_MAX))
+            res.writeHead(200, { 'content-type': 'text/plain', 'x-audit-size': String(t.size) })
+            return res.end(t.data)
+          }
           res.writeHead(200, { 'content-type': 'text/plain' })
-          return res.end(existsSync(join(dirOf(j.id), 'audit.log')) ? readFileSync(join(dirOf(j.id), 'audit.log')) : '')
+          return res.end(existsSync(file) ? readFileSync(file) : '')
         }
         if (req.method === 'POST' && action === 'say') {
           const body = await readJson(req)

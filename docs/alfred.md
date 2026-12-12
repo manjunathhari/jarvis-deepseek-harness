@@ -200,6 +200,21 @@ Alfred within seconds. The branch is kept.
 because Alfred was restarted) carry on from his commits, after the user's yes on the
 orb. It keeps the same approved plan, branch and money budget, so nothing is paid
 for twice, and it's refused once the money is spent. A job can carry on twice at most.
+`alfred_audit(job?, last?, tool?, limit?, tail?)` reads what Alfred actually did, read-only
+and with no card: one line per entry (time, `job` or `gate`, job, tool, the first 120
+characters of its arguments), newest first, from the last 24 hours by default (at most
+240), 40 lines by default (at most 200), filtered by a part of a tool's name ("tests",
+"bash", "push", "llm"). `job` lines come from the relay's `jobs/<job>/audit.log` and,
+while a job runs, live from Alfred's box (`GET /jobs/<id>/audit?bytes=`); `gate` lines
+come from alfred-gate's log through the gate (`GET /board/audit`, relay secret only),
+since the relay cannot see the gate's volume. Each log is read from its end, 8 MB at
+most, and the answer says when a log was longer. A job id is checked against the jobs
+directory (no slash, no `..`, an existing job directory, not a link) and nothing else
+can be named, so the tool reads logs, never paths. Answers stay under 4,000 characters
+and say how to ask for the rest. Dan is told to use it, and quote the line, when the
+user asks whether Alfred really did something. One limit: the job log is written in
+Alfred's own box, where his shell runs as the same user, so the gate's lines (pushes,
+model calls) are the stronger evidence.
 
 The worker records a command as a test run when it runs a test runner or one of the
 plan's checks directly, after any edits in the same command. A piped run (`| tail`),
@@ -382,7 +397,7 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   job's log. When the job ends, that log is copied into the relay's
   `jobs/<job>/audit.log`. alfred-gate keeps its own `audit.log` (every model call
   with its tokens and cost, every bundle, push, PR and merge, every refusal). The
-  receipt says where both are.
+  receipt says where both are. Dan reads both with `alfred_audit` (below).
 - **Budget.** Each job starts with a money budget for talking (`ALFRED_JOB_BUDGET_USD`,
   default $5). The build's budget is the plan's own estimate (its highest dollar figure,
   never below the default), so the user approves it with the plan's hash; a plan over

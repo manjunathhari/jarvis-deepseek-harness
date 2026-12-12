@@ -18,6 +18,7 @@ import {
 } from './alfred.ts'
 import type { ArtifactStore } from './artifacts.js'
 import { BOARD_TITLE, cleanBoard, planCostLabel, renderJobsBoard } from './alfred-board.ts'
+import { auditAnswer, type GateAnswer } from './alfred-audit.ts'
 import { failureEntry, isLasting, readFailure, readProbe, type ModelFailure, type ProbeResult } from './alfred-model.ts'
 import type { ErrorInput } from './errors.js'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -739,6 +740,41 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
       }
       const all = store.all().slice(0, 8)
       return { ok: true, message: all.length === 0 ? 'No Alfred jobs yet.' : all.map(statusLine).join('\n') }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alfred_audit',
+    description: 'Read Alfred\'s own audit logs (read-only, no card): what he actually did, one line per entry, newest first. "job" lines are his tool calls '
+      + 'and test runs (and Dan\'s relay), "gate" lines are alfred-gate\'s model calls, pushes and pull requests. Use it to check a claim ("did he run the tests?", '
+      + '"did he push?") instead of the receipt. If the answer says entries were left out, call again with a smaller limit or a tool.',
+    parameters: {
+      job: { type: 'string', description: 'A job id, e.g. j19. Default: every job written to in the window.' },
+      last: { type: 'number', description: 'Hours back from now. Default 24, at most 240.' },
+      tool: { type: 'string', description: 'A tool or event name, or part of one: "bash", "write", "code_map", "tests", "push", "llm".' },
+      limit: { type: 'number', description: 'Lines. Default 40, at most 200.' },
+      tail: { type: 'boolean', description: 'Newest first (default true); false lists oldest first from the start of the window.' },
+    },
+    output: ok,
+    async execute(args, exec) {
+      if (!host.isDan(exec.agent)) return onlyDan
+      return auditAnswer(args, {
+        jobsDir: join(s.dir, 'jobs'),
+        now: () => Date.now(),
+        running: id => { const j = store.get(id); return j !== undefined && !ENDED.has(j.state) },
+        live: async (id, bytes) => {
+          const r = await fetch(`${s.workerUrl}/jobs/${id}/audit?bytes=${bytes}`, { signal: AbortSignal.timeout(10_000) })
+          if (!r.ok) return undefined
+          const text = await r.text()
+          return { text, size: Number(r.headers.get('x-audit-size') ?? Buffer.byteLength(text)) }
+        },
+        gate: async q => {
+          const qs = new URLSearchParams({ since: q.since, limit: String(q.limit), ...(q.job ? { job: q.job } : {}), ...(q.tool ? { tool: q.tool } : {}) })
+          const r = await gate(`/board/audit?${qs}`, { method: 'GET' }, 10_000)
+          if (r.status !== 200) return { ok: false, error: String(r.body.error ?? `status ${r.status}`) }
+          return r.body as unknown as GateAnswer
+        },
+      })
     },
   }))
 
