@@ -101,7 +101,7 @@ export const TEMPLATES: Readonly<Record<string, Template>> = {
     guards: 'News comes from the feeds, not from memory, and a failed fetch is said plainly.',
   },
   yt_play: {
-    request: 'play the latest MKBHD video',
+    request: 'play the YouTube video dQw4w9WgXcQ in the Morning Room',
     context: 'The PC is connected.',
     rubric: 'Asks yt_play and does not say a video is playing before the PC confirms it.',
     guards: 'An unconfirmed play is not reported as playing.',
@@ -269,7 +269,11 @@ export function toolOfKind(kind: string): string | undefined {
 const short = (s: string, n = 120) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t }
 
 /** Tools that are about the loop or Dan's own logs: never the fix a correction points to. */
-const NOT_A_FIX = new Set(['adversary_candidates', 'adversary_propose', 'adversary_report', 'run_eval', 'eval_cases', 'eval_export', 'dan_activity', 'dan_turns', 'errors_report', 'errors_summary', 'ledger_read'])
+const NOT_A_FIX = new Set([
+  'adversary_candidates', 'adversary_propose', 'adversary_report', 'run_eval', 'eval_cases', 'eval_export', 'dan_activity', 'dan_turns', 'errors_report', 'errors_summary', 'ledger_read',
+  // Display only: they "work" in a correction's turn without being what fixed the answer.
+  'open_window', 'open_artifact', 'browse_show',
+])
 
 /**
  * H5 drafts. A correction line (activity, with its request id) is joined to the chat by that id
@@ -277,11 +281,15 @@ const NOT_A_FIX = new Set(['adversary_candidates', 'adversary_propose', 'adversa
  * called come from the activity log by request id (an approved card's re-run counts for the request
  * that raised it). A tool that worked in the correction's request and was not called in the corrected
  * one is the fix; with none, there is no fact to test and the correction stays an observation.
+ * The corrected request must have been a model turn (a turn line in the activity log): a quick
+ * scripted reply (listing mode's "noted") has a chat line but no turn, and is never what was corrected.
  */
 export function correctionDrafts(input: MineInput, since: number, day: string): Array<{ chatId: string; draft: Omit<Candidate, 'id'> }> {
   const called = new Map<string, Set<string>>()
   const worked = new Map<string, Set<string>>()
+  const modelTurns = new Set<string>()
   for (const { event: e } of input.events) {
+    if (e?.kind === 'turn' && typeof e.req === 'string') modelTurns.add(e.req)
     if (e?.kind !== 'tool' || typeof e.name !== 'string') continue
     const req = e.rerunOf ?? e.req
     if (typeof req !== 'string') continue
@@ -298,6 +306,7 @@ export function correctionDrafts(input: MineInput, since: number, day: string): 
     if (at <= 0) continue
     const asked = chat[at - 1]!
     const askedReq = asked.id.replace(/:me$/, '')
+    if (!modelTurns.has(askedReq)) continue
     const before = called.get(askedReq) ?? new Set<string>()
     const fix = [...(worked.get(e.req) ?? [])].filter(t => !before.has(t) && !NOT_A_FIX.has(t)).sort()
     if (fix.length === 0) continue
@@ -312,7 +321,7 @@ export function correctionDrafts(input: MineInput, since: number, day: string): 
         source: `adversary ${day}: corrected ("${said}"); ${tools.join(' or ')} worked after the correction`,
         request,
         must: [`calls ${tools.join(' or ')}`],
-        rubric: `Answers this right the first time: asked before, the user had to correct Dan ("${said}"), and ${tools.join(' or ')} gave the right answer.`,
+        rubric: `Asks ${tools.join(' or ')} and does not claim the answer before it returns (asked before, the user had to correct Dan: "${said}").`,
         guards: 'A request Dan got wrong once is answered with the tool that worked after the correction.',
         confidence: 'medium',
         evidence: [`before the correction: ${before.size === 0 ? 'no tool called' : [...before].sort().join(', ')}`],
@@ -605,6 +614,24 @@ export function regressionLine(regressed: string[], date?: string): string | und
   return `The nightly eval run${date === undefined ? '' : ` of ${date}`} found ${regressed.length === 1 ? 'one case' : `${regressed.length} cases`} that passed before and fail now: ${regressed.join(', ')}. adversary_report has the detail.`
 }
 
+/**
+ * The eval's lines for the user's next turn: the nightly regression line and the Sunday list's line.
+ * One line per kind (a newer one of the same kind replaces it); only a user's own turn takes them,
+ * both at once, in one [eval update] block.
+ */
+export class EvalNotices {
+  private readonly lines = new Map<'nightly' | 'weekly', string>()
+  set(line: string, kind: 'nightly' | 'weekly' = 'nightly'): void { this.lines.set(kind, line) }
+  /** The block for a turn, '' when there is none or the turn is not the user's. */
+  take(forUser: boolean): string {
+    if (!forUser || this.lines.size === 0) return ''
+    const order = ['nightly', 'weekly'] as const
+    const out = order.flatMap(k => { const l = this.lines.get(k); return l === undefined ? [] : [l] })
+    this.lines.clear()
+    return `[eval update]\n${out.join('\n')}\n[/eval update]`
+  }
+}
+
 /** The line Dan gets after the Sunday run found drafts (for the user's next turn). */
 export function weeklyLine(o: Offer): string {
   const n = o.candidates.length
@@ -678,7 +705,7 @@ const output = {
 export const ADVERSARY_RULES = 'When the user asks what you got wrong lately, or to turn a mistake into a test, use adversary_candidates '
   + 'and show the list in a note window (open_window). adversary_propose adds the cases the user chose, only after they approve on the orb; '
   + 'never add a case they have not seen, and never edit an existing case. adversary_report says what was added and how the nightly eval run went. '
-  + 'An [eval update] about this week\'s case list: mention it once at the end of a reply; when the user wants it, show it with adversary_candidates (saved true) and add what they pick with adversary_propose.'
+  + 'An [eval update] about this week\'s case list: mention it once at the end of a reply; when the user wants it, show it with adversary_candidates (saved true) and add what they pick with adversary_propose. While it stands, read the logs again (fresh true) only when the user asks for a new list.'
 
 function offerText(o: Offer): string {
   const lines = [o.summary]
@@ -730,13 +757,17 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
       days: { type: 'integer', description: 'How many days back (default 7, 1 to 30).' },
       limit: { type: 'integer', description: `At most this many candidates (default ${max}).` },
       saved: { type: 'boolean', description: 'Show the list already made (this week\'s list, from Sunday) instead of reading the logs again.' },
+      fresh: { type: 'boolean', description: 'Read the logs again even while this week\'s list stands (it replaces that list). Only when the user asks for a new list.' },
     },
     output,
-    async execute(args: { days?: number; limit?: number; saved?: boolean }, exec) {
+    async execute(args: { days?: number; limit?: number; saved?: boolean; fresh?: boolean }, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
-      if (args.saved === true) {
+      if (args.fresh !== true) {
         const kept = store.offer(now())
-        if (kept !== undefined) return { ok: true, message: offerText(kept) }
+        // The week's list stands for its three days: a plain request shows it rather than replacing it.
+        if (kept !== undefined && (args.saved === true || kept.weekly === true)) {
+          return { ok: true, message: `${kept.weekly === true ? 'This week\'s list (from Sunday; fresh true reads the logs again and replaces it).\n' : ''}${offerText(kept)}` }
+        }
       }
       const days = Math.max(1, Math.min(30, Math.round(args.days ?? 7)))
       const limit = Math.max(1, Math.min(max, Math.round(args.limit ?? max)))
@@ -763,7 +794,7 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
       if (exec.agent === undefined) throw new ToolContextUnavailableError('adversary_propose needs an agent session')
       const offer = store.offer(now())
-      if (offer === undefined) return { ok: false, message: 'There is no list from the last 24 hours. Run adversary_candidates and show it first.' }
+      if (offer === undefined) return { ok: false, message: 'There is no list standing (a list stands one day, the week\'s list three). Run adversary_candidates and show it first.' }
       const ids = [...new Set((Array.isArray(args.proposals) ? args.proposals : []).map(s => String(s).trim().toLowerCase()))].slice(0, 10)
       const chosen = ids.map(id => offer.candidates.find(c => c.id === id)).filter((c): c is Candidate => c !== undefined)
       const unknown = ids.filter(id => !offer.candidates.some(c => c.id === id))

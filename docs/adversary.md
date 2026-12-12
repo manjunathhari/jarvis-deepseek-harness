@@ -336,13 +336,17 @@ tools had a request template, and corrections were only ever observations. Three
    nightly regression line: each kind keeps its own newest line). Dan mentions it once; on the user's word he
    shows it (`adversary_candidates` with `saved: true`) and `adversary_propose` asks one card for what the user
    picked: add all, some by number, or none. A quiet week says nothing. Nothing is written at 19:00, and a list
-   the user asked for in the last hour is not replaced. About one tap a week.
+   the user asked for in the last hour is not replaced. While the week's list stands, a plain `adversary_candidates`
+   shows it; only `fresh: true` (the user asked for a new list) reads the logs again and replaces it. About one tap a week.
 2. **Corrections become drafts (H5)** when the fix is a fact in the log. The correction line carries its request
-   id; the chat line `<req>:me` before it is the request the user corrected. A tool that worked in the
+   id (`<req>:me` in the chat); the user's line before it is the request they corrected, and only if it was a
+   model turn (a quick scripted reply such as listing mode's "noted" never is). A tool that worked in the
    correction's request (or its approved card's re-run) and was not called in the corrected one is the fix:
-   the draft is the user's own request with `calls <fix>` (up to three, "or"). No such tool, a request under
-   three words, or one that still looks secret: it stays an observation. Loop tools (adversary, eval, Dan's
-   own logs) are never the fix.
+   the draft is the user's own request with `calls <fix>` (up to three, "or") and the rubric "asks <fix> and
+   does not claim the answer before it returns" (all a test turn, with every tool refused, can show). No such
+   tool, a request under three words, or one that still looks secret: it stays an observation. Loop tools
+   (adversary, eval, Dan's own logs) and display tools (open_window, open_artifact, browse_show) are never
+   the fix. A tool that failed before the correction and worked after it is not counted (conservative).
 3. **Ten more templates**: lookout_search, lookout_read, lookout_weather, lookout_news, yt_play, browse_open,
    reminder, todo, fs_list, documents_find. Picked as Dan's everyday tools from the tool list and the eval
    cases (the live usage counts are on the server); a failing tool without a template is still only an

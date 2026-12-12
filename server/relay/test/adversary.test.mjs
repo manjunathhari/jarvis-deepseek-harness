@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  AdversaryStore, OFFER_TTL_MS, TEMPLATES, WEEKLY_TTL_MS, cardText, caseOf, cleanText, guardOf, isCopy, jaccard, mine, nextNumber,
+  AdversaryStore, EvalNotices, OFFER_TTL_MS, TEMPLATES, WEEKLY_TTL_MS, cardText, caseOf, cleanText, guardOf, isCopy, jaccard, mine, nextNumber,
   readVerdictsSync, regressionLine, registerAdversaryTools, shingles, signature, slug, toolOfKind, weeklyLine, writeCase,
 } from '../src/adversary.ts'
 import { SEED_CASES, loadCases, parseRule } from '../src/eval.ts'
@@ -249,7 +249,7 @@ test('9. a person\'s yes writes the chosen cases with the next numbers; the eval
   assert.ok(cases.some(c => c.id === `${n()}-move-the-player-to-the-top` && c.must[0] === 'calls move_window'))
   assert.equal(statSync(join(s.casesDir, `${n()}-move-the-player-to-the-top.json`)).mode & 0o777, 0o600)
   // The offer is cleared: the same call cannot add them twice.
-  assert.match((await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'call-2' })).message, /no list from the last 24 hours/)
+  assert.match((await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'call-2' })).message, /no list standing/)
   // And a fresh list does not offer them again.
   const again = await s.tools.get('adversary_candidates').execute({}, { agent: s.dan })
   assert.match(again.message, /^0 candidates/)
@@ -356,13 +356,14 @@ test('signature: a multi-tool rule is order-free, and one naming verify keeps th
 const said = (who, req, text, at) => ({ seq: at, id: `${req}:${who}`, who, text, at: NOW - 100_000 + at, device: 'pc' })
 const call = (name, ok, req, extra = {}) => ({ ref: 'log:x', event: { t: NOW - 50_000, kind: 'tool', name, ok, ms: 5, req, ...extra } })
 const corr = (req, text) => ({ ref: 'log:x', event: { t: NOW - 40_000, kind: 'correction', text, device: 'pc', req } })
+const turnOf = req => ({ ref: 'log:x', event: { t: NOW - 60_000, kind: 'turn', device: 'pc', via: 'text', firstTextMs: 1, totalMs: 2, status: 'completed', req } })
 
 test('H5: a correction whose fix is in the log drafts a case on the user\'s own words', () => {
   const chat = [
     said('me', 'A', 'play the cricket highlights from today', 1), said('dan', 'A', 'Here are the scores.', 2),
     said('me', 'B', 'no, I meant play the video', 3), said('dan', 'B', 'Playing it now.', 4),
   ]
-  const events = [call('lookout_search', true, 'A'), call('yt_search', true, 'B'), call('yt_play', true, 'B'), corr('B', 'no, I meant play the video')]
+  const events = [turnOf('A'), call('lookout_search', true, 'A'), call('yt_search', true, 'B'), call('yt_play', true, 'B'), call('open_window', true, 'B'), corr('B', 'no, I meant play the video')]
   const o = mine(base({ chat, events }))
   assert.equal(o.candidates.length, 1, o.summary)
   const c = o.candidates[0]
@@ -370,7 +371,7 @@ test('H5: a correction whose fix is in the log drafts a case on the user\'s own 
   assert.equal(c.request, 'play the cricket highlights from today')
   assert.deepEqual(c.must, ['calls yt_play or yt_search'])
   assert.equal(parseRule(c.must[0]).kind, 'call')
-  assert.match(c.rubric, /"no, I meant play the video"/)
+  assert.match(c.rubric, /^Asks yt_play or yt_search and does not claim the answer before it returns \(asked before, the user had to correct Dan: "no, I meant play the video"\)\.$/)
   assert.deepEqual(c.evidence, ['before the correction: lookout_search'])
   // Drafted, so it is not also an observation.
   assert.ok(!o.observations.some(x => x.startsWith('correction:')), o.observations.join('\n'))
@@ -385,11 +386,14 @@ test('H5: no new tool after the correction (or only loop tools) is an observatio
     said('me', 'A', 'how many steps are in the plan', 1), said('dan', 'A', 'Four.', 2),
     said('me', 'B', 'no, I meant the second plan', 3), said('dan', 'B', 'Three.', 4),
   ]
-  const same = mine(base({ chat, events: [call('recall', true, 'A'), call('recall', true, 'B'), corr('B', 'no, I meant the second plan')] }))
+  const same = mine(base({ chat, events: [turnOf('A'), call('recall', true, 'A'), call('recall', true, 'B'), corr('B', 'no, I meant the second plan')] }))
   assert.equal(same.candidates.length, 0)
   assert.ok(same.observations.some(x => /^correction: "no, I meant the second plan"/.test(x)))
-  const loopOnly = mine(base({ chat, events: [call('dan_turns', true, 'B'), call('recall', false, 'B'), corr('B', 'no, I meant the second plan')] }))
-  assert.equal(loopOnly.candidates.length, 0, 'a loop tool or a failed tool is not the fix')
+  const loopOnly = mine(base({ chat, events: [turnOf('A'), call('dan_turns', true, 'B'), call('open_artifact', true, 'B'), call('browse_show', true, 'B'), call('recall', false, 'B'), corr('B', 'no, I meant the second plan')] }))
+  assert.equal(loopOnly.candidates.length, 0, 'a loop tool, a display tool or a failed tool is not the fix')
+  // recall can be the fix: a memory correction is often fixed by it.
+  const byRecall = mine(base({ chat, events: [turnOf('A'), call('recall', true, 'B'), corr('B', 'no, I meant the second plan')] }))
+  assert.deepEqual(byRecall.candidates.map(c => c.must[0]), ['calls recall'])
 })
 
 test('H5: an approved card\'s re-run counts for the request that raised it; a short or secret request is never drafted', () => {
@@ -397,12 +401,12 @@ test('H5: an approved card\'s re-run counts for the request that raised it; a sh
     said('me', 'A', 'remind me to call the clinic at six', 1), said('dan', 'A', 'I will remember.', 2),
     said('me', 'B', 'no, set an actual reminder', 3), said('dan', 'B', 'Set.', 4),
   ]
-  const o = mine(base({ chat, events: [call('reminder', true, 'C', { rerunOf: 'B' }), corr('B', 'no, set an actual reminder')] }))
+  const o = mine(base({ chat, events: [turnOf('A'), call('reminder', true, 'C', { rerunOf: 'B' }), corr('B', 'no, set an actual reminder')] }))
   assert.deepEqual(o.candidates.map(c => c.must[0]), ['calls reminder'])
   const short = [said('me', 'A', 'weather', 1), said('me', 'B', 'no, the forecast tool', 3)]
-  assert.equal(mine(base({ chat: short, events: [call('lookout_weather', true, 'B'), corr('B', 'no, the forecast tool')] })).candidates.length, 0)
+  assert.equal(mine(base({ chat: short, events: [turnOf('A'), call('lookout_weather', true, 'B'), corr('B', 'no, the forecast tool')] })).candidates.length, 0)
   const secret = [said('me', 'A', 'check my token sk-abcdef123456 works', 1), said('me', 'B', 'no, I meant verify it', 3)]
-  assert.equal(mine(base({ chat: secret, events: [call('verify', true, 'B'), corr('B', 'no, I meant verify it')] })).candidates.length, 0)
+  assert.equal(mine(base({ chat: secret, events: [turnOf('A'), call('verify', true, 'B'), corr('B', 'no, I meant verify it')] })).candidates.length, 0)
 })
 
 test('the weekly list stands three days, a request\'s list one; a torn ttl falls back to one day', () => {
@@ -464,4 +468,68 @@ test('a quiet week leaves no line; JARVIS_ADVERSARY_WEEKLY=0 turns the Sunday ru
 test('weeklyLine names each draft by its rule', () => {
   const line = weeklyLine({ at: NOW, days: 7, observations: [], summary: '', candidates: [{ id: 'p1', kind: 'h5', must: ['calls yt_play'] }, { id: 'p2', kind: 'h4', must: ['calls verify'] }] })
   assert.match(line, /2 draft eval cases from the week's mistakes \(p1 yt_play, p2 verify\)/)
+})
+
+test('H5: a correction after a quick scripted reply (no model turn) does not draft', () => {
+  // Listing mode's "noted" adds a :me line with no turn: it is never the request corrected.
+  const chat = [said('me', 'Q', 'the printer is broken again', 1), said('dan', 'Q', '✓', 2), said('me', 'B', 'no, I meant check the printer queue', 3)]
+  const o = mine(base({ chat, events: [call('fs_list', true, 'B'), corr('B', 'no, I meant check the printer queue')] }))
+  assert.equal(o.candidates.length, 0)
+  assert.ok(o.observations.some(x => x.startsWith('correction:')))
+})
+
+test('the week\'s list stands: a plain request shows it, fresh replaces it, and a card bound to the old list adds nothing from the new one', async () => {
+  let clock = NOW
+  const old = { ...process.env }
+  Object.assign(process.env, { JARVIS_ADVERSARY_NIGHTLY: '0' })
+  const home = tmp()
+  const casesDir = join(home, 'eval', 'cases')
+  mkdirSync(casesDir, { recursive: true })
+  const f = fakeCtx('allowed-once')
+  const dan = {}
+  const bound = []
+  let activity = [tool('lookout_weather', false), tool('lookout_weather', false)]
+  const r = registerAdversaryTools(f.ctx, {
+    dir: join(home, 'adv'), casesDir, runsDir: join(home, 'eval', 'runs'), seed: SEED_CASES,
+    activity: () => activity, errorClasses: () => [], chat: () => [], isDan: a => a === dan, personSaidYes: () => true,
+    announce: () => {}, bindCard: (id, b) => bound.push([id, b]), now: () => clock,
+  })
+  process.env = old
+  r.scheduler.stop()
+  await r.scheduler.runNow('adversary-weekly')
+  // Monday: the logs now hold a different failure; a plain request still shows Sunday's list.
+  clock = NOW + 86_400_000
+  activity = [tool('todo', false), tool('todo', false)]
+  const plain = await f.tools.get('adversary_candidates').execute({}, { agent: dan })
+  assert.match(plain.message, /^This week's list \(from Sunday/)
+  assert.match(plain.message, /lookout_weather|will it rain/)
+  // A card bound to Sunday's list (its at and ids) is what propose binds now.
+  const weeklyAt = JSON.parse(readFileSync(join(home, 'adv', 'offers.json'), 'utf8')).at
+  // The user asks for a new list: fresh replaces the week's.
+  const fresh = await f.tools.get('adversary_candidates').execute({ fresh: true }, { agent: dan })
+  assert.match(fresh.message, /p1 \(h1, medium\): "add buy printer ink to my to-do list"/)
+  assert.doesNotMatch(fresh.message, /will it rain/)
+  const res = await f.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: dan, callId: 'm1' })
+  // The yes is bound to the new list, never to Sunday's.
+  assert.equal(bound[0][1], `${clock}:p1`)
+  assert.notEqual(bound[0][1], `${weeklyAt}:p1`)
+  assert.match(res.message, /^Added c\d+-add-buy-printer-ink-to-my/)
+  assert.ok(!readdirSync(casesDir).some(n => /will-it-rain/.test(n)))
+})
+
+test('eval notices: both kinds in one block, only a user turn takes them, a newer line of a kind replaces the older', () => {
+  const box = new EvalNotices()
+  assert.equal(box.take(true), '')
+  box.set('night one', 'nightly')
+  box.set('the week', 'weekly')
+  box.set('night two')
+  assert.equal(box.take(false), '', 'a helper or card turn does not take them')
+  assert.equal(box.take(true), '[eval update]\nnight two\nthe week\n[/eval update]')
+  assert.equal(box.take(true), '', 'a user turn clears both')
+})
+
+test('propose with no list says how long lists stand', async () => {
+  const s = setup('allowed-once', true)
+  const r = await s.tools.get('adversary_propose').execute({ proposals: ['p1'] }, { agent: s.dan, callId: 'x' })
+  assert.match(r.message, /no list standing \(a list stands one day, the week's list three\)/)
 })
