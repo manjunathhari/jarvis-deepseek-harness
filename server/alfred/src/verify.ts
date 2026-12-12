@@ -27,16 +27,16 @@ export function verdict(code: number | null, timedOut: boolean): { pass: boolean
   return { pass: false, note: code === null ? 'killed' : `exit code ${code}` }
 }
 
-const time = (ms: number) => (ms < 1000 ? `${ms} ms` : ms < 120_000 ? `${(ms / 1000).toFixed(1)} s` : `${(ms / 60_000).toFixed(1)} min`)
+export const time = (ms: number) => (ms < 1000 ? `${ms} ms` : ms < 120_000 ? `${(ms / 1000).toFixed(1)} s` : `${(ms / 60_000).toFixed(1)} min`)
 
 /** The receipt's "## Checks run by the worker" section. */
-export function receiptSection(runs: readonly CheckRun[], alreadyPassed: readonly { cmd: string; by: string }[] = []): string {
+export function receiptSection(runs: readonly CheckRun[], alreadyPassed: readonly { cmd: string; by: string; ms?: number }[] = []): string {
   const lines: string[] = ['## Checks run by the worker']
   if (runs.length === 0 && alreadyPassed.length === 0) {
     lines.push('(none: the plan names no command to run)')
     return lines.join('\n')
   }
-  for (const c of alreadyPassed) lines.push(`- pass (${c.by === 'worker' ? 'the worker\'s earlier run' : `${c.by === 'alfred' ? 'Alfred' : c.by}'s run`} after the last change, not repeated): \`${c.cmd}\``)
+  for (const c of alreadyPassed) lines.push(`- pass (${c.by === 'worker' ? 'the worker\'s earlier run' : `${c.by === 'alfred' ? 'Alfred' : c.by}'s run`} after the last change, not repeated): \`${c.cmd}\`${c.ms !== undefined ? ` (${time(c.ms)})` : ''}`)
   for (const r of runs) {
     if (r.skipped) { lines.push(`- not run (${r.skipped === 'limit' ? `over the limit of ${MAX_CHECKS} checks` : 'out of the worker\'s time for checks'}): \`${r.cmd}\``); continue }
     const v = verdict(r.code, r.timedOut)

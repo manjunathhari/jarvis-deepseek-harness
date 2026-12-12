@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { JobStore, alfredOff, planBranch, planTitle, readAlfredSettings, sha256, statusLine, approvalMarkdown } from '../src/alfred.ts'
+import { JobStore, alfredOff, isLiveCheck, planBranch, planTitle, readAlfredSettings, sha256, statusLine, approvalMarkdown } from '../src/alfred.ts'
 
 const plan = '# Dark mode for the sketch pad\n\n## Goal\nx\n\n## Branch\nalfred/j1-sketch-dark-mode\n'
 
@@ -90,4 +90,13 @@ test('J-18: an exact copy of an open request is found; revised, ended or empty r
   assert.equal(openDuplicate(open, 'Add a sport tile to the Morning Room, with cricket scores'), undefined, 'a revised request is a new job')
   assert.equal(openDuplicate(open, '  !! '), undefined)
   assert.equal(openDuplicate([], 'Fix the weather tile'), undefined)
+})
+
+test('live-website checks are told apart by job name (no fix round for them)', () => {
+  const live = readAlfredSettings('/tmp', {}).liveChecks
+  assert.deepEqual(live, ['lookout-live', 'morning-live'])
+  for (const name of ['lookout-live', 'Lookout-Live', 'CI / lookout-live', 'Server (gate, relay, image) / morning-live', 'lookout-live (ubuntu-latest)']) assert.equal(isLiveCheck(name, live), true, name)
+  for (const name of ['test', 'alfred-test', 'lookout-livex', 'my-lookout-live', 'lookout-live-extra', '', undefined]) assert.equal(isLiveCheck(name, live), false, String(name))
+  assert.deepEqual(readAlfredSettings('/tmp', { ALFRED_LIVE_CHECKS: '' }).liveChecks, [])
+  assert.deepEqual(readAlfredSettings('/tmp', { ALFRED_LIVE_CHECKS: ' Lookout-Live , ' }).liveChecks, ['lookout-live'])
 })
