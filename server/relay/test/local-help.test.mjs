@@ -245,7 +245,10 @@ test('the brief: articles read once at gather time, most covered first, then eac
   assert.match(b.top.text, /^The BBC reports that Israel and Hamas/)
   assert.deepEqual(b.tiles.map(t => [t.scope, t.passages.length, t.gatheredAt]), [['world', 1, sec(ist(6, 35))], ['india', 1, sec(ist(6, 36))], ['local', 1, sec(ist(6, 37))], ['sport', 1, sec(ist(6, 39))]], f.log.join('\n'))
   assert.deepEqual(b.counts, { written: 5, corrected: 0, dropped: 0 })
-  assert.deepEqual(b.articles, { read: 1, of: 5 })
+  assert.equal(b.articles.read, 1)
+  assert.equal(b.articles.of, 5)
+  assert.deepEqual(b.articles.unread.map(u => [u.source, u.why]), [['BBC', 'no article text on the page'], ['NPR', 'no article text on the page'], ['NDTV', 'no article text on the page'], ['The Hindu', 'no article text on the page']])
+  assert.ok(f.log.some(l => /not read: NDTV: "Parliament passes/.test(l)))
   assert.equal(f.reads.length, 5, 'each story read once, at gather time')
   const local = b.tiles.find(t => t.scope === 'local').passages[0]
   assert.equal(local.article, ARTICLE_TEXT, 'kept for "more on that"')
@@ -260,7 +263,10 @@ test('gathering skips Google News links and keeps the summary when a page cannot
   const stories = [story('A', 'X', 'short.', { url: 'https://news.google.com/rss/articles/abc' }), story('B', 'Y', 'short summary.'), story('C', 'Z', 'short summary.')]
   const reads = []
   const host = { read: async url => { reads.push(url); if (url.includes('B')) return 'Cookie notice. Accept all.'; throw new Error('HTTP 403') }, log: () => {} }
-  assert.deepEqual(await gather(host, stories), { read: 0, of: 2 })
+  const g = await gather(host, stories)
+  assert.equal(g.read, 0)
+  assert.equal(g.of, 2)
+  assert.deepEqual(g.unread.map(u => [u.source, u.why]), [['Y', 'only 4 words of article text'], ['Z', 'HTTP 403']], 'each page that was not read says why')
   assert.equal(reads.length, 2)
   assert.ok(stories.every(s => s.text === undefined))
 })

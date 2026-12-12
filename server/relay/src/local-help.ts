@@ -115,11 +115,13 @@ export interface Brief {
   /** When the brief was first read out (what has been read is never changed). */
   readAt?: number
   lastSinceAt?: number
-  /** Articles read at gather time, of the stories chosen. */
-  articles?: { read: number; of: number }
+  /** Articles read at gather time, of the stories chosen, and why each other one was not. */
+  articles?: { read: number; of: number; unread?: Unread[] }
 }
 
 export interface Note { at: number; error?: string }
+/** A chosen article that could not be read at gather time, and why ("site answered 403", "only 12 words"). */
+export interface Unread { source: string; title: string; why: string }
 
 /** The same headline from the same outlet, whatever the case and spacing. */
 export function lineKey(title: string, source: string): string {
@@ -603,22 +605,26 @@ export async function vet(host: RunHost, section: string, cands: Candidate[], co
 }
 
 /** Read each chosen article once (its opening paragraphs); the feed summary stays when a page cannot be read. */
-export async function gather(host: RunHost, stories: BriefStory[]): Promise<{ read: number; of: number }> {
+export async function gather(host: RunHost, stories: BriefStory[]): Promise<{ read: number; of: number; unread: Unread[] }> {
   let read = 0
+  const unread: Unread[] = []
   const of = stories.filter(s => s.url && !/^https?:\/\/news\.google\./i.test(s.url)).length
-  if (!host.read) return { read, of }
+  if (!host.read) return { read, of, unread }
   for (const s of stories) {
     // Google News links are redirect pages, not articles.
     if (!s.url || /^https?:\/\/news\.google\./i.test(s.url)) continue
     try {
       const text = await host.read(s.url)
       // An opening worth having: longer than the feed's summary, and more than a cookie notice.
-      if (text !== undefined && words(text).length >= 60 && words(text).length > words(s.summary).length) { s.text = text; read++ }
+      const n = text === undefined ? 0 : words(text).length
+      if (text !== undefined && n >= 60 && n > words(s.summary).length) { s.text = text; read++; continue }
+      unread.push({ source: s.source, title: s.title.slice(0, 80), why: n === 0 ? 'no article text on the page' : `only ${n} words of article text` })
     } catch (e) {
-      host.log(`local help: could not read "${s.title.slice(0, 60)}": ${e instanceof Error ? e.message : String(e)}`)
+      unread.push({ source: s.source, title: s.title.slice(0, 80), why: (e instanceof Error ? e.message : String(e)).slice(0, 120) })
     }
   }
-  return { read, of }
+  for (const u of unread) host.log(`local help: not read: ${u.source}: "${u.title.slice(0, 60)}" (${u.why})`)
+  return { read, of, unread }
 }
 
 /** Write, check and keep the day's brief. */
@@ -979,7 +985,8 @@ export function startLocalHelp(host: LocalHelpHost, tickMs = 60_000): LocalHelp 
     const n = (b.top ? 1 : 0) + b.tiles.reduce((x, t) => x + t.passages.length, 0)
     const at = (s: number) => (s ? clock(s * 1000) : 'not gathered')
     const gathered = [...(b.top ? [`most covered ${at(b.topGatheredAt)}`] : []), ...b.tiles.map(t => `${t.label} ${at(t.gatheredAt)}`)].join(', ')
-    const read = b.articles ? ` Articles read at gather time: ${b.articles.read} of ${b.articles.of} (the rest from the feed's summary).` : ''
+    const notRead = b.articles?.unread?.length ? ` Not read: ${b.articles.unread.map(u => `${u.source} (${u.why})`).join('; ')}.` : ''
+    const read = b.articles ? ` Articles read at gather time: ${b.articles.read} of ${b.articles.of} (the rest from the feed's summary).${notRead}` : ''
     return `${Name}: started ${clock(b.startedAt)}, written ${clock(b.writtenAt)}, ${n} passages (${b.counts.written} written, ${b.counts.corrected} corrected, ${b.counts.dropped} dropped).${read} `
       + `Stories gathered: ${gathered}. ${b.since.length} new since the brief${b.corrections.length ? `, ${b.corrections.length} corrections` : ''}.`
       + `${b.readAt ? ` First read ${clock(b.readAt)}.` : ' Not read yet.'}${failed}`

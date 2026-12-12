@@ -75,6 +75,7 @@ import { MORNING_RULES, MorningClient, MorningError, PlayerDefaultsStore, handle
 import { ARTICLE_WORDS, registerLocalHelpTool, startLocalHelp, type LocalHelp } from './local-help.js'
 import { createReader } from './lookout/read.ts'
 import { createFetcher } from './lookout/net.ts'
+import { BrowserEyes } from './lookout/capture.ts'
 import { guardText } from './lookout/guard.ts'
 import { REVIEW_RULES, ReviewRunner, matchCommand, registerReviewTool, setDefaultLength } from './review.js'
 import { MorningSettingsStore, nextRun, registerMorningSchedule } from './morning-schedule.js'
@@ -1054,7 +1055,9 @@ export function apply(ctx: Context): void {
   let morningScheduler: ReturnType<typeof registerMorningSchedule> | undefined
   if (morning.configured && process.env.JARVIS_LOCAL_HELP !== 'off') {
     // The brief's own reader (robots.txt honoured, public addresses only); JARVIS_LOCAL_HELP_READ=off keeps to feed summaries.
-    const briefReader = createReader(createFetcher(), undefined)
+    // Pages that refuse a plain fetch or need JavaScript are tried once more in Dan's headless browser.
+    const briefEyes = process.env.JARVIS_BROWSER_URL ? new BrowserEyes(process.env.JARVIS_BROWSER_URL) : undefined
+    const briefReader = createReader(createFetcher(), briefEyes === undefined ? undefined : (url, signal) => briefEyes.renderedHtml(url, signal))
     const readArticles = process.env.JARVIS_LOCAL_HELP_READ !== 'off'
     localHelp = startLocalHelp({
       file: join(morningDir, 'local-help.json'),
@@ -1068,7 +1071,7 @@ export function apply(ctx: Context): void {
       busy: job => turn !== undefined || approval !== undefined || (job === 'brief' && review.active),
       // Gathering: each chosen article's opening paragraphs, read once when the brief starts.
       ...(readArticles ? { read: async (url: string) => {
-        const a = await briefReader(url, 6000, AbortSignal.timeout(25_000))
+        const a = await briefReader(url, 6000, AbortSignal.timeout(45_000))
         const text = guardText(a.text).text.split(/\s+/).slice(0, ARTICLE_WORDS).join(' ')
         return text.trim() === '' ? undefined : text
       } } : {}),
