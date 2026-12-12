@@ -138,6 +138,13 @@ test('the developer loop: what counts as a change, and a failed run', () => {
   assert.equal(changesCode('bash', { command: 'echo "// x" >> sketch.js && git commit -qam fix' }), true)
   assert.equal(changesCode('bash', { command: 'npm install left-pad' }), true)
   assert.equal(changesCode('bash', { command: "sed -i 's/a/b/' x.js" }), true)
+  // Looking commands that write with certain flags (DeepSeek's review of PR 145).
+  for (const c of ["sed -Ei 's/a/b/' f.ts", "sed --in-place 's/a/b/' f.ts", "sed -i.bak 's/a/b/' f.ts", "find . -name '*.ts' -delete", 'find . -name x -exec rm {} +', 'sort -o out.txt in.txt', 'uniq in.txt out.txt', "grep -l x src | xargs sed -i 's/x/y/'"]) {
+    assert.equal(changesCode('bash', { command: c }), true, c)
+  }
+  for (const c of ["sed -n '1,40p' f.ts", "find . -name '*.ts'", 'sort in.txt', 'uniq in.txt', 'grep -rn x src | sort | uniq -c']) {
+    assert.equal(changesCode('bash', { command: c }), false, c)
+  }
   assert.equal(failedRun('ok\n', false), false)
   assert.equal(failedRun('not ok 1\n[exit code: 1]', false), true)
   assert.equal(failedRun('boom', true), true)

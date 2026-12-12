@@ -311,9 +311,17 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   functions, imports, calls and tests, TypeScript and Rust included. Nobody updates it by
   hand: the worker builds it with each job's checkout (beside the warm setup), updates it
   when the build starts (after the stash) and after every edit Alfred or a helper makes
-  (`src/codemap.ts`; calls never overlap, a burst of edits folds into one update of ~4 s).
-  It lives in the checkout's `.code-review-graph/`, which the tool marks ignored, so it is
-  never committed. Alfred asks it with `impact`, `query callers_of/importers_of/tests_for`,
+  (`src/codemap.ts`; calls never overlap, a burst of edits folds into one update of ~4 s,
+  a failed or lock-busy update is tried once more, full builds take turns across jobs, two
+  parser processes). Edits count whether the command then failed or not, and shell writes
+  such as `sed -i`, `find -delete` and `sort -o` count too. Question jobs get a map as well.
+  The worker holds `.code-review-graph/.alfred-lock` exclusively while writing, and
+  `/usr/local/bin/code-review-graph` (a wrapper around `/opt/codemap`) makes Alfred's lookups
+  wait for it (up to 15 s), so a lookup never reads a half-updated map. Alfred's own `build`,
+  `update`, `install`, `watch`, `serve` and the like are refused by the guard. The map lives
+  in the checkout's `.code-review-graph/`, kept out of git three ways (the tool's `.gitignore`,
+  the worker's own, and `.git/info/exclude`). His brief says when the map is off, still
+  building or behind. Alfred asks it with `impact`, `query callers_of/importers_of/tests_for`,
   `search` and `detect-changes`. It cannot see links made by name (tool names, app
   frames): the notes' recipes still cover those. `ALFRED_CODE_MAP=0` turns it off. The
   receipt's "Finding the way" line counts code-map lookups, file reads, searches and shell

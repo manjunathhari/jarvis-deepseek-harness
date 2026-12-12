@@ -37,8 +37,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 COPY codemap-requirements.txt /opt/alfred/codemap-requirements.txt
 RUN python3 -m venv /opt/codemap \
     && /opt/codemap/bin/pip install --no-cache-dir --disable-pip-version-check --require-hashes --only-binary=:all: -r /opt/alfred/codemap-requirements.txt \
-    && ln -s /opt/codemap/bin/code-review-graph /usr/local/bin/code-review-graph \
-    && code-review-graph --version
+    && /opt/codemap/bin/code-review-graph --version
+# What Alfred runs: the tool behind a wait for the worker's write lock (see the script).
+COPY code-review-graph.sh /usr/local/bin/code-review-graph
 COPY --from=worker /out/jarvis-alfred-worker-*.tgz /opt/alfred/jarvis-alfred-worker.tgz
 COPY profile/ /opt/alfred/profile/
 # His playbooks, as DSH skills (the skill tool), and the screenshot helper.
@@ -46,7 +47,7 @@ COPY skills/ /opt/alfred/skills/
 COPY alfred-screenshot.cjs /usr/local/bin/alfred-screenshot
 COPY entrypoint.sh /usr/local/bin/alfred-entrypoint
 COPY start.sh /usr/local/bin/alfred-start
-RUN chmod +x /usr/local/bin/alfred-entrypoint /usr/local/bin/alfred-start /usr/local/bin/alfred-screenshot
+RUN chmod +x /usr/local/bin/alfred-entrypoint /usr/local/bin/alfred-start /usr/local/bin/alfred-screenshot /usr/local/bin/code-review-graph
 ENV DSH_HOME=/work/dsh \
     ALFRED_WORK=/work \
     DSH_PERMISSION_MODE=danger-full-access \

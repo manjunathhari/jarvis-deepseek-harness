@@ -2,11 +2,11 @@
 // Set CRG_BIN to a code-review-graph binary to also run the real tool on a tiny repository.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { CodeMap, MAP_DIR, countCall, countsLine, emptyCounts, isMapCall, mapEnv } from '../src/codemap.ts'
+import { CodeMap, MAP_BUSY, MAP_DIR, MAP_LOCK, MapError, countCall, countsLine, emptyCounts, isMapCall, mapEnv, mapRefusal, prepareMapDir, reasonOf } from '../src/codemap.ts'
 
 test('map calls are told apart from other commands', () => {
   assert.equal(isMapCall('code-review-graph impact --files a.ts'), true)
@@ -30,7 +30,7 @@ test('reads, searches, map lookups and shell commands are counted', () => {
   countCall(c, 'bash', { command: 'npm test' })
   countCall(c, 'edit', { file_path: 'a.ts' })
   assert.deepEqual(c, { reads: 3, searches: 4, mapCalls: 1, shell: 6 })
-  assert.match(countsLine(c), /1 code-map lookups, 3 file reads, 4 searches, 6 shell commands/)
+  assert.match(countsLine(c), /1 code-map lookups, 3 file reads, 4 searches, 6 shell commands in all/)
   assert.equal(countsLine(undefined), '')
 })
 
@@ -97,14 +97,74 @@ test('an edit after a refresh has started queues another one', async () => {
   assert.deepEqual(f.calls.map(c => c.args), ['update -q', 'update -q'])
 })
 
-test('with no map yet, a refresh builds one; a failure is reported, not thrown', async () => {
+test('with no map yet, a refresh builds one; a failure is tried once more, then reported, not thrown', async () => {
   const repo = mkdtempSync(join(tmpdir(), 'alfred-map-'))
   const seen = []
-  const map = new CodeMap({ run: async args => { seen.push(args.join(' ')); throw new Error('spawn code-review-graph ENOENT\nmore') } })
+  const map = new CodeMap({ retryDelayMs: 0, run: async args => { seen.push(args.join(' ')); throw new Error('spawn code-review-graph ENOENT\nmore') } })
   const r = await map.refresh(repo)
-  assert.deepEqual(seen, ['build -q'])
+  assert.deepEqual(seen, ['build -q', 'build -q'])
   assert.equal(r.ok, false)
   assert.equal(r.error, 'spawn code-review-graph ENOENT')
+  assert.equal(map.isBehind(repo), true)
+})
+
+test('a busy lock (exit 75) is said plainly, retried, and the map is current again after', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'alfred-map-'))
+  prepareMapDir(repo)
+  writeFileSync(join(repo, MAP_DIR, 'graph.db'), '')
+  let n = 0
+  const results = []
+  const map = new CodeMap({ retryDelayMs: 0, run: async () => { if (n++ === 0) throw new MapError('Skipped: another update is running', MAP_BUSY) } })
+  const first = map.refresh(repo, false)
+  results.push(await first)
+  assert.match(results[0].error, /another writer held the map's lock/)
+  assert.equal(results[0].code, MAP_BUSY)
+  assert.equal(map.isBehind(repo), true)
+  assert.equal((await map.refresh(repo)).ok, true)
+  assert.equal(map.isBehind(repo), false)
+})
+
+test('full builds take turns across checkouts', async () => {
+  const a = mkdtempSync(join(tmpdir(), 'alfred-map-'))
+  const b = mkdtempSync(join(tmpdir(), 'alfred-map-'))
+  let running = 0, most = 0
+  const map = new CodeMap({ run: async () => { running++; most = Math.max(most, running); await new Promise(r => setTimeout(r, 20)); running-- } })
+  await Promise.all([map.build(a), map.build(b)])
+  assert.equal(most, 1)
+})
+
+test('idle waits for an update in flight, but never longer than its cap', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'alfred-map-'))
+  const f = fakeRunner()
+  const map = new CodeMap({ run: f.run })
+  assert.equal(await map.idle(repo, 10), true, 'nothing running')
+  void map.build(repo)
+  await new Promise(res => setImmediate(res))
+  assert.equal(await map.idle(repo, 20), false, 'capped')
+  await f.finishAll()
+  assert.equal(await map.idle(repo, 1000), true)
+})
+
+test('only the worker may write the map: Alfred\'s build, update, install, watch, serve are refused; lookups are not', () => {
+  for (const c of ['code-review-graph build', 'code-review-graph update -q', 'cd x && code-review-graph install --platform claude-code', 'code-review-graph watch', 'code-review-graph serve', 'code-review-graph mcp', 'code-review-graph embed']) {
+    assert.match(mapRefusal(c) ?? '', /the worker's job/, c)
+  }
+  for (const c of ['code-review-graph impact --files a.ts --detail-level compact', 'code-review-graph query callers_of x', 'code-review-graph search room', 'code-review-graph detect-changes --base main --brief', 'grep -rn "code-review-graph build" docs']) {
+    assert.equal(mapRefusal(c), undefined, c)
+  }
+})
+
+test('the reason for a failure is the first real line of stderr', () => {
+  assert.equal(reasonOf('INFO: Parsing\nError: database disk image is malformed\n', 'Command failed: x build -q'), 'Error: database disk image is malformed')
+  assert.equal(reasonOf('', 'Command failed: x build -q\nmore'), 'Command failed: x build -q')
+})
+
+test('the map folder keeps itself out of git before the tool ever runs', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'alfred-map-'))
+  const lock = prepareMapDir(repo)
+  assert.equal(existsSync(lock), true)
+  assert.equal(lock.endsWith(join(MAP_DIR, MAP_LOCK)), true)
+  assert.match(readFileSync(join(repo, MAP_DIR, '.gitignore'), 'utf8'), /^\*$/m)
 })
 
 test('switched off, nothing runs', async () => {

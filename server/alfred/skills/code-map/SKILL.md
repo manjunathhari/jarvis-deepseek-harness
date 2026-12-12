@@ -8,8 +8,9 @@ description: Use when you need to find where something lives, who uses it, what 
 `code-review-graph` is installed in your box and already holds a graph of this checkout:
 every function, class, import, call and test, for TypeScript, JavaScript, Rust, Python and
 the rest. The worker builds it when the job starts and updates it after every edit (yours
-and your helpers'), so it is current. Never run `build`, `update`, `install`, `watch`,
-`embed` or `serve` yourself. Run it in the shell from the checkout.
+and your helpers'), so it is current: a lookup waits (up to 15 s) while an update is running. Only the worker
+builds or updates it: `build`, `update`, `install`, `watch`, `serve` and the like are refused.
+If an answer ever disagrees with the files, trust the files. Run it in the shell from the checkout.
 
 | Question | Command |
 |---|---|
@@ -37,5 +38,5 @@ are registered as strings in `server/relay/src/index.ts`, the frames between the
 relay (`protocol.ts`), compose service names and environment variables. Use the recipes in
 your notes and grep for those.
 
-If it says there is no graph, it is still being built (the first one takes about half a
-minute): carry on with grep and try again later.
+Your brief says when the map is off, still being built (the first one takes about half a
+minute) or behind. If it says there is no graph, carry on with grep and try again later.
