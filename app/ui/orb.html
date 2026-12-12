@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Jarvis</title>
+  <title>Dan</title>
   <link rel="stylesheet" href="orb.css">
   <link rel="stylesheet" href="tray.css">
   <link rel="stylesheet" href="rail.css">
@@ -11,7 +11,7 @@
   <main class="app mode-normal idle" id="app">
     <!-- Maximized view: title bar across the top. -->
     <header class="topbar">
-      <div class="brand"><span class="dot"></span>Jarvis</div>
+      <div class="brand"><span class="dot"></span>Dan</div>
       <div class="link-state" id="link-state"></div>
       <button class="icon gear-top" data-action="settings" title="Settings" aria-label="Settings">⚙</button>
       <div class="winctl" role="group" aria-label="Jarvis window">
@@ -34,12 +34,12 @@
         <!-- Normal view: pulls the tray (tray.js) out beside the orb. -->
         <button class="tray-btn orb-tray-btn" id="orb-tray-btn" title="Tray (Ctrl+B)" aria-label="Tray: what this conversation made"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span class="badge" id="orb-tray-count" hidden>0</span></button>
 
-        <button class="orb" id="orb" aria-label="Jarvis. Drag to move, double-click to maximize, right-click for the menu"><canvas id="nebula"></canvas></button>
+        <button class="orb" id="orb" aria-label="Dan. Drag to move, double-click to maximize, right-click for the menu"><canvas id="nebula"></canvas></button>
         <!-- The voice line under the orb, with the mic in its middle. In the orb-only view
              the line hides and the mic sits on the orb. -->
         <div class="voiceline" id="voiceline">
           <canvas id="wave"></canvas>
-          <button type="button" class="mic" id="mic" aria-label="Talk to Jarvis" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg></button>
+          <button type="button" class="mic" id="mic" aria-label="Talk to Dan" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg></button>
         </div>
         <div class="status"><span id="status">Starting…</span><span class="loc-pin" id="loc-pin" hidden title="Your town goes with each request" aria-label="Location shared"> 📍</span></div>
         <div class="heard" id="heard" aria-live="polite"></div>
@@ -50,7 +50,7 @@
         <div class="reply-grip" id="reply-grip" title="Drag to size the conversation, double-click to reset" aria-hidden="true"><span></span></div>
 
         <section class="card" id="approval" hidden>
-          <div class="card-title" id="approval-title">Jarvis asks permission</div>
+          <div class="card-title" id="approval-title">Dan asks permission</div>
           <div class="card-more-list" id="approval-more" hidden></div>
           <div class="card-reason" id="approval-reason"></div>
           <div class="card-action" id="approval-action" hidden>
@@ -289,8 +289,8 @@
 
     <div class="scrim" id="confirm" hidden>
       <section class="card confirm" role="dialog" aria-labelledby="confirm-title">
-        <div class="card-title" id="confirm-title">Close Jarvis?</div>
-        <div class="card-reason">Hide keeps Jarvis running in the tray (Win+Shift+J brings it back). Quit stops it.</div>
+        <div class="card-title" id="confirm-title">Close Dan?</div>
+        <div class="card-reason">Hide keeps Dan running in the tray (Win+Shift+J brings it back). Quit stops it.</div>
         <label class="check"><input type="checkbox" id="confirm-remember"> Don't ask again</label>
         <div class="card-buttons">
           <button class="yes" id="confirm-tray">Hide to tray</button>
