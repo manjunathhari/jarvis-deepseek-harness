@@ -58,8 +58,12 @@ export function registerSightglassTools(ctx: Context, host: SightglassHost): voi
       const board = host.board()
       const off = host.offReason()
       if (board === undefined || off !== undefined) return { ok: false, status: 'off', message: `Sightglass is unavailable: ${off ?? 'board off'}.` }
-      if (host.pageServed?.() === false) return { ok: true, status: 'no-page', message: 'The board page is not served here (no admin web server), so the user cannot open it. Asking still works: sightglass_ask answers read-only, and the answers are not shown on any page; a proposal needs an open board.' }
       const s = board.status()
+      if (host.pageServed?.() === false) {
+        const lines = ['The board page is not served here (no admin web server), so the user cannot open it. Asking still works: sightglass_ask answers read-only, and the answers are not shown on any page; a proposal needs an open board.']
+        if (s.lastClosed) lines.push(`The last board, ${s.lastClosed.id}, closed (${s.lastClosed.reason}).`)
+        return { ok: true, status: 'no-page', message: lines.join('\n') }
+      }
       const address = host.address() ?? '/jarvis-sightglass/'
       if (s.open) {
         const mins = Math.floor((s.closesInSec ?? 0) / 60)
@@ -107,7 +111,8 @@ export function registerSightglassTools(ctx: Context, host: SightglassHost): voi
       try { origin = host.origin?.(exec.agent) } catch { origin = undefined }
       const r = await board.ask(String(kind ?? ''), params, typeof why === 'string' ? why : undefined, origin ?? {})
       const where = r.session === 'headless' ? 'board (not open)' : `board ${r.session}`
-      return { ok: r.ok, status: r.status, message: r.status === 'ok' || r.status === 'unknown' ? `[${where} · ${r.kind} · ${r.status}]\n${r.text}` : r.text }
+      const age = r.cachedAgeSec === undefined ? '' : ` · cached ${r.cachedAgeSec} s ago`
+      return { ok: r.ok, status: r.status, message: r.status === 'ok' || r.status === 'unknown' ? `[${where} · ${r.kind} · ${r.status}${age}]\n${r.text}` : r.text }
     },
   }))
 

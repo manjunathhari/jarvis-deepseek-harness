@@ -924,3 +924,72 @@ test('J-25: closed while Dan asked (no new board): the answer was dropped and ma
   assert.doesNotMatch(r.text, /do not ask again/)
   assert.doesNotMatch((await f.board.ask('model', {})).text, /do not ask again/)
 })
+
+// ── PR 153 review, round 2 ─────────────────────────────────────────────
+
+test('round 2 M1: a secret Dan types into a question never reaches the page or either audit log', async () => {
+  const { board, home } = fixture()
+  await board.ask('code', { op: 'grep', path: 'server', text: SECRET })
+  await board.ask('capability', { name: `use ${SECRET}` })
+  const id = openIt(board)
+  await board.ask('code', { op: 'grep', path: 'server', text: SECRET })
+  await board.ask('capability', { name: `use ${SECRET}` })
+  const dir = join(home, 'sightglass', 'sessions')
+  const headless = readdirSync(join(dir, 'headless')).map(n => readFileSync(join(dir, 'headless', n), 'utf8')).join('')
+  const session = readFileSync(join(dir, `${id}.jsonl`), 'utf8')
+  assert.ok(headless.length > 0 && session.length > 0)
+  assert.ok(!headless.includes(SECRET), 'not in the headless audit')
+  assert.ok(!session.includes(SECRET), 'not in the session log')
+  assert.ok(!JSON.stringify(state(board).exchanges).includes(SECRET), 'not on the page')
+})
+
+test('round 2 S1/S2: only a clean answer is cached, and Dan is told when an answer is cached', async () => {
+  let runs = 0
+  let fail = true
+  const real = [{ id: 'relay.up', scope: 'relay', title: 'relay', run: () => { runs++; return { status: 'ok', detail: 'up' } } }]
+  let reads = 0
+  // While `fail`, the health source itself throws: the answer is "Not known" with `failed`.
+  const health = new Proxy(real, { get: (t, k) => { if (fail) { reads++; throw new Error('down') } return Reflect.get(t, k) } })
+  const f = fixture({ health })
+  assert.equal((await f.board.ask('health', { scope: 'relay' })).status, 'unknown')
+  const readsAfterFirst = reads
+  await f.board.ask('health', { scope: 'relay' })
+  assert.ok(reads > readsAfterFirst, 'a failed read is not pinned for 15 s')
+  assert.equal(f.reports.filter(e => e.kind === 'sightglass.ask.failed').length, 2, 'each real failure is filed once, none from a cache')
+  fail = false
+  const defs = {}
+  registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => f.board, offReason: () => undefined, address: () => undefined })
+  const run = () => defs.sightglass_ask.execute({ kind: 'health', scope: 'relay' }, { agent: 'dan' })
+  const fresh = await run()
+  assert.doesNotMatch(fresh.message, /cached/)
+  f.clock.t += 7_000
+  const again = await run()
+  assert.match(again.message, /^\[board \(not open\) · health · ok · cached 7 s ago\]\n/)
+  assert.equal(runs, 1)
+})
+
+test('round 2 S4: with no admin web server, status still gives the last board and why it closed', async () => {
+  const { board } = fixture()
+  const id = openIt(board)
+  post(board, `/session/${id}/close`, { reason: 'user' })
+  const defs = {}
+  registerSightglassTools({ tools: { register: d => { defs[d.name] = d } } }, { isDan: () => true, board: () => board, offReason: () => undefined, pageServed: () => false, address: () => undefined })
+  const st = await defs.sightglass_status.execute({}, { agent: 'dan' })
+  assert.equal(st.status, 'no-page')
+  assert.match(st.message, new RegExp(`The last board, ${id}, closed \\(user\\)\\.`))
+})
+
+test('round 2 S5 + nit: a torn last line is ended before the next exchange; refused attempts count toward the cap', async () => {
+  const { board, home, clock } = fixture()
+  await board.ask('model', {})
+  const dir = join(home, 'sightglass', 'sessions', 'headless')
+  const file = join(dir, readdirSync(dir)[0])
+  writeFileSync(file, readFileSync(file, 'utf8') + '{"t":1,"session":"headless","se')
+  await board.ask('model', {})
+  const lines = readFileSync(file, 'utf8').trim().split('\n')
+  assert.equal(lines.length, 5)
+  assert.deepEqual(lines.slice(3).map(l => JSON.parse(l).type), ['ask', 'answer'], 'the new exchange parses')
+  clock.t += 60_000
+  for (let i = 0; i < HEADLESS_PER_MINUTE; i++) await board.ask('sessions', {})
+  assert.match((await board.ask('model', {})).text, /questions in the last minute/)
+})

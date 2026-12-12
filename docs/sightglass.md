@@ -60,9 +60,14 @@ the user wants to watch.
   turn's `turn/start` in the conversation log, absent between turns). A field that is not known is
   left out. A day's file stops at 4 MB: one `full` line, one `sightglass.headless.full` warning, and
   later asks that day are answered but not logged. A write that fails is said as
-  `sightglass.audit.failed` (at most every 10 min); the answer still goes to Dan.
+  `sightglass.audit.failed` (at most every 10 min); the answer still goes to Dan. A write cut short
+  uses up its numbers (never reused), and the next write first ends the torn line. The question is
+  scrubbed and secret-checked like the answer (it can hold Dan's grep text or capability name), in
+  both logs and on the page.
 - **Limits with no board open.** `now`, `health` and `resources` read a lot of live state, so one
-  answer serves for 15 s (the audit marks it `cached`); at most 30 questions a minute are answered;
+  clean answer serves for 15 s (a "Not known", refused or failed one is asked fresh; the audit marks
+  a reuse `cached` and Dan's result says "cached N s ago"); at most 30 questions a minute, refused
+  ones included;
   `sessions` (earlier boards' transcripts) is asked only with a board open, so it cannot replay them
   unseen. An open board is never cached or rate-limited.
 - **What the user does not see.** Headless asks are not on the page and not in the `sessions` kind

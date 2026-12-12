@@ -12,7 +12,7 @@
  */
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { appendFileSync, closeSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, writeSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -162,7 +162,7 @@ export type OpenResult =
   | { ok: false; error: 'open_elsewhere'; session: { id: string; openedAt: number; device: string } }
   | { ok: false; error: 'off' }
 
-export interface AskResult { ok: boolean; status: Answer['status']; kind: string; session?: string; text: string; redactions: number }
+export interface AskResult { ok: boolean; status: Answer['status']; kind: string; session?: string; text: string; redactions: number; cachedAgeSec?: number }
 
 /** Where a headless ask came from: Dan's conversation, its turn, and that turn's start in the log. */
 export interface AskOrigin { chat?: string; turn?: number; turnSeq?: number }
@@ -283,9 +283,21 @@ export class Board {
         ...(origin.turnSeq !== undefined ? { turnSeq: origin.turnSeq } : {}),
       }
       const at = this.now()
-      const text = lines.map((l, i) => `${JSON.stringify({ t: at, session: 'headless', boot: this.bootId, seq: this.headlessSeq + i, ...who, ...l })}\n`).join('')
-      appendFileSync(file, text, { mode: 0o600 })
-      // Numbers move on only once the lines are written, so a failed write leaves no gap.
+      const body = lines.map((l, i) => `${JSON.stringify({ t: at, session: 'headless', boot: this.bootId, seq: this.headlessSeq + i, ...who, ...l })}\n`).join('')
+      // A torn last line (an earlier write cut short) is ended first, so this exchange still parses.
+      const data = Buffer.from(size > 0 && !tailEndsWithNewline(file) ? `\n${body}` : body)
+      const fd = openSync(file, 'a', 0o600)
+      let written = 0
+      try {
+        while (written < data.length) written += writeSync(fd, data, written, data.length - written)
+      } catch (error) {
+        // Part of the exchange may be in the file: its numbers are used up, never handed out again.
+        if (written > 0) this.headlessSeq += lines.length
+        throw error
+      } finally {
+        closeSync(fd)
+      }
+      // Numbers move on only once the lines are written: a write that put nothing in leaves no gap.
       this.headlessSeq += lines.length
     } catch (error) {
       // The answer stands; the audit is best effort, but a failing one is said (at most every 10 min).
@@ -438,9 +450,11 @@ export class Board {
     const hit = cacheKey === undefined ? undefined : this.headlessCache.get(cacheKey)
     let answer: Awaited<ReturnType<typeof askQuestion>>
     let cached = false
+    let cachedAgeSec = 0
     if (hit !== undefined && this.now() - hit.at < NOW_CACHE_MS) {
       answer = hit.answer
       cached = true
+      cachedAgeSec = Math.floor((this.now() - hit.at) / 1000)
     } else {
       this.asking++
       try {
@@ -448,7 +462,8 @@ export class Board {
       } finally {
         this.asking--
       }
-      if (cacheKey !== undefined) {
+      // Only a clean answer is kept: a "Not known", a refusal or a failed read is asked fresh next time.
+      if (cacheKey !== undefined && answer.status === 'ok' && answer.failed === undefined) {
         this.headlessCache.clear()
         this.headlessCache.set(cacheKey, { at: this.now(), answer })
       }
@@ -468,7 +483,7 @@ export class Board {
         this.headlessFindings.add(f)
         this.file('info', 'sightglass.finding', `headless: ${f}`)
       }
-      return { ok: answer.status === 'ok', status: answer.status, kind, session: 'headless', text: answer.text, redactions: answer.redactions }
+      return { ok: answer.status === 'ok', status: answer.status, kind, session: 'headless', text: answer.text, redactions: answer.redactions, ...(cached ? { cachedAgeSec } : {}) }
     }
     const ex: Exchange = {
       seq: s.seq, at: this.now(), kind, question: answer.question, status: answer.status, text: answer.text, redactions: answer.redactions,
@@ -505,15 +520,16 @@ export class Board {
   /** With no board open: a board-only kind, or too many asks in a minute, is refused before any work. */
   private headlessRefusal(kind: string): AskResult | undefined {
     const where = this.address() ?? `${BASE}/`
-    if (BOARD_ONLY_KINDS.includes(kind)) {
-      return { ok: false, status: 'refused', kind, text: `Refused: ${kind} is asked only with a board open, so the user sees it. The user opens it at ${where} (tailnet only).`, redactions: 0 }
-    }
+    // Every attempt counts toward the minute's cap, a refused one too.
     const at = this.now()
     this.headlessAsks = this.headlessAsks.filter(t => at - t < 60_000)
     if (this.headlessAsks.length >= HEADLESS_PER_MINUTE) {
       return { ok: false, status: 'refused', kind, text: `Refused: ${HEADLESS_PER_MINUTE} questions in the last minute with no board open. Wait a minute, then ask again.`, redactions: 0 }
     }
     this.headlessAsks.push(at)
+    if (BOARD_ONLY_KINDS.includes(kind)) {
+      return { ok: false, status: 'refused', kind, text: `Refused: ${kind} is asked only with a board open, so the user sees it. The user opens it at ${where} (tailnet only).`, redactions: 0 }
+    }
     return undefined
   }
 
@@ -865,6 +881,23 @@ function tailHas(file: string, marker: string): boolean {
     return buf.toString('utf8').includes(marker)
   } catch {
     return false
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+/** Whether a non-empty file's last byte is a newline. */
+function tailEndsWithNewline(file: string): boolean {
+  let fd: number | undefined
+  try {
+    fd = openSync(file, 'r')
+    const size = statSync(file).size
+    if (size === 0) return true
+    const buf = Buffer.alloc(1)
+    readSync(fd, buf, 0, 1, size - 1)
+    return buf[0] === 0x0a
+  } catch {
+    return true
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
