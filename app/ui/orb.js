@@ -406,7 +406,7 @@ async function send(text, { via = 'text' } = {}) {
     }
   }
   if (currentRequest && !keepTurn) await invoke('cancel', { requestId: currentRequest });
-  reply.textContent = '';
+  reply.textContent = ''; reply.dataset.kind = 'reply';
   const mine = addMessage('me', text.trim());
   try {
     turnHasCard = false;
@@ -419,7 +419,7 @@ async function send(text, { via = 'text' } = {}) {
   } catch (error) {
     const m = addMessage('jarvis', String(error));
     finishMessage(m, null, true);
-    reply.textContent = String(error);
+    reply.textContent = String(error); reply.dataset.kind = 'notice';
     return null;
   }
 }
@@ -463,7 +463,7 @@ function forceStopButton() {
   b.type = 'button';
   b.className = 'force-stop';
   b.textContent = 'Force stop';
-  b.addEventListener('click', () => { stop(); reply.textContent = 'Stopping Dan’s last reply…'; });
+  b.addEventListener('click', () => { stop(); reply.textContent = 'Stopping Dan’s last reply…'; reply.dataset.kind = 'notice'; });
   return b;
 }
 
@@ -523,12 +523,13 @@ listen('jarvis-frame', ({ payload: f }) => {
       if (m) appendToMessage(m, f.delta);
       if (f.requestId !== currentRequest) break;
       textStreaming = true;
+      if (reply.dataset.kind === 'notice') { reply.textContent = ''; reply.dataset.kind = 'reply'; }
       reply.textContent += f.delta;
       reply.scrollTop = reply.scrollHeight;
       refreshActivity();
       break;
     case 'turn.end':
-      if (f.requestId === blockedBy) { blockedBy = null; if (!currentRequest) reply.textContent = 'Stopped. You can talk to Dan again.'; }
+      if (f.requestId === blockedBy) { blockedBy = null; if (!currentRequest) { reply.textContent = 'Stopped. You can talk to Dan again.'; reply.dataset.kind = 'notice'; } }
       if (m) {
         if (f.status === 'failed') finishMessage(m, `Something went wrong: ${f.error?.message ?? 'unknown error'}`, true, 'failed');
         else if (f.status === 'cancelled') finishMessage(m, 'Stopped', false, 'cancelled');
@@ -555,12 +556,12 @@ listen('jarvis-frame', ({ payload: f }) => {
       break;
     case 'busy':
       blockedBy = f.activeRequestId ?? null;
-      reply.textContent = 'Dan is still busy with the last request. ';
+      reply.textContent = 'Dan is still busy with the last request. '; reply.dataset.kind = 'notice';
       if (blockedBy || currentRequest) reply.append(forceStopButton());
       break;
     case 'error':
       if (f.code === 'BAD_SETTINGS') { note(`Not saved: ${f.message}`, true); break; }
-      reply.textContent = f.message;
+      reply.textContent = f.message; reply.dataset.kind = 'notice';
       if (m) { finishMessage(m, f.message, true); byRequest.delete(f.requestId); }
       else addMessage('jarvis', f.message).el.classList.add('error');
       if (f.requestId && f.requestId === currentRequest) { currentRequest = null; turnHasCard = false; textStreaming = false; refreshActivity(); }
@@ -619,7 +620,11 @@ function applyMode(next) {
   app.classList.remove('mode-mini', 'mode-normal', 'mode-max');
   app.classList.add(`mode-${next}`);
   orbEl.title = next === 'mini' ? 'Click to open, double-click to maximize, drag to move' : '';
+  // The full view shows the chat beside the orb, as on the mock board: a chat closed
+  // earlier comes back open (folding it to the side tab still sticks).
+  if (next === 'max' && prefs.chat.state === 'hidden') prefs.chat = { ...prefs.chat, state: 'open' };
   if (next === 'max') applyChat();
+  placeLog();
   trayForMode(next);
   railCover();
 }
@@ -871,6 +876,23 @@ function applyChat() {
   $('chat-expand').title = state === 'expanded' ? 'Back to the side' : 'Fill the view';
   for (const b of $('dockmenu').querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.dock === dock));
   if (window.danRail) railCover();
+  placeLog();
+}
+
+/**
+ * Where the conversation shows. With the chat panel open (full view) it lives there; in the
+ * normal view, and in the full view with the panel closed, the same list sits under the orb,
+ * scrolling like the phone's chat, so older replies and their chips stay (the reply box then
+ * shows only notices such as "Dan is still busy").
+ */
+function placeLog() {
+  const state = prefs.chat.state;
+  const inStage = mode === 'normal' || (mode === 'max' && (state === 'hidden' || state === 'collapsed'));
+  const home = inStage ? reply.parentElement : chat;
+  const before = inStage ? reply : $('jump');
+  if (log.parentElement !== home || log.nextElementSibling !== before) home.insertBefore(log, before);
+  app.classList.toggle('log-in-stage', inStage);
+  requestAnimationFrame(scrollToLatest);
 }
 window.addEventListener('resize', () => { if (mode === 'max') applyChat(); });
 
