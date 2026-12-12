@@ -14,7 +14,9 @@ at most 30) against the N days before:
   clock: until the model was asked (our side: prompt, compaction), the model's first token
   (provider), tools and earlier model steps, and the last step to the first word. Each turn line
   in the activity log carries them as `legs: { ask, token, textStep, steps }` (ms from the relay
-  receiving the request; timestamps and a count only, never text). The device legs (speech end,
+  receiving the request; timestamps and a count only, never text). `steps` counts distinct model
+  steps: a retried attempt of the same step is not counted twice, and a late frame from a stopped
+  request does not move this request's legs. The device legs (speech end,
   first spoken word) are not measured: they need app changes and agreed clocks.
 - whole-turn time: p50 and p95
 - tool calls and failures, the slowest tools, the tools that failed

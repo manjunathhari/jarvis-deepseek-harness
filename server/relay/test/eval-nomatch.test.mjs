@@ -18,3 +18,16 @@ test('no likeness: every case is listed, capped at 30', () => {
   const many = Array.from({ length: 40 }, (_, i) => `c${String(i + 1).padStart(2, '0')}-x`)
   assert.match(noMatch('zzz', many), /and 10 more\./)
 })
+
+test('J-27 chooseCases: exact id wins, a unique start picks one, a shared start runs nothing', async () => {
+  const { chooseCases } = await import('../src/eval.ts')
+  const cases = ['c1-short', 'c10-a', 'c11-b', 'c14-move-player-one-top', 'c14-move-player-one-top-extra'].map(id => ({ id }))
+  assert.deepEqual(chooseCases(cases, 'c1-short').chosen.map(c => c.id), ['c1-short'])
+  assert.deepEqual(chooseCases(cases, 'C14-Move-Player-One-Top').chosen.map(c => c.id), ['c14-move-player-one-top'], 'exact id, not its longer twin')
+  assert.deepEqual(chooseCases(cases, 'c10').chosen.map(c => c.id), ['c10-a'])
+  const shared = chooseCases(cases, 'c1')
+  assert.ok('error' in shared)
+  assert.match(shared.error, /start of 5 cases: c1-short, c10-a, c11-b, .*Nothing was run\. Ask the user which one; run only the exact id they name\./)
+  assert.match(chooseCases(cases, 'zzz').error, /^No case matches/)
+  assert.equal(chooseCases(cases, '').chosen.length, 5)
+})

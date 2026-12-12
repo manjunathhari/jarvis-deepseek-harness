@@ -248,22 +248,31 @@ export function approvalMarkdown(id: string, a: ApprovalRecord): string {
   ].join('\n')
 }
 
-/** The plan's title and branch, for cards and lines. */
-/** A request in a form two copies of the same ask share: case, spaces and punctuation ignored. */
+/**
+ * A request in a form two copies of the same ask share: case, spaces and punctuation ignored.
+ * Combining marks stay (Devanagari का and को differ only by one), so other scripts do not collide.
+ */
 export function requestKey(text: string): string {
-  return text.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  return text.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim()
+}
+
+/** The identity of an ask for the duplicate check: its request and its context together. */
+export function askKey(request: string, context?: string): string {
+  const r = requestKey(request)
+  return r === '' ? '' : `${r}\u0000${requestKey(context ?? '')}`
 }
 
 /**
- * An open job already doing this exact request (J-18): the same words, once case, spaces and
- * punctuation are set aside. Only exact copies count, so a revised request is never blocked.
+ * An open job already doing this exact ask (J-18): the same request and context, once case,
+ * spaces and punctuation are set aside. Only exact copies count, so a revised ask is never blocked.
  */
-export function openDuplicate(open: readonly AlfredJob[], request: string): AlfredJob | undefined {
-  const key = requestKey(request)
+export function openDuplicate(open: readonly AlfredJob[], request: string, context?: string): AlfredJob | undefined {
+  const key = askKey(request, context)
   if (key === '') return undefined
-  return open.find(j => requestKey(j.request) === key)
+  return open.find(j => askKey(j.request, j.context) === key)
 }
 
+/** The plan's title and branch, for cards and lines. */
 export function planTitle(text: string): string {
   return (/^#\s+(.+)$/m.exec(text)?.[1] ?? 'plan').trim().slice(0, 80)
 }

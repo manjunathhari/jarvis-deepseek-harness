@@ -699,3 +699,26 @@ test('J-25: Dan asking keeps the idle clock from closing the board mid-conversat
   assert.equal(f.board.status().open, false)
   assert.equal(f.board.status().lastClosed.reason, 'no-heartbeat')
 })
+
+test('J-25: Dan asking holds the idle close off for one idle period at most; the page shows both clocks', async () => {
+  const f = fixture()
+  const id = openIt(f.board)
+  let closedAt
+  for (let i = 1; i <= 160 && f.board.status().open; i++) {
+    f.clock.t += 15_000
+    post(f.board, `/session/${id}/heartbeat`, { interacted: false })
+    if (i % 20 === 0) await f.board.ask('model', {}) // every 5 min, nobody touches the page
+    f.board.tick()
+    if (!f.board.status().open) closedAt = i * 15
+  }
+  assert.equal(f.board.status().lastClosed.reason, 'idle')
+  assert.ok(closedAt >= 1800 && closedAt <= 1815, `closed at ${closedAt} s, i.e. two idle periods after the user's last use`)
+  const g = fixture()
+  const gid = openIt(g.board)
+  g.clock.t += 60_000
+  post(g.board, `/session/${gid}/heartbeat`, { interacted: false })
+  await g.board.ask('model', {})
+  const st = state(g.board).session
+  assert.equal(st.lastInteractionAgeSec, 60, "the user's own clock is not reset by Dan")
+  assert.equal(st.lastAskAgeSec, 0)
+})

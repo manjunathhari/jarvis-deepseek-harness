@@ -234,8 +234,8 @@ export interface RoomBridge {
   deviceOf(windowId: string): Device | undefined
   /** Send a room.cmd to the device that has the window; false if it is not connected. */
   send(frame: Extract<ServerFrame, { type: 'room.cmd' }>): boolean
-  /** J-15: why the device's app is too old, from its own hello; undefined when it is new enough or unknown. */
-  appTooOld?(device: Device): string | undefined
+  /** J-15: what the device's own hello says: too old (with why), new enough, or not known yet. */
+  appAge?(device: Device): { state: 'old'; why: string } | { state: 'new' } | { state: 'unknown' }
 }
 
 export const YT_ERRORS: Record<number, string> = {
@@ -866,10 +866,12 @@ export function registerMorningTools(ctx: Context, client: MorningClient, bridge
     if (!bridge.send({ v: 1, type: 'room.cmd', windowId: id, action: cmd, ...(tile ? { tile: tile.id } : {}) })) return { ok: false, message: 'The PC is not connected.' }
     const after = await waiting
     if (!after) {
-      const old = bridge.appTooOld?.('pc')
-      return { ok: false, windowId: id, message: old !== undefined
-        ? `I asked the PC, but it did not confirm: ${old}. Until then the user can double-click the room or a tile instead.`
-        : 'I asked the PC, but it did not confirm (unverified). Its app reports a build new enough for pop-out windows, so the room may be busy or closing; the user can double-click the room or a tile instead.' }
+      const age = bridge.appAge?.('pc') ?? { state: 'unknown' as const }
+      return { ok: false, windowId: id, message: age.state === 'old'
+        ? `I asked the PC, but it did not confirm: ${age.why}. Until then the user can double-click the room or a tile instead.`
+        : age.state === 'new'
+          ? 'I asked the PC, but it did not confirm (unverified). Its app reports a build new enough for pop-out windows, so the room may be busy or closing; the user can double-click the room or a tile instead.'
+          : 'I asked the PC, but it did not confirm (unverified). Its app has not reported its build yet, so it may be older than the one with pop-out windows; the user can double-click the room or a tile instead.' }
     }
     return { ok: true, windowId: id, message: `Done (${action.replace(/_/g, ' ')}). ${tilesOutText(layout, after, id)}` }
   }

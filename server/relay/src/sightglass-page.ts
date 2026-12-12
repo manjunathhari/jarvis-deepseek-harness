@@ -367,7 +367,8 @@ export const SIGHTGLASS_HTML = `<!doctype html>
     setHeader(lost ? 'amber' : 'open', lost ? 'reconnecting…' : 'open', s.id);
     const hb = s.lastInteractionAgeSec < 5 ? 'just now' : s.lastInteractionAgeSec + ' s ago';
     const pending = (st.proposals || []).filter(p => p.status === 'pending').length;
-    $('sub').textContent = 'last interaction ' + hb + ' · closes in ' + mmss(s.closesInSec) + ' if idle' + (pending ? ' · ' + pending + ' proposal' + (pending === 1 ? '' : 's') + ' waiting' : '');
+    const ask = s.lastAskAgeSec == null ? '' : ' · Dan asked ' + (s.lastAskAgeSec < 5 ? 'just now' : s.lastAskAgeSec + ' s ago');
+    $('sub').textContent = 'your last interaction ' + hb + ask + ' · closes in ' + mmss(s.closesInSec) + ' if idle' + (pending ? ' · ' + pending + ' proposal' + (pending === 1 ? '' : 's') + ' waiting' : '');
     const left = s.idleLeftSec;
     if (left <= 60) { if (!warned1) { warned1 = true; $('warnline').textContent = 'closing in ' + mmss(left) + ' — click anywhere to stay'; } else $('warnline').textContent = 'closing in ' + mmss(left) + ' — click anywhere to stay'; }
     else if (left <= 180) { if (!warned3) { warned3 = true; } $('warnline').textContent = 'closes in ' + mmss(left) + ' if idle'; }

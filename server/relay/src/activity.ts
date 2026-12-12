@@ -260,7 +260,8 @@ export class ActivityLog {
  * clock only; timestamps and a count, never text). `ask`: the model was first asked (our own
  * work before it: prompt, compaction). `token`: its first token of any kind. `textStep`: the
  * model step that began the first word (later than `ask` when tools or earlier steps ran first).
- * `steps`: model steps up to the first word. Null where it never happened.
+ * `steps`: distinct model steps up to the first word (a retried attempt of a step is not another
+ * step). Null where it never happened.
  */
 export interface TurnLegs { ask: number | null; token: number | null; textStep: number | null; steps: number }
 
@@ -289,7 +290,7 @@ export function legStats(turns: Array<{ firstTextMs: number | null; legs?: TurnL
 export function legsLine(stats: LegStats[]): string | undefined {
   const have = stats.filter(s => s.n > 0)
   if (have.length === 0) return undefined
-  return `Where the first word went (p50/p95 ms, ${Math.max(...have.map(s => s.n))} turns): ${have.map(s => `${s.label} ${s.p50Ms}/${s.p95Ms}`).join('; ')}.`
+  return `Where the first word went (p50/p95 ms, up to ${Math.max(...have.map(s => s.n))} turns): ${have.map(s => `${s.label} ${s.p50Ms}/${s.p95Ms}`).join('; ')}.`
 }
 
 export interface ToolStats { name: string; calls: number; failures: number; p50Ms: number; p95Ms: number; errors: Array<{ ref: string; error: string }> }

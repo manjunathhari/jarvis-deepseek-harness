@@ -71,6 +71,8 @@ interface Session {
   closeReason?: CloseReason
   lastHeartbeat: number
   lastInteraction: number
+  /** Dan's last question (J-25): it holds the idle clock off, by at most one idle period past the user's own last use. */
+  lastAsk?: number
   summaryPath?: string
   summary?: string
   /** sha256 of the page token that opened it; the token itself is never kept or logged. */
@@ -259,9 +261,18 @@ export class Board {
 
   private closesIn(s: Session): number {
     const at = this.now()
-    const idleLeft = this.settings.idleSeconds - (at - s.lastInteraction) / 1000
+    const idleLeft = this.settings.idleSeconds - (at - this.idleSince(s)) / 1000
     const graceLeft = this.settings.graceSeconds - (at - s.lastHeartbeat) / 1000
     return Math.max(0, Math.floor(Math.min(idleLeft, graceLeft)))
+  }
+
+  /**
+   * Where the idle clock counts from: the user's last use, or Dan's last question if later, but
+   * never more than one idle period past the user's last use (J-25).
+   */
+  private idleSince(s: Session): number {
+    if (s.lastAsk === undefined || s.lastAsk <= s.lastInteraction) return s.lastInteraction
+    return Math.min(s.lastAsk, s.lastInteraction + this.settings.idleSeconds * 1000)
   }
 
   /** The presence clock: closes the session when heartbeats stop or the user goes idle. */
@@ -270,7 +281,7 @@ export class Board {
     if (s === undefined) return
     const at = this.now()
     if (at - s.lastHeartbeat >= this.settings.graceSeconds * 1000) this.close(s.id, 'no-heartbeat')
-    else if (at - s.lastInteraction >= this.settings.idleSeconds * 1000) this.close(s.id, 'idle')
+    else if (at - this.idleSince(s) >= this.settings.idleSeconds * 1000) this.close(s.id, 'idle')
   }
 
   /** Close: final. Writes the summary and one error-book line. A user close needs the opener's page. */
@@ -328,10 +339,10 @@ export class Board {
     this.tick()
     const s = this.live()
     if (s === undefined) return this.closedAnswer(kind)
-    // Dan asking while the page is still checking in means the user is in a conversation about
-    // it: that counts as use, so the idle clock does not close the board mid-talk (J-25). It
-    // never keeps a board alive without its page: the heartbeat clock still closes it.
-    s.lastInteraction = this.now()
+    // Dan asking while the page is still checking in means the user is likely talking about it:
+    // that holds the idle clock off (J-25), but only for one idle period past the user's own last
+    // click or key, so a page left alone still closes. The heartbeat clock is unchanged.
+    s.lastAsk = this.now()
     this.asking++
     let answer: Awaited<ReturnType<typeof askQuestion>>
     try {
@@ -367,7 +378,9 @@ export class Board {
   /** Why the board is not open, in one sentence, from the last session's close (J-25). */
   closedWhy(): string {
     const s = this.current
-    if (s === undefined || s.closedAt === undefined) return 'the board has not been opened since the relay started.'
+    if (s === undefined) return 'the board has not been opened since the relay started.'
+    // A new board opened while the question ran (the old one was closed): this answer belonged to the old one.
+    if (s.closedAt === undefined) return 'the board this question was for was closed and a new one opened while it was being answered; ask again.'
     const ago = Math.max(0, Math.round((this.now() - s.closedAt) / 60_000))
     const when = ago === 0 ? 'just now' : `${ago} min ago`
     return `the board closed ${when} because ${closeReasonText(s.closeReason, this.settings)}.`
@@ -443,7 +456,8 @@ export class Board {
         id: s.id, openedAt: s.openedAt, closedAt: s.closedAt ?? null, closeReason: s.closeReason ?? null, device: s.device, mine,
         lastHeartbeatAgeSec: Math.floor((at - s.lastHeartbeat) / 1000), lastInteractionAgeSec: Math.floor((at - s.lastInteraction) / 1000),
         idleSeconds: this.settings.idleSeconds, graceSeconds: this.settings.graceSeconds,
-        idleLeftSec: open ? Math.max(0, Math.floor(this.settings.idleSeconds - (at - s.lastInteraction) / 1000)) : 0,
+        idleLeftSec: open ? Math.max(0, Math.floor(this.settings.idleSeconds - (at - this.idleSince(s)) / 1000)) : 0,
+        lastAskAgeSec: s.lastAsk === undefined ? null : Math.floor((at - s.lastAsk) / 1000),
         closesInSec: open ? this.closesIn(s) : 0,
         summaryPath: mine ? (s.summaryPath ?? null) : null,
       },

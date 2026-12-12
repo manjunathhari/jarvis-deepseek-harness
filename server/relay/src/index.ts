@@ -95,6 +95,7 @@ import { cgroupUse } from './cgroup.js'
 import { FIRST_WORD_BUDGET_MS } from './performance.js'
 import { buildChecks } from './health.js'
 import { appStatus, tooOld, type AppInfo } from './app-version.js'
+import { quietCheck, timeoutText } from './quiet-pc.js'
 import { SEED_CASES, isolatedRunner, listRuns, readRun, registerEvalTools, type EvalHandle, type EvalRun } from './eval.js'
 import { ADVERSARY_RULES, registerAdversaryTools } from './adversary.js'
 import { apprenticePrompt, listSkills, registerApprenticeTools } from './apprentice.js'
@@ -158,10 +159,6 @@ interface Client {
   helloSeen?: boolean
 }
 
-/** A PC quiet for longer than this has missed its 15 s ping: check it answers before a window command (J-14). */
-const QUIET_PC_MS = 17_000
-/** How long that quick check waits. */
-const PC_CHECK_MS = 1_500
 const PC_TIMEOUT = 'the PC did not answer in time'
 
 /** How long a stop waits for a new message from the same device while a card is up. */
@@ -179,7 +176,7 @@ interface ActiveTurn {
   received: number
   firstText: number | null
   /** When the model was first asked, its first token, and the step that began the first word (server clock). */
-  legs: { firstStart?: number; firstChunk?: number; stepStart?: number; textStart?: number; steps: number }
+  legs: { firstStart?: number; firstChunk?: number; stepStart?: number; textStart?: number; steps: number; stepKeys: Set<string>; attempts: Set<unknown> }
   /** Dan's reply as streamed, for filing in long-term memory after the turn. */
   reply: string
   endReason: string | undefined
@@ -485,32 +482,25 @@ export function apply(ctx: Context): void {
   const appOf = (c: Client | undefined): AppInfo | undefined =>
     c === undefined || !isOpen(c) ? undefined : { device: c.device, phone: c.phone, ...(c.hello === undefined ? {} : { hello: c.hello }) }
   const appOfKind = (kind: 'pc' | 'phone'): AppInfo | undefined => appOf([...clients.values()].find(c => isOpen(c) && c.phone === (kind === 'phone')))
-  /**
-   * J-14: a PC that has been quiet past its 15 s ping gets one quick check (a window list,
-   * 1.5 s) before a window command, so an open but silent link fails at once and says so,
-   * instead of after the command's 5 s. A PC heard from recently, and a phone, are not checked.
-   * Undefined when the command may go; otherwise the reason it should not.
-   */
+  /** J-14 (quiet-pc.ts): undefined when the command may go to this device; otherwise why not. */
   const pcAnswers = async (target: Client | undefined): Promise<string | undefined> => {
-    if (target === undefined || target.phone || !isOpen(target)) return undefined
-    const quietMs = Date.now() - target.lastSeen
-    if (quietMs < QUIET_PC_MS) return undefined
-    const requestId = randomUUID()
-    const answered = await new Promise<boolean>((resolve) => {
-      deskWaiters.set(requestId, a => resolve(a.ok || a.error !== PC_TIMEOUT))
-      setTimeout(() => { if (deskWaiters.delete(requestId)) resolve(false) }, PC_CHECK_MS).unref()
-      if (!sendTo(target, { v: 1, type: 'desk.command', requestId, op: 'list', args: {} })) { deskWaiters.delete(requestId); resolve(false) }
+    if (target === undefined || !isOpen(target)) return undefined
+    const why = await quietCheck(target, {
+      now: () => Date.now(),
+      sleep: ms => new Promise(resolve => { setTimeout(resolve, ms).unref() }),
+      send: (answered) => {
+        const requestId = randomUUID()
+        deskWaiters.set(requestId, () => answered())
+        if (!sendTo(target, { v: 1, type: 'desk.command', requestId, op: 'list', args: {} })) { deskWaiters.delete(requestId); return undefined }
+        return () => { deskWaiters.delete(requestId) }
+      },
     })
-    if (answered) return undefined
-    const why = `the PC is connected but not answering: nothing heard from it for ${Math.round(quietMs / 1000)} s, and no answer to a quick check in ${PC_CHECK_MS / 1000} s (its app may be frozen or its network stuck). Nothing was sent`
-    ctx.logger.warn(`jarvis-relay: ${target.device}: ${why}`)
+    if (why !== undefined) ctx.logger.warn(`jarvis-relay: ${target.device}: ${why}`)
     return why
   }
-  /** A timeout says how long before it the PC was last heard from, so a slow answer and a dead link read differently. */
-  const timedOut = <T extends { ok: boolean; error?: string }>(r: T, target: Client | undefined): T =>
-    r.ok || r.error !== PC_TIMEOUT || target === undefined
-      ? r
-      : { ...r, error: `${PC_TIMEOUT} (5 s; the PC was last heard from ${Math.max(0, Math.round((Date.now() - target.lastSeen) / 1000))} s ago and its link is still open)` }
+  /** A timeout names the device, its budget and when it was last heard from. */
+  const timedOut = <T extends { ok: boolean; error?: string }>(r: T, target: Client | undefined, timeoutMs: number): T =>
+    r.ok || r.error !== PC_TIMEOUT || target === undefined ? r : { ...r, error: timeoutText(target, timeoutMs, Date.now()) }
 
   // ── window bridge used by the window tools ──────────────────────────────
   const windowAcks = new WindowAcks()
@@ -521,7 +511,6 @@ export function apply(ctx: Context): void {
     openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, kind: w.kind, title: w.title })),
     async command(frame, timeoutMs = 5_000, to) {
       const windowId = frame.windowId
-      const ack = windowAcks.wait(windowId, timeoutMs)
       // A window lives on the device that opened it; later commands for it go there too.
       const owner = openWindows.get(windowId)?.owner
       const asked = fromTarget(to)
@@ -529,20 +518,16 @@ export function apply(ctx: Context): void {
       // Only an app that lists its window kinds is refused one it lacks; a silent (older) app is still asked.
       const app = appOf(target)
       const old = frame.type === 'window.open' && app?.hello !== undefined && !(app.phone && (PC_ONLY_KINDS as readonly string[]).includes(frame.kind)) ? tooOld(app, frame.kind) : undefined
-      if (old !== undefined) {
-        ack.drop()
-        return { ok: false, error: old }
-      }
+      if (old !== undefined) return { ok: false, error: old }
       const quiet = await pcAnswers(target)
-      if (quiet !== undefined) {
-        ack.drop()
-        return { ok: false, error: quiet }
-      }
+      if (quiet !== undefined) return { ok: false, error: quiet }
+      // The command's own time starts now, after the check, so it gets all of it.
+      const ack = windowAcks.wait(windowId, timeoutMs)
       if (!sendTo(target, frame)) {
         ack.drop()
         return { ok: false, error: 'no device is connected' }
       }
-      const result = timedOut(await ack.done, target)
+      const result = timedOut(await ack.done, target, timeoutMs)
       if (result.ok && frame.type === 'window.open') openWindows.set(windowId, { kind: frame.kind, title: frame.title, owner: target?.ws })
       // Sightglass's "trace" reads what happened to each window (surfaces.ts).
       if (frame.type === 'window.open') surfaces.window({ kind: frame.kind, windowId, device: target?.device ?? 'unknown', event: result.ok ? 'opened' : 'refused', ...(result.ok || result.error === undefined ? {} : { detail: result.error }) })
@@ -558,6 +543,12 @@ export function apply(ctx: Context): void {
       return result
     },
     async desk(op, args, timeoutMs = 5_000) {
+      const target = deskTarget()
+      if (target?.phone) return { ok: false, onPhone: true, error: 'the user is on the phone, where windows are full-screen cards and cannot be moved or arranged' }
+      // A list is its own check: it is not checked twice.
+      const quiet = op === 'list' ? undefined : await pcAnswers(target)
+      if (quiet !== undefined) return { ok: false, error: quiet }
+      // The command's own time starts after the check.
       const requestId = randomUUID()
       const answer = new Promise<DeskAnswer>((resolve) => {
         deskWaiters.set(requestId, resolve)
@@ -565,21 +556,11 @@ export function apply(ctx: Context): void {
           if (deskWaiters.delete(requestId)) resolve({ ok: false, error: PC_TIMEOUT })
         }, timeoutMs).unref()
       })
-      const target = deskTarget()
-      if (target?.phone) {
-        deskWaiters.delete(requestId)
-        return { ok: false, onPhone: true, error: 'the user is on the phone, where windows are full-screen cards and cannot be moved or arranged' }
-      }
-      const quiet = await pcAnswers(target)
-      if (quiet !== undefined) {
-        deskWaiters.delete(requestId)
-        return { ok: false, error: quiet }
-      }
       if (!sendTo(target, { v: 1, type: 'desk.command', requestId, op, args })) {
         deskWaiters.delete(requestId)
         return { ok: false, error: 'the PC is offline' }
       }
-      return timedOut(await answer, target)
+      return timedOut(await answer, target, timeoutMs)
     },
     remember(windowId, kind, title) {
       if (!openWindows.has(windowId)) openWindows.set(windowId, { kind, title })
@@ -650,9 +631,11 @@ export function apply(ctx: Context): void {
   const kindOf = (c: Client | undefined): Device | undefined => (isOpen(c) ? (c.phone ? 'phone' : 'pc') : undefined)
   const roomBridge: RoomBridge = {
     windows: bridge,
-    appTooOld: (device) => {
+    appAge: (device) => {
       const c = [...clients.values()].find(x => isOpen(x) && x.phone === (device === 'phone'))
-      return c?.helloSeen === true ? tooOld(appOf(c)) : undefined
+      if (c === undefined || (c.hello === undefined && c.helloSeen !== true)) return { state: 'unknown' }
+      const why = tooOld(appOf(c))
+      return why === undefined ? { state: 'new' } : { state: 'old', why }
     },
     askerDevice: () => kindOf(deskTarget()),
     deviceOf: (windowId) => {
@@ -2121,17 +2104,33 @@ export function apply(ctx: Context): void {
     return agent
   }
 
+  /** A number per agent object, so a fresh conversation's steps are not taken for the old one's (J-26). */
+  const agentNumbers = new WeakMap<object, number>()
+  let agentCount = 0
+  const agentNumber = (a: object): number => {
+    let n = agentNumbers.get(a)
+    if (n === undefined) { n = ++agentCount; agentNumbers.set(a, n) }
+    return n
+  }
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     if (!ownsAgent(agent) || turn === undefined) return
     const at = Date.now()
     turn.lastActivity = at
     // Where the first word goes (J-26): server clock only, timestamps and counts, no text.
-    if (turn.firstText === null) {
-      if (frame.type === 'start') { turn.legs.steps += 1; turn.legs.stepStart = at; turn.legs.firstStart ??= at }
-      else if (frame.type === 'chunk') turn.legs.firstChunk ??= at
-    }
+    // Steps are distinct (agent, turn, step): a retried attempt of one step is not a new step.
+    // A chunk counts only for an attempt that started in this request, so a late frame of a
+    // stopped request cannot move this one's legs.
+    if (frame.type === 'start') {
+      turn.legs.attempts.add(frame.attemptId)
+      if (turn.firstText === null) {
+        turn.legs.stepKeys.add(`${agentNumber(agent)}:${frame.turn}:${frame.step}`)
+        turn.legs.steps = turn.legs.stepKeys.size
+        turn.legs.stepStart = at
+        turn.legs.firstStart ??= at
+      }
+    } else if (frame.type === 'chunk' && turn.firstText === null && turn.legs.attempts.has(frame.attemptId)) turn.legs.firstChunk ??= at
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
-    if (turn.firstText === null) { turn.firstText = at; turn.legs.textStart = turn.legs.stepStart }
+    if (turn.firstText === null) { turn.firstText = at; if (turn.legs.attempts.has(frame.attemptId)) turn.legs.textStart = turn.legs.stepStart }
     if (turn.reply.length < 20_000) turn.reply += frame.chunk.text
     sendTo(turn.client, { v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
   }, { global: true })
@@ -2520,7 +2519,7 @@ export function apply(ctx: Context): void {
     const route = routeOf(chosen, fallback.provider)
     agent.model.select(route)
     model = `${route.provider}/${route.model}`
-    turn = { requestId, origin, client, received: Date.now(), firstText: null, legs: { steps: 0 }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
+    turn = { requestId, origin, client, received: Date.now(), firstText: null, legs: { steps: 0, stepKeys: new Set(), attempts: new Set() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
     const active = turn
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started${size === undefined ? '' : ` (~${size} tokens before)`}: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
@@ -2695,8 +2694,6 @@ export function apply(ctx: Context): void {
     ctx.logger.info(`jarvis-relay: ${device} connected${client.phone ? ' (phone)' : ''}`)
     setTimeout(() => { void syncRound() }, 3_000).unref()
     let lastSeen = Date.now()
-    // An app that has not said hello 10 s after connecting is older than the hello (J-15).
-    setTimeout(() => { client.helloSeen = true }, 10_000).unref()
     const heartbeat = setInterval(() => {
       if (Date.now() - lastSeen > 45_000) {
         client.ownEnd ??= 'silent'
@@ -2708,6 +2705,8 @@ export function apply(ctx: Context): void {
     void (async () => {
       if (handle === undefined) handle = await openSession()
       send({ v: 1, type: 'ready', relayVersion: RELAY_VERSION, dshVersion, sessionId: sessionName, model })
+      // The app says hello when it gets ready: one silent 10 s after that is older than the hello (J-15).
+      setTimeout(() => { client.helloSeen = true }, 10_000).unref()
       sendBrain(client)
       sendHelpers(client)
       sendJeeves(client)

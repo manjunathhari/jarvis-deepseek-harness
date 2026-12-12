@@ -57,6 +57,9 @@ have said. Findings may be used in Dan's answers and shared with Alfred's jobs a
   closes (`idle`), even with heartbeats. The header warns at 3 min and 1 min left. A question
   from Dan (`sightglass_ask`) counts as use too, so the board does not close in the middle of a
   conversation about it; it never keeps a board open without its page (the heartbeat still decides).
+  Dan's questions push the idle close back by at most one idle period past the last click or key,
+  so a board nobody touches still closes (at most 30 min after the last interaction). The header
+  shows both clocks: "your last interaction ... · Dan asked N s ago · closes in ...".
 - **Dan says why it closed.** A question to a closed board answers with the reason and when
   ("the board closed 4 min ago because its page stopped checking in for 90 s ..."), and tells Dan
   to say it once rather than ask again in the same conversation. `sightglass_status` says the same.

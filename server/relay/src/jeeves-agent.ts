@@ -270,7 +270,7 @@ export function startJeeves(host: JeevesHost): JeevesRuntime {
           ...(legsLine(s.legs) === undefined ? [] : [legsLine(s.legs)!]),
           'Tools (calls, failures, p50/p95 ms):',
           ...s.tools.slice(0, 25).map(t => `- ${t.name}: ${t.calls} calls, ${t.failures} failed, ${t.p50Ms}/${t.p95Ms} ms${t.errors.length ? `\n${t.errors.map(e => `    ${e.ref}: ${e.error}`).join('\n')}` : ''}`),
-          s.slowTurns.length ? `Slow requests:\n${s.slowTurns.map(t => `- ${t.ref}: first word ${t.firstTextMs ?? 'never'} ms, total ${t.totalMs} ms${t.legs ? ` (model asked ${t.legs.ask ?? '-'}, first token ${t.legs.token ?? '-'}, first-word step ${t.legs.textStep ?? '-'}, ${t.legs.steps} step${t.legs.steps === 1 ? '' : 's'})` : ''}`).join('\n')}` : 'No slow requests.',
+          s.slowTurns.length ? `Slow requests:\n${s.slowTurns.map(t => `- ${t.ref}: first word ${t.firstTextMs ?? 'never'} ms, total ${t.totalMs} ms${t.legs ? ` (ms after the request: model asked ${t.legs.ask ?? '-'}, first token ${t.legs.token ?? '-'}, first-word step began ${t.legs.textStep ?? '-'}; ${t.legs.steps} model step${t.legs.steps === 1 ? '' : 's'})` : ''}`).join('\n')}` : 'No slow requests.',
           s.corrections.length ? `User corrections:\n${s.corrections.map(c => `- ${c.ref}: "${c.text}"`).join('\n')}` : 'No corrections.',
         ]
         audit({ event: 'tool', tool: 'dan_activity', hours })

@@ -512,7 +512,6 @@ export function readRun(dir: string, name: string): EvalRun | undefined {
   try { return JSON.parse(readFileSync(join(dir, name), 'utf8')) as EvalRun } catch { return undefined }
 }
 
-/** Plain text for Dan: what passed, what did not, what a human should read, and how it compares. */
 /**
  * J-27: a name that matches no case names the closest ones and lists the rest, so a renamed case
  * is one step away. It only suggests: running a case is always the caller's choice.
@@ -532,9 +531,27 @@ export function noMatch(asked: string, ids: readonly string[]): string {
   const shown = rest.slice(0, 30)
   return `No case matches "${asked}".${close.length ? ` Closest: ${close.join(', ')}.` : ''}`
     + `${shown.length ? ` ${close.length ? 'Other cases' : 'Cases'}: ${shown.join(', ')}${rest.length > shown.length ? `, and ${rest.length - shown.length} more` : ''}.` : ''}`
-    + ' Ask the user which one, or run it by its exact name (a unique start like c14 also works).'
+    + ' Ask the user which one; run only the exact id they name.'
 }
 
+/**
+ * J-27: which cases a name picks. An exact id wins; otherwise a start of an id picks a case only
+ * when it is the start of exactly one id. Several matches run nothing and ask which one, so a
+ * case the user did not name is never run. An empty name means every case.
+ */
+export function chooseCases<T extends { id: string }>(cases: readonly T[], asked: string): { chosen: T[] } | { error: string } {
+  const only = asked.trim().toLowerCase()
+  if (only === '') return { chosen: [...cases] }
+  const exact = cases.find(c => c.id === only)
+  if (exact !== undefined) return { chosen: [exact] }
+  const starts = cases.filter(c => c.id.startsWith(only))
+  if (starts.length === 1) return { chosen: starts }
+  if (starts.length === 0) return { error: noMatch(only, cases.map(c => c.id)) }
+  const shown = starts.slice(0, 12).map(c => c.id)
+  return { error: `"${only}" is the start of ${starts.length} cases: ${shown.join(', ')}${starts.length > shown.length ? `, and ${starts.length - shown.length} more` : ''}. Nothing was run. Ask the user which one; run only the exact id they name.` }
+}
+
+/** Plain text for Dan: what passed, what did not, what a human should read, and how it compares. */
 export function reportText(run: EvalRun, before: EvalRun | undefined, broken: string[], duplicates: string[] = []): string {
   const parts: string[] = []
   parts.push(`Eval: ${run.passed} passed, ${run.failed} failed${run.human > 0 ? `, ${run.human} passed the checks but need a human to read` : ''} of ${run.results.length} cases in ${(run.ms / 1000).toFixed(0)} s.`)
@@ -699,9 +716,9 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       seedCases(host.seed, host.dir)
       const { cases, broken, duplicates } = loadCases(host.dir, host.seed.map(c => c.id))
       if (cases.length === 0) return { error: 'There are no eval cases.' }
-      const only = opts.only?.trim().toLowerCase() ?? ''
-      const chosen = only === '' ? cases : cases.filter(c => c.id === only || c.id.startsWith(only))
-      if (chosen.length === 0) return { error: noMatch(only, cases.map(c => c.id)) }
+      const picked = chooseCases(cases, opts.only ?? '')
+      if ('error' in picked) return { error: picked.error }
+      const chosen = picked.chosen
       const limit = Math.max(1, Math.min(MAX_RUN, Math.round(opts.limit ?? MAX_RUN)))
       const list = chosen.slice(0, limit)
       const started = Date.now()
@@ -737,8 +754,8 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       + 'Returns what passed, what failed and why, what a human should read, and how it compares with the last run. '
       + 'Slow: about one short reply per case. Use it only when the user asks for it.',
     parameters: {
-      only: { type: 'string', description: 'Run one case by its id, or every case whose id starts with this.' },
-      limit: { type: 'integer', description: `Run at most this many cases (default all, at most ${MAX_RUN}).` },
+      only: { type: 'string', description: 'Run the one case the user named: its exact id, or a start of it that fits only that case (e.g. "c06"). Never a case the user did not name.' },
+      limit: { type: 'integer', description: `Only when the user asked for a number of cases: run the first this many (default all, at most ${MAX_RUN}).` },
     },
     output,
     async execute(args: { only?: string; limit?: number }, exec) {

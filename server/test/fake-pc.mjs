@@ -1222,7 +1222,7 @@ if (process.env.EXPECT_MORNING) {
     // sends no client.hello, so it reads as older than 10 Dec and Dan names the update (J-15).
     const started = Date.now()
     const old = await turn(c, 'pop the weather out')
-    assert.match(old.reply, /did not confirm: the PC app does not report its build, so it is older than 10 Dec: the user should update it/)
+    assert.match(old.reply, /did not confirm: the PC app does not report its build: it is older than 10 Dec \(or its hello was not accepted\), so the user should probably update it/)
     assert.ok(Date.now() - started < 9_000)
   })
 
