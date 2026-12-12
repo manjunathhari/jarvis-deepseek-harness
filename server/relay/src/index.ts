@@ -99,6 +99,7 @@ import { missionDueLinesFrom, missionPrompt, registerMissionTools } from './miss
 import { registerHistoryTools } from './history.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 import { LIST_OPEN_LINE, Listing, NOTED_MARK, VOICE_TURN_RULES, finishNow, readBackRequest } from './listing.js'
+import { railFrame, railOpen, type RailOpenPanel } from './rail.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -459,12 +460,13 @@ export function apply(ctx: Context): void {
   const bridge: WindowBridge = {
     connected: () => deskTarget() !== undefined,
     openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, kind: w.kind, title: w.title })),
-    async command(frame, timeoutMs = 5_000) {
+    async command(frame, timeoutMs = 5_000, to) {
       const windowId = frame.windowId
       const ack = windowAcks.wait(windowId, timeoutMs)
       // A window lives on the device that opened it; later commands for it go there too.
       const owner = openWindows.get(windowId)?.owner
-      const target = owner !== undefined ? clients.get(owner) : deskTarget()
+      const asked = to as Client | undefined
+      const target = owner !== undefined ? clients.get(owner) : isOpen(asked) ? asked : deskTarget()
       if (!sendTo(target, frame)) {
         ack.drop()
         return { ok: false, error: 'no device is connected' }
@@ -868,6 +870,8 @@ export function apply(ctx: Context): void {
 
   // ── the error book: what went wrong on the server, the PC and the phone (docs/errors.md) ──
   let errorBook: ErrorBook | undefined
+  /** The Errors panel's address, once it is served (the quick-access rail opens it). */
+  let errorsPanelAddress = (): string | undefined => undefined
   let linkLog: LinkLog | undefined
   let errorBookOffLogged = false
   if (process.env.JARVIS_ERRORS !== '0') {
@@ -908,6 +912,7 @@ export function apply(ctx: Context): void {
       registerErrorTools(ctx, { isDan: agent => ownsAgent(agent), book })
       // The Errors panel: a read-only page on the admin screen (docs/errors.md).
       const panel = registerErrorsPanel(ctx, () => errorBook, () => linkLog)
+      errorsPanelAddress = () => panel.address()
       registerErrorsPanelTool(ctx, { isDan: agent => ownsAgent(agent), address: () => panel.address() })
       if (linkLog !== undefined) registerLinkTool(ctx, { isDan: agent => ownsAgent(agent), log: linkLog })
       process.stdout.write(`jarvis-relay: error book on (${book.path})\n`)
@@ -1320,7 +1325,7 @@ export function apply(ctx: Context): void {
       address: () => page.address(),
     })
     ctx.effect(() => () => { board?.dispose(); journal?.dispose() })
-    return { on: board !== undefined }
+    return { on: board !== undefined, address: (): string | undefined => page.address() }
   })()
   // Performance numbers from the activity log (docs/performance.md). Off with JARVIS_PERFORMANCE=0.
   const performanceOn = process.env.JARVIS_PERFORMANCE !== '0'
@@ -1660,25 +1665,59 @@ export function apply(ctx: Context): void {
   /** Set by the user's "New conversation" or a reopen; applied when Dan's next turn starts. */
   let pendingSwitch: { why: 'new' | 'reopen'; title: string; note: string } | undefined
   /** Open an artefact on the device that tapped it, at its latest version (earlier ones go along). */
-  async function showOnDevice(client: Client, artifactId: string): Promise<boolean> {
+  async function showOnDevice(client: Client, artifactId: string): Promise<string | undefined> {
     const r = artifacts.get(artifactId)
-    if (!r) return false
+    if (!r) return undefined
     const open = r.windowId !== undefined ? openWindows.get(r.windowId) : undefined
     if (r.windowId !== undefined && open !== undefined && open.owner === client.ws) {
       const res = await bridge.command(updateFrame(r, r.windowId), 8_000)
-      if (res.ok) return true
+      if (res.ok) return r.windowId
     }
     const windowId = `w-${randomUUID().slice(0, 8)}`
     const ack = windowAcks.wait(windowId, 10_000)
     const frame = openFrame(r, windowId)
-    if (!sendTo(client, frame)) { ack.drop(); return false }
+    if (!sendTo(client, frame)) { ack.drop(); return undefined }
     const result = await ack.done
     if (result.ok) {
       openWindows.set(windowId, { kind: 'artifact', title: r.title, owner: client.ws })
       artifacts.setWindow(r.artifactId, windowId)
     }
     surfaces.window({ kind: 'artifact', windowId, device: client.device, event: result.ok ? 'opened' : 'refused', ...(result.ok || result.error === undefined ? {} : { detail: result.error }) })
-    return result.ok
+    return result.ok ? windowId : undefined
+  }
+
+  // ── the quick-access rail (docs/quick-rail.md) ───────────────────────────
+  const railSources = {
+    board: () => sightglass.address(),
+    errors: () => errorsPanelAddress(),
+    errorClasses: () => errorBook?.newClassKeys() ?? [],
+    jeeves: () => jeeves?.rail(),
+  }
+  let lastRail = ''
+  /** The rail's addresses and badges: to one device as it connects, or to all when they change. */
+  const sendRail = (to?: Client): void => {
+    if (to === undefined && clients.size === 0) return
+    const frame = railFrame(railSources)
+    const text = JSON.stringify(frame)
+    if (to !== undefined) { sendTo(to, frame); return }
+    if (text === lastRail) return
+    lastRail = text
+    broadcast(frame)
+  }
+  {
+    const timer = setInterval(() => sendRail(), 20_000)
+    timer.unref()
+    ctx.effect(() => () => clearInterval(timer))
+  }
+  async function onRailOpen(client: Client, panel: RailOpenPanel): Promise<void> {
+    const answer = await railOpen(panel, {
+      // The room opens on the device that tapped; only this one window.open is sent there.
+      openRoom: () => roomOps.show(client.phone ? 'phone' : 'pc', undefined, { to: client }),
+      showArtifact: id => showOnDevice(client, id),
+      jeeves: () => jeeves?.rail(),
+    })
+    ctx.logger.info(`jarvis-relay: ${client.device} opened ${panel} from the rail${answer.ok ? '' : ` (failed: ${answer.message ?? ''})`}`)
+    sendTo(client, answer)
   }
   async function onTray(client: Client, frame: Extract<ClientFrame, { type: 'tray.do' }>): Promise<void> {
     // Whatever changes is broadcast at once below; a change already waiting goes out with it.
@@ -2547,6 +2586,7 @@ export function apply(ctx: Context): void {
       sendMorning(client)
       sendReminders(client)
       send(trayFrame())
+      sendRail(client)
       // Reminders that came due while no device was connected go out now, marked late.
       void reminderClock.check(true)
       // An approval card still open for this device (it went away while the card was up), and
@@ -2791,6 +2831,14 @@ export function apply(ctx: Context): void {
           if (r.error !== undefined) ctx.logger.warn(`jarvis-relay: error book: ${r.error}`)
           if (r.bookOff && !errorBookOffLogged) { errorBookOffLogged = true; ctx.logger.warn('jarvis-relay: error reports from devices are acknowledged but not kept: the error book is off') }
           if (r.ids.length > 0) send({ v: 1, type: 'errors.ack', ids: r.ids })
+          sendRail()
+          return
+        }
+        case 'rail.open': {
+          void onRailOpen(client, frame.panel).catch((error) => {
+            ctx.logger.warn(`jarvis-relay: rail ${frame.panel}: ${errorText(error)}`)
+            sendTo(client, { v: 1, type: 'rail.opened', panel: frame.panel, ok: false, message: 'That did not open.' })
+          })
           return
         }
         case 'history.get': {

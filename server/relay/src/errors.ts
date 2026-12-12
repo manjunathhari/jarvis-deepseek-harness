@@ -197,6 +197,7 @@ export class ErrorBook {
         PRIMARY KEY (key, day, source));
       CREATE TABLE IF NOT EXISTS book_cursors (file TEXT PRIMARY KEY, offset INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS book_meta (key TEXT PRIMARY KEY, value TEXT);
+      CREATE INDEX IF NOT EXISTS book_classes_first ON book_classes (first_at);
     `)
     this.importLegacy()
   }
@@ -442,6 +443,17 @@ export class ErrorBook {
       const delClass = this.db.prepare('DELETE FROM book_classes WHERE key = ?')
       for (const r of old) { delDays.run(String(r.key)); delClass.run(String(r.key)) }
     }
+  }
+
+  /**
+   * The keys of the classes first seen in the last `days`, newest first (at most `max`): the
+   * quick-access rail's Errors badge counts the ones a device has not seen since it last
+   * opened the panel (docs/quick-rail.md).
+   */
+  newClassKeys(days = 14, max = 99): string[] {
+    const since = this.now() - days * 24 * HOUR_MS
+    const rows = this.db.prepare('SELECT key FROM book_classes WHERE first_at >= ? ORDER BY first_at DESC, key LIMIT ?').all(since, max) as Row[]
+    return rows.map(r => String(r.key))
   }
 
   /** Counts for health_check: entries and classes in the last `hours`, and the worst of them. */

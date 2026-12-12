@@ -5,6 +5,7 @@
   <title>Jarvis</title>
   <link rel="stylesheet" href="orb.css">
   <link rel="stylesheet" href="tray.css">
+  <link rel="stylesheet" href="rail.css">
 </head>
 <body>
   <main class="app mode-normal idle" id="app">
@@ -99,6 +100,11 @@
             <label class="check"><input type="checkbox" id="files-paused"> Pause Dan's file access</label>
             <label class="check"><input type="checkbox" id="files-sync"> Keep in sync with the phone's Dan folder</label>
             <div class="setup-note" id="files-note"></div>
+          </fieldset>
+          <fieldset class="brain" id="conversation-settings">
+            <div class="card-title sub">Conversation</div>
+            <label class="check"><input type="checkbox" id="rail-shown"> Show the quick-access buttons (Morning Room, Jeeves, Board, Errors) on the right</label>
+            <div class="setup-note">Kept on this PC only.</div>
           </fieldset>
           <fieldset class="brain">
             <div class="card-title sub">Chat on this PC</div>
@@ -300,6 +306,7 @@
   <script src="chat-store.js"></script>
   <script src="card-voice.js"></script>
   <script src="tray.js"></script>
+  <script src="rail.js"></script>
   <script src="orb.js"></script>
   <script src="jeeves.js"></script>
   <script src="morning-settings.js"></script>

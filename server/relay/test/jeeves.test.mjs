@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  Backlog, DEFAULT_SETTINGS, HORIZON_SEED, JeevesSettingsStore, Reflections, applySettings, checkBrief, costOf, jeevesWritePath, parsePrices, renderBrief, renderScorecard, similarity, suspectInjection,
+  Backlog, DEFAULT_SETTINGS, HORIZON_SEED, JeevesSettingsStore, Reflections, applySettings, checkBrief, costOf, jeevesWritePath, parsePrices, renderBrief, renderScorecard, similarity, suspectInjection, undecidedCount,
 } from '../src/jeeves.ts'
 import { TurnLog } from '../src/activity.ts'
 
@@ -301,4 +301,25 @@ test('turn excerpts: short, redacted, citable, kept 14 days', () => {
   now += 15 * 86_400_000
   log.prune()
   assert.equal(log.get('turn:2026-12-07#1'), undefined, 'gone after 14 days')
+})
+
+test('the rail\'s Jeeves badge counts what waits on the user: raised ideas, and reflections a brief showed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jv-'))
+  const b = new Backlog(dir)
+  const refl = new Reflections(dir)
+  const count = () => undecidedCount(b.all(), refl.all())
+  b.add(check({ ideas: [idea(), idea({ what: 'Retry the phone folder once before giving up' })] }).ideas, '2026-12-12')
+  refl.add(check({}).reflection, '2026-12-12')
+  assert.equal(count(), 0, 'nothing shown yet: no idea raised, the reflection is still new')
+  // The meeting raises J-1 and picks R-1 for the brief (jeeves-agent.ts sets it 'raised').
+  b.raise('J-1', '2026-12-12')
+  refl.setStatus('R-1', 'raised', '2026-12-12')
+  assert.equal(count(), 2, 'one idea and one reflection wait on a yes or no')
+  // The user decides: approved, rejected, parked or adopted no longer wait.
+  b.setStatus('J-1', 'rejected', '2026-12-12', 'not now')
+  refl.setStatus('R-1', 'adopted', '2026-12-12')
+  assert.equal(count(), 0)
+  b.raise('J-2', '2026-12-13')
+  b.setStatus('J-2', 'parked', '2026-12-13', 'later')
+  assert.equal(count(), 0, 'parked is a decision')
 })

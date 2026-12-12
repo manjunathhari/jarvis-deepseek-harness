@@ -29,7 +29,7 @@ import type { AlfredRuntime } from './alfred-link.js'
 import type { ArtifactStore } from './artifacts.js'
 import {
   Backlog, DAN_SETUP, DEFAULT_SOURCES, HORIZON_SEED, HORIZON_TOPICS, JeevesSettingsStore, MAX_FIXES, Reflections, SOURCE_KINDS, TOPICS, TOPIC_LABELS, checkBrief, describeSettings, jeevesWritePath,
-  costOf, parsePrices, readText, renderBrief, renderScorecard, suspectInjection, writeFileAtomic,
+  costOf, parsePrices, readText, renderBrief, renderScorecard, suspectInjection, undecidedCount, writeFileAtomic,
   type BriefDoc, type Decision, type Evidence, type Horizon, type Idea, type Reflection, type ScoreRow, type SettingsChange,
 } from './jeeves.js'
 import { Scheduler, WEEKDAYS, localDate, localParts, shiftTime } from './scheduler.js'
@@ -67,6 +67,11 @@ export interface JeevesRuntime {
   /** The settings frame for the orb and the phone. */
   frame(): { meetingTime: string; budgetMinutes: number; budgetUsd: number; topics: Record<string, boolean>; scorecardDay: number; paused: boolean; timeZone: string; zone: string; next?: string; last?: string }
   update(change: SettingsChange): void
+  /**
+   * For the quick-access rail (docs/quick-rail.md): the latest brief's artifact, and how many
+   * ideas and reflections wait on the user's yes or no (raised with them, still new).
+   */
+  rail(): { undecided: number; briefArtifactId?: string; briefDate?: string }
 }
 
 const ok = {
@@ -736,6 +741,9 @@ Then call submit_brief: FIX (at most ${MAX_FIXES} ideas with evidence, or nothin
   host.activity.prune()
 
   // ── Dan's tools ──────────────────────────────────────────────────────────
+  /** The briefs written so far, oldest first (DATE.md, then DATE-2.md for a second meeting). */
+  const briefNames = (): string[] => existsSync(join(dir, 'briefs')) ? readdirSync(join(dir, 'briefs')).filter(f => /^\d{4}-\d{2}-\d{2}(-\d+)?\.md$/.test(f))
+    .sort((a, b) => a.slice(0, 10).localeCompare(b.slice(0, 10)) || (Number(a.slice(11, -3)) || 1) - (Number(b.slice(11, -3)) || 1)) : []
   const onlyDan = { ok: false, message: 'Only Dan can use this.' }
   const today = () => localDate(zone(), Date.now())
 
@@ -746,8 +754,7 @@ Then call submit_brief: FIX (at most ${MAX_FIXES} ideas with evidence, or nothin
     output: ok,
     async execute(args, exec) {
       if (!host.isDan(exec.agent)) return onlyDan
-      const list = existsSync(join(dir, 'briefs')) ? readdirSync(join(dir, 'briefs')).filter(f => /^\d{4}-\d{2}-\d{2}(-\d+)?\.md$/.test(f))
-        .sort((a, b) => a.slice(0, 10).localeCompare(b.slice(0, 10)) || (Number(a.slice(11, -3)) || 1) - (Number(b.slice(11, -3)) || 1)) : []
+      const list = briefNames()
       const wanted = args.date && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : undefined
       const date = wanted ? list.filter(f => f.startsWith(wanted)).at(-1)?.slice(0, -3) ?? wanted : list.at(-1)?.slice(0, -3)
       if (!date) return { ok: false, message: 'Jeeves has not written a brief yet. "Meet Jeeves" runs one now.' }
@@ -1035,5 +1042,12 @@ Then call submit_brief: FIX (at most ${MAX_FIXES} ideas with evidence, or nothin
     settings, scheduler, frame,
     owns: agent => agents.has(agent),
     update(change) { settings.update(change); audit({ event: 'settings', change, via: 'orb' }) },
+    rail() {
+      const undecided = undecidedCount(backlog.all(), reflections.all())
+      const date = briefNames().at(-1)?.slice(0, -3)
+      const art = date === undefined ? undefined : arts[`brief:${date}`]
+      const live = art !== undefined && host.artifacts.get(art) !== undefined
+      return { undecided, ...(live ? { briefArtifactId: art, briefDate: date } : {}) }
+    },
   }
 }

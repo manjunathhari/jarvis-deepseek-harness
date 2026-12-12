@@ -28,7 +28,11 @@ export const PHONE_NOTHING_TO_ARRANGE = 'Nothing to do: the user is on the phone
 export interface WindowBridge {
   connected(): boolean
   openWindows(): Array<{ windowId: string; kind: string; title: string }>
-  command(frame: WindowFrame, timeoutMs?: number): Promise<{ ok: boolean; error?: string }>
+  /**
+   * to: the device to open a new window on (the relay's own handle for a connected device), when
+   * the caller knows it, as a tap on the quick-access rail does. Otherwise the asking device or the PC.
+   */
+  command(frame: WindowFrame, timeoutMs?: number, to?: object): Promise<{ ok: boolean; error?: string }>
   /** Ask the PC's window manager to act on Jarvis's own windows. */
   desk(op: DeskOp, args: Record<string, unknown>, timeoutMs?: number): Promise<DeskAnswer>
   /** Note a window the PC reports that the relay had lost track of. */

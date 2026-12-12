@@ -277,6 +277,7 @@ const tray = window.DanTray.create({
   findLine: (id) => messages.find((m) => m.id === id)?.el,
   host: app, button: $('tray-btn'), titleEl: $('conv-title'), invoke, edgeSwipe: true,
   toast: (t) => toast(t),
+  onState: () => railCover(),
   onConversation: (id) => { if (switchConversation(id)) syncChat(); },
   // A card already on this phone comes forward; the server brings it (or a new card) to the latest version.
   openArtifact: (item) => {
@@ -285,6 +286,31 @@ const tray = window.DanTray.create({
   },
 });
 window.danTray = tray;
+
+// ── the quick-access rail (rail.js, docs/quick-rail.md): places to go, on the right ──
+const rail = window.DanRail.create({
+  host: app, invoke, longPress: true, gutter: app, edge: app, settingsBox: $('rail-shown'),
+  // Just under the header (the conversation's name), always above the message box.
+  top: () => ($('conv-title').offsetHeight ? $('conv-title') : document.querySelector('.topbar')),
+  bottom: $('chat-box'),
+  toast: (t) => toast(t),
+  copy: (t) => copyText(t, 'Address copied'),
+  // Morning Room and Jeeves come up as full-screen cards; tapping the button again goes back to the chat.
+  showWindow: (id) => { if (notes.has(id)) openSheet(id); },
+  isShowing: (id) => sheetOpen && currentId === id && notes.has(id),
+  hideWindow: () => hideSheet(),
+});
+window.danRail = rail;
+/** A window card covers the chat (only the active button stays); Settings, the viewer or the tray hide the rail. */
+function railCover() {
+  const r = window.danRail;
+  if (!r) return;
+  const all = !$('setup').hidden || !$('viewer').hidden || window.danTray?.isOpen === true;
+  r.setCovered(all ? 'all' : sheetOpen ? 'panel' : 'none');
+  r.refresh();
+}
+new MutationObserver(railCover).observe($('setup'), { attributes: true, attributeFilter: ['hidden'] });
+new MutationObserver(railCover).observe($('viewer'), { attributes: true, attributeFilter: ['hidden'] });
 
 $('chat-clear').addEventListener('click', () => {
   DanChat.clear(chat);
@@ -438,6 +464,10 @@ listen('jarvis-frame', ({ payload: f }) => {
       break;
     case 'tray':
       tray.onFrame(f);
+      break;
+    case 'rail':
+    case 'rail.opened':
+      rail.onFrame(f);
       break;
     case 'settings':
       showBrain(f);
@@ -864,6 +894,7 @@ function showHeader() {
   const i = Math.max(0, list.indexOf(currentId));
   $('note-title').textContent = notes.get(list[i])?.title ?? '';
   $('note-pos').textContent = `${i + 1}/${list.length}`;
+  railCover();
 }
 function goTo(id, smooth = false) {
   const n = notes.get(id);
@@ -888,6 +919,7 @@ function renderChrome() {
   if (currentId && !notes.has(currentId)) currentId = ids()[0] ?? null;
   $('note-sheet').hidden = !sheetOpen;
   showHeader();
+  railCover();
 }
 function openSheet(id = currentId ?? ids().at(-1)) {
   if (!id) return;

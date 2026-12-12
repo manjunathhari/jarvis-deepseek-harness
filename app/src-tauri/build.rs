@@ -27,6 +27,7 @@ fn main() {
             "review_spoken",
             "chat_history",
             "tray_action",
+            "rail_open",
             "report_error",
             "net_changed",
             "open_admin",

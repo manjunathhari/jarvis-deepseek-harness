@@ -3,6 +3,7 @@
 import type { Where } from './place.ts'
 import type { NotifyKind } from './notifications.ts'
 import type { Tray } from './conversations.ts'
+import { RAIL_OPEN_PANELS, type RailFrame, type RailOpened, type RailOpenPanel } from './rail.ts'
 
 export const PROTOCOL_VERSION = 1 as const
 
@@ -31,6 +32,8 @@ export type ClientFrame =
   | { v: 1; type: 'history.get'; afterSeq?: number; limit?: number; conversationId?: string }
   /** The artefact tray (docs/conversations.md): only the user's taps send these. */
   | { v: 1; type: 'tray.do'; action: TrayAction; conversationId?: string; artifactId?: string; title?: string }
+  /** The quick-access rail (docs/quick-rail.md): the user tapped Morning Room or Jeeves. */
+  | { v: 1; type: 'rail.open'; panel: RailOpenPanel }
   /** Errors the device kept (a crash, a page error, a refused link), sent when the link is up (docs/errors.md). */
   | { v: 1; type: 'errors.report'; entries: DeviceError[] }
   | RoomEventFrame
@@ -271,6 +274,9 @@ export type ServerFrame =
   | { v: 1; type: 'history'; lines: HistoryLine[]; latestSeq: number; reset: boolean; pending: PendingItem[]; conversationId?: string }
   /** The current conversation's tray, and the earlier conversations (conversations.ts). */
   | ({ v: 1; type: 'tray' } & Tray)
+  /** The quick-access rail's addresses and badges, and the answer to a rail.open (rail.ts). */
+  | RailFrame
+  | RailOpened
   | { v: 1; type: 'window.close'; windowId: string }
   /** The error book kept these entries of an errors.report: the device may forget them. */
   | { v: 1; type: 'errors.ack'; ids: string[] }
@@ -490,6 +496,11 @@ export function parseClientFrame(raw: string): ClientFrame {
         ...(art === undefined ? {} : { artifactId: art as string }),
         ...(title === undefined ? {} : { title: title as string }),
       }
+    }
+    case 'rail.open': {
+      for (const k of Object.keys(f)) if (!['v', 'type', 'panel'].includes(k)) throw new Error('invalid rail.open')
+      if (!(RAIL_OPEN_PANELS as readonly unknown[]).includes(f.panel)) throw new Error('invalid rail.open')
+      return { v: 1, type: 'rail.open', panel: f.panel as RailOpenPanel }
     }
     case 'errors.report':
       return { v: 1, type: 'errors.report', entries: parseErrorEntries(f.entries) }

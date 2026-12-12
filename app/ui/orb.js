@@ -333,6 +333,25 @@ const tray = window.DanTray.create({
   },
 });
 window.danTray = tray;
+
+// ── the quick-access rail (rail.js, docs/quick-rail.md): a strip inside the chat column's right
+// edge in the full view, the same buttons, badges and selected state as the phone. ──
+const rail = window.DanRail.create({
+  host: app, invoke, gutter: $('chat'), edge: $('chat'), top: $('chat-head'), bottom: $('chat-box'),
+  settingsBox: $('rail-shown'), focusAgain: true,
+  toast: (t) => note(t, true),
+  copy: (t) => navigator.clipboard.writeText(t).then(() => note('Address copied'), () => note('Copy did not work: select the address instead', true)),
+  // Morning Room and Jeeves open in their own windows: selected while the window is open.
+  showWindow: (id) => invoke('orb_focus_window', { windowId: id }).catch(() => {}),
+  isShowing: (id) => taskWindows.some((w) => w.windowId === id),
+});
+window.danRail = rail;
+/** The strip is there only while the chat column is (the full view, chat open). */
+function railCover() {
+  const open = mode === 'max' && (prefs.chat?.state === 'open' || prefs.chat?.state === 'expanded');
+  rail.setCovered(open ? 'none' : 'all');
+  requestAnimationFrame(() => rail.place());
+}
 /** Put the tray in the layout for this view. */
 function trayForMode(next) {
   app.style.setProperty('--tray-top', `${document.querySelector('.topbar')?.getBoundingClientRect().height || 0}px`);
@@ -470,6 +489,10 @@ listen('jarvis-frame', ({ payload: f }) => {
     case 'tray':
       tray.onFrame(f);
       break;
+    case 'rail':
+    case 'rail.opened':
+      rail.onFrame(f);
+      break;
     case 'settings':
       showBrain(f);
       break;
@@ -589,6 +612,7 @@ function applyMode(next) {
   orbEl.title = next === 'mini' ? 'Click to open, double-click to maximize, drag to move' : '';
   if (next === 'max') applyChat();
   trayForMode(next);
+  railCover();
 }
 
 /** Fade out, let Rust resize and place the window, fade back in (~300 ms). */
@@ -837,6 +861,7 @@ function applyChat() {
   $('chat-fab').hidden = state !== 'hidden';
   $('chat-expand').title = state === 'expanded' ? 'Back to the side' : 'Fill the view';
   for (const b of $('dockmenu').querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.dock === dock));
+  if (window.danRail) railCover();
 }
 window.addEventListener('resize', () => { if (mode === 'max') applyChat(); });
 
@@ -924,6 +949,7 @@ head.addEventListener('pointercancel', endDockDrag);
 // ── windows Jarvis opened, shown in the maximized view ───────────────────
 function showWindows(list) {
   taskWindows = list;
+  window.danRail?.refresh();
   const tasks = $('tasks');
   tasks.replaceChildren(...list.map((w) => {
     const b = document.createElement('button');

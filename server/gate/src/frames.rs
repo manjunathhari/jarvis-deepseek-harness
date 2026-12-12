@@ -50,6 +50,7 @@ pub enum ClientFrame {
     RoomEvent,
     HistoryGet,
     TrayDo,
+    RailOpen,
     ErrorsReport,
     NotifyAck,
     ClientHello,
@@ -356,6 +357,13 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
                 return Err(format!("tray.do {action} is missing its id"));
             }
             Ok(ClientFrame::TrayDo)
+        }
+        // The quick-access rail (docs/quick-rail.md): the user tapped Morning Room or Jeeves.
+        // The board and the Errors panel are never opened by the server, so they are not here.
+        "rail.open" => {
+            only_keys(obj, &["v", "type", "panel"])?;
+            obj.get("panel").and_then(Value::as_str).filter(|p| RAIL_OPEN_PANELS.contains(p)).ok_or("rail.open panel must be morning or jeeves")?;
+            Ok(ClientFrame::RailOpen)
         }
         // Errors the device kept (a crash, a failed page, a lost link), sent when the link is up.
         "errors.report" => {
@@ -804,7 +812,59 @@ const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
+    "rail", "rail.opened",
 ];
+
+const RAIL_OPEN_PANELS: &[&str] = &["morning", "jeeves"];
+const MAX_RAIL_CLASSES: usize = 99;
+const MAX_RAIL_ADDRESS: usize = 512;
+
+/// An http(s) address with URL-safe characters only (the rail shows it or opens it as one argument).
+fn rail_address(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_str).is_some_and(|a| {
+        a.len() <= MAX_RAIL_ADDRESS
+            && (a.starts_with("https://") || a.starts_with("http://"))
+            && a.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b))
+    })
+}
+
+/// The rail (`rail`): two addresses, class keys and a count. Never content.
+fn check_rail(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "board", "errors", "errorClasses", "jeeves"])?;
+    for key in ["board", "errors"] {
+        if obj.contains_key(key) && !rail_address(obj.get(key)) {
+            return Err(format!("rail {key} must be an http(s) address"));
+        }
+    }
+    let keys = obj.get("errorClasses").and_then(Value::as_array).ok_or("rail errorClasses must be a list")?;
+    if keys.len() > MAX_RAIL_CLASSES || keys.iter().any(|k| !k.as_str().is_some_and(|k| !k.is_empty() && k.len() <= 32 && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))) {
+        return Err("rail errorClasses must be class keys".into());
+    }
+    if let Some(j) = obj.get("jeeves") {
+        let j = j.as_object().ok_or("rail jeeves must be an object")?;
+        only_keys(j, &["undecided", "brief"])?;
+        if !j.get("undecided").and_then(Value::as_u64).is_some_and(|n| n <= 999) || !j.get("brief").is_some_and(Value::is_boolean) {
+            return Err("rail jeeves needs undecided (0-999) and brief".into());
+        }
+    }
+    Ok(())
+}
+
+/// The answer to a rail.open: which window it opened, or a short reason.
+fn check_rail_opened(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "panel", "ok", "windowId", "message"])?;
+    obj.get("panel").and_then(Value::as_str).filter(|p| RAIL_OPEN_PANELS.contains(p)).ok_or("rail.opened panel must be morning or jeeves")?;
+    if !obj.get("ok").is_some_and(Value::is_boolean) {
+        return Err("rail.opened needs ok".into());
+    }
+    if obj.get("windowId").is_some_and(|w| !w.as_str().is_some_and(|w| w.starts_with("w-") && w.len() <= 64 && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))) {
+        return Err("rail.opened windowId is not a window id".into());
+    }
+    if obj.get("message").is_some_and(|m| !m.as_str().is_some_and(|m| m.chars().count() <= 240)) {
+        return Err("rail.opened message is at most 240 characters".into());
+    }
+    Ok(())
+}
 
 const MAX_HISTORY_LINES: u64 = 300;
 const TRAY_ACTIONS: &[&str] = &["get", "new", "open", "rename", "delete", "restore", "show"];
@@ -999,6 +1059,14 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         "tray" => {
             check_tray(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        "rail" => {
+            check_rail(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        "rail.opened" => {
+            check_rail_opened(obj)?;
             Ok(ServerFrame::Other)
         }
         // The brain kept these errors: the device may forget them.
@@ -1591,6 +1659,27 @@ mod tests {
         assert_eq!(check_server(r#"{"v":1,"type":"errors.ack","ids":["e1","e2"]}"#), Ok(ServerFrame::Other));
         assert!(check_server(r#"{"v":1,"type":"errors.ack","ids":[1]}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"errors.ack","ids":["e1"],"text":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn rail_frames() {
+        assert_eq!(check_client(r#"{"v":1,"type":"rail.open","panel":"morning"}"#), Ok(ClientFrame::RailOpen));
+        assert_eq!(check_client(r#"{"v":1,"type":"rail.open","panel":"jeeves"}"#), Ok(ClientFrame::RailOpen));
+        // The board and the Errors panel are never opened by the server.
+        assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"board"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"errors"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"morning","url":"https://x"}"#).is_err());
+        let ok = r#"{"v":1,"type":"rail","board":"https://b.tail1.ts.net/jarvis-sightglass/","errors":"https://b.tail1.ts.net/jarvis-errors/panel","errorClasses":["a1b2c3d4e5f6"],"jeeves":{"undecided":2,"brief":true}}"#;
+        assert_eq!(check_server(ok), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"rail","errorClasses":[]}"#), Ok(ServerFrame::Other));
+        assert!(check_server(&ok.replace("https://b.tail1.ts.net/jarvis-sightglass/", "javascript:alert(1)")).is_err());
+        assert!(check_server(&ok.replace("a1b2c3d4e5f6", "<b>")).is_err());
+        assert!(check_server(&ok.replace("\"undecided\":2", "\"undecided\":2000")).is_err());
+        assert!(check_server(r#"{"v":1,"type":"rail","errorClasses":[],"content":"x"}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"rail.opened","panel":"jeeves","ok":true,"windowId":"w-ab12cd34"}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"rail.opened","panel":"morning","ok":false,"message":"The Morning Room did not open."}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"rail.opened","panel":"board","ok":true}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"rail.opened","panel":"jeeves","ok":true,"windowId":"x/../y"}"#).is_err());
     }
 
     #[test]

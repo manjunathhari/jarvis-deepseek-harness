@@ -168,6 +168,9 @@ pub(crate) struct Shared {
     link_kick: Notify,
     /// The admin screen's current login link, as the server last sent it.
     admin_url: Mutex<Option<String>>,
+    /// The Errors panel's address, as the server last sent it in the `rail` frame. The page
+    /// only learns that there is one; the quick-access rail asks the app to open it.
+    errors_url: Mutex<Option<String>>,
 }
 
 fn now_ms() -> u64 {
@@ -467,6 +470,51 @@ fn open_admin(app: AppHandle) -> Result<(), String> {
         .ok_or_else(|| "Connect to Dan first.".to_string())?;
     if !is_tailnet_url(&url) {
         return Err("The admin screen isn't on a Tailscale address, so I won't open it on the phone.".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| format!("I couldn't open the browser: {e}"))
+}
+
+/// An http(s) link with only URL-safe characters (the rail's addresses), at most 512 long.
+fn is_rail_url(url: &str) -> bool {
+    url.len() <= 512
+        && (url.starts_with("https://") || url.starts_with("http://"))
+        && url.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b))
+}
+
+/// The quick-access rail (docs/quick-rail.md): Morning Room and Jeeves ask the server to open
+/// what already exists on this device (answered by `rail.opened`); Errors opens the Errors
+/// panel's address in the browser, the address the server last sent, never one from the page.
+/// There is no Board here: the board is only ever opened by the user, from its address.
+#[tauri::command]
+fn rail_open(app: AppHandle, panel: String) -> Result<(), String> {
+    match panel.as_str() {
+        "morning" | "jeeves" => {
+            if !send_frame(&app, json!({ "v": 1, "type": "rail.open", "panel": panel })) {
+                return Err("I can't reach the server right now.".into());
+            }
+            Ok(())
+        }
+        "errors" => {
+            let url = shared(&app).errors_url.lock().unwrap().clone()
+                .ok_or_else(|| "The Errors panel isn't being served right now.".to_string())?;
+            open_errors_panel(&app, &url)
+        }
+        _ => Err("not a rail button".into()),
+    }
+}
+
+#[cfg(desktop)]
+fn open_errors_panel(_app: &AppHandle, url: &str) -> Result<(), String> {
+    if !is_rail_url(url) { return Err("That address can't be opened.".into()) }
+    open_in_browser(url)
+}
+
+/// On the phone, like the admin screen: only a Tailscale address, in the phone's browser.
+#[cfg(mobile)]
+fn open_errors_panel(app: &AppHandle, url: &str) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    if !is_tailnet_url(url) {
+        return Err("The Errors panel isn't on a Tailscale address, so I won't open it on the phone.".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(|e| format!("I couldn't open the browser: {e}"))
 }
@@ -805,7 +853,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "rail", "rail.opened"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -853,6 +901,19 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             errlog::link_up(app);
         }
         "errors.ack" => { errlog::on_ack(app, &frame); return }
+        "rail" => {
+            // Keep the Errors panel's address here, like the admin link: the page shows the
+            // button and asks the app to open it. The board's address goes to the page, which
+            // shows it with a copy action and never opens it.
+            let url = frame["errors"].as_str().filter(|u| is_rail_url(u)).map(str::to_string);
+            let has_url = url.is_some();
+            *shared(app).errors_url.lock().unwrap() = url;
+            if let Some(f) = frame.as_object_mut() {
+                f.remove("errors");
+                if has_url { f.insert("errors".into(), Value::Bool(true)); }
+                if !f.get("board").and_then(Value::as_str).is_some_and(is_rail_url) { f.remove("board"); }
+            }
+        }
         "settings" => {
             // Keep the admin link here, never in the page: the orb only asks to open it.
             let url = frame["adminUrl"].as_str().filter(|u| is_admin_url(u)).map(str::to_string);
@@ -1082,6 +1143,7 @@ fn run_phone() {
             review_spoken,
             chat_history,
             tray_action,
+            rail_open,
             open_admin,
             errlog::report_error,
             phone::note_closed,
@@ -1230,6 +1292,7 @@ fn run_desktop() {
             review_spoken,
             chat_history,
             tray_action,
+            rail_open,
             open_admin,
             errlog::report_error,
             open_window_url,
@@ -1327,7 +1390,18 @@ mod hello_tests {
 
 #[cfg(test)]
 mod admin_tests {
-    use super::is_tailnet_url;
+    use super::{is_rail_url, is_tailnet_url};
+
+    #[test]
+    fn rail_urls() {
+        assert!(is_rail_url("https://jarvis-brain.tail1.ts.net/jarvis-errors/panel"));
+        assert!(is_rail_url("http://100.64.0.1:8080/jarvis-sightglass/"));
+        assert!(!is_rail_url("javascript:alert(1)"));
+        assert!(!is_rail_url("file:///etc/passwd"));
+        assert!(!is_rail_url("https://a.ts.net/x y"));
+        assert!(!is_rail_url("https://a.ts.net/\"><b>"));
+        assert!(!is_rail_url(&format!("https://a.ts.net/{}", "a".repeat(600))));
+    }
 
     #[test]
     fn tailnet_urls() {
