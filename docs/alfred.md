@@ -93,7 +93,8 @@ save button copies a plan or receipt into the Dan folder.
 1. **Brief.** `alfred_start(request, context?, trusted?)` opens job `j<N>`. The
    relay sets the job's budget at the gate. The worker gets the code and Alfred
    reads it. His first answer (questions or an approach) reaches Dan as an
-   `[alfred update]`.
+   `[alfred update]`. An exact copy of a request that is still open (same words, case,
+   spaces and punctuation aside) opens nothing: Dan is told which job already has it.
 2. **Discuss.** `alfred_say(jobId, message)` returns Alfred's reply (it waits up to
    90 s, after which the reply comes as an update). A job allows 6 rounds
    (`ALFRED_MAX_ROUNDS`). While they discuss, Alfred investigates as a developer would:

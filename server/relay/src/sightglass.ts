@@ -39,6 +39,16 @@ export const BOARD_ONLY_KINDS: readonly string[] = ['sessions']
 /** An audit write that fails is said in the error book at most this often. */
 const AUDIT_FAILED_EVERY_MS = 10 * 60_000
 export type CloseReason = 'user' | 'no-heartbeat' | 'idle' | 'relay-restart'
+
+/** A close reason in plain words, for Dan's closed answer and status (J-25). */
+export function closeReasonText(reason: CloseReason | undefined, settings: { idleSeconds: number; graceSeconds: number }): string {
+  switch (reason) {
+    case 'idle': return `nobody used the board page for ${Math.round(settings.idleSeconds / 60)} minutes`
+    case 'no-heartbeat': return `its page stopped checking in for ${settings.graceSeconds} s (the tab was closed, the device lost its connection, or the browser put a background tab to sleep)`
+    case 'relay-restart': return 'the relay restarted'
+    default: return 'the user closed it'
+  }
+}
 export type Risk = 'low' | 'medium' | 'high'
 export type ProposalStatus = 'pending' | 'approved' | 'rejected'
 
@@ -73,6 +83,8 @@ interface Session {
   closeReason?: CloseReason
   lastHeartbeat: number
   lastInteraction: number
+  /** Dan's last question (J-25): it holds the idle clock off, by at most one idle period past the user's own last use. */
+  lastAsk?: number
   summaryPath?: string
   summary?: string
   /** sha256 of the page token that opened it; the token itself is never kept or logged. */
@@ -333,9 +345,18 @@ export class Board {
 
   private closesIn(s: Session): number {
     const at = this.now()
-    const idleLeft = this.settings.idleSeconds - (at - s.lastInteraction) / 1000
+    const idleLeft = this.settings.idleSeconds - (at - this.idleSince(s)) / 1000
     const graceLeft = this.settings.graceSeconds - (at - s.lastHeartbeat) / 1000
     return Math.max(0, Math.floor(Math.min(idleLeft, graceLeft)))
+  }
+
+  /**
+   * Where the idle clock counts from: the user's last use, or Dan's last question if later, but
+   * never more than one idle period past the user's last use (J-25).
+   */
+  private idleSince(s: Session): number {
+    if (s.lastAsk === undefined || s.lastAsk <= s.lastInteraction) return s.lastInteraction
+    return Math.min(s.lastAsk, s.lastInteraction + this.settings.idleSeconds * 1000)
   }
 
   /** The presence clock: closes the session when heartbeats stop or the user goes idle. */
@@ -344,7 +365,7 @@ export class Board {
     if (s === undefined) return
     const at = this.now()
     if (at - s.lastHeartbeat >= this.settings.graceSeconds * 1000) this.close(s.id, 'no-heartbeat')
-    else if (at - s.lastInteraction >= this.settings.idleSeconds * 1000) this.close(s.id, 'idle')
+    else if (at - this.idleSince(s) >= this.settings.idleSeconds * 1000) this.close(s.id, 'idle')
   }
 
   /** Close: final. Writes the summary and one error-book line. A user close needs the opener's page. */
@@ -405,6 +426,10 @@ export class Board {
     const kind = (KINDS as readonly string[]).includes(rawKind) ? rawKind : 'other'
     this.tick()
     const s = this.live()
+    // Dan asking while the page is still checking in means the user is likely talking about it:
+    // that holds the idle clock off (J-25), but only for one idle period past the user's own last
+    // click or key, so a page left alone still closes. Only an open board has a clock to hold.
+    if (s !== undefined) s.lastAsk = this.now()
     if (s === undefined) {
       const refused = this.headlessRefusal(kind)
       if (refused !== undefined) return refused
@@ -472,9 +497,9 @@ export class Board {
       const again = next !== undefined
         ? `ask again and it goes to the open board ${next.id}`
         : 'ask again and it is answered with no board open (read-only, not on the page)'
-      return { ok: false, status: 'closed', kind, text: `Closed while answering: board ${dropped.id} closed (${dropped.closeReason ?? 'user'}) before the answer was ready. The answer was dropped; ${again}.`, redactions: 0 }
+      return { ok: false, status: 'closed', kind, text: `Closed while answering: board ${dropped.id} closed before the answer was ready, because ${closeReasonText(dropped.closeReason, this.settings)}. The answer was dropped; ${again}. Tell the user the reason once.`, redactions: 0 }
     }
-    return { ok: false, status: 'closed', kind, text: `Closed: the board is not open, and ${kind === 'propose' ? 'a proposal' : 'this'} needs one. The user opens it at ${where} (tailnet only).`, redactions: 0 }
+    return { ok: false, status: 'closed', kind, text: `Closed: ${this.closedWhy()} ${kind === 'propose' ? 'A proposal' : 'This'} needs an open board. The user opens it at ${where} (tailnet only).`, redactions: 0 }
   }
 
   /** With no board open: a board-only kind, or too many asks in a minute, is refused before any work. */
@@ -490,6 +515,17 @@ export class Board {
     }
     this.headlessAsks.push(at)
     return undefined
+  }
+
+  /** Why the board is not open, in one sentence, from the last session's close (J-25). */
+  closedWhy(): string {
+    const s = this.current
+    if (s === undefined) return 'the board has not been opened since the relay started.'
+    // A new board opened while the question ran (the old one was closed): this answer belonged to the old one.
+    if (s.closedAt === undefined) return 'a new board is open now (the earlier one closed).'
+    const ago = Math.max(0, Math.round((this.now() - s.closedAt) / 60_000))
+    const when = ago === 0 ? 'just now' : `${ago} min ago`
+    return `the board closed ${when} because ${closeReasonText(s.closeReason, this.settings)}.`
   }
 
   /** Dan's line, or a proposal field: one line or block of plain text, scrubbed and cut. */
@@ -562,7 +598,8 @@ export class Board {
         id: s.id, openedAt: s.openedAt, closedAt: s.closedAt ?? null, closeReason: s.closeReason ?? null, device: s.device, mine,
         lastHeartbeatAgeSec: Math.floor((at - s.lastHeartbeat) / 1000), lastInteractionAgeSec: Math.floor((at - s.lastInteraction) / 1000),
         idleSeconds: this.settings.idleSeconds, graceSeconds: this.settings.graceSeconds,
-        idleLeftSec: open ? Math.max(0, Math.floor(this.settings.idleSeconds - (at - s.lastInteraction) / 1000)) : 0,
+        idleLeftSec: open ? Math.max(0, Math.floor(this.settings.idleSeconds - (at - this.idleSince(s)) / 1000)) : 0,
+        lastAskAgeSec: s.lastAsk === undefined ? null : Math.floor((at - s.lastAsk) / 1000),
         closesInSec: open ? this.closesIn(s) : 0,
         summaryPath: mine ? (s.summaryPath ?? null) : null,
       },
@@ -577,12 +614,12 @@ export class Board {
   }
 
   /** What Dan's sightglass_status says. */
-  status(): { open: boolean; sessionId?: string; openedAt?: number; device?: string; lastHeartbeatAgeSec?: number; closesInSec?: number; pendingProposals: number; lastClosed?: { id: string; reason: string; summary?: string } } {
+  status(): { open: boolean; sessionId?: string; openedAt?: number; device?: string; lastHeartbeatAgeSec?: number; closesInSec?: number; pendingProposals: number; lastClosed?: { id: string; reason: string; why: string; summary?: string } } {
     this.tick()
     const s = this.current
     if (s === undefined) return { open: false, pendingProposals: 0 }
     if (s.closedAt !== undefined) {
-      return { open: false, pendingProposals: 0, lastClosed: { id: s.id, reason: s.closeReason ?? 'user', ...(s.summary ? { summary: s.summary } : {}) } }
+      return { open: false, pendingProposals: 0, lastClosed: { id: s.id, reason: s.closeReason ?? 'user', why: closeReasonText(s.closeReason, this.settings), ...(s.summary ? { summary: s.summary } : {}) } }
     }
     const at = this.now()
     return {

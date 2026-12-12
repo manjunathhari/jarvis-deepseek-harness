@@ -512,6 +512,45 @@ export function readRun(dir: string, name: string): EvalRun | undefined {
   try { return JSON.parse(readFileSync(join(dir, name), 'utf8')) as EvalRun } catch { return undefined }
 }
 
+/**
+ * J-27: a name that matches no case names the closest ones and lists the rest, so a renamed case
+ * is one step away. It only suggests: running a case is always the caller's choice.
+ */
+export function noMatch(asked: string, ids: readonly string[]): string {
+  const words = (t: string) => new Set(t.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1))
+  const want = words(asked)
+  const num = /^c?(\d{1,3})\b/.exec(asked.toLowerCase())?.[1]
+  const score = (id: string) => {
+    const have = words(id)
+    let n = [...want].filter(w => have.has(w)).length
+    if (num !== undefined && new RegExp(`^c0*${Number(num)}-`).test(id)) n += 10
+    return n
+  }
+  const close = ids.map(id => ({ id, n: score(id) })).filter(x => x.n > 0).sort((a, b) => b.n - a.n).slice(0, 3).map(x => x.id)
+  const rest = ids.filter(id => !close.includes(id))
+  const shown = rest.slice(0, 30)
+  return `No case matches "${asked}".${close.length ? ` Closest: ${close.join(', ')}.` : ''}`
+    + `${shown.length ? ` ${close.length ? 'Other cases' : 'Cases'}: ${shown.join(', ')}${rest.length > shown.length ? `, and ${rest.length - shown.length} more` : ''}.` : ''}`
+    + ' Ask the user which one; run only the exact id they name.'
+}
+
+/**
+ * J-27: which cases a name picks. An exact id wins; otherwise a start of an id picks a case only
+ * when it is the start of exactly one id. Several matches run nothing and ask which one, so a
+ * case the user did not name is never run. An empty name means every case.
+ */
+export function chooseCases<T extends { id: string }>(cases: readonly T[], asked: string): { chosen: T[] } | { error: string } {
+  const only = asked.trim().toLowerCase()
+  if (only === '') return { chosen: [...cases] }
+  const exact = cases.find(c => c.id === only)
+  if (exact !== undefined) return { chosen: [exact] }
+  const starts = cases.filter(c => c.id.startsWith(only))
+  if (starts.length === 1) return { chosen: starts }
+  if (starts.length === 0) return { error: noMatch(only, cases.map(c => c.id)) }
+  const shown = starts.slice(0, 12).map(c => c.id)
+  return { error: `"${only}" is the start of ${starts.length} cases: ${shown.join(', ')}${starts.length > shown.length ? `, and ${starts.length - shown.length} more` : ''}. Nothing was run. Ask the user which one; run only the exact id they name.` }
+}
+
 /** Plain text for Dan: what passed, what did not, what a human should read, and how it compares. */
 export function reportText(run: EvalRun, before: EvalRun | undefined, broken: string[], duplicates: string[] = []): string {
   const parts: string[] = []
@@ -659,6 +698,16 @@ export interface EvalOutcome {
   message: string
 }
 
+/**
+ * J-27: run_eval runs every case, or the one the user named, never a count of cases by position:
+ * "the first 3" would run cases the user did not name. A limit is refused (with or without a name).
+ */
+export function limitRefusal(args: { only?: string; limit?: number }): string | undefined {
+  if (args.limit === undefined || args.limit === null) return undefined
+  return 'run_eval does not pick cases by count: it runs every case, or the one case the user named (only). '
+    + 'Nothing was run. Ask the user which case to run, or whether to run them all.'
+}
+
 /** What registerEvalTools hands back: the same run the tool does, for the nightly run. */
 export interface EvalHandle {
   /** Run the cases (or those matching `only`); undefined while another run is going. */
@@ -677,9 +726,9 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       seedCases(host.seed, host.dir)
       const { cases, broken, duplicates } = loadCases(host.dir, host.seed.map(c => c.id))
       if (cases.length === 0) return { error: 'There are no eval cases.' }
-      const only = opts.only?.trim().toLowerCase() ?? ''
-      const chosen = only === '' ? cases : cases.filter(c => c.id === only || c.id.startsWith(only))
-      if (chosen.length === 0) return { error: `No case matches "${only}".` }
+      const picked = chooseCases(cases, opts.only ?? '')
+      if ('error' in picked) return { error: picked.error }
+      const chosen = picked.chosen
       const limit = Math.max(1, Math.min(MAX_RUN, Math.round(opts.limit ?? MAX_RUN)))
       const list = chosen.slice(0, limit)
       const started = Date.now()
@@ -715,13 +764,15 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       + 'Returns what passed, what failed and why, what a human should read, and how it compares with the last run. '
       + 'Slow: about one short reply per case. Use it only when the user asks for it.',
     parameters: {
-      only: { type: 'string', description: 'Run one case by its id, or every case whose id starts with this.' },
-      limit: { type: 'integer', description: `Run at most this many cases (default all, at most ${MAX_RUN}).` },
+      only: { type: 'string', description: 'Run the one case the user named: its exact id, or a start of it that fits only that case (e.g. "c06"). Never a case the user did not name.' },
+      limit: { type: 'integer', description: 'Not supported: run_eval never picks cases by count. Leave it out; a call with it is refused and runs nothing.' },
     },
     output,
     async execute(args: { only?: string; limit?: number }, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
-      const r = await runCases(args)
+      const refused = limitRefusal(args)
+      if (refused !== undefined) return { ok: false, message: refused }
+      const r = await runCases({ only: args.only })
       if (r === undefined) return { ok: false, message: 'An eval run is already going.' }
       if ('error' in r) return { ok: false, message: r.error }
       return r.dead ? { ok: false, message: `No test turn completed (first: ${r.run.results[0]!.status}): the model or its route is not working.\n${r.message}` } : { ok: true, message: r.message }
