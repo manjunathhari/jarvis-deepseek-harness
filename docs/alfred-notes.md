@@ -62,6 +62,7 @@ Each feature has its own `docs/<feature>.md` that says how it works: read that o
   Only one end-to-end suite runs at a time in Alfred's box (E2E_LOCK); the first run builds the gates
   in release mode and takes several minutes.
 - The tauri app does not build in Alfred's box (no webkit libraries); `cargo check` in `app/dan-files` does.
+- Adding a tool to the Sightglass `system` group (`sightglass-capabilities.ts`) also needs the `registered` fixture set and the `N of N` expectations in `sightglass.test.mjs` updated, or the `tools` question test fails.
 
 ## Gotchas
 - A stray service on a test port makes an end-to-end run talk to the wrong process: check `ss -ltnp` first.
