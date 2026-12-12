@@ -15,6 +15,7 @@
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import type { ActionChip } from './actions.ts'
 import { redact } from './activity.ts'
 
 export type ChatWho = 'me' | 'dan'
@@ -33,6 +34,8 @@ export interface ChatLine {
   status?: Exclude<ChatStatus, 'completed'>
   /** Dan spoke up unasked (a helper or Alfred finished). */
   origin?: 'helper'
+  /** Dan's lines only: what he did in that reply besides artefacts (actions.ts). */
+  actions?: ActionChip[]
 }
 
 /** Lines kept on the server. */
@@ -92,6 +95,7 @@ export class ChatLog {
       device: line.device,
       ...(line.status === undefined ? {} : { status: line.status }),
       ...(line.origin === undefined ? {} : { origin: line.origin }),
+      ...(line.actions === undefined || line.actions.length === 0 ? {} : { actions: line.actions }),
     }
     this.lines.push(entry)
     if (this.lines.length > KEEP_LINES) this.lines.splice(0, this.lines.length - KEEP_LINES)

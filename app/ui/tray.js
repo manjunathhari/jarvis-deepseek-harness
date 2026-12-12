@@ -15,6 +15,8 @@
 // a delete is only a mark the server keeps, and Restore undoes it.
 (function (root) {
   const KIND_ICON = { app: '▣', document: '▤', picture: '◇', diagram: '◈', code: '⟨⟩' };
+  /** Action chips (what Dan did besides artefacts, relay actions.ts): one icon per kind. */
+  const ACTION_ICON = { web: '🌐', search: '🔎', note: '📝', file: '💾', document: '📚', room: '☀️', work: '🧭', video: '▶️', reminder: '⏰', todo: '✅' };
   const DAY = 86_400_000;
 
   /** "09:41" today, "Yesterday 19:20", "Tue 9 Dec" before that. */
@@ -342,13 +344,16 @@
       }
     }
 
-    /** Under each of Dan's replies, a chip per artefact that request made (or changed). */
+    /** A reply's action chips, by request id (from the live `actions` frame and the kept chat). */
+    const actions = new Map();
+    function setActions(requestId, list) {
+      if (!requestId) return;
+      if (Array.isArray(list) && list.length) actions.set(requestId, list); else actions.delete(requestId);
+    }
+
+    /** Under each of Dan's replies, a chip per artefact that request made (or changed), then what else he did. */
     function decorate() {
       if (!opts.findLine) return;
-      // Keep the chat pinned to the newest line if it was there before the chips went in.
-      const log = opts.findLine(`${(tray?.artifacts ?? []).find((a) => a.requestId)?.requestId}:dan`)?.parentElement;
-      const pinned = log && log.scrollHeight - log.scrollTop - log.clientHeight < 48;
-      for (const old of document.querySelectorAll('.art-links')) old.remove();
       const byReq = new Map();
       const add = (req, item, made) => { if (!byReq.has(req)) byReq.set(req, []); byReq.get(req).push({ item, made }); };
       for (const a of tray?.artifacts ?? []) {
@@ -356,6 +361,12 @@
         if (a.requestId) add(a.requestId, a, true);
         for (const u of a.updatedBy ?? []) add(u, a, false);
       }
+      for (const req of actions.keys()) if (!byReq.has(req)) byReq.set(req, []);
+      // Keep the chat pinned to the newest line if it was there before the chips went in.
+      let log;
+      for (const req of byReq.keys()) { log = opts.findLine(`${req}:dan`)?.parentElement; if (log) break; }
+      const pinned = log && log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+      for (const old of document.querySelectorAll('.art-links')) old.remove();
       for (const [req, list] of byReq) {
         const li = opts.findLine(`${req}:dan`) || opts.findLine(`${req}:me`);
         if (!li) continue;
@@ -369,7 +380,13 @@
           chip.addEventListener('click', () => opts.openArtifact(item));
           box.append(chip);
         }
-        li.append(box);
+        for (const a of actions.get(req) ?? []) {
+          const chip = el('span', `art-chip act k-${a.kind}`);
+          chip.title = a.label;
+          chip.append(el('span', 'ic', ACTION_ICON[a.kind] ?? '•'), el('span', 'ti', a.label));
+          box.append(chip);
+        }
+        if (box.childElementCount) li.append(box);
       }
       if (pinned) log.scrollTop = log.scrollHeight;
     }
@@ -413,7 +430,7 @@
     host.addEventListener('touchstart', start, { passive: true });
     host.addEventListener('touchend', end, { passive: true });
 
-    return { onFrame, open, close, toggle, setLayout, decorate, jumpTo, get isOpen() { return isOpen; }, get layout() { return layout; }, get side() { return side; }, get tray() { return tray; } };
+    return { onFrame, open, close, toggle, setLayout, decorate, setActions, jumpTo, get isOpen() { return isOpen; }, get layout() { return layout; }, get side() { return side; }, get tray() { return tray; } };
   }
 
   root.DanTray = { create, when, nest, KIND_ICON };

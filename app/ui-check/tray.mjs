@@ -308,5 +308,30 @@ for (const [file, viewport, label, mode] of [['phone.html', { width: 412, height
   await p.close();
 }
 
+// Action chips: what Dan did besides artefacts (a page read, a file saved), live and from history.
+for (const [file, viewport, label, mode] of [['phone.html', { width: 412, height: 892 }, 'phone', 'max'], ['orb.html', { width: 1280, height: 800 }, 'pc', 'max']]) {
+  const { p, errors, emit } = await page(file, viewport, 'dark', mode);
+  const lines = [['me', 'Read the BBC on the floods and save me a summary.'], ['dan', 'Done, sir. The summary is in your Dan folder.'], ['me', 'Write it up.'], ['dan', 'Drafted, sir.']]
+    .map(([who, text], i) => ({ seq: i + 1, id: `r${i >> 1}:${who}`, who, text, at: T - 60_000 * (4 - i), device: 'x' }));
+  lines[1].actions = [{ kind: 'web', label: 'read bbc.co.uk' }, { kind: 'search', label: 'searched “Assam floods”' }, { kind: 'file', label: 'saved floods-summary.md' }];
+  await emit({ v: 1, type: 'history', reset: false, pending: [], latestSeq: 4, conversationId: C1, lines });
+  await emit(linked);
+  // A reply still running gets its chips live.
+  await emit({ v: 1, type: 'actions', requestId: 'r1', actions: [{ kind: 'note', label: 'note: Flood checklist' }, { kind: 'reminder', label: 'reminder: call the council' }] });
+  await p.waitForTimeout(150);
+  const chips = await p.$$eval('.msg', (ls) => ls.map((li) => [...li.querySelectorAll('.art-chip')].map((c) => `${c.classList.contains('act') ? 'did' : 'made'}:${c.querySelector('.ti').textContent}`)));
+  assert.deepEqual(chips, [
+    [], ['made:Case timeline', 'did:read bbc.co.uk', 'did:searched “Assam floods”', 'did:saved floods-summary.md'],
+    [], ['made:Case timeline', 'made:Case report draft', 'did:note: Flood checklist', 'did:reminder: call the council'],
+  ], `${label}: action chips follow the artefact chips under the reply that did them`);
+  assert.equal(await p.locator('.art-chip.act').first().evaluate((c) => c.tagName), 'SPAN', `${label}: an action chip is not a button`);
+  // Kept with the message: a redraw from this device's copy shows them again.
+  const kept = await p.evaluate(() => JSON.stringify(localStorage));
+  assert.match(kept, /saved floods-summary\.md/, `${label}: history chips kept on the device`);
+  if (shots) await p.screenshot({ path: `${shots}/${label}-actions.png` });
+  assert.deepEqual(errors, [], `${label}: no page errors`);
+  await p.close();
+}
+
 await browser.close();
 console.log('tray: ok');

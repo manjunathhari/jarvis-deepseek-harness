@@ -42,6 +42,15 @@
   function empty() { return { v: 1, lastSeq: 0, clearedSeq: 0, clearedAt: 0, conversationId: null, messages: [] }; }
   const CONVERSATION_ID = /^c-\d{8}-[a-z0-9]{1,16}$/;
 
+  const ACTION_KINDS = ['web', 'search', 'note', 'file', 'document', 'room', 'work', 'video', 'reminder', 'todo'];
+  /** A reply's action chips (what Dan did besides artefacts): known kinds, short plain labels, at most 8. */
+  function cleanActions(list) {
+    if (!Array.isArray(list)) return null;
+    const out = list.filter((a) => a && ACTION_KINDS.includes(a.kind) && typeof a.label === 'string' && a.label.trim())
+      .slice(0, 8).map((a) => ({ kind: a.kind, label: a.label.slice(0, 60) }));
+    return out.length ? out : null;
+  }
+
   /** One message as kept: only these fields, text capped. */
   function clean(m) {
     if (!m || typeof m.id !== 'string' || !m.id || (m.who !== 'me' && m.who !== 'dan')) return null;
@@ -49,6 +58,8 @@
     if (Number.isInteger(m.seq) && m.seq > 0) out.seq = m.seq;
     if (m.status === 'cancelled' || m.status === 'failed') out.status = m.status;
     if (m.origin === 'helper') out.origin = 'helper';
+    const acts = cleanActions(m.actions);
+    if (acts) out.actions = acts;
     return out;
   }
 
@@ -118,7 +129,8 @@
     if (Number.isInteger(frame.latestSeq) && frame.latestSeq >= 0) state.lastSeq = frame.latestSeq;
     return lines.filter((l) => {
       const was = before.get(l.id);
-      return !was || was.text !== l.text || was.status !== l.status || was.seq !== l.seq;
+      return !was || was.text !== l.text || was.status !== l.status || was.seq !== l.seq
+        || JSON.stringify(was.actions ?? null) !== JSON.stringify(l.actions ?? null);
     });
   }
 
@@ -144,5 +156,5 @@
     return true;
   }
 
-  root.DanChat = { KEY, MAX, redact, merge, load, save, applyHistory, clear, empty, hidden, switchTo };
+  root.DanChat = { KEY, MAX, redact, cleanActions, merge, load, save, applyHistory, clear, empty, hidden, switchTo };
 })(typeof window !== 'undefined' ? window : globalThis);
