@@ -593,7 +593,7 @@ pub fn orb_save_prefs(app: AppHandle, prefs: UiPrefs) {
     save(&app);
 }
 
-/// The grip under the reply: how much taller the normal view is than the shipped 440 px.
+/// The grip under the reply: how much taller the normal view is than the shipped 560 px.
 /// The window keeps the orb where it is and grows downwards, and the page's reply area takes
 /// the room. While the grip is dragged (`done` false) only the window is resized; on release
 /// the height is saved with the orb's settings and the page is told.
@@ -728,7 +728,7 @@ mod tests {
 
     #[test]
     fn only_the_normal_view_grows_with_the_reply() {
-        assert_eq!(Mode::Normal.layout(120.0, None).size, (300.0, 560.0));
+        assert_eq!(Mode::Normal.layout(120.0, None).size, (300.0, 680.0));
         assert_eq!(Mode::Normal.layout(120.0, None).orb_center, ORB_NORMAL.orb_center);
         assert_eq!(Mode::Mini.layout(120.0, None).size, ORB_MINI.size);
         assert_eq!(Mode::Max.layout(120.0, None).size, ORB_NORMAL.size);
