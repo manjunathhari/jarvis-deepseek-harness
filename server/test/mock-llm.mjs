@@ -339,6 +339,7 @@ createServer((req, res) => {
       else if (lastCall.startsWith('jeeves_')) await streamText(res, `Jeeves tool said: ${text}`)
       else if (lastCall === 'todo') await streamText(res, `Todo: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'ledger_read') await streamText(res, `Ledger: ${text.replace(/\n/g, ' | ')}`)
+      else if (lastCall === 'work_rates') await streamText(res, `Rates: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('adversary_')) await streamText(res, `Adversary: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('apprentice_')) await streamText(res, `Apprentice: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('mission_')) await streamText(res, `Missions: ${text.replace(/\n/g, ' | ')}`)
@@ -661,6 +662,8 @@ createServer((req, res) => {
         streamToolCall(res, 'apprentice_skills', { name: 'room-tile-size' })
       } else if (lower.includes('what did you do today')) {
         streamToolCall(res, 'ledger_read', { hours: 24, asked: true })
+      } else if (lower.includes('how often do you stop short')) {
+        streamToolCall(res, 'work_rates', { days: 1 })
       } else if (lower.includes('show me the page')) {
         streamToolCall(res, 'browse_show', {})
       } else if (lower.includes('list my dan folder')) {

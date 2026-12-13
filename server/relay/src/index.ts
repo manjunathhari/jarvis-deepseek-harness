@@ -62,6 +62,7 @@ import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, turnLegs, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
+import { registerWorkRatesTool } from './work-rates.js'
 import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
 import { cardsFor, expiredLine, parkedLine, parkedNote, readNamedReply, rerunText, waitingLine, whichLine } from './card-voice.js'
@@ -1595,6 +1596,8 @@ export function apply(ctx: Context): void {
   // The Ledger: what Dan did, per tool call, with its card (docs/ledger.md).
   const ledgerOn = process.env.JARVIS_LEDGER !== '0'
   if (ledgerOn) registerLedgerTool(ctx, hours => activity.read(hours), () => notifyZone())
+  // How often Dan stops short, period against period: the real-use gate for the working rules (docs/work-rates.md).
+  registerWorkRatesTool(ctx, { events: hours => activity.read(hours), lines: since => conversations.linesSince(since), zone: () => notifyZone() })
   process.stdout.write(`jarvis-relay: ledger ${ledgerOn ? 'on' : 'off'}\n`)
   process.stdout.write(`jarvis-relay: performance ${performanceOn ? 'on' : 'off'}\n`)
   // Document library (docs/documents.md): Dan's index of files in his library and workspace. Off with JARVIS_DOCUMENTS=0.

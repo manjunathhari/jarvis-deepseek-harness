@@ -841,6 +841,14 @@ await check('ledger: lists the cards Dan showed and how they were answered', asy
   return t.reply.split('\n')[0]
 })
 
+await check('work rates: counts the requests of the last day, period against period', async () => {
+  const t = await turn(c, 'how often do you stop short')
+  assert.match(t.reply, /^Rates: Work rates \(before \| after\)/)
+  assert.match(t.reply, /Requests: \d+ \| [1-9]\d*/)
+  assert.match(t.reply, /Stopped short after a failed tool, per 100: /)
+  return t.reply.slice(0, 120)
+})
+
 await check('activity log: a tool call, its card and the turn all carry the id of their request', async () => {
   c.setApprovalAnswer('allowed-once')
   const t = await turn(c, 'test approval')

@@ -30,7 +30,7 @@ that was the cases: some canned tool replies said what to do next ("ask again wi
 limit"), so they tested following instructions, not the rules. Those hints are gone now. R1 and R3
 stay on because four of the five "stopped short" turns in Dan's baseline were R1 and one was R3;
 R13 stays as unmeasured insurance against injected text. The rest are off until real use shows
-otherwise: one week rules-off against one week on, retest 27 Dec. The section is separate from the persona, so adding it doesn't start a
+otherwise: one week rules-off against one week on, retest 27 Dec ([work-rates.md](work-rates.md)). The section is separate from the persona, so adding it doesn't start a
 fresh conversation.
 
 ## Testing a rule
