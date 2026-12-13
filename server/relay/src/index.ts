@@ -47,6 +47,7 @@ import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
 import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
+import { SERVER_BOARD_RULES, registerServerBoard } from './server-board.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, openFrame, refuse, registerArtifactTools, showArtifact, updateFrame } from './artifacts.js'
@@ -913,6 +914,24 @@ export function apply(ctx: Context): void {
       flushNotifications()
     },
   })
+  // ── the Server board: the four server tools on one live board (docs/server-board.md) ─
+  // Off with JARVIS_SERVER_BOARD=0.
+  if (process.env.JARVIS_SERVER_BOARD !== '0') {
+    registerServerBoard(ctx, {
+      dir: join(settings.dshHome, 'jarvis-server-board'),
+      isDan: agent => ownsAgent(agent),
+      artifacts,
+      show: async (id, onlyIfOpen) => {
+        const r = artifacts.get(id)
+        return r ? showArtifact(bridge, artifacts, r, onlyIfOpen) : { ok: false, error: 'no such artifact' }
+      },
+      isOpen: id => {
+        const w = artifacts.get(id)?.windowId
+        return w !== undefined && bridge.openWindows().some(o => o.windowId === w)
+      },
+      timeZone: () => jeeves?.settings.zone() ?? process.env.JARVIS_TIMEZONE?.trim() ?? 'Asia/Kolkata',
+    })
+  }
   // ── PubMed Ai: the user's own clinical evidence researcher (docs/evidence.md) ─
   // On when JARVIS_EVIDENCE_TOKEN is set (PubMed Ai's DAN_LINK_TOKEN); off with JARVIS_EVIDENCE=0.
   const evidenceClient = new EvidenceClient({
@@ -2027,6 +2046,13 @@ export function apply(ctx: Context): void {
       name: 'deployment:network-info',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9.5,
       text: NETWORK_INFO_RULES,
+      interpolate: false,
+    })
+    // The Server board: the four server tools on one board.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:server-board',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9.75,
+      text: SERVER_BOARD_RULES,
       interpolate: false,
     })
     // What Dan may claim, and what he must look up first.
