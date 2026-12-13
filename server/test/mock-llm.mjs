@@ -117,6 +117,18 @@ async function streamText(res, text, delayMs = 20) {
   chunk(res, {}, 'stop')
 }
 
+/** A few words, then a tool call, in one step (Dan answering a steered message and carrying on). */
+function streamTextThenTool(res, text, name, args) {
+  chunk(res, { role: 'assistant', content: text })
+  chunk(res, { content: null, tool_calls: [{ index: 0, id: `call_${Date.now()}_0`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
+  chunk(res, {}, 'tool_calls')
+}
+
+/** The marker steer.ts puts on a message said while Dan works. */
+const STEER_MARK = 'The user said this while you were working'
+const userText = m => typeof m.content === 'string' ? m.content
+  : Array.isArray(m.content) ? m.content.filter(p => p.type === 'text').map(p => p.text).join(' ') : ''
+
 /** Several tool calls in one step (Dan starting helpers side by side). */
 function streamToolCalls(res, calls) {
   chunk(res, { role: 'assistant', content: null, tool_calls: calls.map(([name], index) => ({ index, id: `call_${Date.now()}_${index}`, type: 'function', function: { name, arguments: '' } })) })
@@ -330,6 +342,22 @@ createServer((req, res) => {
     } else if (systemText(messages).includes('You are Alfred, a senior software developer')
       || messages.some(m => m.role === 'user' && String(m.content ?? '').includes('Helper task from Alfred:'))) {
       await alfredReply(res, messages, { streamText, streamToolCall, lastUserText })
+    } else if (/do the long job/i.test(userText(messages.findLast(m => m.role === 'user' && !userText(m).includes(STEER_MARK)) ?? {}))) {
+      // Steering (docs/steering.md): a slow first step, a message said meanwhile is answered
+      // first in the next step, then the job carries on to its own result.
+      if (last?.role === 'user' && userText(last).includes(STEER_MARK)) {
+        const said = userText(last).trim().split('\n').at(-1)
+        streamTextThenTool(res, `Quick answer: you said "${said}". `, 'todo', { action: 'list' })
+      } else if (last?.role === 'user') {
+        await sleep(2_500)
+        streamToolCall(res, 'todo', { action: 'list' })
+      } else {
+        const from = messages.findLastIndex(m => m.role === 'user' && /do the long job/i.test(userText(m)) && !userText(m).includes(STEER_MARK))
+        const steers = messages.slice(from).filter(m => m.role === 'user' && userText(m).includes(STEER_MARK)).length
+        // The rest of the job after a message joined takes a while too (so it can be stopped).
+        if (steers > 0) await sleep(2_500)
+        await streamText(res, `Long job done (${steers} message${steers === 1 ? '' : 's'} answered on the way).`)
+      }
     } else if (last?.role === 'tool') {
       const text = String(last.content ?? '')
       if (/(draw|redraw|break) with archify/.test(lastUserText(messages).toLowerCase()) && lastCall.startsWith('archify_')) {
