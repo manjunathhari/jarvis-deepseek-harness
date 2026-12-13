@@ -48,14 +48,25 @@ course if it changes the work, then finish the work and don't repeat itself
 
 ## Edge cases
 
-- A message steered in but not yet seen can be cancelled (Force stop on its pending bubble): it is
-  taken out of DSH's inbox and ended as cancelled; the job goes on. The reply ending before the
+- A message steered in but not yet seen can be cancelled (Force stop on its pending bubble): if it
+  is still in DSH's inbox it is taken out and ended as cancelled, and the job goes on. If DSH has
+  already taken it into the step in progress, it still hands over when the model sees it and that
+  reply is then stopped (otherwise it would answer the cancelled message). The app gets no frame
+  for a steered message until the handover (a `turn.start` then would cut the voice of what Dan
+  is still saying); the pending bubble waits, and its `turn.end` can come without a `turn.start`.
+- The user's words go into the chat when said (steered or held), whatever happens to them.
+- The handover uses the device's link at that moment (it may have reconnected meanwhile), and
+  switches the reply first, so a failure ending the old request cannot leave the turn half-moved. The reply ending before the
   model saw it: asked on its own right after (completed), or ended with the reply's status.
 - A helper's approval card is open: the message is held (asked on its own after), so the card
   stays with the device that has it.
 - Tools already running at the handover (an artifact or window opening) finish on the device
   that asked for them.
-- Turns never overlap: a turn started while another is still running waits for it.
+- Turns never overlap: a turn started while another is still running waits for it (right before
+  taking the turn). `turnDone` is the turn that runs, not a queue, so stopTurn waits on the right
+  one. A held message cancelled after the queue took it never runs.
+- A steered message the reply never reached is asked again on its own only when it was still in
+  DSH's inbox (surely unseen); otherwise it ends with "say it again".
 - Held messages start on the device's current link (they may wait across a reconnect).
 - The turn is closing (DSH's `agent/turn-stopping` fired, or `turn/end`): the message is not
   steered (DSH would start a turn the relay doesn't follow); it is held and asked on its own the
