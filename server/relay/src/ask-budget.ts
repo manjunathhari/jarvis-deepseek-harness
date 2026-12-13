@@ -51,12 +51,12 @@ export function withAskClock(tool: ToolDefinition, startedAt: number, trail: Ask
  * Dan's line when the ask ran out of its budget. undefined when there is nothing to give
  * (no notes and nothing looked at): then it is a plain failure.
  */
-export function partialAnswer(question: string, trail: AskTrail, notes: string, budgetMs: number = ASK_BUDGET_MS): string | undefined {
+export function partialAnswer(question: string, trail: AskTrail, notes: string, budgetMs: number = ASK_BUDGET_MS, why = 'out of time'): string | undefined {
   const n = notes.trim()
   if (n === '' && trail.steps.length === 0) return undefined
   const looked = trail.steps.length === 0 ? 'nothing yet' : trail.steps.slice(0, 12).map(s => `- ${s}`).join('\n')
   return [
-    `PARTIAL ANSWER: Jeeves stopped at his ${Math.round(budgetMs / 1000)}-second limit. This is not a finished view: say so to the user, and do not quote it later as Jeeves's answer.`,
+    `PARTIAL ANSWER: Jeeves stopped ${why === 'out of time' ? `at his ${Math.round(budgetMs / 1000)}-second limit` : `early (${why})`}. This is not a finished view: say so to the user, and do not quote it later as Jeeves's answer.`,
     `What he looked at:\n${looked}`,
     `His notes so far: ${n === '' ? '(none written yet)' : n.slice(0, 1500)}`,
     `Still open: a full answer to "${question.replace(/\s+/g, ' ').slice(0, 200)}". Offer to ask him again with a narrower question.`,

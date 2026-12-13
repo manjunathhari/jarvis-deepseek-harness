@@ -42,3 +42,8 @@ test('nothing read and nothing written is no partial answer at all', () => {
   assert.equal(partialAnswer('q', { steps: [] }, '  '), undefined)
   assert.match(partialAnswer('q', { steps: [] }, 'a note'), /What he looked at:\nnothing yet/)
 })
+
+test('a stop for money is labelled partial too, with its reason', () => {
+  const p = partialAnswer('q', { steps: ['lookout_search "x"'] }, '', 120_000, 'over the day\'s budget')
+  assert.match(p, /^PARTIAL ANSWER: Jeeves stopped early \(over the day's budget\)/)
+})

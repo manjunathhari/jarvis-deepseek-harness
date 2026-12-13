@@ -68,8 +68,14 @@ export async function confirmOpen(steps: ConfirmSteps): Promise<Confirmed> {
   return { ok: false, ...(again.error === undefined ? {} : { error: again.error }) }
 }
 
-/** What Dan says when an open was not confirmed: saved, may still arrive, look before showing again. */
-export function unconfirmedText(error: string | undefined): string {
-  return `${error ?? 'the device did not answer in time'}, and it still had not confirmed after one look and one retry. `
+/** How every "not confirmed" result starts, so renders and Dan can tell it from a refusal. */
+export const NOT_CONFIRMED = 'not confirmed on screen yet'
+
+/**
+ * What Dan says when an artifact or web window was not confirmed: it may still be up, look before
+ * saying otherwise; showing it again reuses that window. looked: the PC's list was read first.
+ */
+export function unconfirmedText(error: string | undefined, looked = true): string {
+  return `${NOT_CONFIRMED}: ${error ?? 'the device did not answer in time'}, and still nothing after ${looked ? 'one look at its window list and ' : ''}one retry. `
     + 'It may still appear. Check list_windows before saying it is not on screen; showing it again reuses the same window, never a second copy'
 }

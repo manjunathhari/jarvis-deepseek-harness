@@ -18,7 +18,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ArtifactSummary } from './conversations.ts'
 import type { ArtifactType, ServerFrame } from './protocol.js'
-import type { WindowBridge } from './tools.js'
+import type { DeviceTarget, WindowBridge } from './tools.js'
 import { unconfirmedText } from './window-route.ts'
 
 /** The same list as protocol.ts (kept here as a value so the tests run straight from the source). */
@@ -345,10 +345,26 @@ export function resolveWorkspaceFile(workspace: string, path: string): { real: s
  * Show an artifact: update its open window, or open a new one with its history.
  * With onlyIfOpen, a closed one stays closed (a live refresh never pops a window up).
  */
-/** Windows whose open was never confirmed (J-30): the only ones a later show reopens under the same id. */
-const unconfirmedWindows = new Set<string>()
+/**
+ * Windows whose open was never confirmed (J-30), with the device each was sent to: the only ones
+ * a later show reopens under the same id, and only on that same device.
+ */
+const unconfirmedWindows = new Map<string, string | undefined>()
 
-export async function showArtifact(bridge: WindowBridge, store: ArtifactStore, r: ArtifactRecord, onlyIfOpen = false): Promise<{ ok: boolean; windowId?: string; error?: string; unconfirmed?: boolean }> {
+/** The window id to reopen under for this artifact, if its last open was unconfirmed on this device. */
+export function reusableWindow(r: ArtifactRecord, device: string | undefined): string | undefined {
+  if (r.windowId === undefined || !unconfirmedWindows.has(r.windowId)) return undefined
+  const was = unconfirmedWindows.get(r.windowId)
+  return was === undefined || device === undefined || was === device ? r.windowId : undefined
+}
+
+/** After an open: forget a reused id, remember an unconfirmed one (with its device). */
+export function noteOpen(windowId: string, result: { unconfirmed?: boolean; device?: string }): void {
+  unconfirmedWindows.delete(windowId)
+  if (result.unconfirmed) unconfirmedWindows.set(windowId, result.device)
+}
+
+export async function showArtifact(bridge: WindowBridge, store: ArtifactStore, r: ArtifactRecord, onlyIfOpen = false, to?: DeviceTarget): Promise<{ ok: boolean; windowId?: string; error?: string; unconfirmed?: boolean; looked?: boolean }> {
   const open = r.windowId !== undefined && bridge.openWindows().some(w => w.windowId === r.windowId)
   if (open) {
     const windowId = r.windowId!
@@ -358,27 +374,27 @@ export async function showArtifact(bridge: WindowBridge, store: ArtifactStore, r
   }
   if (onlyIfOpen) return { ok: false, error: 'not open' }
   // J-30: a window the relay is not sure about (an open that was never confirmed) is opened again
-  // under the SAME id. If it is up after all, the app says so and it is brought to this version,
-  // instead of a second copy beside it.
-  const reuse = !open && r.windowId !== undefined && unconfirmedWindows.has(r.windowId) ? r.windowId : undefined
+  // under the SAME id, on the same device. If it is up after all, the app says so and it is
+  // brought to this version, instead of a second copy beside it.
+  const reuse = open ? undefined : reusableWindow(r, bridge.whereNew?.(to))
   const windowId = reuse ?? `w-${randomUUID().slice(0, 8)}`
-  const result = await bridge.command(openFrame(r, windowId), 10_000)
-  if (reuse !== undefined) unconfirmedWindows.delete(reuse)
+  const result = await bridge.command(openFrame(r, windowId), 10_000, to)
+  noteOpen(windowId, result)
   if (result.ok) {
     store.setWindow(r.artifactId, windowId)
-    if (result.already) await bridge.command(updateFrame(r, windowId), 8_000)
+    // A reused window may hold an older version, however the open was confirmed (M1, review of PR 169).
+    if (reuse !== undefined || result.already) await bridge.command(updateFrame(r, windowId), 8_000)
     return { ok: true, windowId }
   }
   // Not confirmed: keep the id, so the next show reuses that window rather than adding one.
   store.setWindow(r.artifactId, result.unconfirmed ? windowId : undefined)
-  if (result.unconfirmed) unconfirmedWindows.add(windowId)
-  return { ok: false, ...(result.error ? { error: result.error } : {}), ...(result.unconfirmed ? { unconfirmed: true } : {}) }
+  return { ok: false, ...(result.error ? { error: result.error } : {}), ...(result.unconfirmed ? { unconfirmed: true, looked: result.looked !== false } : {}) }
 }
 
 /** The end of a "saved but..." line: a plain refusal, or (J-30) a show the device never confirmed. */
-export function notShownText(shown: { error?: string; unconfirmed?: boolean }): string {
+export function notShownText(shown: { error?: string; unconfirmed?: boolean; looked?: boolean }): string {
   return shown.unconfirmed
-    ? `the panel has not confirmed it is on screen: ${unconfirmedText(shown.error)}`
+    ? `the panel is ${unconfirmedText(shown.error, shown.looked !== false)}`
     : `could not show it: ${shown.error ?? 'no device is connected'}`
 }
 
@@ -411,7 +427,7 @@ export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store:
       if (args.parentId !== undefined && !store.get(args.parentId)) return { ok: false, message: `No artifact ${args.parentId} to put it under. Use list_artifacts to find it.` }
       // J-30: the same artifact asked for again while its first show is unconfirmed is that
       // artifact shown again (same window), not a second copy.
-      const key = `${args.type}\n${args.title}\n${args.content}`
+      const key = JSON.stringify([args.type, args.title, args.content, args.language ?? '', args.parentId ?? '', scope?.current().title ?? ''])
       const again = unconfirmedOpens.get(key)
       const before = again !== undefined && again.until > Date.now() ? store.get(again.artifactId) : undefined
       const r = before ?? store.create(args.type, args.title, args.content, args.language, undefined, args.parentId)
@@ -423,6 +439,7 @@ export function registerArtifactTools(ctx: Context, bridge: WindowBridge, store:
         return { ok: true, artifactId: r.artifactId, version: latest(r).version, windowId: shown.windowId!, message: `This is ${r.artifactId} "${r.title}", saved a moment ago; it is on the screen now (no second copy made).` }
       }
       ctx.logger.info(`jarvis-relay: open_artifact ${r.artifactId} (${r.type}, ${args.content.length} chars) ${shown.ok ? `in ${shown.windowId}` : `not shown: ${shown.error}`}`)
+      if (before !== undefined) return { ok: false, artifactId: r.artifactId, version: latest(r).version, message: `This is ${r.artifactId} "${r.title}" (v${latest(r).version}), already saved a moment ago (nothing new was saved), and ${notShownText(shown)}.` }
       return shown.ok
         ? { ok: true, artifactId: r.artifactId, version: 1, windowId: shown.windowId!, message: `Opened artifact ${r.artifactId} "${r.title}" (v1).` }
         : { ok: false, artifactId: r.artifactId, version: 1, message: `Saved artifact ${r.artifactId} (v1), but ${notShownText(shown)}.` }
