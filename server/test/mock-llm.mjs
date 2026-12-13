@@ -352,7 +352,8 @@ createServer((req, res) => {
         await sleep(2_500)
         streamToolCall(res, 'todo', { action: 'list' })
       } else {
-        const steers = messages.filter(m => m.role === 'user' && userText(m).includes(STEER_MARK)).length
+        const from = messages.findLastIndex(m => m.role === 'user' && /do the long job/i.test(userText(m)) && !userText(m).includes(STEER_MARK))
+        const steers = messages.slice(from).filter(m => m.role === 'user' && userText(m).includes(STEER_MARK)).length
         await streamText(res, `Long job done (${steers} message${steers === 1 ? '' : 's'} answered on the way).`)
       }
     } else if (last?.role === 'tool') {

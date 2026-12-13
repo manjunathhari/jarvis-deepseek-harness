@@ -12,13 +12,16 @@ a message mid-task:
 1. The relay hands it to DSH's own steering (`agent.steer`, the same call DSH's web chat uses for
    "steer"). DSH adds it to the model's context at the **next step boundary** (after the model
    call or tool call in progress ends). Nothing is stopped and no second model is used.
-2. The message gets its own reply. When DSH logs the steered message (`user/message`), the words
-   the model writes next go to the new message's request id, on the device that said it, until
-   the end of the first step that wrote any words. That is its short answer: shown, spoken,
-   in the chat, the activity log (`origin: "steer"`) and long-term memory like any reply.
-3. Then the job carries on. Later words go back to the job's own reply, and the job's device
-   hears it again from there (the relay sends that reply's `turn.start` once more; the apps'
-   voice follows the newest `turn.start`).
+2. The new message **takes the reply over**. The request it interrupted ends there with what it
+   has said ("(Carried on below.)" if nothing yet), logged as `origin: "handed-over"`. From then
+   on the reply belongs to the new request: its id, its device, its words (`turn.words`, which
+   missions read), its first-word clock. So there is only ever one request running, and stop,
+   Force stop, approval cards, helper lines, reconnects and the stuck guard all follow it with no
+   extra bookkeeping (DeepSeek review, 13 Dec: a design with a second kind of request id broke
+   all of these).
+3. Dan answers the new message first, briefly, and then carries on with the job; the job's
+   result arrives in the same (new) reply. A second message hands over again, so the last one
+   carries the reply.
 
 The steered text tells the model what happened: answer the new message first and briefly, change
 course if it changes the work, then finish the work and don't repeat itself
@@ -28,31 +31,32 @@ course if it changes the work, then finish the work and don't repeat itself
 
 - "stop" / "cancel" (any device) stops the job: `turn-guard.ts`, checked before steering.
 - The app's stop just before a new message is held for `CANCEL_GRACE_MS` (1.5 s). If a message
-  from the same device follows, the stop was only that, and is dropped. A real Esc or Force stop
-  stops 1.5 s later. (Old apps work unchanged: this is server-only.)
+  from the same device follows and is steered in, the stop was only that and is dropped. If the
+  message can't be steered (the reply looks stuck), the stop stands: the reply is stopped and the
+  message asked, exactly as before steering. A real Esc or Force stop stops 1.5 s later.
+  Server-only: old apps work unchanged.
 - Cards: a yes or no answers them; anything else said while a reply waits on its card keeps the
   card for later and is answered at once (`docs/approval-cards.md`). That comes first.
 - A helper's announcement is still interrupted by the user, not steered.
-- A reply silent for `JARVIS_STEER_QUIET_MS` (default 45 s) looks stuck: a message then gets
-  `busy` and the Force stop, rather than waiting on a step that may never end. Silent for
+- A reply silent for `JARVIS_STEER_QUIET_MS` (default 45 s; a slow tool counts as silent) looks
+  stuck: a message from another device gets `busy` and the Force stop. Silent for
   `JARVIS_TURN_STALE_MS` (5 min), the new message replaces it, as before.
 
 ## Edge cases
 
-- The job ends before its next step: DSH starts a turn of its own for the waiting steer, inside
-  the same relay reply (the relay waits for `whenIdle`, which follows it). If the message is still
-  in DSH's inbox when the reply ends, the relay takes it out and asks it as a request of its own
-  under the same id, right after.
-- The job is stopped or fails first: each steered message still waiting is ended with that
-  status ("Dan's reply ended before he got to this. Please say it again.").
-- Two messages in one step: both join together and both get the same short answer.
-- Approvals raised while answering go to the job's device (the reply's device), as before.
+- The turn is closing (DSH's `agent/turn-stopping` fired, or `turn/end`): the message is not
+  steered (DSH would start a turn the relay doesn't follow); it is held and asked on its own the
+  moment the reply ends.
+- The conversation overflows the model in a reply that took a message: no automatic retry in a
+  fresh conversation (the retry would only carry the first request's words); Dan says to ask again.
+- A steered message the model never sees (the step is rejected before it starts) is simply not
+  answered; the reply still ends normally under its id.
 
 ## Limits
 
 - How fast the short answer comes depends on how long Dan's current step has left: usually a few
   seconds; longer in a slow tool call (a search, a page read).
-- On today's apps, the orb shows "idle" once the short answer ends, even though the job is still
-  running; the job's words keep filling its own chat bubble and are spoken.
+- The job's result comes in the newest message's reply, after the short answer (not in the
+  bubble of the request that started the job, which ends with "(Carried on below.)").
 
 `JARVIS_STEER=0` turns steering off (messages get `busy` again).
