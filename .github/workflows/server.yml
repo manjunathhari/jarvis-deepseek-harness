@@ -85,6 +85,9 @@ jobs:
           pip install -r requirements-dev.txt
           python -m jarvis_voice.fetch_models "$RUNNER_TEMP/models"
           JARVIS_VOICE_MODELS="$RUNNER_TEMP/models" python -m pytest
+      - name: Turn detection, before and after (classic vs SAVA on the same recordings)
+        working-directory: server/voice
+        run: python bench_turns.py "$RUNNER_TEMP/models" "$RUNNER_TEMP/turns.md" && cat "$RUNNER_TEMP/turns.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.3
