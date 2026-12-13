@@ -64,6 +64,7 @@ Each feature has its own `docs/<feature>.md` that says how it works: read that o
 - The tauri app does not build in Alfred's box (no webkit libraries); `cargo check` in `app/dan-files` does.
 - `rules.ts` `ALFRED_PROMPT` has a `<9400`-char guard test (rules.test.mjs); it sits at ~9250 chars, so wording
   changes have only ~150 chars of headroom — measure with a node script importing `ALFRED_PROMPT` before finalizing.
+- Adding a tool to the Sightglass `system` group (`sightglass-capabilities.ts`) also needs the `registered` fixture set and the `N of N` expectations in `sightglass.test.mjs` updated, or the `tools` question test fails.
 
 ## Gotchas
 - A stray service on a test port makes an end-to-end run talk to the wrong process: check `ss -ltnp` first.
