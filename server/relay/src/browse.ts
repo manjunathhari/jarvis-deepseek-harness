@@ -18,6 +18,7 @@ import {
 import { registerBrowseLive } from './browse-live.js'
 import { McpClient, McpError, type McpResult } from './mcp.js'
 import type { WindowBridge } from './tools.js'
+import { unconfirmedText } from './window-route.ts'
 
 const MAX_SNAPSHOT = 16_000
 const MAX_IMAGE_BYTES = 1_400_000
@@ -71,6 +72,8 @@ export function registerBrowseTools(ctx: Context, bridge: WindowBridge, settings
   const mcp = new McpClient(settings.url)
   let page: PageState | undefined
   let webWindow: string | undefined
+  /** A web window whose open timed out and was not confirmed (J-30): the next show reuses its id. */
+  let webUnconfirmed: { id: string; device?: string } | undefined
 
   /** One browser job at a time: the page cannot take two clicks at once, and the live view's pictures queue behind Dan's moves. */
   let tail: Promise<unknown> = Promise.resolve()
@@ -302,9 +305,19 @@ export function registerBrowseTools(ctx: Context, bridge: WindowBridge, settings
         const r = await bridge.command({ v: 1, type: 'window.update', windowId: webWindow, title, content, url, image: dataUrl }, 15_000)
         if (r.ok) return { ok: true, message: `Showed ${url} in your web window ${webWindow}.` }
       }
-      const windowId = `w-${randomUUID().slice(0, 8)}`
+      // J-30: a web window whose open was never confirmed is opened again under the same id (on
+      // the same device only), so a late one is brought up to date instead of a second copy.
+      const here = bridge.whereNew?.()
+      const reuse = webUnconfirmed !== undefined && (webUnconfirmed.device === undefined || here === undefined || webUnconfirmed.device === here) ? webUnconfirmed.id : undefined
+      const windowId = reuse ?? `w-${randomUUID().slice(0, 8)}`
       const r = await bridge.command({ v: 1, type: 'window.open', windowId, kind: 'web', title, content, url, image: dataUrl }, 15_000)
-      if (!r.ok) return { ok: false, message: `Could not open the web window: ${r.error ?? 'unknown error'}` }
+      if (!r.ok) {
+        webUnconfirmed = r.unconfirmed ? { id: windowId, ...(r.device === undefined ? {} : { device: r.device }) } : undefined
+        return { ok: false, message: r.unconfirmed ? `Took the page, but the web window is ${unconfirmedText(r.error, r.looked !== false)}` : `Could not open the web window: ${r.error ?? 'unknown error'}` }
+      }
+      webUnconfirmed = undefined
+      // A reused window may still show the older page, however the open was confirmed.
+      if (reuse !== undefined || r.already) await bridge.command({ v: 1, type: 'window.update', windowId, title, content, url, image: dataUrl }, 15_000)
       webWindow = windowId
       return { ok: true, message: `Opened web window ${windowId} showing ${url}.` }
     },

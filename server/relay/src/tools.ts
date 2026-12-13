@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
-import * as fmt from './format.js'
+import * as fmt from './format.ts'
+import { NOT_CONFIRMED } from './window-route.ts'
 import type { DeskOp, NoteStyle, ServerFrame } from './protocol.js'
 
 type WindowFrame = Extract<ServerFrame, { type: 'window.open' | 'window.update' | 'window.close' }>
@@ -33,12 +34,24 @@ export interface DeviceTarget { readonly __deviceTarget: unique symbol }
 
 export interface WindowBridge {
   connected(): boolean
-  openWindows(): Array<{ windowId: string; kind: string; title: string }>
+  /** Whether the PC itself is connected (connected() is any device). Absent: same as connected(). */
+  pcConnected?(): boolean
+  /** phone: the window is on the phone (the relay's own record), so the PC's list never shows it. */
+  openWindows(): Array<{ windowId: string; kind: string; title: string; phone?: boolean }>
+  /** The device a new window would go to now (to, else the asker, else the PC); for reusing an id only there. */
+  whereNew?(to?: DeviceTarget): string | undefined
   /**
    * to: the device to open a new window on (the relay's own handle for a connected device), when
    * the caller knows it, as a tap on the quick-access rail does. Otherwise the asking device or the PC.
    */
-  command(frame: WindowFrame, timeoutMs?: number, to?: DeviceTarget): Promise<{ ok: boolean; error?: string }>
+  /**
+   * unconfirmed: a window.open that timed out and was still not confirmed after one look at the
+   * device's window list and one retry with the same id (J-30): it may still be on screen.
+   * already: a window.open for an id the device already shows (it is up, maybe with older content).
+   * looked: whether the device's window list was read before the retry (the PC only).
+   * device: the device the command went to.
+   */
+  command(frame: WindowFrame, timeoutMs?: number, to?: DeviceTarget): Promise<{ ok: boolean; error?: string; unconfirmed?: boolean; already?: boolean; looked?: boolean; device?: string }>
   /** Ask the PC's window manager to act on Jarvis's own windows. */
   desk(op: DeskOp, args: Record<string, unknown>, timeoutMs?: number): Promise<DeskAnswer>
   /** Note a window the PC reports that the relay had lost track of. */
@@ -121,9 +134,13 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
   // (the PC keeps its windows if the brain restarts).
   async function allWindowIds(): Promise<string[]> {
     const ids = new Set(bridge.openWindows().map(w => w.windowId))
-    if (bridge.connected()) {
+    if (bridge.pcConnected ? bridge.pcConnected() : bridge.connected()) {
       const answer = await bridge.desk('list', {})
-      for (const w of fmt.asWindows(answer.data)) ids.add(w.windowId)
+      for (const w of fmt.asWindows(answer.data)) {
+        ids.add(w.windowId)
+        // Known from now on, as the PC's: a close for it goes to the PC, never to the phone.
+        if (!isTileWindowId(w.windowId)) bridge.remember(w.windowId, 'note', w.title)
+      }
     }
     return [...ids]
   }
@@ -145,7 +162,8 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
       schema: windowResult,
       render: (args, value) => [{
         type: 'text',
-        text: value.ok ? `Opened window ${value.windowId} ("${args.title}").` : `Could not open the window: ${value.error ?? 'unknown error'}`,
+        text: value.ok ? `Opened window ${value.windowId} ("${args.title}").`
+          : value.error?.startsWith(NOT_CONFIRMED) ? `Window ${value.windowId}: ${value.error}` : `Could not open the window: ${value.error ?? 'unknown error'}`,
       }],
     },
     async execute(args) {
@@ -155,7 +173,10 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
         title: args.title.slice(0, 60), content: args.content.slice(0, MAX_CONTENT),
         ...(styleOf(args) === undefined ? {} : { style: styleOf(args) }),
       })
-      return { windowId, ...result }
+      if (result.ok) return { windowId, ok: true }
+      // M3 (review of PR 169): a note window is never reopened under its id, so the advice is update_window, not open again.
+      if (result.unconfirmed) return { windowId, ok: false, error: `${NOT_CONFIRMED}: ${result.error ?? 'the device did not answer in time'}. It may still appear. Check list_windows; to change it, use update_window on ${windowId}. A new open_window makes a second window.` }
+      return { windowId, ok: false, error: result.error ?? 'unknown error' }
     },
   }))
 
@@ -195,15 +216,25 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
     },
     output: {
       schema: windowResult,
-      render: (_args, value) => [{ type: 'text', text: value.ok ? `Closed ${value.windowId}.` : `Could not close: ${value.error ?? 'unknown error'}` }],
+      render: (_args, value) => [{ type: 'text', text: value.ok ? `Closed ${value.windowId}.` : value.error?.startsWith('Closed ') ? value.error : `Could not close: ${value.error ?? 'unknown error'}` }],
     },
     async execute(args) {
+      // A window the relay does not know is looked up on the PC first, so its close goes there
+      // and not to the phone (which would answer ok for a window it does not have).
+      if (args.windowId !== 'all' && !bridge.openWindows().some(w => w.windowId === args.windowId)) await allWindowIds()
       const ids = args.windowId === 'all' ? await allWindowIds() : [args.windowId]
+      // "all" tries every window, and says which (if any) would not close and why (J-29).
+      const failed: string[] = []
+      let firstError: string | undefined
       for (const windowId of ids) {
         const result = await bridge.command({ v: 1, type: 'window.close', windowId })
-        if (!result.ok) return { windowId, ...result }
+        if (result.ok) continue
+        failed.push(windowId)
+        firstError ??= result.error
       }
-      return { windowId: args.windowId, ok: true }
+      if (failed.length === 0) return { windowId: args.windowId, ok: true }
+      if (ids.length === 1) return { windowId: args.windowId, ok: false, ...(firstError === undefined ? {} : { error: firstError }) }
+      return { windowId: args.windowId, ok: false, error: `Closed ${ids.length - failed.length} of ${ids.length} windows; ${failed.join(', ')} did not close (${firstError ?? 'unknown error'}).` }
     },
   }))
 
@@ -220,6 +251,9 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
         additionalProperties: false,
         properties: {
           pcConnected: { type: 'boolean', required: true },
+          /** false: the PC is connected but did not answer the list, so the windows are the relay's own record. */
+          listed: { type: 'boolean' },
+          note: { type: 'string' },
           screenCount: { type: 'integer' },
           windows: {
             type: 'array', required: true,
@@ -229,6 +263,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
                 windowId: { type: 'string', required: true },
                 kind: { type: 'string', required: true },
                 title: { type: 'string', required: true },
+                device: { type: 'string' },
                 x: { type: 'integer' },
                 y: { type: 'integer' },
                 width: { type: 'integer' },
@@ -245,19 +280,28 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
       render: (_args, value) => [{
         type: 'text',
         text: !value.pcConnected
-          ? `The PC is offline.${value.windows.length > 0 ? ` Last known windows: ${value.windows.map(w => `${w.windowId} "${w.title}"`).join(', ')}.` : ''}`
-          : value.windows.length === 0
-            ? 'No windows are open.'
-            : value.windows.map(w => w.x === undefined
-              ? `${w.windowId}: "${w.title}" (${w.kind})`
-              : fmt.windowLine(w as fmt.WindowInfo, value.screenCount)).join('\n'),
+          ? `The PC is offline.${value.windows.length > 0 ? ` Last known windows (unverified): ${value.windows.map(w => `${w.windowId} "${w.title}"${w.device === 'phone' ? ' (on the phone)' : ''}`).join(', ')}.` : ''}`
+          : value.listed === false
+            ? `${value.note ?? 'The PC did not answer the list.'}${value.windows.length > 0 ? ` ${value.windows.map(w => `${w.windowId} "${w.title}"${w.device === 'phone' ? ' (on the phone)' : ''}`).join(', ')}.` : ''}`
+            : value.windows.length === 0
+              ? 'No windows are open.'
+              : value.windows.map(w => w.x === undefined
+                ? `${w.windowId}: "${w.title}" (${w.kind})${w.device === 'phone' ? ' on the phone' : ''}`
+                : fmt.windowLine(w as fmt.WindowInfo, value.screenCount)).join('\n'),
       }],
     },
     async execute() {
+      const row = (w: { windowId: string; kind: string; title: string; phone?: boolean }) =>
+        ({ windowId: w.windowId, kind: w.kind, title: w.title, device: w.phone ? 'phone' : 'pc' })
       const known = new Map(bridge.openWindows().map(w => [w.windowId, w]))
-      if (!bridge.connected()) return { pcConnected: false, windows: [...known.values()] }
+      // The phone's windows are the relay's own record (the PC's list never shows them).
+      const onPhone = [...known.values()].filter(w => w.phone).map(row)
+      // M4 (review of PR 169): "connected" means the PC here, not whichever device asked.
+      if (!(bridge.pcConnected ? bridge.pcConnected() : bridge.connected())) return { pcConnected: false, windows: [...known.values()].map(row) }
       const answer = await bridge.desk('list', {})
-      if (!answer.ok) return { pcConnected: true, windows: [...known.values()] }
+      if (!answer.ok) {
+        return { pcConnected: true, listed: false, note: `The PC is connected but did not answer the window list (${answer.error ?? 'no answer'}), so this is only what I last knew of, unverified:`, windows: [...known.values()].map(row) }
+      }
       const windows = fmt.asWindows(answer.data).map((w) => {
         // A Morning Room tile out in its own window ("<room>--<tile>"): placed like any window,
         // but it belongs to its room (closing it brings the tile home), so it is not kept here.
@@ -271,7 +315,7 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
         }
       })
       const count = screenCount(answer.data)
-      return { pcConnected: true, ...(count === undefined ? {} : { screenCount: count }), windows }
+      return { pcConnected: true, listed: true, ...(count === undefined ? {} : { screenCount: count }), windows: [...windows, ...onPhone] }
     },
   }))
 
