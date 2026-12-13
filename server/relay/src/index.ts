@@ -74,6 +74,7 @@ import { CookieCheck } from './cookie-check.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { REMINDER_DEFAULTS, REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
 import { NOTIFY_KINDS, NotificationCenter, type NotifyRecord } from './notifications.js'
+import { CouncilWatch, councilDirs, councilNotice } from './council-watch.js'
 import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
 import { localDate, localParts } from './scheduler.js'
 import type { TaskStatus } from './scheduler.js'
@@ -1081,6 +1082,25 @@ export function apply(ctx: Context): void {
     },
     changed: () => sendJeeves(),
   })
+  // Council reports (docs/council-watch.md): the two councils run in the admin chat, so their
+  // briefs never reach Dan's conversation. Each new one buzzes the phone once and goes in the tray.
+  if (process.env.JARVIS_COUNCIL_WATCH !== '0') {
+    const councilWatch = new CouncilWatch(councilDirs(settings.dshHome), join(settings.dshHome, 'jarvis-council-watch', 'seen.json'))
+    const councilTick = (): void => {
+      let found
+      try { found = councilWatch.scan() } catch (error) { ctx.logger.warn(`jarvis-relay: council watch: ${errorText(error)}`); return }
+      for (const r of found) {
+        artifacts.create('markdown', r.heading.slice(0, 120), r.text, undefined, undefined, undefined, conversations.currentId, '')
+        const n = councilNotice(r)
+        notifications.post({ kind: 'council', key: n.key, title: n.title, lines: n.lines })
+        ctx.logger.info(`jarvis-relay: council report ${r.council} ${r.file}`)
+      }
+      if (found.length > 0) flushNotifications()
+    }
+    councilTick()
+    const councilTimer = setInterval(councilTick, 5 * 60_000)
+    councilTimer.unref()
+  }
   const sendJeeves = (to?: Client) => {
     if (jeeves === undefined) return
     const frame: ServerFrame = { v: 1, type: 'jeeves', ...jeeves.frame() }
