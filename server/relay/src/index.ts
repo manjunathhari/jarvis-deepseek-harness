@@ -2187,7 +2187,7 @@ export function apply(ctx: Context): void {
     })
     // Hearing: Dan reads how his spoken turns ended and proposes (never makes) changes.
     agentCtx.systemPrompt.section({
-      name: 'deployment:voice-turns',
+      name: 'deployment:turn-log',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.1,
       text: VOICE_TURNS_RULES,
       interpolate: false,
@@ -3655,6 +3655,8 @@ export function apply(ctx: Context): void {
     })
   }).catch((error: unknown) => {
     ctx.logger.error(`jarvis-relay: failed to start: ${errorText(error)}`)
+    // ctx.logger does not reach the container log; this line does.
+    process.stdout.write(`jarvis-relay: failed to start: ${errorText(error)}\n`)
   })
 
   ctx.effect(() => () => {
