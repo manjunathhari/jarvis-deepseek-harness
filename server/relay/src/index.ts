@@ -9,10 +9,10 @@
 
 import { FrameGate } from './frame-gate.js'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { installModelSelection, type AgentHandle } from '@deepseek-ai/dsh-agent'
@@ -74,7 +74,7 @@ import { CookieCheck } from './cookie-check.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { REMINDER_DEFAULTS, REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
 import { NOTIFY_KINDS, NotificationCenter, type NotifyRecord } from './notifications.js'
-import { CouncilWatch, councilDirs, councilNotice } from './council-watch.js'
+import { CouncilWatch, councilDirs, councilNotice, dashboardPaths, findDashboard } from './council-watch.js'
 import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
 import { localDate, localParts } from './scheduler.js'
 import type { TaskStatus } from './scheduler.js'
@@ -1101,6 +1101,37 @@ export function apply(ctx: Context): void {
     const councilTimer = setInterval(councilTick, 5 * 60_000)
     councilTimer.unref()
   }
+  // The council dashboard: one page the admin chat keeps beside the councils. Dan opens it on
+  // request; the same tray artefact gets a new version whenever the file has changed.
+  const dashboardState = join(settings.dshHome, 'jarvis-council-watch', 'dashboard.json')
+  ctx.tools.register(defineTool({
+    name: 'council_dashboard',
+    description: 'Open the council dashboard: both councils (DeepSeek and Claude), their schedules, and the ranked recommendations from their weekly briefs. '
+      + 'Use it when the user asks for the council dashboard, the council board, or what the councils recommend.',
+    parameters: {},
+    output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' }, message: { type: 'string' } }, required: ['ok', 'message'] }, render: (_args, value) => [{ type: 'text', text: value.message ?? '' }] },
+    async execute() {
+      const d = findDashboard(dashboardPaths(settings.dshHome))
+      if (d === undefined) return { ok: false, message: 'There is no council dashboard yet: the admin chat has not written dashboard.html in either council folder.' }
+      const why = refuse(d.text, MAX_FILE_ARTIFACT_CHARS)
+      if (why) return { ok: false, message: why }
+      let id: string | undefined
+      try { id = (JSON.parse(readFileSync(dashboardState, 'utf8')) as { artifactId?: string }).artifactId } catch { /* first time */ }
+      const before = id === undefined ? undefined : artifacts.get(id)
+      let r
+      if (before && before.type === 'html') {
+        r = before.versions.at(-1)?.content === d.text ? before : artifacts.update(before.artifactId, d.text, d.title)!
+      } else {
+        r = artifacts.create('html', d.title, d.text, undefined, undefined, undefined, conversations.currentId, '')
+        try { mkdirSync(dirname(dashboardState), { recursive: true }); writeFileSync(dashboardState, JSON.stringify({ artifactId: r.artifactId })) } catch (error) { ctx.logger.warn(`jarvis-relay: council dashboard state: ${errorText(error)}`) }
+      }
+      const shown = await showArtifact(bridge, artifacts, r)
+      const when = new Date(d.mtimeMs).toISOString().slice(0, 16).replace('T', ' ')
+      return shown.ok
+        ? { ok: true, message: `Showing the council dashboard (${r.artifactId}, file updated ${when} UTC). It is a snapshot the admin chat writes; it changes only when the councils' run rewrites it.` }
+        : { ok: false, message: `The dashboard is in the tray as ${r.artifactId}, but it could not be shown: ${shown.error}` }
+    },
+  }))
   const sendJeeves = (to?: Client) => {
     if (jeeves === undefined) return
     const frame: ServerFrame = { v: 1, type: 'jeeves', ...jeeves.frame() }

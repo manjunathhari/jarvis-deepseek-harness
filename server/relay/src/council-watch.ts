@@ -119,3 +119,31 @@ export function councilNotice(r: CouncilReport): { title: string; lines: string[
     key: `council:${r.council}:${r.file}`,
   }
 }
+
+/**
+ * The council dashboard (one HTML page the admin chat keeps at <council>/dashboard.html).
+ * Both councils may hold a copy; the newest one wins. JARVIS_COUNCIL_DASHBOARDS
+ * ("/path/a.html;/path/b.html") overrides where to look.
+ */
+export function dashboardPaths(dshHome: string, raw = process.env.JARVIS_COUNCIL_DASHBOARDS): string[] {
+  if (raw?.trim()) return raw.split(';').map(s => s.trim()).filter(Boolean)
+  return [join(dshHome, 'jarvis-council', 'dashboard.html'), join(dshHome, 'jarvis-claude-council', 'dashboard.html')]
+}
+
+export interface CouncilDashboard { path: string; mtimeMs: number; text: string; title: string }
+
+/** The newest dashboard file, or undefined when there is none. Read only. */
+export function findDashboard(paths: string[]): CouncilDashboard | undefined {
+  let best: { path: string; mtimeMs: number } | undefined
+  for (const path of paths) {
+    try {
+      const st = statSync(path)
+      if (st.isFile() && (best === undefined || st.mtimeMs > best.mtimeMs)) best = { path, mtimeMs: st.mtimeMs }
+    } catch { /* not there */ }
+  }
+  if (best === undefined) return undefined
+  let text: string
+  try { text = readFileSync(best.path, 'utf8') } catch { return undefined }
+  const title = /<title>([^<]{1,200})<\/title>/i.exec(text)?.[1]?.trim() || 'Council dashboard'
+  return { ...best, text, title: title.slice(0, 60) }
+}

@@ -31,3 +31,12 @@ replaces the two folders.
 
 The phone shows any notification kind on its quiet "Dan" channel, so there's no new app build.
 The gate's `check_notify` allows `council`.
+
+## The council dashboard
+
+The admin chat keeps a one-page snapshot, `dashboard.html`, in the council folders
+(`/data/dsh/jarvis-council/` and `/data/dsh/jarvis-claude-council/`). Dan's tool
+`council_dashboard` opens the newest copy in the artifact panel ("show me the council dashboard").
+The same tray artefact gets a new version whenever the file has changed since the last opening;
+it is not live, and it changes only when a council run rewrites the file.
+`JARVIS_COUNCIL_DASHBOARDS="/a.html;/b.html"` overrides where it looks. Read only.

@@ -55,3 +55,18 @@ test('a missing folder is skipped, and notices fit the phone', () => {
   assert.equal(n.key, 'council:DeepSeek Council:2026-12-20.md')
   assert.deepEqual(councilDirs('/d', 'A=/x/reports; B=/y/reports'), [{ name: 'A', dir: '/x/reports' }, { name: 'B', dir: '/y/reports' }])
 })
+
+test('the council dashboard is the newest copy of dashboard.html', async () => {
+  const { dashboardPaths, findDashboard } = await import('../src/council-watch.ts')
+  const { root } = setup()
+  const paths = dashboardPaths(root, '')
+  assert.equal(findDashboard(paths), undefined)
+  writeFileSync(paths[0], '<html><head><title>Council Dashboard · 2026-W50</title></head></html>')
+  const t = (Date.now() - 60_000) / 1000; utimesSync(paths[0], t, t)
+  assert.equal(findDashboard(paths).title, 'Council Dashboard · 2026-W50')
+  writeFileSync(paths[1], '<html>no title</html>')
+  const d = findDashboard(paths)
+  assert.equal(d.path, paths[1])
+  assert.equal(d.title, 'Council dashboard')
+  assert.deepEqual(dashboardPaths(root, '/a.html; /b.html'), ['/a.html', '/b.html'])
+})
