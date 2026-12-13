@@ -345,6 +345,9 @@ export function resolveWorkspaceFile(workspace: string, path: string): { real: s
  * Show an artifact: update its open window, or open a new one with its history.
  * With onlyIfOpen, a closed one stays closed (a live refresh never pops a window up).
  */
+/** Windows whose open was never confirmed (J-30): the only ones a later show reopens under the same id. */
+const unconfirmedWindows = new Set<string>()
+
 export async function showArtifact(bridge: WindowBridge, store: ArtifactStore, r: ArtifactRecord, onlyIfOpen = false): Promise<{ ok: boolean; windowId?: string; error?: string; unconfirmed?: boolean }> {
   const open = r.windowId !== undefined && bridge.openWindows().some(w => w.windowId === r.windowId)
   if (open) {
@@ -357,9 +360,10 @@ export async function showArtifact(bridge: WindowBridge, store: ArtifactStore, r
   // J-30: a window the relay is not sure about (an open that was never confirmed) is opened again
   // under the SAME id. If it is up after all, the app says so and it is brought to this version,
   // instead of a second copy beside it.
-  const reuse = !open && r.windowId !== undefined ? r.windowId : undefined
+  const reuse = !open && r.windowId !== undefined && unconfirmedWindows.has(r.windowId) ? r.windowId : undefined
   const windowId = reuse ?? `w-${randomUUID().slice(0, 8)}`
   const result = await bridge.command(openFrame(r, windowId), 10_000)
+  if (reuse !== undefined) unconfirmedWindows.delete(reuse)
   if (result.ok) {
     store.setWindow(r.artifactId, windowId)
     if (result.already) await bridge.command(updateFrame(r, windowId), 8_000)
@@ -367,6 +371,7 @@ export async function showArtifact(bridge: WindowBridge, store: ArtifactStore, r
   }
   // Not confirmed: keep the id, so the next show reuses that window rather than adding one.
   store.setWindow(r.artifactId, result.unconfirmed ? windowId : undefined)
+  if (result.unconfirmed) unconfirmedWindows.add(windowId)
   return { ok: false, ...(result.error ? { error: result.error } : {}), ...(result.unconfirmed ? { unconfirmed: true } : {}) }
 }
 
