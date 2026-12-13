@@ -1062,6 +1062,7 @@ export function apply(ctx: Context): void {
   const activity = new ActivityLog(
     process.env.JARVIS_ACTIVITY_DIR ?? join(settings.dshHome, 'jarvis-activity'), Date.now,
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
+    60, () => liveRuleIds().ids,
   )
   // Short redacted excerpts of the user's requests and Dan's replies, for Jeeves's reflection (14 days).
   const turnLog = new TurnLog(
