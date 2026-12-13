@@ -49,7 +49,7 @@ function fixture(opts = {}) {
   ].join('\n') + '\n')
   const book = new ErrorBook(join(home, 'errors'), { now: () => clock.t })
   const clock = { t: T0 }
-  const registered = new Set(['sightglass_status', 'sightglass_ask', 'sightglass_propose', 'fs_read', 'fs_write', 'errors_find', 'health_check', 'lookout_search', 'device_info', 'memory_info', 'disk_info'])
+  const registered = new Set(['sightglass_status', 'sightglass_ask', 'sightglass_propose', 'fs_read', 'fs_write', 'errors_find', 'health_check', 'lookout_search', 'device_info', 'memory_info', 'disk_info', 'network_info'])
   const env = {
     DSH_HOME: home, OPENAI_API_KEY: SECRET, JARVIS_UPSTREAM_TOKEN: PLANTED_TOKEN, JARVIS_VIDEO: '0',
     JARVIS_MEMORY_URL: 'http://mempalace:8080', JARVIS_MEMORY_TOKEN: 'memtoken-abcdef123', ...opts.env,
@@ -454,8 +454,8 @@ test('tools compares the expected groups with the registry, and never claims a c
   assert.match(r.text, /^2 of 10 expected tools registered \(the manifest lists what is expected/)
   assert.match(r.text, /files\s+2 of 10\s+missing: fs_list, fs_info/)
   const sys = await board.ask('tools', { group: 'system' })
-  assert.match(sys.text, /^3 of 3 expected tools registered \(the manifest lists what is expected/)
-  assert.match(sys.text, /system\s+3 of 3/)
+  assert.match(sys.text, /^4 of 4 expected tools registered \(the manifest lists what is expected/)
+  assert.match(sys.text, /system\s+4 of 4/)
   assert.equal((await board.ask('tools', { group: 'everything' })).status, 'refused')
 })
 
