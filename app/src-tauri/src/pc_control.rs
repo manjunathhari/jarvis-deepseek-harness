@@ -193,7 +193,7 @@ fn start(app: &AppHandle) -> Result<(), String> {
     }
     let child = cmd.spawn().map_err(|e| format!("could not start Windows-MCP: {e}"))?;
     *state(app).child.lock().unwrap() = Some(child);
-    // Wait until it answers (its /health needs no key), at most 20 s.
+    // Wait until it listens (a TCP connect; 0.9.1 has no /health route), at most 20 s.
     let health = format!("{bind}:{}", dan_desk::PORT);
     let mut up = false;
     for _ in 0..40 {

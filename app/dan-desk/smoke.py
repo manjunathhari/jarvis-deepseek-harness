@@ -36,6 +36,8 @@ def rpc(session, key, method, params, sid=None, notify=False):
 
 
 def main():
+    # The runner's console is cp1252; a Snapshot has box-drawing characters.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     exe, config = sys.argv[1], sys.argv[2]
     key = secrets.token_hex(32)
     env = dict(os.environ, ANONYMIZED_TELEMETRY="false", POSTHOG_API_KEY="", WINDOWS_MCP_MAX_TREE_ELEMENTS="400")
@@ -46,6 +48,7 @@ def main():
         s = requests.Session()
         for _ in range(60):
             try:
+                # 0.9.1 has no /health route (404): any HTTP answer means it is listening.
                 if s.get("http://127.0.0.1:47391/health", timeout=2).status_code < 500:
                     break
             except requests.RequestException:
@@ -65,7 +68,7 @@ def main():
         assert names == EXPECTED, f"tools are {names}"
         _, snap = rpc(s, key, "tools/call", {"name": "Snapshot", "arguments": {"use_vision": False, "use_annotation": False}}, sid)
         text = "".join(c.get("text", "") for c in (snap or {}).get("result", {}).get("content", []))
-        print("snapshot (first 1500 chars):\n" + text[:1500])
+        print("snapshot (first 4000 chars):\n" + text[:4000])
         print("SMOKE OK")
     finally:
         proc.kill()
