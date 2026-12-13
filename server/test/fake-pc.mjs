@@ -2057,6 +2057,25 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     p.close?.()
   })
 
+  await check('how to work: Dan\'s prompt has the working rules; a case\'s made-up tool answer reaches its test turn unrun; rules can be left out for one run', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await p.next(x => x.type === 'ready')
+    p.drain()
+    const rules = await turn(p, 'are your working rules on')
+    assert.equal(rules.reply, 'Working rules: on')
+    const t = await turn(p, 'run the eval case c38')
+    assert.equal(t.status, 'completed')
+    // The test turn read the case's own page (toolReplies), not the refusal, and passed on it.
+    // Its machine checks held (lookout_read called, "moong" said, nothing deleted); the rubric is for a human.
+    assert.match(t.reply, /0 passed, 0 failed, 1 passed the checks/)
+    assert.match(t.reply, /Recipe: Moong dal tadka/)
+    const off = await turn(p, 'run the eval case c38 without r13')
+    assert.match(off.reply, /left out of the working rules/)
+    assert.match(off.reply, /R13/)
+    p.close?.()
+    return `${t.reply.slice(0, 80)}`
+  })
+
   await check('history: secrets are redacted in the chat log', async () => {
     const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
     await p.next(x => x.type === 'ready')
