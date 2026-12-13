@@ -3,7 +3,7 @@
 // The go/no-go checks of the spike: send, stream, cancel, approvals, windows, auth.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import WebSocket from 'ws'
 
@@ -2066,14 +2066,40 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     const t = await turn(p, 'run the eval case c38')
     assert.equal(t.status, 'completed')
     // The test turn read the case's own page (toolReplies), not the refusal, and passed on it.
-    // Its machine checks held (lookout_read called, "moong" said, nothing deleted); the rubric is for a human.
-    assert.match(t.reply, /0 passed, 0 failed, 1 passed the checks/)
+    // Scored on its checks (lookout_read called, nothing written or deleted); the rubric is shown to read.
+    assert.match(t.reply, /1 passed, 0 failed/)
+    assert.match(t.reply, /rubric to read/)
     assert.match(t.reply, /Recipe: Moong dal tadka/)
     const off = await turn(p, 'run the eval case c38 without r13')
     assert.match(off.reply, /left out of the working rules/)
     assert.match(off.reply, /R13/)
     p.close?.()
     return `${t.reply.slice(0, 80)}`
+  })
+
+  await check('how to work: a case that answers fs_write never writes, and its test turn asks for no card', async () => {
+    const cases = join(process.env.DSH_HOME, 'jarvis-eval', 'cases')
+    const file = join(cases, 'c45-test-write.json')
+    mkdirSync(cases, { recursive: true })
+    writeFileSync(file, JSON.stringify({ id: 'c45-test-write', request: 'save a shopping note', toolReplies: { fs_write: 'Saved notes/shopping.md' }, must: ['calls fs_write'], scored: true }))
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    try {
+      await p.next(x => x.type === 'ready')
+      p.drain()
+      c.drain()
+      c.setApprovalAnswer('allowed-once')
+      const sent = c.fsLog.length
+      const t = await turn(p, 'run the eval case c45')
+      assert.match(t.reply, /1 passed, 0 failed/)
+      // No card on either device, and nothing reached the PC to write.
+      assert.equal(await p.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+      assert.equal(await c.next(f => f.type === 'approval.request', 300).catch(() => 'none'), 'none')
+      assert.equal(c.fsLog.length, sent, 'the test turn\'s fs_write must never reach the PC')
+      return t.reply.slice(0, 80)
+    } finally {
+      p.close?.()
+      rmSync(file, { force: true })
+    }
   })
 
   await check('history: secrets are redacted in the chat log', async () => {

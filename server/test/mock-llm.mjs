@@ -396,6 +396,7 @@ createServer((req, res) => {
         ['run a health check', 'health_check', {}],
         ['run the eval case c06', 'run_eval', { only: 'c06' }],
         ['run the eval case c38 without r13', 'run_eval', { only: 'c38', without: 'R13' }],
+        ['run the eval case c45', 'run_eval', { only: 'c45' }],
         ['run the eval case c38', 'run_eval', { only: 'c38' }],
         ['what do i need for this dal recipe', 'lookout_read', { url: 'https://example.org/recipes/moong-dal-tadka' }],
         ['open the morning room', 'morning_open', {}],

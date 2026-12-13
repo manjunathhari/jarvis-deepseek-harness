@@ -98,8 +98,8 @@ import { FIRST_WORD_BUDGET_MS } from './performance.js'
 import { buildChecks } from './health.js'
 import { appStatus, tooOld, type AppInfo } from './app-version.js'
 import { quietCheck, timeoutText } from './quiet-pc.js'
-import { SEED_CASES, isAblation, isolatedRunner, listRuns, readRun, registerEvalTools, type EvalHandle, type EvalRun } from './eval.js'
-import { howToWorkOn, howToWorkText } from './how-to-work.js'
+import { SEED_CASES, isAblation, isEvalAgent, isolatedRunner, listRuns, readRun, registerEvalTools, type EvalHandle, type EvalRun } from './eval.js'
+import { MAX_SECTION_CHARS, howToWorkOn, howToWorkText } from './how-to-work.js'
 import { ADVERSARY_RULES, EvalNotices, registerAdversaryTools } from './adversary.js'
 import { apprenticePrompt, listSkills, registerApprenticeTools } from './apprentice.js'
 import { loadStore as loadMissions, missionDueLinesFrom, missionPrompt, registerMissionTools } from './missions.js'
@@ -1919,6 +1919,7 @@ export function apply(ctx: Context): void {
     // How to work (how-to-work.ts, docs/how-to-work.md): the working rules, before the role
     // sections (helpers +4, Alfred +5, Jeeves and honesty +6). An eval run may leave rules out.
     const howToWork = howToWorkOn() ? howToWorkText('dan', opts.without) : ''
+    if (howToWork.length > MAX_SECTION_CHARS) ctx.logger.warn(`jarvis-relay: the working rules are ${howToWork.length} characters, over their ${MAX_SECTION_CHARS} cap (how-to-work.ts)`)
     if (howToWork !== '') {
       agentCtx.systemPrompt.section({
         name: 'deployment:how-to-work',
@@ -2236,6 +2237,8 @@ export function apply(ctx: Context): void {
       if (helper !== undefined) note.by = helpers.label(helper)
       // Jeeves and his meeting never ask the user for anything.
       if (jeeves?.owns(req.agent)) { note.by = 'Jeeves'; note.how = 'auto'; return 'rejected' }
+      // Nor does an eval test turn (eval.ts denies its calls before approval; this is the backstop).
+      if (isEvalAgent(req.agent)) { note.skip = true; return 'rejected' }
       const ours = ownsAgent(req.agent) || helper !== undefined
       if (helper !== undefined && fileAction === undefined) { note.how = 'auto'; return 'rejected' }
       if (fileAction !== undefined && ours && fileDevice(fileTarget) === undefined) { note.how = 'no-device'; return 'cancelled' }

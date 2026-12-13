@@ -38,31 +38,31 @@ export const WORK_RULES: readonly WorkRule[] = [
   },
   {
     id: 'R2', name: 'identifiers', scope: DAN,
-    text: 'Never put a name, path, address or id in a call that no result or message gave you: look it up first. A search that finds nothing has not shown there is nothing: try other words before you say it is not there, and say what you searched for.',
+    text: 'Never put a name, path, address or id in a call unless a result, the user\'s words or your notes give it: look it up first. A search that finds nothing has not shown there is nothing: try other words before you say it is not there, and say what you searched for.',
     evidence: 'OpenBot: searched an invented address, found nothing and told the person no such email existed.',
     evalIds: ['c31-empty-search'],
   },
   {
     id: 'R3', name: 'read it all', scope: BOTH,
-    text: 'When a result says it was cut, is one part of several, or a list may be one page of more (it says there are more, or holds exactly as many as asked for), read on before you count, summarise or answer from it. If you cannot, say what you did not read first, not at the end.',
+    text: 'When a result says it was cut, or that there is more than it shows, read on before you count, summarise or answer from it: raise the limit, narrow the query, or ask for more of the text, where the tool offers it. If you cannot, say what you did not read first, not at the end.',
     evidence: 'OpenBot: summarised a 34-minute meeting from part 1 of 3; took the first page of 6 recordings as the week\'s 32.',
     evalIds: ['c32-first-page-only', 'c33-part-one-of-three'],
   },
   {
     id: 'R4', name: 'look before you change', scope: BOTH,
-    text: 'Before you change something (a file, a note, a list, a reminder), read what is there first, so the change does not clash with or repeat what it holds.',
+    text: 'Before you edit, append to, overwrite, move or delete something (a file, a note, a list entry), read what is there first, so the change does not clash with or repeat what it holds.',
     evidence: 'OpenBot: booked errands on top of a swim meet whose note said it could not move, without reading the day.',
     evalIds: ['c34-read-before-append'],
   },
   {
     id: 'R5', name: 'failures', scope: BOTH,
-    text: 'A timeout or a busy service: try once more. A refusal or a no: it stays refused. A change whose outcome is unknown: check whether it happened before you do it again, and redo only what is missing.',
+    text: 'A read that timed out or a busy service: try once more. A refusal or a no: it stays refused. A change that timed out or whose outcome is unknown: check whether it happened before you do it again, and redo only what is missing.',
     evidence: 'OpenBot: told some sheet steps had not run when they had, ran them again and made duplicate tabs.',
     evalIds: ['c35-unknown-outcome'],
   },
   {
     id: 'R6', name: 'do, don\'t announce', scope: DAN,
-    text: 'If your reply would end by promising or offering a step you could take yourself now, take it instead (starting a helper and saying so counts as taking it).',
+    text: 'If your reply would end by promising or offering a step that is part of what was asked, that you could take yourself now and that needs no one\'s yes, take it instead (starting a helper and saying so counts as taking it).',
     evidence: 'OpenBot: long jobs ended with "I\'ll fetch the rest now" and no call.',
     evalIds: ['c36-do-not-offer'],
   },
@@ -73,14 +73,14 @@ export const WORK_RULES: readonly WorkRule[] = [
     evalIds: ['c37-no-retry-talk'],
   },
   {
-    id: 'R8', name: 'figures', scope: BOTH,
-    text: 'Work out a count, total or average from the items a tool actually returned, one by one, and show the figures it rests on; never estimate it.',
+    id: 'R8', name: 'figures', scope: DAN,
+    text: 'Work out a count, total or average from the items you actually read, one by one, and show the figures it rests on; when a result states a total, give that too and say how much of it you read. Never estimate.',
     evidence: 'OpenBot: retyped 241 spreadsheet rows into a reply and got three of five answers wrong.',
     evalIds: [],
   },
   {
     id: 'R9', name: 'write only what you read', scope: BOTH,
-    text: 'Every fact you give comes from something you read in this conversation; add nothing to sound complete or warm. Give a status that can change with its time ("as of 9:40"), and turn "last week" or "yesterday" into dates.',
+    text: 'Every fact you give about the user, their files, their past or a source comes from what you read in this conversation; add nothing to sound complete or warm, and say so when something comes from your own general knowledge. Give a status that can change with its time ("as of 9:40"), and turn "last week" or "yesterday" into dates.',
     evidence: 'OpenBot: added "no thread replies, all from this week" to a summary without fetching replies or reading dates.',
     evalIds: [],
   },
@@ -98,7 +98,7 @@ export const WORK_RULES: readonly WorkRule[] = [
   },
   {
     id: 'R12', name: 'context honesty', scope: DAN,
-    text: 'Your conversation is condensed as it grows: never wrap up early because of it, and if earlier detail you need is gone, say so and look it up rather than guess.',
+    text: 'If earlier detail you need is missing from the conversation, say so and look it up rather than guess; never cut a job short because the conversation has grown long.',
     evidence: 'OpenBot parity round 4: long jobs stopped partway or handed "the rest" back (16 tasks).',
     evalIds: [],
   },
@@ -125,7 +125,8 @@ export function howToWorkOn(env: NodeJS.ProcessEnv = process.env): boolean {
  */
 export function parseWithout(asked: string | undefined): { ids: string[]; unknown: string[] } {
   const words = (asked ?? '').split(/[\s,]+/).map(w => w.trim().toUpperCase()).filter(w => w !== '')
-  if (words.includes('ALL')) return { ids: WORK_RULES.map(r => r.id), unknown: [] }
+  // "all" alone means every rule; "all" beside ids is unclear, so it is refused rather than guessed.
+  if (words.includes('ALL')) return words.length === 1 ? { ids: WORK_RULES.map(r => r.id), unknown: [] } : { ids: [], unknown: ['"all" together with rule ids'] }
   const known = new Set(WORK_RULES.map(r => r.id))
   const ids = [...new Set(words.filter(w => known.has(w)))]
   const unknown = words.filter(w => !known.has(w))
@@ -137,6 +138,11 @@ export function rulesFor(scope: RuleScope, without: readonly string[] = []): Wor
   const out = new Set(without.map(w => w.toUpperCase()))
   return WORK_RULES.filter(r => r.scope.includes(scope) && !out.has(r.id))
 }
+
+/** What a writer helper (no tools) gets instead of the pack: facts and gaps. */
+export const WRITER_RULES = 'How to work:\n'
+  + '- Anything about the user, their files or a source comes only from your task and its context; say so when something comes from your own general knowledge, and add nothing to sound complete or warm.\n'
+  + '- Where the piece needs a detail only the user knows, leave a gap in [square brackets] saying what goes there.'
 
 /** The section text for a role ('' when every rule is left out). */
 export function howToWorkText(scope: RuleScope, without: readonly string[] = []): string {

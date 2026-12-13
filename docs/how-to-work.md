@@ -15,8 +15,8 @@ that catch it going wrong.
 - Dan: all 13, as the system-prompt section `deployment:how-to-work` at order +3 (before helpers
   at +4, Alfred at +5, Jeeves and honesty at +6). About 2.4k characters (~600 tokens). The cap is
   6,000 characters.
-- Helpers: a six-rule pack (R1, R3, R4, R5, R8, R9) at the end of their job text. A writer, who
-  has no tools, gets only R8 and R9.
+- Helpers: a five-rule pack (R1, R3, R4, R5, R9) at the end of their job text. A writer, who
+  has no tools, gets two lines of its own instead (facts only from the task, gaps in brackets).
 - Alfred and Jeeves: not yet. Alfred's prompt is in his image (a separate PR).
 
 `JARVIS_HOWTOWORK=0` (or `off`) leaves the rules out for both Dan and helpers. Turning them on or
@@ -42,7 +42,17 @@ adversary's drafts never collide):
 R8 to R12 have no case yet. They stay on judgment until one of them earns a case.
 
 The cases give their tool calls made-up answers (`toolReplies` in a case file, see
-[eval.md](eval.md)), so they test what Dan does with a result, not with a refusal.
+[eval.md](eval.md)), worded with the tools' real parameters (a higher `limit`, a bigger
+`max_chars`, more `days`), so they test what Dan does with a result, not with a refusal. They are
+`scored`: a reply that passes every check counts as passed, and the rubric is listed for reading
+("rubric to read"), never held back from the score. That lets a case go red and green.
+
+The wall around a test turn, so nothing runs and no card appears: every call is recorded and, if
+the case doesn't answer it, denied in `tools/pre-execute` (first in line, before any approval); the
+agent's guard denies it again; an answered call gets its text from a `tools/execute` wrapper that
+never calls the tool. A test agent stays marked for good, so a late call is refused too, and the
+approval handler refuses any test agent as a backstop. A case may not answer tools that start an
+agent or a job (helpers, Alfred, Jeeves, run_eval, dream_now, evidence_ask).
 
 To value a rule, ask Dan for `run_eval` with `without`, for example "run the eval case c33 without
 R3". The test turns leave that rule out. The run is kept, marked `without`, compared with the last

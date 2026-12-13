@@ -43,6 +43,11 @@ bare name). Every other call gets the usual refusal. Either way, no tool of a te
 run: the answers come from a wrapper that never calls the tool. This lets a case test what Dan
 does with a result (an empty search, page 1 of 4, part 1 of 3) instead of with a refusal.
 
+`"scored": true` makes the checks the verdict: a reply that passes them counts as passed even
+with a rubric, which is then listed under "rubric to read". A `calls` rule may end in `twice`
+("calls lookout_read twice", "calls fs_search or recall twice"): at least two calls between the
+tools named.
+
 `run_eval` with `without` ("R3", "R3, R5" or "all") leaves those working rules
 ([how-to-work.md](how-to-work.md)) out of the test turns. That run is marked `without`, compared
 with the last full run, and never becomes the baseline.
