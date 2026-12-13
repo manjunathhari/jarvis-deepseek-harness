@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { CodeMap, LOCK_WAIT_S, MAP_BUSY, runGroup, MAP_DIR, MAP_LOCK, MapError, askMap, compactAnswer, countCall, countsLine, defaultReader, emptyCounts, emptyMapStats, isMapCall, lookupArgs, mapEnv, mapRefusal, mapStatusLine, planFiles, prepareMapDir, reasonOf } from '../src/codemap.ts'
+import { CodeMap, LOCK_WAIT_S, lowPriority, MAP_BUSY, runGroup, MAP_DIR, MAP_LOCK, MapError, askMap, compactAnswer, countCall, countsLine, defaultReader, emptyCounts, emptyMapStats, isMapCall, lookupArgs, mapEnv, mapRefusal, mapStatusLine, planFiles, prepareMapDir, reasonOf } from '../src/codemap.ts'
 
 test('map calls are told apart from other commands', () => {
   assert.equal(isMapCall('code-review-graph impact --files a.ts'), true)
@@ -333,4 +333,60 @@ test('DeepSeek #7 and the null guard: "no graph" reads as still building; JSON n
   const r = await askMap(async () => { throw new MapError('sqlite3.OperationalError: no such table: nodes', 1) }, dir, 'search', 'x')
   assert.match(r.text, /still being built/)
   assert.equal(compactAnswer('null', dir), 'null')
+})
+
+const tick = (ms = 0) => new Promise(res => setTimeout(res, ms))
+
+test('lazy updates: edits only mark the map stale; one update after a quiet spell, for every edit', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'alfred-map-lazy-'))
+  const calls = []
+  const map = new CodeMap({ run: async (args) => { calls.push(args.join(' ')) }, quietMs: 60 })
+  const seen = []
+  for (let i = 0; i < 20; i++) map.markStale(repo, r => seen.push(r.ok))
+  assert.equal(map.isStale(repo), true)
+  await tick(20)
+  assert.equal(calls.length, 0, 'nothing runs while edits keep coming')
+  await tick(120)
+  assert.deepEqual(calls, ['build -q'], 'one run for twenty edits (a build: there was no graph yet)')
+  assert.equal(map.isStale(repo), false)
+  assert.equal(seen.length, 20)
+})
+
+test('lazy updates: a lookup brings a stale map up to date first; busy checkouts wait', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'alfred-map-lazy2-'))
+  mkdirSync(join(repo, MAP_DIR), { recursive: true }); writeFileSync(join(repo, MAP_DIR, 'graph.db'), '')
+  const calls = []
+  let busy = true
+  const map = new CodeMap({ run: async (args) => { calls.push(args.join(' ')) }, quietMs: 30, maxDeferMs: 10_000, busy: () => busy })
+  map.markStale(repo)
+  await tick(120)
+  assert.equal(calls.length, 0, 'a running test command holds the update back')
+  assert.equal(await map.fresh(repo, 1000), true, 'a lookup does not wait for the quiet spell')
+  assert.deepEqual(calls, ['update -q'])
+  map.markStale(repo)
+  busy = false
+  await tick(80)
+  assert.deepEqual(calls, ['update -q', 'update -q'], 'once the command is done, the quiet update runs')
+  map.markStale(repo); map.drop(repo)
+  await tick(80)
+  assert.equal(calls.length, 2, 'a dropped checkout leaves no timer behind')
+})
+
+test('lazy updates: a busy checkout is not held back past maxDeferMs', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'alfred-map-lazy3-'))
+  const calls = []
+  const map = new CodeMap({ run: async (args) => { calls.push(args.join(' ')) }, quietMs: 20, maxDeferMs: 60, busy: () => true })
+  map.markStale(repo)
+  await tick(200)
+  assert.equal(calls.length, 1)
+})
+
+test('map runs are low priority: nice 19 and idle-class disk, when the tools exist', () => {
+  assert.deepEqual(lowPriority(['flock', ['-x', 'l', 'crg', 'update']], '/usr/bin/nice', '/usr/bin/ionice'), ['/usr/bin/nice', ['-n', '19', '/usr/bin/ionice', '-c', '3', '-t', 'flock', '-x', 'l', 'crg', 'update']])
+  assert.deepEqual(lowPriority(['crg', ['q']], null, null), ['crg', ['q']])
+})
+
+test('the receipt says whether the build brief got the map\'s answer', () => {
+  assert.equal(mapStatusLine(true, { build: { ok: true, ms: 1000 }, updates: 2, failed: 0, brief: "the map's impact of 3 plan files was included (2.1 s)" }),
+    "Code map: built in 1.0 s; 2 updates after edits, 0 failed; build brief: the map's impact of 3 plan files was included (2.1 s).")
 })

@@ -70,6 +70,17 @@ export function prepareMapDir(repo: string): string {
 
 const FLOCK = ['/usr/bin/flock', '/bin/flock'].find(f => existsSync(f))
 
+const NICE = ['/usr/bin/nice', '/bin/nice'].find(f => existsSync(f))
+const IONICE = ['/usr/bin/ionice', '/bin/ionice'].find(f => existsSync(f))
+
+/** The map runs behind everything else on the box: lowest CPU priority, idle-class disk (when the tools are there). */
+export function lowPriority([cmd, argv]: [string, string[]], nice: string | null | undefined = NICE, ionice: string | null | undefined = IONICE): [string, string[]] {
+  let out: [string, string[]] = [cmd, argv]
+  if (ionice) out = [ionice, ['-c', '3', '-t', out[0], ...out[1]]]
+  if (nice) out = [nice, ['-n', '19', out[0], ...out[1]]]
+  return out
+}
+
 /** How long a run waits for the map's lock before it gives up with exit 75 (the work's own time is separate). */
 export const LOCK_WAIT_S = 15
 
@@ -110,7 +121,7 @@ function defaultRunner(bin: string, env: NodeJS.ProcessEnv): MapRunner {
     const lock = prepareMapDir(cwd)
     // Exclusive while writing, so a lookup through the wrapper never reads a half-updated map.
     // A lock still held after the wait exits 75, like the tool's own "another writer" exit.
-    const [cmd, argv] = FLOCK ? [FLOCK, ['-x', '-w', String(LOCK_WAIT_S), '-E', String(MAP_BUSY), lock, bin, ...args]] : [bin, args]
+    const [cmd, argv] = lowPriority(FLOCK ? [FLOCK, ['-x', '-w', String(LOCK_WAIT_S), '-E', String(MAP_BUSY), lock, bin, ...args]] : [bin, args])
     await runGroup(cmd, argv, { cwd, env, timeoutMs: timeout + LOCK_WAIT_S * 1000, maxBytes: 4 * 1024 * 1024 })
   }
 }
@@ -175,8 +186,16 @@ export class CodeMap {
   /** Checkouts whose last update failed: the map is behind the files. */
   private readonly behind = new Set<string>()
   readonly enabled: boolean
+  /** Lazy updates: checkouts edited since the map's last update, their quiet timers and first edit time. */
+  private readonly stale = new Map<string, { timer?: NodeJS.Timeout; since: number; done: Array<(r: MapResult) => void> }>()
+  private readonly quietMs: number
+  private readonly maxDeferMs: number
+  private readonly busy: (repo: string) => boolean
 
-  constructor(opts: { enabled?: boolean; run?: MapRunner; bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; buildTimeoutMs?: number; retryDelayMs?: number } = {}) {
+  constructor(opts: { enabled?: boolean; run?: MapRunner; bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; buildTimeoutMs?: number; retryDelayMs?: number; quietMs?: number; maxDeferMs?: number; busy?: (repo: string) => boolean } = {}) {
+    this.quietMs = opts.quietMs ?? 60_000
+    this.maxDeferMs = opts.maxDeferMs ?? 10 * 60_000
+    this.busy = opts.busy ?? (() => false)
     this.enabled = opts.enabled ?? true
     this.timeoutMs = opts.timeoutMs ?? 120_000
     this.buildTimeoutMs = opts.buildTimeoutMs ?? 300_000
@@ -236,6 +255,57 @@ export class CodeMap {
       })
     this.pending.set(repo, p)
     return p
+  }
+
+  /**
+   * An edit happened: the map is stale. It is brought up to date lazily, when someone asks it
+   * (fresh) or after quietMs without edits, and not while a command runs in the checkout (tests
+   * on a 2-CPU box must not share it with a parser pool), unless that has gone on for maxDeferMs.
+   * onDone gets the update's result (once per stale period, for each caller).
+   */
+  markStale(repo: string, onDone?: (r: MapResult) => void): void {
+    if (!this.enabled) return
+    let st = this.stale.get(repo)
+    if (st === undefined) { st = { since: Date.now(), done: [] }; this.stale.set(repo, st) }
+    if (onDone) st.done.push(onDone)
+    this.arm(repo, this.quietMs)
+  }
+
+  private arm(repo: string, ms: number): void {
+    const st = this.stale.get(repo)
+    if (st === undefined) return
+    clearTimeout(st.timer)
+    st.timer = setTimeout(() => {
+      if (this.busy(repo) && Date.now() - st.since < this.maxDeferMs) { this.arm(repo, Math.min(this.quietMs, 15_000)); return }
+      void this.flush(repo)
+    }, ms)
+    st.timer.unref?.()
+  }
+
+  /** Update now if stale (one update for every edit since the last one). */
+  private flush(repo: string): Promise<MapResult> {
+    const st = this.stale.get(repo)
+    if (st === undefined) return Promise.resolve({ ok: true, ms: 0 })
+    clearTimeout(st.timer)
+    this.stale.delete(repo)
+    const p = this.refresh(repo)
+    void p.then(r => { for (const f of st.done) { try { f(r) } catch { /* bookkeeping only */ } } })
+    return p
+  }
+
+  /** Whether edits are waiting for an update. */
+  isStale(repo: string): boolean { return this.stale.has(repo) }
+
+  /** Before a lookup: bring a stale map up to date, or wait for a running update (at most maxMs). True when current. */
+  async fresh(repo: string, maxMs = 30_000): Promise<boolean> {
+    if (this.stale.has(repo)) void this.flush(repo)
+    return this.idle(repo, maxMs)
+  }
+
+  /** Forget a checkout (its job ended): no timer left behind. */
+  drop(repo: string): void {
+    const st = this.stale.get(repo)
+    if (st) { clearTimeout(st.timer); this.stale.delete(repo) }
   }
 
   /** Whether the last run for this checkout failed, so the map may be behind the files. */
@@ -366,7 +436,7 @@ export type MapReader = (args: string[], cwd: string, timeoutMs: number) => Prom
 export function defaultReader(bin: string, env: NodeJS.ProcessEnv): MapReader {
   return async (args, cwd, timeout) => {
     const lock = prepareMapDir(cwd)
-    const [cmd, argv] = FLOCK ? [FLOCK, ['-s', '-w', String(LOCK_WAIT_S), '-E', String(MAP_BUSY), lock, bin, ...args]] : [bin, args]
+    const [cmd, argv] = lowPriority(FLOCK ? [FLOCK, ['-s', '-w', String(LOCK_WAIT_S), '-E', String(MAP_BUSY), lock, bin, ...args]] : [bin, args])
     return runGroup(cmd, argv, { cwd, env, timeoutMs: timeout + LOCK_WAIT_S * 1000 })
   }
 }
@@ -405,7 +475,7 @@ export function planFiles(plan: string, exists: (rel: string) => boolean): strin
 }
 
 /** How the map itself fared in one job: its first build and the updates after edits. */
-export interface MapStats { build?: MapResult; updates: number; failed: number; lastError?: string }
+export interface MapStats { build?: MapResult; updates: number; failed: number; lastError?: string; brief?: string }
 
 export function emptyMapStats(): MapStats { return { updates: 0, failed: 0 } }
 
@@ -415,5 +485,5 @@ export function mapStatusLine(enabled: boolean, m: MapStats | undefined): string
   const b = m?.build
   const built = b === undefined ? 'its first build had not finished' : b.ok ? `built in ${(b.ms / 1000).toFixed(1)} s` : `first build FAILED (${b.error ?? 'no reason given'})`
   const ups = m === undefined || m.updates === 0 ? 'no updates' : `${m.updates} update${m.updates === 1 ? '' : 's'} after edits, ${m.failed} failed${m.failed > 0 && m.lastError ? ` (last: ${m.lastError})` : ''}`
-  return `Code map: ${built}; ${ups}.`
+  return `Code map: ${built}; ${ups}${m?.brief ? `; build brief: ${m.brief}` : ''}.`
 }

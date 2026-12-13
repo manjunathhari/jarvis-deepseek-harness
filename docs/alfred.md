@@ -325,7 +325,15 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   subcommands (query, impact, search, detect-changes, status, flows...) pass, for Alfred and in
   the wrapper, wherever options put the subcommand. Each run is in its own process group and
   the whole group is killed at its time limit, so a timed-out run never keeps the lock; the
-  lock wait (15 s) is on top of the run's own time. The map lives
+  lock wait (15 s) is on top of the run's own time.
+  Updates are lazy (job j19 had 42 of them, at full priority, while the relay suite ran and
+  took 5 minutes instead of 45 s): an edit only marks the map stale; it is brought up to date
+  when code_map or the build brief asks, or after a quiet minute, and that background update
+  waits while a shell command or a worker check is running (at most 10 minutes). Every map run
+  is `nice -n 19` with idle-class disk (`ionice -c 3`). The receipt's "Code map:" line also
+  says whether the build brief got the map's answer. Shell lookups (`code-review-graph` in the
+  shell) do not trigger an update, so they may lag the last edit by up to a minute; the tool
+  never does. The map lives
   in the checkout's `.code-review-graph/`, kept out of git three ways (the tool's `.gitignore`,
   the worker's own, and `.git/info/exclude`). His brief says when the map is off, still
   building or behind; the first discussion brief waits up to 45 s for the map, so it starts

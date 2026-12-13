@@ -177,6 +177,7 @@ await check('3. the user approves: plan.approved.md has the hash; a new branch, 
     // The worker asked the map about the plan's files for the build brief.
     assert.match(log, /"event":"map","what":"plan-impact","ok":true/)
     assert.match(receipt, /Code map: built in [\d.]+ s/)
+    assert.match(receipt, /build brief: the map's impact of \d+ plan files? was included/)
   }
   assert.match(receipt, /https:\/\/github\.com\/owner\/repo\/pull\/42/)
   const pr = (await github()).prs[0]
