@@ -2500,6 +2500,8 @@ export function apply(ctx: Context): void {
   const cancelledEarly = new Set<string>()
   /** One start at a time (runTurnInner). */
   let startGate: Promise<void> = Promise.resolve()
+  /** Requests whose turn is queued or getting ready (in runTurnInner, before taking `turn`). */
+  const starting = new Set<string>()
   let userWaiting = false
   function runTurn(client: Client, requestId: string, text: string, via: Via, context: TurnContext = {}, origin: 'user' | 'helper' | 'card' = 'user'): Promise<void> {
     // turnDone is the turn that runs now: set when this one takes `turn` (runTurnInner), so a
@@ -2630,6 +2632,7 @@ export function apply(ctx: Context): void {
     if (turn !== t) return
     if (ended) {
       // Its promise settled but it never let go of `turn` (runTurnInner clears it too): free it.
+      if (t.pendingSteers !== undefined) settlePending(t, 'failed')
       turn = undefined
       return
     }
@@ -2735,6 +2738,7 @@ export function apply(ctx: Context): void {
       const off = status === 'cancelled' || p.cancelled === true
       chat.add({ id: `${p.requestId}:dan`, who: 'dan', text: off ? '' : 'Dan\'s reply ended before he got to this.', device: p.client.device, status: off ? 'cancelled' : 'failed' })
       activity.record({ kind: 'turn', device: p.client.device, via: p.via, status: off ? 'cancelled' : 'failed', totalMs: 0, firstTextMs: null, req: p.requestId, ...(off ? {} : { code: 'TURN_FAILED', error: 'the reply it was steered into ended first' }) })
+      turnLog.record({ device: p.client.device, via: p.via, status: off ? 'cancelled' : 'failed', said: p.said, reply: '' })
       sendTo(c, { v: 1, type: 'turn.end', requestId: p.requestId, status: off ? 'cancelled' : 'failed', ...(off ? {} : { error: { code: 'TURN_FAILED', message: 'Dan\'s reply ended before he got to this. Please say it again.' } }), timings: { received: Date.now(), firstText: null, total: 0 } })
     }
   }
@@ -2780,23 +2784,34 @@ export function apply(ctx: Context): void {
     startGate = new Promise<void>(r => { release = r })
     let released = false
     box.free = () => { if (!released) { released = true; release() } }
+    starting.add(requestId)
     try {
       await prev
-      // A turn still running (a start that raced it): wait for it, before any pre-turn work.
-      while (turn !== undefined) await new Promise(r => setTimeout(r, 50))
-      if (cancelledEarly.delete(requestId)) {
-        // Cancelled while it waited (the app was told then): it never runs.
-        if (context.chatAdded !== true && origin === 'user') chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? text, device: client.device })
-        return
-      }
+      // A turn still running (a start that raced it): wait for it, before any pre-turn work. A
+      // start cancelled meanwhile leaves at once, so it never holds the gate.
+      while (turn !== undefined && !cancelledEarly.has(requestId)) await new Promise(r => setTimeout(r, 50))
+      if (skipCancelled(client, requestId, text, context, origin)) return
       await runTurnBody(client, requestId, text, via, context, origin, box)
     } finally {
+      starting.delete(requestId)
       box.free()
       if (box.turn !== undefined && turn === box.turn) {
         ctx.logger.warn(`jarvis-relay: turn ${box.turn.requestId} ended without clearing itself; cleared`)
+        if (box.turn.pendingSteers !== undefined) settlePending(box.turn, 'failed')
         turn = undefined
       }
     }
+  }
+
+  /** A start cancelled before it took the turn (the app was told then): it never runs. */
+  function skipCancelled(client: Client, requestId: string, text: string, context: TurnContext, origin: 'user' | 'helper' | 'card'): boolean {
+    if (!cancelledEarly.delete(requestId)) return false
+    if (context.chatAdded !== true && origin === 'user') {
+      chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? text, device: client.device })
+      lastUserTurn = Date.now(); lastUserDevice = client.device
+    }
+    ctx.logger.info(`jarvis-relay: ${requestId} (${client.device}) was cancelled before it started`)
+    return true
   }
 
   async function runTurnBody(client: Client, requestId: string, text: string, via: Via, context: TurnContext, origin: 'user' | 'helper' | 'card', box: TurnBox): Promise<void> {
@@ -2834,6 +2849,9 @@ export function apply(ctx: Context): void {
     const route = routeOf(chosen, fallback.provider)
     agent.model.select(route)
     model = `${route.provider}/${route.model}`
+    // Cancelled during the pre-turn work above: still never runs.
+    if (skipCancelled(client, requestId, text, context, origin)) return
+    starting.delete(requestId)
     if (box.settled !== undefined) turnDone = box.settled
     turn = { requestId, origin, client, via, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
     const active = turn
@@ -3287,7 +3305,7 @@ export function apply(ctx: Context): void {
           }
           if (turn?.requestId !== frame.requestId) {
             // Perhaps a held message the queue has taken but whose turn has not begun yet.
-            if (turn !== undefined || userWaiting || draining) {
+            if (starting.has(frame.requestId) || turn !== undefined || userWaiting || draining) {
               // Kept until its queued run reaches the check (however long the turn ahead takes).
               cancelledEarly.add(frame.requestId)
               if (cancelledEarly.size > 200) cancelledEarly.delete(cancelledEarly.values().next().value!)
