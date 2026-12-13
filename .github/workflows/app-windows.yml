@@ -58,6 +58,24 @@ jobs:
           uv pip install --require-hashes --no-deps --python $env:RUNNER_TEMP\wm\Scripts\python.exe -r app/dan-desk/requirements.lock
           Set-Content -Path $env:RUNNER_TEMP\wm-config.toml -Value "[control]`nenabled = true`npolicy = `"relaxed`"`nconsent_countdown_seconds = 0"
           & $env:RUNNER_TEMP\wm\Scripts\python.exe -I app/dan-desk/smoke.py $env:RUNNER_TEMP\wm\Scripts\windows-mcp.exe $env:RUNNER_TEMP\wm-config.toml
+      - name: agent-desktop probe (pinned 1.4.1, checksum checked; prints tools and a Notepad snapshot)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $tgz = "$env:RUNNER_TEMP\ad.tgz"
+          Invoke-WebRequest https://registry.npmjs.org/agent-desktop/-/agent-desktop-1.4.1.tgz -OutFile $tgz
+          New-Item -ItemType Directory -Force $env:RUNNER_TEMP\ad | Out-Null
+          tar -xzf $tgz -C $env:RUNNER_TEMP\ad
+          $exe = "$env:RUNNER_TEMP\ad\package\bin\agent-desktop-win32-x64.exe"
+          $h = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne "48a53a92809ea506985ae67d3961327474670964899307e0657ca65ae811192c") { throw "agent-desktop checksum $h" }
+          python -I app/dan-desk/probe_ad.py $exe probe-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-desktop-probe
+          path: probe-out/
+          if-no-files-found: ignore
       - name: Build the installer
         run: cargo tauri build
         working-directory: app/src-tauri
