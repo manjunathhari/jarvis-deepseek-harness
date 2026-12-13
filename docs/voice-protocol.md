@@ -108,6 +108,14 @@ are made once).
   interrupt George, so he cannot interrupt himself through the speakers.
 - Esc or a click on the orb while George talks silences him.
 
+## Turn records (`GET /turns`, relay only)
+
+`GET /turns` with `Authorization: Bearer <upstream token>` answers JSON:
+`{detector, endOfTurnMs, holdMs, turnThreshold, minPauseMs, holdBelow, turns: [...]}`,
+the last 50 turns, oldest first, each `{at, device, heard, words, speechMs, quietMs,
+detector, why, turn}`. Numbers only; no words are kept. Used by Dan's `voice_turns` tool
+(docs/turn-taking.md).
+
 ## Settings (server, compose environment)
 
 | variable | default | |
