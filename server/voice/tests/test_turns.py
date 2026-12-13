@@ -188,3 +188,15 @@ def test_the_threshold_is_a_setting(threshold, why):
     listener = Listener(FakeModels(turns=FakeTurns(0.95)), HearingSettings(turn_threshold=threshold))
     end_after_speech(listener, np.concatenate([hush(0.5), tone(1.5), hush(3)]), 2.0)
     assert listener.last_end["why"] == why
+
+
+def test_a_sava_failure_mid_stream_falls_back_to_classic():
+    turns = FakeTurns(0.95)
+    listener = Listener(FakeModels(turns=turns))
+    end_after_speech(listener, np.concatenate([hush(0.5), tone(0.5)]), 1.0)
+
+    def broken(samples):
+        raise RuntimeError("boom")
+    listener._sava.push = broken
+    delays, _ = end_after_speech(listener, np.concatenate([tone(1.0), hush(3)]), 1.0)
+    assert listener.detector == "classic" and len(delays) == 1

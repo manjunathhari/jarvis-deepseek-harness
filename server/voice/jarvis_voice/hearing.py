@@ -24,6 +24,7 @@ Nothing heard is stored or logged: only counts and timings.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections import deque
 from collections.abc import Callable
@@ -34,6 +35,8 @@ from typing import Any
 import numpy as np
 
 from jarvis_voice.text import is_noise
+
+log = logging.getLogger("jarvis-voice")
 
 RATE = 16000
 FRAME_MS = 40              # SAVA's frame
@@ -244,8 +247,13 @@ class Listener:
     def _window(self, window: np.ndarray) -> list[Event]:
         events: list[Event] = []
         if self._sava is not None:
-            speaking = self._sava_step(window)
-        else:
+            try:
+                speaking = self._sava_step(window)
+            except Exception as e:  # SAVA broke mid-stream: hear on with classic, never go deaf
+                log.error("SAVA failed, this microphone falls back to classic: %s", type(e).__name__)
+                self._sava, self.detector = None, "classic"
+                self._quiet = 0
+        if self._sava is None:
             self._vad.accept_waveform(window)
             speaking = self._vad.is_speech_detected()
             while not self._vad.empty():   # finished segments; the stream already has the audio
