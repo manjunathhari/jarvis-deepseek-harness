@@ -1658,6 +1658,8 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     c.drain(); phone.drain()
     const hung = startHang()
     await c.next(x => x.type === 'turn.start' && x.requestId === hung)
+    // Silent past JARVIS_STEER_QUIET_MS (2 s here): it looks stuck, so no steering, but "busy".
+    await new Promise(r => setTimeout(r, 2_500))
     const asked = sayOn(phone, 'What time is it')
     const busy = await phone.next(x => x.type === 'busy' && x.requestId === asked, 3_000)
     assert.equal(busy.activeRequestId, hung, 'busy names the reply Dan is on, for the force stop')
@@ -1678,6 +1680,8 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     c.drain(); phone.drain()
     const hung = startHang()
     await c.next(x => x.type === 'turn.start' && x.requestId === hung)
+    // Silent past JARVIS_STEER_QUIET_MS (2 s here): it looks stuck, so no steering, but "busy".
+    await new Promise(r => setTimeout(r, 2_500))
     const asked = sayOn(phone, 'What time is it')
     const busy = await phone.next(x => x.type === 'busy' && x.requestId === asked, 3_000)
     phone.send({ type: 'cancel', requestId: busy.activeRequestId })
@@ -1685,6 +1689,67 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.ok(ended.status === 'cancelled' || ended.status === 'failed', ended.status)
     const after = await turn(phone, 'Good afternoon')
     assert.equal(after.status, 'completed')
+    return ended.status
+  })
+
+  // Steering (docs/steering.md): a message said while Dan works joins the running reply, gets
+  // its own short answer at his next step, and the job carries on to its own result.
+  const replyOf = async (client, id, ms = 20_000) => {
+    let text = ''
+    for (;;) {
+      const f = await client.next(x => (x.type === 'text' || x.type === 'turn.end') && x.requestId === id, ms)
+      if (f.type === 'text') text += f.delta
+      else return { status: f.status, text, timings: f.timings }
+    }
+  }
+  await check('steering: a message from the same device mid-job gets its own answer, and the job finishes', async () => {
+    c.drain(); phone.drain()
+    const job = sayOn(c, 'Please do the long job')
+    await c.next(x => x.type === 'turn.start' && x.requestId === job)
+    await new Promise(r => setTimeout(r, 300))
+    // What the orb does: a stop for its own running reply, then the new message at once.
+    c.send({ type: 'cancel', requestId: job })
+    const asked = sayOn(c, 'What time is it')
+    await c.next(x => x.type === 'turn.start' && x.requestId === asked, 3_000)
+    const quick = await replyOf(c, asked)
+    assert.equal(quick.status, 'completed', JSON.stringify(quick))
+    assert.match(quick.text, /Quick answer: you said "What time is it"/)
+    const done = await replyOf(c, job)
+    assert.equal(done.status, 'completed', 'the stop sent just before the message did not stop the job')
+    assert.match(done.text, /Long job done \(1 message answered/)
+    assert.doesNotMatch(done.text, /Quick answer/, 'the short answer stays out of the job\'s reply')
+    const log = await activityLines(ls => ls.some(e => e.kind === 'turn' && e.req === asked))
+    assert.ok(log.some(e => e.kind === 'turn' && e.req === asked && e.origin === 'steer' && e.status === 'completed'), 'logged as a steered answer')
+    return `answer in ${quick.timings.total} ms, job ${done.status}`
+  })
+
+  await check('steering: the phone asks while the PC\'s job runs; each device gets its own reply', async () => {
+    c.drain(); phone.drain()
+    const job = sayOn(c, 'Please do the long job')
+    await c.next(x => x.type === 'turn.start' && x.requestId === job)
+    await new Promise(r => setTimeout(r, 300))
+    const asked = sayOn(phone, 'Is it raining')
+    const quick = await replyOf(phone, asked)
+    assert.equal(quick.status, 'completed')
+    assert.match(quick.text, /Quick answer: you said "Is it raining"/)
+    const done = await replyOf(c, job)
+    assert.equal(done.status, 'completed')
+    assert.match(done.text, /Long job done/)
+    const leaked = await c.next(x => x.type === 'text' && x.requestId === asked, 500).catch(() => undefined)
+    assert.equal(leaked, undefined, 'the PC must not get the phone\'s answer')
+    return 'both answered'
+  })
+
+  await check('steering: "stop" still stops the job, whoever says it', async () => {
+    c.drain(); phone.drain()
+    const job = sayOn(c, 'Please do the long job')
+    await c.next(x => x.type === 'turn.start' && x.requestId === job)
+    await new Promise(r => setTimeout(r, 300))
+    const stop = sayOn(phone, 'Stop')
+    const ack = await phone.next(x => x.type === 'turn.end' && x.requestId === stop, 5_000)
+    assert.equal(ack.status, 'completed')
+    const ended = await c.next(x => x.type === 'turn.end' && x.requestId === job, 20_000)
+    assert.ok(ended.status === 'cancelled' || ended.status === 'failed', ended.status)
     return ended.status
   })
 

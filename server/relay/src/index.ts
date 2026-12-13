@@ -34,7 +34,7 @@ import { PC_ONLY_KINDS, WINDOW_KINDS, parseClientFrame, type ClientFrame, type C
 import { deviceLine, placesStatus, type Where } from './place.js'
 
 /** chatText: what the chat shows as the user's words, when the request itself is a note for Dan. */
-interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string; rerunOf?: string }
+interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string; rerunOf?: string; chatAdded?: boolean }
 import { registerWindowTools, type DeskAnswer, type DeviceTarget, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
@@ -64,6 +64,7 @@ import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTar
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
 import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
+import { answeredAtStepEnd, answering, steerQuietMs, steerText, steeringOn, type Steer } from './steer.js'
 import { cardsFor, expiredLine, parkedLine, parkedNote, readNamedReply, rerunText, waitingLine, whichLine } from './card-voice.js'
 
 import { WindowAcks } from './window-acks.js'
@@ -209,7 +210,12 @@ interface ActiveTurn {
   parked?: boolean
   /** What Dan did in this reply besides artefacts, for its chips (actions.ts). */
   actions?: ActionChip[]
+  /** Messages said while this reply ran, steered into it (steer.ts): each gets its own short answer. */
+  steers?: LiveSteer[]
 }
+
+/** A steered message, with the device link its answer goes to. */
+interface LiveSteer extends Steer { client: Client; via: Via; context: TurnContext }
 
 interface PendingApproval {
   approvalId: string
@@ -2236,6 +2242,16 @@ export function apply(ctx: Context): void {
     if (!frames.owns(frame.attemptId)) return
     if (frame.type === 'chunk' && turn.firstText === null) turn.legs.firstChunk ??= at
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
+    // A message said mid-reply that the model is answering now: these words are its answer.
+    const front = answering(turn.steers)
+    if (front.length > 0) {
+      for (const s of front) {
+        s.firstText ??= at
+        if (s.reply.length < 20_000) s.reply += frame.chunk.text
+        sendTo(s.client, { v: 1, type: 'text', requestId: s.requestId, delta: frame.chunk.text })
+      }
+      return
+    }
     if (turn.firstText === null) { turn.firstText = at; turn.legs.textStart = turn.legs.stepStart }
     if (turn.reply.length < 20_000) turn.reply += frame.chunk.text
     sendTo(turn.client, { v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
@@ -2244,6 +2260,19 @@ export function apply(ctx: Context): void {
   ctx.on('session/event', (session: { id: unknown }, event: SessionEvent) => {
     if (turn === undefined || String(session.id) !== sessionName) return
     turn.lastActivity = Date.now()
+    if (turn.steers !== undefined && turn.steers.length > 0) {
+      // A steered message joined the model's next step: what it writes now answers it.
+      if (event.type === 'user/message') {
+        const id = String((event.data as { id?: unknown }).id)
+        const s = turn.steers.find(x => x.messageId === id && x.state === 'waiting')
+        if (s !== undefined) {
+          s.state = 'answering'
+          ctx.logger.info(`jarvis-relay: steered message ${s.requestId} (${s.device}) joined turn ${turn.requestId} after ${Date.now() - s.received} ms`)
+        }
+      }
+      // The step that answered it is over: that answer is complete, the reply carries on.
+      if (event.type === 'step/end') for (const s of answeredAtStepEnd(turn.steers)) finishSteer(turn, s, 'completed')
+    }
     if (event.type !== 'turn/end') return
     const reason = (event as SessionEvent<'turn/end'>).data.reason
     turn.endReason = reason?.kind
@@ -2559,6 +2588,9 @@ export function apply(ctx: Context): void {
 
   // A reply that never ends must not block Dan for good (see turn-guard.ts).
   const guard = guardSettings()
+  /** Messages said while Dan works go into the running reply (steer.ts); JARVIS_STEER=0 refuses them as before. */
+  const steering = steeringOn()
+  const steerQuiet = steerQuietMs()
   const life = (t: ActiveTurn) => ({ lastActivity: t.lastActivity, waitingOnUser: approval !== undefined })
   async function stopTurn(why: string): Promise<void> {
     const t = turn
@@ -2585,8 +2617,83 @@ export function apply(ctx: Context): void {
       timings: { received: t.received, firstText: t.firstText === null ? null : t.firstText - t.received, total: now - t.received },
     })
     chat.add({ id: `${t.requestId}:dan`, who: 'dan', text: t.reply, device: t.client.device, status: 'failed' })
+    for (const s of t.steers ?? []) finishSteer(t, s, 'failed', `Dan's reply was stuck and has been stopped (${why}).`)
     activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received, legs: turnLegs(t.received, t.legs), ...failureOf(t, 'TURN_STUCK', `stuck and stopped (${why})`), req: t.requestId, ...(t.rerunOf === undefined ? {} : { rerunOf: t.rerunOf }) })
   }
+  /**
+   * A steered message's short answer is complete (or the reply it joined ended): its own
+   * turn.end, chat line and log entries, like any reply. The running reply carries on, and its
+   * device hears it again from here (the apps follow the newest turn.start).
+   */
+  function finishSteer(t: ActiveTurn, s: LiveSteer, status: 'completed' | 'cancelled' | 'failed', why?: string): void {
+    if (s.state === 'done') return
+    const joined = s.state !== 'waiting'
+    s.state = 'done'
+    const now = Date.now()
+    const failed = status === 'failed'
+    sendTo(s.client, {
+      v: 1, type: 'turn.end', requestId: s.requestId, status,
+      ...(failed ? { error: { code: 'TURN_FAILED', message: why ?? 'Dan\'s reply ended before he got to this. Please say it again.' } } : {}),
+      timings: { received: s.received, firstText: s.firstText === null ? null : s.firstText - s.received, total: now - s.received },
+    })
+    if (s.reply.trim() !== '' || status !== 'completed') {
+      chat.add({ id: `${s.requestId}:dan`, who: 'dan', text: s.reply, device: s.device, ...(status === 'completed' ? {} : { status }) })
+    }
+    ctx.logger.info(`jarvis-relay: steered message ${s.requestId} (${s.device}) ${status}${joined ? '' : ' before it joined'} first-text=${s.firstText === null ? '-' : s.firstText - s.received}ms total=${now - s.received}ms (in turn ${t.requestId})`)
+    activity.record({
+      kind: 'turn', device: s.device, via: s.via, status, origin: 'steer', totalMs: now - s.received,
+      firstTextMs: s.firstText === null ? null : s.firstText - s.received, req: s.requestId,
+      ...(failed ? { code: 'TURN_FAILED', error: why ?? 'the reply it joined ended first' } : {}),
+    })
+    turnLog.record({ device: s.device, via: s.via, status, said: s.text, reply: s.reply })
+    if (status === 'completed' && s.reply.trim() !== '') memory.fileExchange(s.text, s.reply, s.via)
+    if (turn === t && t.stopping !== true && t.client.device === s.device) sendTo(t.client, { v: 1, type: 'turn.start', requestId: t.requestId })
+  }
+
+  /** A message said while Dan works: into the running reply, at the model's next step. */
+  function steerInto(t: ActiveTurn, client: Client, requestId: string, said: string, via: Via, context: TurnContext): boolean {
+    const agent = handle?.agent
+    if (agent === undefined || t.stopping === true || t.endReason !== undefined) return false
+    // Silent for a while (a stalled stream, a tool that hangs): it may never reach its next step.
+    if (Date.now() - t.lastActivity > steerQuiet) return false
+    const message = createUserMessage({ content: [{ type: 'text', text: steerText(deviceLine(client.phone, context.screen, context.clock, context.where), said) }], source: { kind: 'user' } })
+    const s: LiveSteer = { requestId, messageId: String(message.id), text: said, device: client.device, received: Date.now(), state: 'waiting', firstText: null, reply: '', client, via, context }
+    try {
+      agent.steer(message)
+    } catch (error) {
+      ctx.logger.warn(`jarvis-relay: could not steer ${requestId} into turn ${t.requestId}: ${errorText(error)}`)
+      return false
+    }
+    ;(t.steers ??= []).push(s)
+    conversations.beginRequest(requestId)
+    sendTo(client, { v: 1, type: 'turn.start', requestId })
+    chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? said, device: client.device })
+    lastUserTurn = Date.now(); lastUserDevice = client.device
+    ctx.logger.info(`jarvis-relay: ${client.device} said something while turn ${t.requestId} runs; steered in as ${requestId}: "${said.replace(/\s+/g, ' ').slice(0, 60)}"`)
+    return true
+  }
+
+  /**
+   * The reply ended: steered messages it answered are done; one it never got to (the reply
+   * stopped, or ended before its next step) is asked on its own now, or told it was missed.
+   */
+  function settleSteers(t: ActiveTurn, status: TurnStatus): void {
+    for (const s of t.steers ?? []) {
+      if (s.state === 'answering') { finishSteer(t, s, status === 'completed' ? 'completed' : status); continue }
+      if (s.state !== 'waiting') continue
+      let removed = false
+      try { removed = handle?.agent.inbox.remove(s.messageId as never) ?? false } catch { /* gone with the turn */ }
+      if (status === 'completed' && removed) {
+        // Never joined: ask it as a request of its own, under the same id, once this one is out.
+        s.state = 'done'
+        held.push({ device: s.device, requestId: s.requestId, run: () => runTurn(s.client, s.requestId, s.text, s.via, { ...s.context, chatAdded: true }) })
+        void drainHeld()
+        continue
+      }
+      finishSteer(t, s, status === 'cancelled' ? 'cancelled' : 'failed')
+    }
+  }
+
   setInterval(() => {
     if (turn !== undefined && overLimit(life(turn), guard)) void stopTurn(`no sign of life for ${Math.round(guard.limitMs / 60_000)} min`)
   }, Math.min(30_000, guard.limitMs)).unref()
@@ -2641,7 +2748,7 @@ export function apply(ctx: Context): void {
       active.reply += line
       sendTo(client, { v: 1, type: 'text', requestId, delta: line })
     }
-    if (origin === 'user') chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? text, device: client.device })
+    if (origin === 'user' && context.chatAdded !== true) chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? text, device: client.device })
     try {
       // Dan sees which device each request comes from, so he can fit replies and windows to it,
       // and hears about helpers that finished since his last turn.
@@ -2679,6 +2786,7 @@ export function apply(ctx: Context): void {
     const ended = statusOf(active.endReason)
     // A reply whose card was kept for later was stopped on purpose: it ended normally.
     const status = active.parked === true && ended === 'cancelled' ? 'completed' : ended
+    if (turn === active) settleSteers(active, status)
     const now = Date.now()
     // active.client, not client: the device may have come back on a new link mid-reply.
     sendTo(active.client, {
@@ -2982,6 +3090,10 @@ export function apply(ctx: Context): void {
                 .then(() => { userWaiting = false; return start() })
               return
             }
+            // Dan is working: the message goes into the running reply (steer.ts), answered at his
+            // next step, unless the reply is only a helper's announcement or is being stopped.
+            if (t !== undefined && !userWaiting && steering && t.origin !== 'helper'
+              && steerInto(t, client, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where, ...(chatText === undefined ? {} : { chatText }) })) return
             send({ v: 1, type: 'busy', requestId, ...(t === undefined ? {} : { activeRequestId: t.requestId }) })
             return
           }
@@ -3022,7 +3134,7 @@ export function apply(ctx: Context): void {
           // Any device may stop the running reply, whoever asked it (the force stop on the orb
           // and the phone): asked to stop, and dropped if it will not.
           if (turn?.requestId !== frame.requestId) return
-          if (approval !== undefined || turn.hadCard === true) {
+          if (approval !== undefined || turn.hadCard === true || (steering && turn.origin !== 'helper')) {
             // A card is waiting (or was just answered). The apps send this stop just before every
             // new message: if a message follows at once, the stop was only that and the card stays
             // (docs/approval-cards.md). A real Force stop still stops, a moment later.
