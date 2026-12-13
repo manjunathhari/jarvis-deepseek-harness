@@ -1,4 +1,8 @@
-"""Real models only: George speaks a request, the listener hears it."""
+"""Real models only: George speaks a request, the listener hears it. Every test runs with
+both turn detectors: classic (Silero and a fixed silence) and SAVA (when its weights are in
+the models folder, which fetch_models puts there)."""
+
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -7,11 +11,22 @@ from tests.conftest import MODELS, needs_models
 
 pytestmark = [needs_models, pytest.mark.models]
 
+SAVA = Path(MODELS) / "sava.safetensors" if MODELS else None
+
 
 @pytest.fixture(scope="module")
-def models():
+def sava():
+    if SAVA is None or not SAVA.is_file():
+        pytest.skip("no sava.safetensors in JARVIS_VOICE_MODELS")
+    from jarvis_voice.turns import SavaTurns
+    return SavaTurns(str(SAVA))
+
+
+@pytest.fixture(scope="module", params=["classic", "sava"])
+def models(request):
     from jarvis_voice.hearing import Models
-    return Models(f"{MODELS}/asr", f"{MODELS}/silero_vad.onnx")
+    turns = request.getfixturevalue("sava") if request.param == "sava" else None
+    return Models(f"{MODELS}/asr", f"{MODELS}/silero_vad.onnx", turns=turns)
 
 
 @pytest.fixture(scope="module")
@@ -98,7 +113,8 @@ def test_a_real_silence_still_ends_the_turn_quickly(models, kokoro):
     audio = np.concatenate([quiet(8000, rng), speech, quiet(40000, rng)])
     events = run(Listener(models), audio)
     t_final, final = next((t, e) for t, e in events if e["type"] == "heard.final")
-    assert final["ms"]["quiet"] >= 800
+    if models.turns is None:   # SAVA may end a finished sentence sooner, which is the point
+        assert final["ms"]["quiet"] >= 800
     assert t_final - (8000 + speech.size) / 16000 < 1.3
 
 

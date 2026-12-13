@@ -30,6 +30,35 @@ service logs only counts and timings (now also `quiet_ms` and the room's `floor_
   The tone is Manj's own sound (app/ui/sounds/wait-tone.ogg, loops from 6 s; volume in
   Settings > While Dan thinks, default 60%), with the made-up chord as a fallback.
 
+## SAVA: the model that hears the end of a sentence (13 Dec 2026)
+
+Since PR (this one), the end of a turn is decided by SAVA (Inworld, Apache-2.0 code and
+weights, `jarvis_voice/turns.py`): one 25.5M-parameter model that gives, every 40 ms, the
+chance that a frame is speech and the chance that the speaker's turn has ended. It hears the
+shape of a sentence, not just the silence after it.
+
+- **Opening a turn**: unchanged, exactly as classic (Silero, 300 ms, the loudness bar). SAVA
+  hears quiet speech as speech at any level, so on its own it let a quiet television open
+  turns in the tests; Silero's level sensitivity is part of why rule 4 works.
+- **Ending a turn**, from SAVA's end-of-turn chance during the pause:
+  - at least `JARVIS_TURN_THRESHOLD` (0.9): ends after `JARVIS_SAVA_MIN_PAUSE_MS` (200), or
+    after `JARVIS_END_OF_TURN_MS` (800) on a dangling word (rule 3);
+  - below `JARVIS_SAVA_HOLD_BELOW` (0.1), "the sentence goes on": held up to `JARVIS_HOLD_MS` (1600);
+  - in between: the classic timing (800, or 1600 on a dangling word).
+  So SAVA can only make a finished sentence end sooner, or hold a pause it is sure of; when
+  it is unsure, Dan waits exactly as long as before.
+- **Fallback**: `JARVIS_TURN_DETECTOR=classic` brings back exactly the rules above (Silero
+  and a fixed silence). The service also falls back to classic by itself, with an error line
+  in the log, if SAVA's weights or PyTorch cannot be loaded.
+- **Cost** (job j22, on the server): 13.7-15.9 ms per 40 ms frame on ONE torch thread, about
+  a third of a core per open microphone, ~460 MB. Torch is pinned to one thread: three
+  threads under the container's CPU limit spiked to 164 ms a frame. CPU-only torch wheel.
+- **Before and after**: `server/voice/bench_turns.py` runs both detectors on the same Kokoro
+  recordings (finished requests, pauses inside a sentence, fan/typing/coughs, a television);
+  CI prints the table in the voice-test job's summary.
+- The log's `heard:` line now ends with `detector=sava why=turn|silence|long turn=0.97`, so
+  how each turn ended can be read without keeping any audio.
+
 ## Tuning on the server (voice container environment)
 
 `JARVIS_END_OF_TURN_MS` (800, 300-2000), `JARVIS_HOLD_MS` (1600, up to 4000),
