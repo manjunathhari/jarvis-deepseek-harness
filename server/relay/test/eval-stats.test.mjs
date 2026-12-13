@@ -78,3 +78,10 @@ test('the text states the comparison, the interval and the target', () => {
   assert.match(line, /McNemar p=/)
   assert.match(line, /5-point target needs about 1570/)
 })
+
+test('when the interval and the exact test disagree, the line says to trust the test', () => {
+  const pairs = Array.from({ length: 10 }, (_, i) => ({ id: `c${i}`, before: i >= 5, after: true }))
+  assert.match(formatPaired(pairedSummary(pairs)), /treat it as not shown/)
+  const clear = Array.from({ length: 30 }, (_, i) => ({ id: `c${i}`, before: i >= 15, after: true }))
+  assert.doesNotMatch(formatPaired(pairedSummary(clear)), /treat it as not shown/)
+})

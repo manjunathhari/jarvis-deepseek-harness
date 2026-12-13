@@ -61,5 +61,9 @@ a 5-point target needs about 1570 paired cases (10 points: 393; worst case, disc
 - Token cost per passed task (the other half of the harness-cost result) is not measured yet:
   the eval result does not carry token usage. Add it to `EvalResult` before claiming cost
   improvements.
+- The 1,570 and 393 are **distinct** cases. Re-running the same 23 cases many times does not add
+  independent pairs: it measures each case's flakiness, not the change.
+- When the bootstrap interval leaves out zero but McNemar's p is 0.05 or more (small n), the line
+  says to treat the difference as not shown.
 - This module makes the comparison visible. It does not by itself run enough pairs for a
   5-point claim; that is a deliberate cost decision, not a code gap.

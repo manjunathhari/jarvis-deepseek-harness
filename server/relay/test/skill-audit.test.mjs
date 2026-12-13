@@ -36,10 +36,11 @@ test('a large pool is sampled, and the note says so', () => {
 
 test('a skill whose removal halves the pass rate is kept; three inert skills are prune candidates', () => {
   const plan = planAudit(skills('a', 'b', 'c', 'd'), tasks(20))
-  const summary = summariseAudit(plan, outcomes({ bySkill: { a: 10, b: 20, c: 20, d: 20 } }))
+  // Two tasks fail with the full pool, so the tasks are not at ceiling.
+  const summary = summariseAudit(plan, outcomes({ baseline: 18, bySkill: { a: 10, b: 18, c: 18, d: 18 } }))
   const by = Object.fromEntries(summary.skills.map(v => [v.skill, v]))
   assert.equal(by.a.verdict, 'keep')
-  assert.ok(by.a.marginal > 0.4)
+  assert.ok(by.a.marginal >= 0.4)
   for (const name of ['b', 'c', 'd']) assert.equal(by[name].verdict, 'prune-candidate')
   assert.deepEqual(summary.pruneCandidates, ['b', 'c', 'd'])
   assert.match(summary.recommendation, /Prune b, c, d/)
@@ -61,7 +62,7 @@ test('fewer than ten paired tasks is more data, not a verdict', () => {
 
 test('one prune candidate is not enough to justify a gate', () => {
   const plan = planAudit(skills('a', 'b', 'c'), tasks(20))
-  const summary = summariseAudit(plan, outcomes({ bySkill: { a: 10, b: 10, c: 20 } }))
+  const summary = summariseAudit(plan, outcomes({ baseline: 18, bySkill: { a: 10, b: 10, c: 18 } }))
   assert.deepEqual(summary.pruneCandidates, ['c'])
   assert.match(summary.recommendation, /not enough to justify a gate/)
 })
@@ -73,4 +74,34 @@ test('the text names every skill and the recommendation', () => {
   assert.match(text, /Skill audit: 2 skills/)
   assert.match(text, /- a: keep/)
   assert.match(text, /Recommendation:/)
+})
+
+test('tasks every run passes are a ceiling, never a reason to prune', () => {
+  const plan = planAudit(skills('a', 'b', 'c', 'd'), tasks(20))
+  const summary = summariseAudit(plan, outcomes({ bySkill: { a: 20, b: 20, c: 20, d: 20 } }))
+  assert.ok(summary.skills.every(v => v.verdict === 'ceiling'))
+  assert.deepEqual(summary.pruneCandidates, [])
+  assert.match(summary.recommendation, /harder tasks/)
+  // A skill whose omission does hurt is still seen at a full-pool ceiling.
+  const mixed = summariseAudit(plan, outcomes({ bySkill: { a: 10, b: 20, c: 20, d: 20 } }))
+  assert.equal(mixed.skills.find(v => v.skill === 'a').verdict, 'keep')
+  assert.deepEqual(mixed.pruneCandidates, [])
+})
+
+test('a task the full pool fails only once is unstable and left out, not counted against every skill', () => {
+  const plan = planAudit(skills('a', 'b', 'c'), tasks(20))
+  const out = outcomes({ baseline: 18, bySkill: { a: 18, b: 18, c: 18 } })
+  // Second full-pool run: t0 fails this time (a flake).
+  for (let i = 0; i < 20; i += 1) out.push({ skill: null, task: `t${i}`, pass: i > 0 && i < 18 })
+  const summary = summariseAudit(plan, out)
+  assert.deepEqual(summary.unstable, ['t0'])
+  assert.ok(summary.skills.every(v => v.n === 19))
+  assert.match(summary.recommendation, /unstable.*t0/)
+})
+
+test('keep needs the exact test too, not only a narrow bootstrap interval', () => {
+  // Five fixes in ten: the bootstrap interval leaves out zero but McNemar p = 0.0625.
+  const plan = planAudit(skills('a'), tasks(10))
+  const summary = summariseAudit(plan, outcomes({ n: 10, baseline: 10, bySkill: { a: 5 } }))
+  assert.equal(summary.skills[0].verdict, 'inconclusive')
 })

@@ -43,7 +43,7 @@ export interface AuditOutcome {
   pass: boolean
 }
 
-export type SkillVerdictKind = 'keep' | 'prune-candidate' | 'inconclusive' | 'more-data'
+export type SkillVerdictKind = 'keep' | 'prune-candidate' | 'inconclusive' | 'more-data' | 'ceiling'
 
 export interface SkillVerdict {
   skill: string
@@ -59,6 +59,8 @@ export interface SkillVerdict {
 export interface AuditSummary {
   skills: SkillVerdict[]
   pruneCandidates: string[]
+  /** Tasks whose full-pool runs disagreed with each other: left out of every comparison. */
+  unstable: string[]
   recommendation: string
 }
 
@@ -107,10 +109,16 @@ const percent = (x: number): string => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(
  */
 export function summariseAudit(plan: AuditPlan, outcomes: readonly AuditOutcome[]): AuditSummary {
   const full = new Map<string, boolean>()
+  const unstable = new Set<string>()
   const without = new Map<string, Map<string, boolean>>()
   for (const o of outcomes) {
-    if (o.skill === null) full.set(o.task, o.pass)
-    else {
+    if (o.skill === null) {
+      // The full pool may be run more than once. A task whose full-pool runs disagree is a
+      // flaky task: one flake in the shared baseline would otherwise tilt every skill's verdict.
+      const was = full.get(o.task)
+      if (was !== undefined && was !== o.pass) unstable.add(o.task)
+      full.set(o.task, o.pass)
+    } else {
       let byTask = without.get(o.skill)
       if (byTask === undefined) {
         byTask = new Map()
@@ -126,7 +134,7 @@ export function summariseAudit(plan: AuditPlan, outcomes: readonly AuditOutcome[
     for (const task of plan.tasks) {
       const b = omitted.get(task)
       const a = full.get(task)
-      if (b === undefined || a === undefined) continue
+      if (b === undefined || a === undefined || unstable.has(task)) continue
       pairs.push({ id: task, before: b, after: a })
     }
     if (pairs.length === 0) {
@@ -134,16 +142,24 @@ export function summariseAudit(plan: AuditPlan, outcomes: readonly AuditOutcome[
       continue
     }
     const s = pairedSummary(pairs)
+    // Ceiling: the full pool and the run without this skill passed every task. That cannot tell
+    // "the skill does nothing" from "the tasks are too easy to need it" (the one-turn eval cases
+    // were at ceiling on 13 Dec), so it is never a prune candidate.
+    const ceiling = pairs.every(p => p.before && p.after)
     let verdict: SkillVerdictKind
     if (s.n < MIN_PAIRED) verdict = 'more-data'
+    else if (ceiling) verdict = 'ceiling'
     else if (s.ci[1] <= 0) verdict = 'prune-candidate'
-    else if (s.ci[0] > 0) verdict = 'keep'
+    // The bootstrap interval is narrow at small n; "keep" also needs the exact test to agree.
+    else if (s.ci[0] > 0 && s.p < 0.05) verdict = 'keep'
     else verdict = 'inconclusive'
     verdicts.push({ skill, n: s.n, marginal: s.delta, ci: s.ci, p: s.p, verdict })
   }
   const pruneCandidates = verdicts.filter(v => v.verdict === 'prune-candidate').map(v => v.skill)
   let recommendation: string
-  if (pruneCandidates.length >= PRUNE_THRESHOLD) {
+  if (verdicts.length > 0 && verdicts.every(v => v.verdict === 'ceiling')) {
+    recommendation = 'Every task passed with and without each skill, so these tasks cannot show what a skill adds: audit again with harder tasks (ones that need the skills) before pruning anything.'
+  } else if (pruneCandidates.length >= PRUNE_THRESHOLD) {
     recommendation = `Prune ${pruneCandidates.join(', ')} and add a cap with retirement. Build the three-critic admission gate only if the pool still degrades as it grows.`
   } else if (pruneCandidates.length === 0 && verdicts.some(v => v.verdict === 'keep')) {
     recommendation = 'No contamination detected in this sample: keep the pool and revisit quarterly.'
@@ -152,7 +168,8 @@ export function summariseAudit(plan: AuditPlan, outcomes: readonly AuditOutcome[
   } else {
     recommendation = `Only ${pruneCandidates.length} prune candidate${pruneCandidates.length === 1 ? '' : 's'}: not enough to justify a gate; keep the pool and re-audit next quarter.`
   }
-  return { skills: verdicts, pruneCandidates, recommendation }
+  if (unstable.size > 0) recommendation += ` Left out as unstable (the full pool disagreed with itself): ${[...unstable].join(', ')}.`
+  return { skills: verdicts, pruneCandidates, unstable: [...unstable], recommendation }
 }
 
 /** Plain text for the chair: one line per skill, then the recommendation. */

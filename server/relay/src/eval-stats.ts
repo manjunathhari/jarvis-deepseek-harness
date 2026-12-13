@@ -207,6 +207,9 @@ export function formatPaired(s: PairedSummary): string {
   const p = s.p < 0.001 ? '<0.001' : s.p.toFixed(2)
   const five = pairsFor(0.05)
   const ten = pairsFor(0.10)
+  // At small n the bootstrap interval can leave out zero while the exact test does not; say which to trust.
+  const disagree = s.p >= 0.05 && (s.ci[0] > 0 || s.ci[1] < 0)
   return `Paired with the last run: ${s.n} comparable case${s.n === 1 ? '' : 's'}, ${percent(s.delta)} points (95% CI ${percent(s.ci[0])} to ${percent(s.ci[1])}), McNemar p=${p}. `
+    + (disagree ? 'The interval is approximate at this size and the exact test is not significant: treat it as not shown. ' : '')
     + `At this size the design resolves only about ±${(s.mdeWorst * 100).toFixed(0)} points at 80% power; a 5-point target needs about ${five} paired cases (10 points: ${ten}; worst case, discordance 0.5).`
 }

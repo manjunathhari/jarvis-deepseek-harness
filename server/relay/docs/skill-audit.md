@@ -21,10 +21,20 @@ gate" but "is the disease here at all?" (Outside Council, OC-2026-W50-3).
 
 ## Decision rule
 
-- **keep**: the interval is wholly above zero — removing the skill hurts.
-- **prune-candidate**: the interval is wholly at or below zero — removing it does not hurt.
-- **inconclusive**: the interval crosses zero; gather more tasks.
+- **keep**: the interval is wholly above zero and the exact McNemar test agrees (p < 0.05) —
+  removing the skill hurts. The bootstrap interval alone is too narrow at small n.
+- **prune-candidate**: the interval is wholly at or below zero — removing it does not hurt — and
+  the tasks are not at ceiling.
+- **ceiling**: every task passed both with the full pool and without the skill. That cannot tell
+  "the skill does nothing" from "the tasks are too easy to need it", so it is never a prune
+  candidate. If every skill is at ceiling, audit again with harder tasks.
+- **inconclusive**: the interval crosses zero, or the interval and the exact test disagree;
+  gather more tasks.
 - **more-data**: fewer than 10 paired tasks.
+
+Run the full pool **twice**. A task whose two full-pool runs disagree is flaky and is left out of
+every comparison (`unstable` in the summary); otherwise one flake in the shared baseline tilts
+every skill's verdict the same way.
 
 Three or more prune candidates is the report's threshold for pruning and adding a cap with
 retirement. Fewer is not enough to justify a three-critic gate: keep the pool and re-audit next
