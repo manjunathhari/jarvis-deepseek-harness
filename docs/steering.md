@@ -62,9 +62,12 @@ course if it changes the work, then finish the work and don't repeat itself
   stays with the device that has it.
 - Tools already running at the handover (an artifact or window opening) finish on the device
   that asked for them.
-- Turns never overlap: a turn started while another is still running waits for it (right before
-  taking the turn). `turnDone` is the turn that runs, not a queue, so stopTurn waits on the right
-  one. A held message cancelled after the queue took it never runs.
+- Turns never overlap: starts go through one gate (`startGate`) from the very top of
+  `runTurnInner` (rotation, opening the session, a fresh conversation, the model choice) until the
+  turn is taken; a start that raced a running turn waits for it first. However a turn ends (even a
+  throw), it lets go of `turn`. `turnDone` is the turn that runs, so stopTurn waits on the right
+  one, and frees a turn whose promise settled without clearing it. A queued message cancelled
+  after the queue took it is told at once and never runs.
 - A steered message the reply never reached is asked again on its own only when it was still in
   DSH's inbox (surely unseen); otherwise it ends with "say it again".
 - Held messages start on the device's current link (they may wait across a reconnect).
