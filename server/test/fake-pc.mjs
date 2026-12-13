@@ -2230,6 +2230,31 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     return `${t.reply.slice(0, 80)}`
   })
 
+  await check('date tags: run_eval dates runs the 24 dated items in test turns, each arm kept apart and compared with the other', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    try {
+      await p.next(x => x.type === 'ready')
+      p.drain()
+      const off = await turn(p, 'run the date tag test with tags off')
+      assert.equal(off.status, 'completed')
+      assert.match(off.reply, /Date tag test, tags off: 24 test turns \(20 passed items, 4 upcoming\)/)
+      assert.match(off.reply, /No tags on run yet to compare with/)
+      const on = await turn(p, 'run the date tag test with tags on')
+      assert.match(on.reply, /Date tag test, tags on: 24 test turns/)
+      assert.match(on.reply, /Newest tags off run/)
+      assert.match(on.reply, /Gate on the flags/)
+      assert.match(on.reply, /Kept as date-tests\/.*-on\.json/)
+      // Kept apart: the cases' runs folder holds no date test file at its top.
+      const runs = join(process.env.DSH_HOME, 'jarvis-eval', 'runs')
+      assert.ok(readdirSync(runs).every(n => !/-(on|off)\.json$/.test(n)), 'date runs are not eval runs')
+      assert.equal(readdirSync(join(runs, 'date-tests')).length, 2)
+      // The test items never reached a device or the chat.
+      const h = await history(p, { limit: 30 })
+      assert.ok(!h.lines.some(l => /dentist appointment, Dr Rao/i.test(l.text)), 'no test item in the chat')
+      return on.reply.split(' | ').slice(0, 2).join(' | ')
+    } finally { p.close?.() }
+  })
+
   await check('how to work: a case that answers fs_write never writes, and its test turn asks for no card', async () => {
     const cases = join(process.env.DSH_HOME, 'jarvis-eval', 'cases')
     const file = join(cases, 'c45-test-write.json')

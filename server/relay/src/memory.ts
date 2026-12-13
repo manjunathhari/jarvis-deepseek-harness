@@ -21,6 +21,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { McpClient, McpError } from './mcp.js'
+import { dateTagsOn } from './date-relation.js'
 import { registerDream } from './dream.js'
 import { latestReport } from './dream-report.js'
 import {
@@ -182,7 +183,7 @@ export function registerMemoryTools(ctx: Context, settings: MemorySettings): Mem
       const hidden = scope === 'visible'
         ? judged.filter(hit => !HIDDEN_ROOMS.includes(hit.room) && (hit.authority === 'quarantined' || hit.authority === 'superseded')).length
         : 0
-      return { ok: true, message: describeHits(query, shown, hidden) }
+      return { ok: true, message: describeHits(query, shown, hidden, dateTagsOn() ? { now: Date.now(), zone: process.env.JARVIS_TIMEZONE?.trim() || 'Asia/Kolkata' } : undefined) }
     },
   }))
 

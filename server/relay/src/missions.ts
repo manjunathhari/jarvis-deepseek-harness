@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { dateTagsOn, relationTag } from './date-relation.ts'
 
 export const MAX_TITLE = 120
 export const MAX_WHY = 500
@@ -302,6 +303,11 @@ export interface MissionHost {
   isDan(agent: unknown): boolean
   /** The user's local date, YYYY-MM-DD, for the due markers. */
   today(): string
+  /** The user's time zone and the clock, for the date relation tags (date-relation.ts); no tags without them. */
+  zone?(): string
+  now?(): number
+  /** Date relation tags on (default JARVIS_DATE_TAGS, on). */
+  tags?: boolean
   /** Passing and failing verify verdicts from the log (newest first); undefined when verify is off. */
   verdicts?(): Promise<Array<{ t: number; claim: string; verified: boolean; passed?: number; total?: number }>>
   /** The user's own words in the reply being made now; undefined in a turn the user did not start. */
@@ -401,10 +407,24 @@ function findMission(store: MissionStore, id: string): Mission | undefined {
   return store.missions.find(m => m.id === id.trim().toLowerCase())
 }
 
-function describe(mission: Mission, today: string): string {
+/**
+ * The tagged due part of a mission (date-relation.ts): " (due [Mon 2026-12-01 · 12 days ago ·
+ * passed · still open, outcome not recorded])". A closed mission says how it closed.
+ */
+export function dueTag(mission: Pick<Mission, 'due' | 'status'>, now: number, zone: string): string {
+  if (mission.due === undefined) return ''
+  const closed = mission.status === 'done' || mission.status === 'abandoned'
+  return ` (due ${relationTag(mission.due, undefined, now, zone, closed ? { outcome: `mission ${mission.status}` } : { passedNote: 'still open' })})`
+}
+
+/** A mission as mission_status shows it (date-test.ts replays it in both formats). */
+export function describeMission(mission: Mission, today: string, tag?: { now: number; zone: string }): string { return describe(mission, today, tag) }
+
+function describe(mission: Mission, today: string, tag?: { now: number; zone: string }): string {
   const p = progress(mission)
+  const due = tag === undefined ? dueMark(mission.due, today) : dueTag(mission, tag.now, tag.zone)
   const lines = [
-    `${mission.id} ${mission.status}${dueMark(mission.due, today)}: ${mission.title}`,
+    `${mission.id} ${mission.status}${due}: ${mission.title}`,
     `why: ${oneLine(mission.why, 300)}`,
     `${p.done}/${p.total} steps done${p.next === undefined ? '' : `; next: ${p.next.text}`}`,
   ]
@@ -551,9 +571,10 @@ export function registerMissionTools(ctx: Context, host: MissionHost): void {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
       const store = loadStore(host.dir)
       const today = host.today()
+      const tag = (host.tags ?? dateTagsOn()) && host.zone !== undefined ? { now: (host.now ?? Date.now)(), zone: host.zone() } : undefined
       if (args.id !== undefined && args.id.trim() !== '') {
         const mission = findMission(store, args.id)
-        return mission === undefined ? { ok: false, message: `There is no mission "${args.id}".` } : { ok: true, message: describe(mission, today) }
+        return mission === undefined ? { ok: false, message: `There is no mission "${args.id}".` } : { ok: true, message: describe(mission, today, tag) }
       }
       const open = store.missions.filter(m => m.status === 'active' || m.status === 'paused')
         .sort((a, b) => (a.due ?? '9999-12-31').localeCompare(b.due ?? '9999-12-31') || b.updatedAt - a.updatedAt)
@@ -564,7 +585,7 @@ export function registerMissionTools(ctx: Context, host: MissionHost): void {
         lines.push(`${open.length} open mission${open.length === 1 ? '' : 's'}:`)
         for (const m of open.slice(0, 20)) {
           const p = progress(m)
-          lines.push(`- ${describe(m, today).split('\n')[0]} — ${p.done}/${p.total} steps${p.next === undefined ? '' : `, next: ${oneLine(p.next.text, 80)}`}`)
+          lines.push(`- ${describe(m, today, tag).split('\n')[0]} — ${p.done}/${p.total} steps${p.next === undefined ? '' : `, next: ${oneLine(p.next.text, 80)}`}`)
         }
       }
       if (closed.length > 0) lines.push(`Recently closed: ${closed.map(m => `${m.id} (${m.status})`).join(', ')}.`)

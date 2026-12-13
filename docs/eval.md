@@ -102,6 +102,10 @@ Each case has 2 minutes. Each run is kept in `runs/`, and the result says what r
 was fixed since the previous run. `eval_cases()` lists the cases without running anything.
 Only Dan can use these tools.
 
+`run_eval({ dates: "on" })` / `"off"` runs the date tag test instead of the cases: 24 dated
+items, with the tools' date tags on or in the old format, kept in `runs/date-tests/` and never a
+baseline ([date-tags.md](date-tags.md)).
+
 ## What it cannot prove
 
 Ten cases from one household, run as a smoke test, do not make a benchmark. Passing means
