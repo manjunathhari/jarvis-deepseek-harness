@@ -33,7 +33,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import { redact, type LoggedEvent } from './activity.ts'
 import type { ChatLine } from './chat-log.ts'
-import { caseNumber, listRuns, loadCases, parseRule, readRun, type EvalCase, type EvalHandle, type EvalRun } from './eval.ts'
+import { caseNumber, isAblation, listRuns, loadCases, parseRule, readRun, type EvalCase, type EvalHandle, type EvalRun } from './eval.ts'
 import { Scheduler, WEEKDAYS, parseTime, validTimeZone, type Weekday } from './scheduler.ts'
 
 // ── what a request for a tool looks like (reviewed; changed only by a PR) ──
@@ -733,7 +733,8 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
     const ids = new Set(loaded.map(c => caseNumber(c.id)))
     return [...loaded, ...host.seed.filter(c => !ids.has(caseNumber(c.id)))]
   }
-  const latestRun = () => { const n = listRuns(host.runsDir)[0]; return n === undefined ? undefined : readRun(host.runsDir, n) }
+  // The newest full run (a test of the working rules, run_eval without, is never the baseline).
+  const latestRun = () => { for (const n of listRuns(host.runsDir)) { const r = readRun(host.runsDir, n); if (r !== undefined && !isAblation(r)) return r } return undefined }
   const mineNow = (days: number, limit: number): Offer => {
     let classes: ErrorClassLike[] = []
     try { classes = host.errorClasses(days) } catch { /* the error book is off or unreadable: mine the rest */ }

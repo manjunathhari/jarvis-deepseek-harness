@@ -45,6 +45,8 @@ import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
+import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
+import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, openFrame, refuse, registerArtifactTools, showArtifact, updateFrame } from './artifacts.js'
@@ -98,7 +100,8 @@ import { FIRST_WORD_BUDGET_MS } from './performance.js'
 import { buildChecks } from './health.js'
 import { appStatus, tooOld, type AppInfo } from './app-version.js'
 import { quietCheck, timeoutText } from './quiet-pc.js'
-import { SEED_CASES, isolatedRunner, listRuns, readRun, registerEvalTools, type EvalHandle, type EvalRun } from './eval.js'
+import { SEED_CASES, isAblation, isEvalAgent, isolatedRunner, listRuns, readRun, registerEvalTools, type EvalHandle, type EvalRun } from './eval.js'
+import { MAX_SECTION_CHARS, howToWorkOn, howToWorkText } from './how-to-work.js'
 import { ADVERSARY_RULES, EvalNotices, registerAdversaryTools } from './adversary.js'
 import { apprenticePrompt, listSkills, registerApprenticeTools } from './apprentice.js'
 import { loadStore as loadMissions, missionDueLinesFrom, missionPrompt, registerMissionTools } from './missions.js'
@@ -717,6 +720,8 @@ export function apply(ctx: Context): void {
   const fileSaver = registerFileTools(ctx, fileBridge, fileApprovals)
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
   registerMemoryInfoTool(ctx)
+  registerNetworkInfoTool(ctx)
+  registerDiskInfoTool(ctx)
 
   // ── sync between the two folders: only while both devices are connected; each device
   // runs sync steps only with its own Settings switch on (sync.ts, dan-files sync.rs).
@@ -1889,7 +1894,7 @@ export function apply(ctx: Context): void {
   }
 
   // Dan's prompt sections: his session, and the eval's test sessions (eval.ts), get the same ones.
-  function danPrompt(agentCtx: Context): void {
+  function danPrompt(agentCtx: Context, opts: { without?: readonly string[] } = {}): void {
     // The user's persona (Settings) for this session only, read fresh on every step,
     // followed by the fixed house rules that keep windows and model switching working.
     agentCtx.systemPrompt.section({
@@ -1915,6 +1920,18 @@ export function apply(ctx: Context): void {
       text: VOICE_TURN_RULES,
       interpolate: false,
     })
+    // How to work (how-to-work.ts, docs/how-to-work.md): the working rules, before the role
+    // sections (helpers +4, Alfred +5, Jeeves and honesty +6). An eval run may leave rules out.
+    const howToWork = howToWorkOn() ? howToWorkText('dan', opts.without) : ''
+    if (howToWork.length > MAX_SECTION_CHARS) ctx.logger.warn(`jarvis-relay: the working rules are ${howToWork.length} characters, over their ${MAX_SECTION_CHARS} cap (how-to-work.ts)`)
+    if (howToWork !== '') {
+      agentCtx.systemPrompt.section({
+        name: 'deployment:how-to-work',
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 3,
+        text: howToWork,
+        interpolate: false,
+      })
+    }
     // Artifacts: their own section too, so adding them does not start a fresh conversation.
     agentCtx.systemPrompt.section({
       name: 'deployment:artifacts',
@@ -2009,6 +2026,20 @@ export function apply(ctx: Context): void {
       name: 'deployment:memory-info',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.25,
       text: MEMORY_INFO_RULES,
+      interpolate: false,
+    })
+    // Network info: one read-only line, its own section.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:network-info',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9,
+      text: NETWORK_INFO_RULES,
+      interpolate: false,
+    })
+    // Server disk: mounts and the biggest folders, its own section.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:disk-info',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9.5,
+      text: DISK_INFO_RULES,
       interpolate: false,
     })
     // What Dan may claim, and what he must look up first.
@@ -2224,6 +2255,8 @@ export function apply(ctx: Context): void {
       if (helper !== undefined) note.by = helpers.label(helper)
       // Jeeves and his meeting never ask the user for anything.
       if (jeeves?.owns(req.agent)) { note.by = 'Jeeves'; note.how = 'auto'; return 'rejected' }
+      // Nor does an eval test turn (eval.ts denies its calls before approval; this is the backstop).
+      if (isEvalAgent(req.agent)) { note.skip = true; return 'rejected' }
       const ours = ownsAgent(req.agent) || helper !== undefined
       if (helper !== undefined && fileAction === undefined) { note.how = 'auto'; return 'rejected' }
       if (fileAction !== undefined && ours && fileDevice(fileTarget) === undefined) { note.how = 'no-device'; return 'cancelled' }
@@ -2408,7 +2441,7 @@ export function apply(ctx: Context): void {
   /** Monday's "what moved" (quality-week.ts): read from the stores on disk, each module only when it is on. */
   const weekOfLoop = (now: number): string[] => {
     const runsDir = join(evalHome, 'runs')
-    const runs = loop.eval ? listRuns(runsDir).slice(0, 60).flatMap(n => { const r = readRun(runsDir, n); return r === undefined ? [] : [r as EvalRun] }) : undefined
+    const runs = loop.eval ? listRuns(runsDir).slice(0, 60).flatMap(n => { const r = readRun(runsDir, n); return r === undefined || isAblation(r) ? [] : [r as EvalRun] }) : undefined
     let missions
     try { missions = missionsOn ? loadMissions(missionsDir) : undefined } catch { missions = undefined }
     return weekLines({ now, loop, ...(missions ? { missions } : {}), ...(runs ? { runs } : {}), ...(apprenticeOn ? { skills: listSkills(skillsDir) } : {}) })
