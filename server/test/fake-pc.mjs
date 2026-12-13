@@ -659,7 +659,7 @@ if (process.env.EXPECT_MEMORY === '1') {
 
   await check('memory: recall finds the fact, dated, with its id', async () => {
     const t = await turn(c, 'recall when does the gardener come')
-    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \(facts, allowed\): The gardener comes on Wednesdays\./)
+    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \[said today; plans in it were as of then, outcome not recorded\] \(facts, allowed\): The gardener comes on Wednesdays\./)
     return t.timings ? `turn ${t.timings.total} ms` : ''
   })
 
