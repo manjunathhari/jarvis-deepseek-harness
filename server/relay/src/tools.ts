@@ -9,6 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import * as fmt from './format.js'
+import { unconfirmedText } from './window-route.ts'
 import type { DeskOp, NoteStyle, ServerFrame } from './protocol.js'
 
 type WindowFrame = Extract<ServerFrame, { type: 'window.open' | 'window.update' | 'window.close' }>
@@ -38,7 +39,12 @@ export interface WindowBridge {
    * to: the device to open a new window on (the relay's own handle for a connected device), when
    * the caller knows it, as a tap on the quick-access rail does. Otherwise the asking device or the PC.
    */
-  command(frame: WindowFrame, timeoutMs?: number, to?: DeviceTarget): Promise<{ ok: boolean; error?: string }>
+  /**
+   * unconfirmed: a window.open that timed out and was still not confirmed after one look at the
+   * device's window list and one retry with the same id (J-30): it may still be on screen.
+   * already: a window.open for an id the device already shows (it is up, with its old content).
+   */
+  command(frame: WindowFrame, timeoutMs?: number, to?: DeviceTarget): Promise<{ ok: boolean; error?: string; unconfirmed?: boolean; already?: boolean }>
   /** Ask the PC's window manager to act on Jarvis's own windows. */
   desk(op: DeskOp, args: Record<string, unknown>, timeoutMs?: number): Promise<DeskAnswer>
   /** Note a window the PC reports that the relay had lost track of. */
@@ -155,7 +161,8 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
         title: args.title.slice(0, 60), content: args.content.slice(0, MAX_CONTENT),
         ...(styleOf(args) === undefined ? {} : { style: styleOf(args) }),
       })
-      return { windowId, ...result }
+      if (result.ok) return { windowId, ok: true }
+      return { windowId, ok: false, error: result.unconfirmed ? unconfirmedText(result.error) : result.error ?? 'unknown error' }
     },
   }))
 
@@ -199,11 +206,18 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
     },
     async execute(args) {
       const ids = args.windowId === 'all' ? await allWindowIds() : [args.windowId]
+      // "all" tries every window, and says which (if any) would not close and why (J-29).
+      const failed: string[] = []
+      let firstError: string | undefined
       for (const windowId of ids) {
         const result = await bridge.command({ v: 1, type: 'window.close', windowId })
-        if (!result.ok) return { windowId, ...result }
+        if (result.ok) continue
+        failed.push(windowId)
+        firstError ??= result.error
       }
-      return { windowId: args.windowId, ok: true }
+      if (failed.length === 0) return { windowId: args.windowId, ok: true }
+      if (ids.length === 1) return { windowId: args.windowId, ok: false, ...(firstError === undefined ? {} : { error: firstError }) }
+      return { windowId: args.windowId, ok: false, error: `closed ${ids.length - failed.length} of ${ids.length}; ${failed.join(', ')} did not close: ${firstError ?? 'unknown error'}` }
     },
   }))
 

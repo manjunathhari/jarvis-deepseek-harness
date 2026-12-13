@@ -330,6 +330,32 @@ await check('clear the screen still closes everything', async () => {
   assert.equal(c.windows.size, 0)
 })
 
+await check('J-29: a window opened before its device came back on a new link still closes there', async () => {
+  // The phone's link is replaced (the same device connects again) while its window stays up.
+  const ws1 = await connect(process.env.JARVIS_PHONE_TOKEN)
+  const p1 = makeClient(ws1)
+  await p1.next(x => x.type === 'ready')
+  p1.drain()
+  const opened = await turn(p1, 'Please open a test window')
+  assert.equal(opened.status, 'completed')
+  assert.equal(p1.windows.size, 1)
+  const id = [...p1.windows.keys()][0]
+  const ws2 = await connect(process.env.JARVIS_PHONE_TOKEN)
+  const p2 = makeClient(ws2)
+  await p2.next(x => x.type === 'ready')
+  p2.drain()
+  const seen = []
+  ws2.on('message', (raw) => { const f = JSON.parse(String(raw)); if (f.type === 'window.close') seen.push(f.windowId) })
+  const t = await turn(p2, 'clear the screen')
+  assert.equal(t.status, 'completed')
+  assert.doesNotMatch(t.reply, /no device is connected|Could not close/, t.reply)
+  assert.ok(seen.includes(id), `the close for ${id} went to the phone's new link`)
+  assert.equal(c.windows.size, 0, 'nothing was sent to the PC instead')
+  ws2.close()
+  await new Promise(r => setTimeout(r, 300))
+  return `${id} closed on the new link`
+})
+
 await check('approval: yes on the orb lets it run', async () => {
   c.setApprovalAnswer('allowed-once')
   const t = await turn(c, 'test approval please')

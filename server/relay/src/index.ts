@@ -67,6 +67,8 @@ import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './t
 import { cardsFor, expiredLine, parkedLine, parkedNote, readNamedReply, rerunText, waitingLine, whichLine } from './card-voice.js'
 
 import { WindowAcks } from './window-acks.js'
+import { ALREADY_OPEN, confirmOpen, routeWindow } from './window-route.ts'
+import { asWindows } from './format.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
 import { cookiesInfo, programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
@@ -513,7 +515,26 @@ export function apply(ctx: Context): void {
 
   // ── window bridge used by the window tools ──────────────────────────────
   const windowAcks = new WindowAcks()
-  const openWindows = new Map<string, { kind: string; title: string; owner?: WebSocket }>()
+  // owner: the link the window's device was on; device/phone: the device itself (J-29), so a
+  // command still finds the window after that device comes back on a new link.
+  const openWindows = new Map<string, { kind: string; title: string; owner?: WebSocket; device?: string; phone?: boolean }>()
+  /** Opens that timed out and were not confirmed: a late ack still records the window (J-30). */
+  const lateOpens = new Map<string, { kind: string; title: string; device: string; until: number }>()
+  const ownedBy = (c: Client | undefined): { owner?: WebSocket; device?: string; phone?: boolean } =>
+    c === undefined ? {} : { owner: c.ws, device: c.device, phone: c.phone }
+  /** J-30: does this device's own window list show the window? undefined when it cannot say. */
+  const listShows = async (target: Client, windowId: string, timeoutMs: number): Promise<boolean | undefined> => {
+    if (target.phone || !isOpen(target)) return undefined
+    const requestId = randomUUID()
+    const answer = new Promise<DeskAnswer | undefined>((resolve) => {
+      deskWaiters.set(requestId, resolve)
+      setTimeout(() => { if (deskWaiters.delete(requestId)) resolve(undefined) }, timeoutMs).unref()
+    })
+    if (!sendTo(target, { v: 1, type: 'desk.command', requestId, op: 'list', args: {} })) { deskWaiters.delete(requestId); return undefined }
+    const a = await answer
+    if (a === undefined || !a.ok) return undefined
+    return asWindows(a.data).some(w => w.windowId === windowId)
+  }
   const deskWaiters = new Map<string, (answer: DeskAnswer) => void>()
   const bridge: WindowBridge = {
     connected: () => deskTarget() !== undefined,
@@ -521,9 +542,17 @@ export function apply(ctx: Context): void {
     async command(frame, timeoutMs = 5_000, to) {
       const windowId = frame.windowId
       // A window lives on the device that opened it; later commands for it go there too.
-      const owner = openWindows.get(windowId)?.owner
+      const known = openWindows.get(windowId)
       const asked = fromTarget(to)
-      const target = owner !== undefined ? clients.get(owner) : isOpen(asked) ? asked : deskTarget()
+      // J-29: a known window goes to its own device's live link (whatever link that is now), or
+      // nowhere with the reason: never to the other device by guessing.
+      const route = routeWindow(known, windowId, clientOf, () => isOpen(asked) ? asked : deskTarget())
+      if ('error' in route) {
+        surfaces.window({ kind: known?.kind ?? 'unknown', windowId, device: known?.device ?? 'unknown', event: 'refused', detail: route.error })
+        return { ok: false, error: route.error }
+      }
+      const target = route.target
+      if (known !== undefined && target !== undefined) known.owner = target.ws
       // Only an app that lists its window kinds is refused one it lacks; a silent (older) app is still asked.
       const app = appOf(target)
       const old = frame.type === 'window.open' && app?.hello !== undefined && !(app.phone && (PC_ONLY_KINDS as readonly string[]).includes(frame.kind)) ? tooOld(app, frame.kind) : undefined
@@ -536,8 +565,31 @@ export function apply(ctx: Context): void {
         ack.drop()
         return { ok: false, error: 'no device is connected' }
       }
-      const result = timedOut(await ack.done, target, timeoutMs)
-      if (result.ok && frame.type === 'window.open') openWindows.set(windowId, { kind: frame.kind, title: frame.title, owner: target?.ws })
+      let result: { ok: boolean; error?: string; unconfirmed?: boolean; already?: boolean } = await ack.done
+      // J-30: an open that timed out has often landed: look once, then try once with the same id.
+      if (!result.ok && result.error === PC_TIMEOUT && frame.type === 'window.open' && isOpen(target)) {
+        const sure = await confirmOpen({
+          ...(target.phone ? {} : { probe: () => listShows(target, windowId, 2_500) }),
+          retry: async () => {
+            const again = windowAcks.wait(windowId, 4_000)
+            if (!sendTo(target, frame)) { again.drop(); return { ok: false, error: 'no device is connected' } }
+            return again.done
+          },
+        })
+        if (sure.ok) {
+          ctx.logger.info(`jarvis-relay: ${windowId} on ${target.device} confirmed after a timeout (${sure.how})`)
+          result = { ok: true }
+        } else {
+          lateOpens.set(windowId, { kind: frame.kind, title: frame.title, device: target.device, until: Date.now() + 120_000 })
+          result = { ...timedOut({ ok: false, error: PC_TIMEOUT }, target, timeoutMs), unconfirmed: true }
+        }
+      } else if (!result.ok && result.error === ALREADY_OPEN && frame.type === 'window.open') {
+        // The same id again (a reused window id): it is up, which is what was asked.
+        result = { ok: true, already: true }
+      } else {
+        result = timedOut(result, target, timeoutMs)
+      }
+      if (result.ok && frame.type === 'window.open') { lateOpens.delete(windowId); openWindows.set(windowId, { kind: frame.kind, title: frame.title, ...ownedBy(target) }) }
       // Sightglass's "trace" reads what happened to each window (surfaces.ts).
       if (frame.type === 'window.open') surfaces.window({ kind: frame.kind, windowId, device: target?.device ?? 'unknown', event: result.ok ? 'opened' : 'refused', ...(result.ok || result.error === undefined ? {} : { detail: result.error }) })
       if (result.ok && frame.type === 'window.close') {
@@ -572,7 +624,9 @@ export function apply(ctx: Context): void {
       return timedOut(await answer, target, timeoutMs)
     },
     remember(windowId, kind, title) {
-      if (!openWindows.has(windowId)) openWindows.set(windowId, { kind, title })
+      // The list comes from the PC (desk refuses the phone), so the window is the PC's.
+      const pc = deskTarget()
+      if (!openWindows.has(windowId)) openWindows.set(windowId, { kind, title, ...(pc === undefined || pc.phone ? {} : ownedBy(pc)) })
     },
   }
   registerWindowTools(ctx, bridge)
@@ -1576,7 +1630,7 @@ export function apply(ctx: Context): void {
         ctx.logger.warn(`jarvis-relay: reminder note on ${target.device} not shown: ${shown.error ?? 'no answer'}`)
         return false
       }
-      openWindows.set(windowId, { kind: 'note', title, owner: target.ws })
+      openWindows.set(windowId, { kind: 'note', title, ...ownedBy(target) })
       if (target.phone) {
         sendTo(target, { v: 1, type: 'reminder', items: due.slice(0, 10).map(d => ({ id: d.id, kind: d.kind, time: d.time, text: d.text.slice(0, 300), ...(d.late === undefined ? {} : { late: d.late }) })) })
       }
@@ -1828,7 +1882,7 @@ export function apply(ctx: Context): void {
     if (!sendTo(client, frame)) { ack.drop(); return undefined }
     const result = timedOut(await ack.done, client, 10_000)
     if (result.ok) {
-      openWindows.set(windowId, { kind: 'artifact', title: r.title, owner: client.ws })
+      openWindows.set(windowId, { kind: 'artifact', title: r.title, ...ownedBy(client) })
       artifacts.setWindow(r.artifactId, windowId)
     }
     surfaces.window({ kind: 'artifact', windowId, device: client.device, event: result.ok ? 'opened' : 'refused', ...(result.ok || result.error === undefined ? {} : { detail: result.error }) })
@@ -2792,6 +2846,8 @@ export function apply(ctx: Context): void {
         // The reply being written (if any) follows the device to this link below, so the
         // old link's end is not a reply cut off.
         other.ownEnd = 'replaced'
+        // Its windows stay on its screen: they follow it to the new link (J-29).
+        for (const w of openWindows.values()) if (w.owner === other.ws) w.owner = ws
         clients.delete(other.ws)
         other.ws.close(4000, 'replaced by a newer connection')
       }
@@ -3063,7 +3119,16 @@ export function apply(ctx: Context): void {
           return
         case 'window.ack': {
           if (!frame.ok && frame.error !== undefined) surfaces.refused(client.device, frame.error)
-          windowAcks.answer(frame.windowId, { ok: frame.ok, ...(frame.error === undefined ? {} : { error: frame.error }) })
+          const waited = windowAcks.answer(frame.windowId, { ok: frame.ok, ...(frame.error === undefined ? {} : { error: frame.error }) })
+          // J-30: a late ack for an open that timed out: the window is up, so it is known now.
+          const late = waited ? undefined : lateOpens.get(frame.windowId)
+          if (late !== undefined) {
+            lateOpens.delete(frame.windowId)
+            if (frame.ok && late.device === client.device && late.until > Date.now()) {
+              openWindows.set(frame.windowId, { kind: late.kind, title: late.title, ...ownedBy(client) })
+              surfaces.window({ kind: late.kind, windowId: frame.windowId, device: client.device, event: 'opened', detail: 'late answer' })
+            }
+          }
           return
         }
         case 'spoken':
