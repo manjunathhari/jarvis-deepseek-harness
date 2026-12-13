@@ -50,7 +50,15 @@ tools, or any way past an approval.
 
 `haiku`, `sonnet` and `opus` mean the matching model on offer
 (`JARVIS_MODEL_CHOICES`); `JARVIS_HELPER_MODEL_HAIKU` (and `_SONNET`, `_OPUS`)
-override one.
+override one. On a brain that is not Claude (DeepSeek, Gemini...) they run on that
+same brain.
+
+`claude-haiku` and `claude-sonnet` always run on Claude (`anthropic/claude-haiku-5-5`,
+`anthropic/claude-sonnet-5-5`), whatever Dan's brain is. They are for jobs that must be
+Claude, such as the Outside Council's Claude seats (`council/RUNBOOK.md` 9b). Without
+`ANTHROPIC_API_KEY` the spawn is refused with a plain reason, never quietly moved to
+another model. The start line and `helper_result` name the model id it really ran on,
+and the audit log's `start` line records it too.
 
 ## How it is built
 
@@ -117,6 +125,7 @@ behind any card already showing. A no stops that helper only.
 | `JARVIS_SCHOLAR_TOKEN_BUDGET` | 1500000 (scholar helpers) |
 | `JARVIS_SCHOLAR` | 1 (0: no scholar role) |
 | `JARVIS_HELPER_MODEL_HAIKU` / `_SONNET` / `_OPUS` | the matching model on offer |
+| `JARVIS_HELPER_MODEL_CLAUDE_HAIKU` / `_CLAUDE_SONNET` | `claude-haiku-5-5` / `claude-sonnet-5-5` (a claude- id only; always the Anthropic route) |
 | `JARVIS_HELPER_AUDIT` | `$DSH_HOME/jarvis-helpers/audit.log` |
 
 ## Latency

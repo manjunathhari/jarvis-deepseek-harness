@@ -673,7 +673,7 @@ fn check_notify(obj: &Map<String, Value>) -> Result<(), String> {
         }
     }
     let kind = obj.get("kind").and_then(Value::as_str).ok_or("notify needs a kind")?;
-    if !["approval", "alfred", "jeeves", "helper", "error"].contains(&kind) {
+    if !["approval", "alfred", "jeeves", "helper", "error", "council"].contains(&kind) {
         return Err("notify kind is not allowed".into());
     }
     if !obj.get("title").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty() && t.chars().count() <= 60) {
@@ -1556,6 +1556,7 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","tag":"","kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","tag":5,"kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"alarm","title":"x","lines":["y"],"at":1,"urgent":false}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"notify","id":"n-1","tag":"council:Claude Council:2026-12-20.md","kind":"council","title":"Claude Council brief is ready","lines":["y"],"at":1,"urgent":false}"#), Ok(ServerFrame::Other));
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":[],"at":1,"urgent":false}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":["a\nb"],"at":1,"urgent":false}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"notify","id":"n-1","kind":"approval","title":"x","lines":["y"],"at":1,"urgent":false,"html":"<b>"}"#).is_err());

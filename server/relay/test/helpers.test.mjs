@@ -139,3 +139,26 @@ test('roles get only their tools; no helper gets windows, browser, memory, brain
 test('badge text is one short line', () => {
   assert.equal(shortTask('Write a\nreview of gravitational fields for year 12 physics'), 'Write a review of gravitational fields…')
 })
+
+test('claude-haiku and claude-sonnet always route to Anthropic, the others follow the brain', async () => {
+  const { claudeHelperRoute, helperModelProblem } = await import('../src/helpers.ts')
+  assert.equal(claudeHelperRoute('claude-haiku', {}), 'anthropic/claude-haiku-5-5')
+  assert.equal(claudeHelperRoute('claude-sonnet', {}), 'anthropic/claude-sonnet-5-5')
+  assert.equal(claudeHelperRoute('haiku', {}), undefined)
+  assert.equal(claudeHelperRoute('opus', {}), undefined)
+  // An override may name another Claude id (with or without the prefix), never another provider.
+  assert.equal(claudeHelperRoute('claude-haiku', { JARVIS_HELPER_MODEL_CLAUDE_HAIKU: 'anthropic/claude-haiku-4-5' }), 'anthropic/claude-haiku-4-5')
+  assert.equal(claudeHelperRoute('claude-sonnet', { JARVIS_HELPER_MODEL_CLAUDE_SONNET: 'deepseek-official/deepseek-flash' }), 'anthropic/claude-sonnet-5-5')
+  assert.match(helperModelProblem('claude-haiku', {}), /needs an Anthropic key/)
+  assert.equal(helperModelProblem('claude-haiku', { ANTHROPIC_API_KEY: 'x' }), undefined)
+  assert.equal(helperModelProblem('haiku', {}), undefined)
+})
+
+test('a claude-sonnet helper keeps its model name for a writer', async () => {
+  const { runs, runner } = scripted()
+  const m = new HelperManager(limits(), runner)
+  const h = m.spawn({ task: 'seat report', role: 'researcher', model: 'claude-sonnet' })
+  await sleep(0)
+  assert.equal(m.get(h.id).model, 'claude-sonnet')
+  runs.get(h.id).finish('SUMMARY: done.\nText.')
+})

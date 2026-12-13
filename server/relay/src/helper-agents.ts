@@ -27,7 +27,7 @@ import { routeOf } from './brain.js'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { helperArtifactTools, type ArtifactStore } from './artifacts.js'
 import {
-  HELPER_MODELS, HELPER_ROLES, HelperError, HelperManager, ROLE_TOOLS, helperPrompt, readHelperLimits,
+  CLAUDE_HELPER_MODELS, HELPER_MODELS, HELPER_ROLES, HelperError, HelperManager, ROLE_TOOLS, helperModelProblem, helperPrompt, readHelperLimits,
   type Helper, type HelperModel, type HelperRole, type RunOutcome,
 } from './helpers.js'
 
@@ -38,7 +38,7 @@ export interface HelperHost {
   ctx: Context
   workspace: string
   provider: string
-  /** The model id behind haiku / sonnet / opus. */
+  /** The model id behind haiku / sonnet / opus (follow Dan's brain) and claude-haiku / claude-sonnet (always Claude). */
   modelFor(model: HelperModel): string
   /** Dan's current session, recorded as the helper's parent. */
   danSession(): string
@@ -198,6 +198,7 @@ export function startHelpers(host: HelperHost): HelperRuntime {
     }
 
     const model = host.modelFor(h.model)
+    h.modelId = model
     const handle = await ctx.agents.create({
       sessionId: SessionId(sessionId),
       meta: { cwd: host.workspace, parentSession: SessionId(host.danSession()), delegationDepth: 1 },
@@ -275,7 +276,8 @@ export function startHelpers(host: HelperHost): HelperRuntime {
       task: { type: 'string', required: true, description: 'What to do, as a stand-alone instruction, e.g. "Write a 5-question multiple-choice quiz on gravitational fields for year 12, with answers".' },
       role: { type: 'string', required: true, enum: [...HELPER_ROLES], description: 'researcher, writer, builder, files or scholar.' },
       context: { type: 'string', description: 'Facts from the conversation the helper needs (level, length, names, earlier results).' },
-      model: { type: 'string', enum: [...HELPER_MODELS], description: 'Default: haiku for researcher, sonnet otherwise. opus for hard work only (slower, costlier).' },
+      model: { type: 'string', enum: [...HELPER_MODELS], description: 'Default: haiku for researcher, sonnet otherwise. opus for hard work only (slower, costlier). '
+        + 'haiku, sonnet and opus follow your own brain (on DeepSeek they run DeepSeek). claude-haiku and claude-sonnet always run on Claude: use them only when a job says it must be Claude.' },
       timeout_s: { type: 'integer', description: 'Seconds before it is stopped (default 300; scholar 900).' },
     },
     output: ok,
@@ -284,6 +286,8 @@ export function startHelpers(host: HelperHost): HelperRuntime {
       if (args.role === 'scholar' && host.scholarTools === undefined) {
         return { ok: false, message: 'The academic research playbooks are not installed on this server, so there is no scholar helper. Use a researcher instead.' }
       }
+      const problem = args.model === undefined ? undefined : helperModelProblem(args.model as HelperModel)
+      if (problem !== undefined) return { ok: false, message: `Could not start a helper: ${problem}.` }
       try {
         const h = manager.spawn({
           task: args.task, role: args.role as HelperRole,
@@ -298,7 +302,7 @@ export function startHelpers(host: HelperHost): HelperRuntime {
           ok: true,
           message: h.state === 'queued'
             ? `Queued helper ${h.id} (${h.role}): ${manager.running().length} helpers are busy, so it starts when one finishes.`
-            : `Started helper ${h.id} (${h.role}, ${h.model}). It reports back when done.`,
+            : `Started helper ${h.id} (${h.role}, ${CLAUDE_HELPER_MODELS[h.model] === undefined ? h.model : `${h.model}, on ${host.modelFor(h.model)}`}). It reports back when done.`,
         }
       } catch (error) {
         return { ok: false, message: `Could not start a helper: ${errorText(error)}.` }
@@ -348,6 +352,7 @@ export function startHelpers(host: HelperHost): HelperRuntime {
         ok: true,
         message: [
           `Summary: ${r.summary}`,
+          h.modelId ? `Model: ${h.modelId}` : '',
           r.artifacts.length > 0 ? `Artifacts (hidden until shown with get_artifact show true): ${r.artifacts.join(', ')}` : '',
           r.files.length > 0 ? `Files saved: ${r.files.join(', ')}` : '',
           r.sources.length > 0 ? `Sources:\n${r.sources.join('\n')}` : '',
