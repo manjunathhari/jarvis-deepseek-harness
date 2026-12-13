@@ -4,8 +4,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { MAX_SECTION_CHARS, WORK_RULES, WRITER_RULES, howToWorkOn, howToWorkText, parseWithout, rulesFor } from '../src/how-to-work.ts'
-import { EVAL_REFUSAL, EvalStore, SEED_CASES, baseline, evalToolAnswer, grade, isAblation, loadCases, parseRule, summarise } from '../src/eval.ts'
+import { MAX_SECTION_CHARS, WORK_RULES, WRITER_RULES, howToWorkOn, howToWorkText, liveRuleIds, parseRuleSet, parseWithout, rulesFor, testRuleIds } from '../src/how-to-work.ts'
+import { EVAL_REFUSAL, EvalStore, SEED_CASES, baseline, evalToolAnswer, grade, isAblation, loadCases, parseRule, sameRules, summarise } from '../src/eval.ts'
 import { helperPrompt } from '../src/helpers.ts'
 
 test('rules have unique ids R1..R13, a scope, evidence and short text', () => {
@@ -28,12 +28,22 @@ test('the section stays under the agreed cap', () => {
   assert.ok(text.length <= MAX_SECTION_CHARS, `${text.length} chars`)
 })
 
-test('rules can be left out, and all of them leaves nothing', () => {
-  const text = howToWorkText('dan', ['R3', 'r5'])
-  assert.ok(!text.includes(WORK_RULES.find(r => r.id === 'R3').text))
-  assert.ok(!text.includes(WORK_RULES.find(r => r.id === 'R5').text))
+test('the section holds only the rules that are on, and none leaves nothing', () => {
+  const text = howToWorkText('dan', ['R1', 'r3', 'R13'])
   assert.ok(text.includes(WORK_RULES.find(r => r.id === 'R1').text))
-  assert.equal(howToWorkText('dan', WORK_RULES.map(r => r.id)), '')
+  assert.ok(text.includes(WORK_RULES.find(r => r.id === 'R13').text))
+  assert.ok(!text.includes(WORK_RULES.find(r => r.id === 'R5').text))
+  assert.equal(howToWorkText('dan', []), '')
+  assert.equal(howToWorkText('helper', ['R13']), '', 'R13 is Dan\'s only')
+})
+
+test('an eval run: rules set outright, without = all but those, else the live set', () => {
+  const live = ['R1', 'R3', 'R13']
+  assert.deepEqual(testRuleIds(live, undefined, []), live)
+  assert.equal(testRuleIds([], undefined, ['R3']).length, 12, 'without turns the rest on, even when live is off')
+  assert.ok(!testRuleIds([], undefined, ['R3']).includes('R3'))
+  assert.deepEqual(testRuleIds(live, [], []), [])
+  assert.deepEqual(testRuleIds(live, ['R1', 'R3'], ['R3']), ['R1'])
 })
 
 test('parseWithout reads ids, "all", and names what it does not know', () => {
@@ -45,13 +55,18 @@ test('parseWithout reads ids, "all", and names what it does not know', () => {
   assert.equal(parseWithout('all, R3').unknown.length, 1)
 })
 
-test('JARVIS_HOWTOWORK=0 or off turns the rules off; anything else keeps them', () => {
-  assert.equal(howToWorkOn({}), true)
-  assert.equal(howToWorkOn({ JARVIS_HOWTOWORK: '1' }), true)
-  for (const v of ['0', 'off', 'OFF', 'false', 'no']) assert.equal(howToWorkOn({ JARVIS_HOWTOWORK: v }), false, v)
+test('JARVIS_HOWTOWORK: unset or 0 = none, 1 or all = all, ids = those', () => {
+  assert.equal(howToWorkOn({}), false)
+  for (const v of ['0', 'off', 'OFF', 'false', 'no', 'none', '']) assert.equal(howToWorkOn({ JARVIS_HOWTOWORK: v }), false, v)
+  for (const v of ['1', 'on', 'all', 'true']) assert.equal(liveRuleIds({ JARVIS_HOWTOWORK: v }).ids.length, 13, v)
+  assert.deepEqual(liveRuleIds({ JARVIS_HOWTOWORK: 'r13, R1 R3' }), { ids: ['R1', 'R3', 'R13'], unknown: [] })
+  assert.deepEqual(parseRuleSet('R1 R99'), { ids: ['R1'], unknown: ['R99'] })
 })
 
 test('helpers get their pack; a writer its own two lines', () => {
+  const was = process.env.JARVIS_HOWTOWORK
+  process.env.JARVIS_HOWTOWORK = '1'
+  try {
   const researcher = helperPrompt('researcher')
   assert.match(researcher, /How to work:/)
   assert.ok(researcher.includes(WORK_RULES.find(r => r.id === 'R3').text))
@@ -60,6 +75,15 @@ test('helpers get their pack; a writer its own two lines', () => {
   assert.ok(writer.includes(WRITER_RULES))
   assert.ok(!writer.includes(WORK_RULES.find(r => r.id === 'R1').text))
   assert.ok(!writer.includes(WORK_RULES.find(r => r.id === 'R9').text))
+  process.env.JARVIS_HOWTOWORK = 'R1,R3,R13'
+  assert.ok(helperPrompt('researcher').includes(WORK_RULES.find(r => r.id === 'R1').text))
+  assert.ok(!helperPrompt('researcher').includes(WORK_RULES.find(r => r.id === 'R4').text))
+  assert.ok(!helperPrompt('writer').includes(WRITER_RULES), 'the writer lines follow R9')
+  process.env.JARVIS_HOWTOWORK = '0'
+  assert.doesNotMatch(helperPrompt('researcher'), /How to work:/)
+  } finally {
+    if (was === undefined) delete process.env.JARVIS_HOWTOWORK; else process.env.JARVIS_HOWTOWORK = was
+  }
 })
 
 test('every case a rule names ships, and every new case names a known rule', () => {
@@ -112,6 +136,26 @@ test('a run with rules left out is never the baseline or the last run', () => {
   store.save(full)
   store.save(ablated)
   assert.equal(store.last().at, 1000)
+})
+
+test('runs record their rules; a run that chose them is a test; the baseline keeps to one rule set', () => {
+  const result = (id, pass) => ({ id, pass, why: [], forHuman: [], tools: [], ms: 1, status: 'completed', reply: '' })
+  const old = summarise([result('c01-a', false)], 1, 'm', 1000)
+  const allOn = summarise([result('c01-a', true)], 1, 'm', 2000, [], { ids: WORK_RULES.map(r => r.id), chose: false })
+  const some = summarise([result('c01-a', false)], 1, 'm', 3000, [], { ids: ['R1', 'R3', 'R13'], chose: false })
+  const chosen = summarise([result('c01-a', true)], 1, 'm', 4000, [], { ids: [], chose: true })
+  assert.deepEqual(some.rules, ['R1', 'R3', 'R13'])
+  assert.equal(isAblation(chosen), true)
+  assert.equal(isAblation(some), false)
+  assert.equal(sameRules(old, ['R1']), false, 'a run from before rules were recorded matches no set')
+  assert.equal(baseline([old, allOn, some, chosen], ['R1', 'R3', 'R13']).get('c01-a'), false)
+  assert.equal(baseline([old, allOn, some, chosen], WORK_RULES.map(r => r.id)).get('c01-a'), true)
+  assert.equal(baseline([old, allOn, some, chosen], ['R2']).size, 0)
+  const dir = mkdtempSync(join(tmpdir(), 'htw-rules-'))
+  const store = new EvalStore(dir)
+  for (const r of [old, allOn, some, chosen]) store.save(r)
+  assert.equal(store.last(['R1', 'R3', 'R13']).at, 3000)
+  assert.equal(store.last().at, 3000)
 })
 
 test('new cases are scored: passing their checks counts as passed, the rubric is still shown', () => {

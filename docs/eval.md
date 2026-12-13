@@ -48,9 +48,12 @@ with a rubric, which is then listed under "rubric to read". A `calls` rule may e
 ("calls lookout_read twice", "calls fs_search or recall twice"): at least two calls between the
 tools named.
 
-`run_eval` with `without` ("R3", "R3, R5" or "all") leaves those working rules
-([how-to-work.md](how-to-work.md)) out of the test turns. That run is marked `without`, compared
-with the last full run, and never becomes the baseline.
+Every run records the working rules ([how-to-work.md](how-to-work.md)) its test turns had
+(`rules`), and its report opens with them. A normal run uses the live set (JARVIS_HOWTOWORK) and is
+compared only with runs that had the same set, so changing the live rules starts a fresh baseline.
+To test the rules without a restart: `rules` ("all", "none" or ids such as "R1, R3") sets them for
+the run; `without` ("R3", "R3, R5" or "all") turns every rule on except those. Either run is marked
+`chose`, compared with the last full run, and never becomes the baseline.
 
 ### The rules a machine checks
 

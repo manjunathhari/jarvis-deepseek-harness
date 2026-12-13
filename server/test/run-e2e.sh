@@ -20,6 +20,8 @@ trap cleanup EXIT
 (cd "$ROOT/server/gate" && cargo build --release --locked)
 # The work map program (docs/work-map.md), which the relay runs for the map_* tools.
 (cd "$ROOT/server/workmap" && cargo build --release --locked)
+# The working rules as the server runs them (compose's default).
+export JARVIS_HOWTOWORK=R1,R3,R13
 export JARVIS_WORKMAP_BIN="$ROOT/server/workmap/target/release/jarvis-workmap" JARVIS_WORK_MAP_SCHEDULE=off
 # dsh installs plugins with pnpm, which must be on PATH.
 if [ -z "${E2E_DSH:-}" ]; then

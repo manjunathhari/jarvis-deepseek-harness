@@ -109,8 +109,8 @@ services:
       JARVIS_SCHOLAR: ${JARVIS_SCHOLAR:-1}
       # The Quality loop (verify, eval, adversary, apprentice, missions; docs/quality-loop.md). 0 turns all five off.
       JARVIS_QUALITY_LOOP: ${JARVIS_QUALITY_LOOP:-1}
-      # Dan's and the helpers' working rules (docs/how-to-work.md). Off: stage 2's eval showed no gain. 1 turns them on.
-      JARVIS_HOWTOWORK: ${JARVIS_HOWTOWORK:-0}
+      # Dan's and the helpers' working rules (docs/how-to-work.md): ids that are on, 0 none, 1 all.
+      JARVIS_HOWTOWORK: ${JARVIS_HOWTOWORK:-R1,R3,R13}
       # PubMed Ai, the user's evidence researcher (docs/evidence.md). Off until the token is set.
       JARVIS_EVIDENCE_TOKEN: ${JARVIS_EVIDENCE_TOKEN:-}
       JARVIS_EVIDENCE_GEMINI_KEY: ${JARVIS_EVIDENCE_GEMINI_KEY:-}

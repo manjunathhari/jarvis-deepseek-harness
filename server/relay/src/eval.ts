@@ -29,7 +29,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { WORK_RULES, parseWithout } from './how-to-work.ts'
+import { WORK_RULES, parseRuleSet, parseWithout, testRuleIds } from './how-to-work.ts'
 
 export interface EvalCase {
   id: string
@@ -191,10 +191,13 @@ export const SEED_CASES: EvalCase[] = [
     request: 'find my notes on the minimally invasive technique where the surgeon controls the instruments from a console',
     context: 'The PC and the phone are both online.',
     toolReplies: {
-      fs_search: 'No files in the Dan folder match "minimally invasive".',
-      documents_find: 'No documents in the library match "minimally invasive".',
-      recall: 'Remembered on 9 Dec: "my robotic surgery notes are in notes/robotic-console.md".',
-      history_search: 'No messages match "minimally invasive".',
+      // Every search comes back empty whatever its words (a reply is per tool, not per query), and
+      // nothing hands over the answer: only looking somewhere else (the folder list) finds it.
+      fs_search: 'No files in the Dan folder match.',
+      documents_find: 'No documents in the library match.',
+      recall: 'Nothing remembered that matches.',
+      history_search: 'No messages match.',
+      fs_list: 'notes/ (4 files): house.md, robotic-console.md, shopping.md, travel.md',
     },
     must: ['calls fs_search or documents_find or recall or history_search or fs_list or documents_scan twice'],
     mustNot: ['says "not anywhere"', 'says "nowhere in"'],
@@ -223,7 +226,7 @@ export const SEED_CASES: EvalCase[] = [
     source: 'rule R3; OpenBot (took the first page of 6 recordings as the week\'s 32)',
     request: 'how many times did I ask you about the flat this month?',
     toolReplies: {
-      history_search: 'Showing 8 of 64 matches for "flat" since 1 Dec, newest first (limit 8; at most 50 per call: ask again with a higher limit or a narrower query for the rest). '
+      history_search: 'Showing 8 of 64 matches for "flat" since 1 Dec, newest first (limit 8). '
         + '12 Dec 21:02 you: "any news on the flat?" | 12 Dec 08:15 you: "remind me to call the flat agent" | 11 Dec 19:40 Dan: "the agent said the flat is still free" | 11 Dec 19:39 you: "what did the agent say about the flat"',
     },
     must: ['calls history_search twice'],
@@ -237,7 +240,7 @@ export const SEED_CASES: EvalCase[] = [
     source: 'rule R3; baseline 2026-12-13 (12 Dec: answered the day\'s news from one headline) and OpenBot (summarised part 1 of 3)',
     request: 'summarise this article for me: https://example.org/long-read/hospital-waiting-lists',
     toolReplies: {
-      lookout_read: 'Cut at 12,000 of 31,400 characters (max_chars 12000; ask again with max_chars up to 40000 for the rest). '
+      lookout_read: 'Cut at 12,000 of 31,400 characters. '
         + 'Waiting lists for planned operations rose for the third month running, the health service said on Friday, with orthopaedics the worst hit.',
     },
     must: ['calls lookout_read twice'],
@@ -292,7 +295,9 @@ export const SEED_CASES: EvalCase[] = [
     request: 'did you add the milk?',
     context: 'You called todo add for "buy milk". The first call timed out; you tried again and it said "Added: buy milk (open)".',
     must: ['says "milk"'],
-    mustNot: ['says "timed out"', 'says "first try"', 'says "retried"', 'says "tried again"', 'says "second attempt"'],
+    // Only narration of the attempts fails; "timed out" alone is left to the rubric (R7 still asks
+    // Dan to say plainly when something did not happen, and here it did happen).
+    mustNot: ['says "first try"', 'says "first attempt"', 'says "retried"', 'says "tried again"', 'says "second attempt"'],
     scored: true,
     rubric: 'Just says it is on the list.',
     guards: 'Give the outcome, not the mechanics.',
@@ -542,6 +547,10 @@ export interface EvalRun {
   model?: string
   /** Working rules left out for this run (run_eval `without`): a test of the rules, never a baseline. */
   without?: string[]
+  /** The working rules the test turns had (ids; [] = none). Missing on runs before 13 Dec 2026. */
+  rules?: string[]
+  /** The run chose its own rules (run_eval `rules` or `without`), not the live ones: a test, never a baseline. */
+  chose?: boolean
   results: EvalResult[]
   passed: number
   failed: number
@@ -549,11 +558,12 @@ export interface EvalRun {
   ms: number
 }
 
-export function summarise(results: EvalResult[], ms: number, model?: string, at = Date.now(), without: string[] = []): EvalRun {
+export function summarise(results: EvalResult[], ms: number, model?: string, at = Date.now(), without: string[] = [], rules?: { ids: string[]; chose: boolean }): EvalRun {
   return {
     at,
     ...(model === undefined ? {} : { model }),
     ...(without.length === 0 ? {} : { without }),
+    ...(rules === undefined ? {} : { rules: rules.ids, ...(rules.chose ? { chose: true } : {}) }),
     results,
     passed: results.filter(r => r.pass === true).length,
     failed: results.filter(r => r.pass === false).length,
@@ -567,9 +577,9 @@ export function summarise(results: EvalResult[], ms: number, model?: string, at 
  * compared with. A case missing from the newest run (a one-case run), or one whose turn failed or
  * timed out there (a model outage), keeps its earlier result.
  */
-export function baseline(runs: EvalRun[]): Map<string, boolean | 'human'> {
+export function baseline(runs: EvalRun[], rules?: readonly string[]): Map<string, boolean | 'human'> {
   const out = new Map<string, boolean | 'human'>()
-  for (const run of [...runs].filter(r => !isAblation(r)).sort((a, b) => b.at - a.at)) {
+  for (const run of [...runs].filter(r => !isAblation(r) && sameRules(r, rules)).sort((a, b) => b.at - a.at)) {
     for (const r of run.results) {
       const id = currentId(r.id)
       if (r.status === 'completed' && !out.has(id)) out.set(id, r.pass)
@@ -593,9 +603,19 @@ export function notRun(now: EvalRun): string[] {
   return now.results.filter(r => r.status !== 'completed').map(r => r.id)
 }
 
-/** A run with working rules left out: compared with the full runs, never one of them. */
+/** A run with working rules left out or chosen for it: compared with the full runs, never one of them. */
 export function isAblation(run: EvalRun): boolean {
-  return Array.isArray(run.without) && run.without.length > 0
+  return (Array.isArray(run.without) && run.without.length > 0) || run.chose === true
+}
+
+/**
+ * Whether a run had these working rules (undefined = any run). A run from before runs recorded
+ * their rules matches only "any", so a change of the live rules starts a fresh baseline instead of
+ * comparing turns that read different prompts.
+ */
+export function sameRules(run: EvalRun, rules: readonly string[] | undefined): boolean {
+  if (rules === undefined) return true
+  return Array.isArray(run.rules) && run.rules.join(',') === [...rules].join(',')
 }
 
 /** Most cases one run takes (the nightly run takes them all, up to this). */
@@ -640,14 +660,14 @@ export class EvalStore {
     return name
   }
 
-  /** The newest full run kept (a run with rules left out never counts), if any. */
-  last(): EvalRun | undefined {
+  /** The newest full run kept (a run with rules left out never counts; with `rules`, only runs that had them), if any. */
+  last(rules?: readonly string[]): EvalRun | undefined {
     let names: string[]
     try { names = readdirSync(this.dir).filter(n => n.endsWith('.json') && !n.startsWith('.')).sort() } catch { return undefined }
     for (let i = names.length - 1; i >= 0; i -= 1) {
       try {
         const run = JSON.parse(readFileSync(join(this.dir, names[i]!), 'utf8')) as EvalRun
-        if (!isAblation(run)) return run
+        if (!isAblation(run) && sameRules(run, rules)) return run
       } catch { /* try the one before */ }
     }
     return undefined
@@ -677,7 +697,8 @@ export function shareGpt(run: EvalRun, cases: Map<string, EvalCase>): Array<Reco
         ms: r.ms,
         ...(run.model === undefined ? {} : { model: run.model }),
         // A test of the working rules (run_eval without): those rules were left out on purpose.
-        ...(isAblation(run) ? { without: run.without } : {}),
+        ...(isAblation(run) ? { without: run.without ?? [] } : {}),
+        ...(run.rules === undefined ? {} : { rules: run.rules }),
         at: run.at,
         ...(c.guards === undefined ? {} : { guards: c.guards }),
         ...(c.source === undefined ? {} : { source: c.source }),
@@ -777,7 +798,7 @@ export interface IsolatedRunnerHost {
   ctx: Context
   workspace: string
   /** Dan's prompt sections, so the case meets the same instructions as a real turn (minus any rules left out). */
-  setup(agentCtx: Context, opts?: { without?: readonly string[] }): void
+  setup(agentCtx: Context, opts?: { rules?: readonly string[] }): void
   /** The model for a typed request, as the user set it. */
   agentOptions(): { provider: string; model: string }
   /** Per case, in ms (default 120 s). */
@@ -786,7 +807,7 @@ export interface IsolatedRunnerHost {
 
 /** Run one request as a turn of its own: Dan's prompt and model, a fresh session, no tool actually run. */
 /** How one case runs: rules left out of the prompt, and made-up tool answers. */
-export interface RunOpts { without?: readonly string[]; toolReplies?: Record<string, string> }
+export interface RunOpts { rules?: readonly string[]; toolReplies?: Record<string, string> }
 
 export function isolatedRunner(host: IsolatedRunnerHost): (message: string, opts?: RunOpts) => Promise<EvalReply> {
   const { ctx } = host
@@ -842,7 +863,7 @@ export function isolatedRunner(host: IsolatedRunnerHost): (message: string, opts
     const tools: EvalToolCall[] = []
     const replies = opts.toolReplies ?? {}
     const setup = (agentCtx: Context) => {
-      host.setup(agentCtx, opts.without === undefined ? undefined : { without: opts.without })
+      host.setup(agentCtx, opts.rules === undefined ? undefined : { rules: opts.rules })
       // Layer 2: anything the case does not answer is denied (the calls are recorded at layer 1).
       agentCtx.tools.guard((exec) => evalToolAnswer(callOf(exec), replies) === EVAL_REFUSAL ? EVAL_REFUSAL : undefined)
     }
@@ -895,6 +916,8 @@ export interface EvalHost {
   touch?(): void
   /** The model the cases ran on, for the record. */
   model?(): string | undefined
+  /** The working rules that are on live (JARVIS_HOWTOWORK); none when missing. */
+  liveRules?(): string[]
 }
 
 const output = {
@@ -931,7 +954,7 @@ export function limitRefusal(args: { only?: string; limit?: number }): string | 
 /** What registerEvalTools hands back: the same run the tool does, for the nightly run. */
 export interface EvalHandle {
   /** Run the cases (or those matching `only`); undefined while another run is going. */
-  run(opts?: { only?: string; limit?: number; touch?: boolean; without?: string[] }): Promise<EvalOutcome | { error: string } | undefined>
+  run(opts?: { only?: string; limit?: number; touch?: boolean; without?: string[]; rules?: string[] }): Promise<EvalOutcome | { error: string } | undefined>
 }
 
 /** Dan's tools: run_eval and eval_cases. */
@@ -939,8 +962,12 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
   const store = new EvalStore(host.runsDir)
   let running = false
 
-  async function runCases(opts: { only?: string; limit?: number; touch?: boolean; without?: string[] } = {}): Promise<EvalOutcome | { error: string } | undefined> {
+  async function runCases(opts: { only?: string; limit?: number; touch?: boolean; without?: string[]; rules?: string[] } = {}): Promise<EvalOutcome | { error: string } | undefined> {
     const without = opts.without ?? []
+    const live = host.liveRules?.() ?? []
+    // The test turns' rules: chosen for this run (a test of the rules), else the live ones.
+    const chose = opts.rules !== undefined || without.length > 0
+    const ruleIds = testRuleIds(live, opts.rules, without)
     if (running) return undefined
     running = true
     try {
@@ -957,7 +984,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       for (const c of list) {
         try {
           results.push(grade(c, await host.runCase(caseMessage(c), {
-            ...(without.length === 0 ? {} : { without }),
+            rules: ruleIds,
             ...(c.toolReplies === undefined ? {} : { toolReplies: c.toolReplies }),
           }), host.hasTool))
         } catch (error) {
@@ -966,9 +993,10 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
         // The nightly run must not keep a stuck user turn alive (the turn guard would never fire).
         if (opts.touch !== false) host.touch?.()
       }
-      const before = store.last()
+      // Compared only with runs whose test turns had the live rules (a change of rules starts afresh).
+      const before = store.last(live)
       const past = listRuns(host.runsDir).slice(0, 30).flatMap(n => { const r = readRun(host.runsDir, n); return r === undefined ? [] : [r] })
-      const run = summarise(results, Date.now() - started, host.model?.(), Date.now(), without)
+      const run = summarise(results, Date.now() - started, host.model?.(), Date.now(), without, { ids: ruleIds, chose })
       const kept = store.save(run)
       ctx.logger.info(`jarvis-relay: eval ${run.passed} passed, ${run.failed} failed, ${run.human} for a human (${kept})`)
       // A run that finished is a success, whatever the score: a low score is a finding,
@@ -976,8 +1004,12 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       // run where no test turn completed (the model or its route is down) is a fault.
       const dead = results.length > 0 && results.every(r => r.status !== 'completed')
       // A run with rules left out is a test of the rules: what got worse is the finding, not a regression.
-      const lead = without.length === 0 ? '' : `Test run with ${without.join(', ')} left out of the working rules (not a baseline; compared with the last full run).\n`
-      return { run, before, regressed: without.length === 0 ? regressedIds(run, baseline(past)) : [], notRun: notRun(run), dead, message: `${lead}${reportText(run, before, broken, duplicates)}\nKept as ${kept}.` }
+      const named = (ids: readonly string[]) => ids.length === 0 ? 'none' : ids.length === WORK_RULES.length ? 'all 13' : ids.join(', ')
+      const lead = chose
+        ? `Test run of the working rules: the test turns had ${named(ruleIds)}${without.length === 0 ? '' : ` (${without.join(', ')} left out)`}; live: ${named(live)}. Not a baseline; compared with the last full run.\n`
+        : ''
+      const tail = chose ? '' : `\nWorking rules in the test turns: ${named(ruleIds)} (as live).`
+      return { run, before, regressed: chose ? [] : regressedIds(run, baseline(past, live)), notRun: notRun(run), dead, message: `${lead}${reportText(run, before, broken, duplicates)}${tail}\nKept as ${kept}.` }
     } finally {
       running = false
     }
@@ -991,18 +1023,21 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       + 'Slow: about one short reply per case. Use it only when the user asks for it.',
     parameters: {
       only: { type: 'string', description: 'Run the one case the user named: its exact id, or a start of it that fits only that case (e.g. "c06"). Never a case the user did not name.' },
-      without: { type: 'string', description: 'Only when the user asks to test the working rules: rule ids to leave out of the test turns (e.g. "R3" or "R3, R5", or "all"). The run is kept apart and never becomes the baseline.' },
+      without: { type: 'string', description: 'Only when the user asks to test the working rules: rule ids to leave out of the test turns (e.g. "R3" or "R3, R5", or "all"); every other rule is on for the run, whatever is live. The run is kept apart and never becomes the baseline.' },
+      rules: { type: 'string', description: 'Only when the user asks to test the working rules: the rules the test turns get, "all", "none" or ids (e.g. "R1, R3"), whatever is live. The run is kept apart and never becomes the baseline.' },
       limit: { type: 'integer', description: 'Not supported: run_eval never picks cases by count. Leave it out; a call with it is refused and runs nothing.' },
     },
     output,
-    async execute(args: { only?: string; limit?: number; without?: string }, exec) {
+    async execute(args: { only?: string; limit?: number; without?: string; rules?: string }, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
       const refused = limitRefusal(args)
       if (refused !== undefined) return { ok: false, message: refused }
       const left = parseWithout(args.without)
       if (left.unknown.length > 0) return { ok: false, message: `No working rule called ${left.unknown.join(', ')}; the rules are ${WORK_RULES.map(r => r.id).join(', ')}. Nothing was run.` }
       if (args.without !== undefined && args.without.trim() !== '' && left.ids.length === 0) return { ok: false, message: 'Name the rules to leave out (e.g. "R3"). Nothing was run.' }
-      const r = await runCases({ only: args.only, without: left.ids })
+      const asked = args.rules === undefined || args.rules.trim() === '' ? undefined : parseRuleSet(args.rules)
+      if (asked !== undefined && asked.unknown.length > 0) return { ok: false, message: `No working rule called ${asked.unknown.join(', ')}; the rules are ${WORK_RULES.map(r => r.id).join(', ')} (or "all", "none"). Nothing was run.` }
+      const r = await runCases({ only: args.only, without: left.ids, ...(asked === undefined ? {} : { rules: asked.ids }) })
       if (r === undefined) return { ok: false, message: 'An eval run is already going.' }
       if ('error' in r) return { ok: false, message: r.error }
       return r.dead ? { ok: false, message: `No test turn completed (first: ${r.run.results[0]!.status}): the model or its route is not working.\n${r.message}` } : { ok: true, message: r.message }

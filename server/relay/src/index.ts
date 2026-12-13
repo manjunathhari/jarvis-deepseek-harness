@@ -102,7 +102,7 @@ import { buildChecks } from './health.js'
 import { appStatus, tooOld, type AppInfo } from './app-version.js'
 import { quietCheck, timeoutText } from './quiet-pc.js'
 import { SEED_CASES, isAblation, isEvalAgent, isolatedRunner, listRuns, readRun, registerEvalTools, type EvalHandle, type EvalRun } from './eval.js'
-import { MAX_SECTION_CHARS, howToWorkOn, howToWorkText } from './how-to-work.js'
+import { MAX_SECTION_CHARS, howToWorkText, liveRuleIds } from './how-to-work.js'
 import { ADVERSARY_RULES, EvalNotices, registerAdversaryTools } from './adversary.js'
 import { apprenticePrompt, listSkills, registerApprenticeTools } from './apprentice.js'
 import { loadStore as loadMissions, missionDueLinesFrom, missionPrompt, registerMissionTools } from './missions.js'
@@ -1913,7 +1913,7 @@ export function apply(ctx: Context): void {
   }
 
   // Dan's prompt sections: his session, and the eval's test sessions (eval.ts), get the same ones.
-  function danPrompt(agentCtx: Context, opts: { without?: readonly string[] } = {}): void {
+  function danPrompt(agentCtx: Context, opts: { rules?: readonly string[] } = {}): void {
     // The user's persona (Settings) for this session only, read fresh on every step,
     // followed by the fixed house rules that keep windows and model switching working.
     agentCtx.systemPrompt.section({
@@ -1940,8 +1940,9 @@ export function apply(ctx: Context): void {
       interpolate: false,
     })
     // How to work (how-to-work.ts, docs/how-to-work.md): the working rules, before the role
-    // sections (helpers +4, Alfred +5, Jeeves and honesty +6). An eval run may leave rules out.
-    const howToWork = howToWorkOn() ? howToWorkText('dan', opts.without) : ''
+    // sections (helpers +4, Alfred +5, Jeeves and honesty +6). JARVIS_HOWTOWORK picks them; an
+    // eval run may choose its own.
+    const howToWork = howToWorkText('dan', opts.rules ?? liveRuleIds().ids)
     if (howToWork.length > MAX_SECTION_CHARS) ctx.logger.warn(`jarvis-relay: the working rules are ${howToWork.length} characters, over their ${MAX_SECTION_CHARS} cap (how-to-work.ts)`)
     if (howToWork !== '') {
       agentCtx.systemPrompt.section({
@@ -2472,6 +2473,10 @@ export function apply(ctx: Context): void {
     try { missions = missionsOn ? loadMissions(missionsDir) : undefined } catch { missions = undefined }
     return weekLines({ now, loop, ...(missions ? { missions } : {}), ...(runs ? { runs } : {}), ...(apprenticeOn ? { skills: listSkills(skillsDir) } : {}) })
   }
+  {
+    const rules = liveRuleIds()
+    ctx.logger.info(`jarvis-relay: working rules ${rules.ids.length === 0 ? 'off' : rules.ids.join(', ')}${rules.unknown.length === 0 ? '' : ` (unknown in JARVIS_HOWTOWORK, ignored: ${rules.unknown.join(', ')})`}`)
+  }
   if (loop.eval) {
     evalHandle = registerEvalTools(ctx, {
       dir: join(evalHome, 'cases'),
@@ -2487,6 +2492,7 @@ export function apply(ctx: Context): void {
       hasTool: name => ctx.tools.get(name) !== undefined,
       touch: () => { if (turn !== undefined) turn.lastActivity = Date.now() },
       model: () => brain.modelFor('text'),
+      liveRules: () => liveRuleIds().ids,
     })
   }
 

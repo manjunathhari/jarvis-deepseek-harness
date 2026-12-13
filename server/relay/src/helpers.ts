@@ -8,7 +8,7 @@
  * helper-agents.ts runs each helper as a DSH agent with its role's tools.
  */
 
-import { WRITER_RULES, howToWorkOn, howToWorkText } from './how-to-work.ts'
+import { WRITER_RULES, howToWorkText, liveRuleIds } from './how-to-work.ts'
 
 export const HELPER_ROLES = ['researcher', 'writer', 'builder', 'files', 'scholar'] as const
 export type HelperRole = typeof HELPER_ROLES[number]
@@ -406,8 +406,9 @@ export class HelperManager {
 /** The brief a helper starts with: its job, the rules, and how to hand back. */
 /** The helpers' pack of working rules (how-to-work.ts); a writer, with no tools, gets its own two lines. */
 function helperRules(role: HelperRole): string {
-  if (!howToWorkOn()) return ''
-  const text = role === 'writer' ? WRITER_RULES : howToWorkText('helper')
+  const on = liveRuleIds().ids
+  // A writer's two lines are R9 (facts from what was read) for a helper with no tools.
+  const text = role === 'writer' ? (on.includes('R9') ? WRITER_RULES : '') : howToWorkText('helper', on)
   return text === '' ? '' : `\n${text}`
 }
 

@@ -7,7 +7,8 @@
  * the eval case that catches a regression. So a rule can be switched off for one eval run
  * (run_eval `without`) to see whether it still earns its place, and a rule with no case shows.
  *
- * JARVIS_HOWTOWORK=0 (or off) leaves the whole section out, for Dan and for helpers.
+ * JARVIS_HOWTOWORK picks the rules that are on (default none; 1 = all; or ids such as R1,R3,R13),
+ * for Dan and for helpers.
  */
 
 export type RuleScope = 'dan' | 'helper'
@@ -113,10 +114,39 @@ export const WORK_RULES: readonly WorkRule[] = [
 /** The most characters the section may take (about 1.5k tokens, the agreed cap). */
 export const MAX_SECTION_CHARS = 6000
 
-/** Whether the rules are on: JARVIS_HOWTOWORK=0, off, false or no leaves them out. */
+/**
+ * The rules that are on, from JARVIS_HOWTOWORK: unset, 0, off, false, no or none = none (the
+ * default since stage 2's eval could not tell the rules apart, 13 Dec 2026); 1, on, true, yes or
+ * all = every rule; otherwise rule ids ("R1, R3, R13") = only those. Unknown ids are returned apart.
+ */
+export function liveRuleIds(env: NodeJS.ProcessEnv = process.env): { ids: string[]; unknown: string[] } {
+  return parseRuleSet(env.JARVIS_HOWTOWORK)
+}
+
+/** A rule set as words: none/off/0 (none), all/on/1 (every rule), or rule ids. */
+export function parseRuleSet(asked: string | undefined): { ids: string[]; unknown: string[] } {
+  const v = (asked ?? '').trim().toLowerCase()
+  if (['', '0', 'off', 'false', 'no', 'none'].includes(v)) return { ids: [], unknown: [] }
+  if (['1', 'on', 'true', 'yes', 'all'].includes(v)) return { ids: WORK_RULES.map(r => r.id), unknown: [] }
+  const words = v.split(/[\s,]+/).map(w => w.toUpperCase()).filter(w => w !== '')
+  const known = new Set(WORK_RULES.map(r => r.id))
+  return { ids: WORK_RULES.map(r => r.id).filter(id => words.includes(id)), unknown: words.filter(w => !known.has(w)) }
+}
+
+/** Whether any rule is on (JARVIS_HOWTOWORK). */
 export function howToWorkOn(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = (env.JARVIS_HOWTOWORK ?? '').trim().toLowerCase()
-  return !['0', 'off', 'false', 'no'].includes(v)
+  return liveRuleIds(env).ids.length > 0
+}
+
+/**
+ * The rules an eval run's test turns get. `rules` ("all", "none" or ids) sets them outright;
+ * else `without` means every rule but those (so a test of the rules works whatever is live);
+ * else the live set. `without` is then taken off whatever was chosen.
+ */
+export function testRuleIds(live: readonly string[], rules: readonly string[] | undefined, without: readonly string[]): string[] {
+  const base = rules !== undefined ? rules : without.length > 0 ? WORK_RULES.map(r => r.id) : live
+  const out = new Set(without.map(w => w.toUpperCase()))
+  return WORK_RULES.map(r => r.id).filter(id => base.includes(id) && !out.has(id))
 }
 
 /**
@@ -133,10 +163,10 @@ export function parseWithout(asked: string | undefined): { ids: string[]; unknow
   return { ids, unknown }
 }
 
-/** The rules a role reads, in order, minus any left out. */
-export function rulesFor(scope: RuleScope, without: readonly string[] = []): WorkRule[] {
-  const out = new Set(without.map(w => w.toUpperCase()))
-  return WORK_RULES.filter(r => r.scope.includes(scope) && !out.has(r.id))
+/** The rules a role reads, in order: those of `on` (default every rule) in its scope. */
+export function rulesFor(scope: RuleScope, on: readonly string[] = WORK_RULES.map(r => r.id)): WorkRule[] {
+  const set = new Set(on.map(w => w.toUpperCase()))
+  return WORK_RULES.filter(r => r.scope.includes(scope) && set.has(r.id))
 }
 
 /** What a writer helper (no tools) gets instead of the pack: facts and gaps. */
@@ -144,9 +174,9 @@ export const WRITER_RULES = 'How to work:\n'
   + '- Anything about the user, their files or a source comes only from your task and its context; say so when something comes from your own general knowledge, and add nothing to sound complete or warm.\n'
   + '- Where the piece needs a detail only the user knows, leave a gap in [square brackets] saying what goes there.'
 
-/** The section text for a role ('' when every rule is left out). */
-export function howToWorkText(scope: RuleScope, without: readonly string[] = []): string {
-  const rules = rulesFor(scope, without)
+/** The section text for a role, with the rules of `on` ('' when none of them is the role's). */
+export function howToWorkText(scope: RuleScope, on: readonly string[] = WORK_RULES.map(r => r.id)): string {
+  const rules = rulesFor(scope, on)
   if (rules.length === 0) return ''
   return `How to work:\n${rules.map(r => `- ${r.text}`).join('\n')}`
 }
