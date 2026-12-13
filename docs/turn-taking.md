@@ -64,3 +64,17 @@ shape of a sentence, not just the silence after it.
 `JARVIS_END_OF_TURN_MS` (800, 300-2000), `JARVIS_HOLD_MS` (1600, up to 4000),
 `JARVIS_SPEECH_MARGIN_DB` (6, 0 turns the loudness bar off). The voice log's ready line shows
 all three; each `heard:` line shows `quiet_ms` and `floor_db`.
+
+## Dan reads his own turn log (`voice_turns`)
+
+The voice service keeps the last 50 turn records in memory (lost on restart). Each is
+numbers only, never the words: when it ended, which device (the gate passes the token
+name as `X-Jarvis-Device`), whether anything was heard, word count, speech and quiet
+times, detector, why it ended (`turn`, `pause`, `silence`, `long`) and SAVA's P(turn).
+The relay reads them from `GET http://127.0.0.1:8792/turns` (same Bearer token as `/v1`).
+
+Dan's `voice_turns` tool summarises them: counts and median quiet per reason, devices,
+and possible cut-offs (a new turn that began within 1.5 s of the previous one ending,
+on the same device). His rule: say what the records show and propose one change
+(threshold, minimum pause, hold-below, or classic). He cannot change the settings:
+they need Manj's yes and a voice restart.

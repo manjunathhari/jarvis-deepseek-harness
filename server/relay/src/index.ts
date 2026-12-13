@@ -44,6 +44,7 @@ import { qualityLoop, qualityLoopLine } from './quality-loop.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
+import { VOICE_TURNS_RULES, registerVoiceTurnsTool } from './voice-turns.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
 import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
@@ -812,6 +813,8 @@ export function apply(ctx: Context): void {
   }
   const fileSaver = registerFileTools(ctx, fileBridge, fileApprovals)
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
+  // How Dan's spoken turns ended (voice service /turns, numbers only): docs/turn-taking.md.
+  registerVoiceTurnsTool(ctx)
   registerMemoryInfoTool(ctx)
   registerNetworkInfoTool(ctx)
   registerDiskInfoTool(ctx)
@@ -2180,6 +2183,13 @@ export function apply(ctx: Context): void {
       name: 'deployment:device-info',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
       text: DEVICE_INFO_RULES,
+      interpolate: false,
+    })
+    // Hearing: Dan reads how his spoken turns ended and proposes (never makes) changes.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:turn-log',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.1,
+      text: VOICE_TURNS_RULES,
       interpolate: false,
     })
     // Server memory: one read-only line, its own section.
@@ -3645,6 +3655,8 @@ export function apply(ctx: Context): void {
     })
   }).catch((error: unknown) => {
     ctx.logger.error(`jarvis-relay: failed to start: ${errorText(error)}`)
+    // ctx.logger does not reach the container log; this line does.
+    process.stdout.write(`jarvis-relay: failed to start: ${errorText(error)}\n`)
   })
 
   ctx.effect(() => () => {
