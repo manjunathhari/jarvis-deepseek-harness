@@ -30,6 +30,7 @@ Settings (environment):
                             fixed silence; also used when SAVA's model cannot be loaded)
     JARVIS_TURN_THRESHOLD   SAVA: how sure it must be that the turn ended, 0.5 to 0.99 (0.9)
     JARVIS_SAVA_MIN_PAUSE_MS SAVA: the shortest pause a finished sentence may end on, 120 to 1000 (200)
+    JARVIS_SAVA_HOLD_BELOW  SAVA: below this the sentence goes on and is held, 0 to 0.5 (0.1)
 """
 
 from __future__ import annotations
@@ -270,9 +271,10 @@ async def main() -> None:
     margin = min(30.0, max(0.0, float(env("JARVIS_SPEECH_MARGIN_DB", "6"))))
     turn_threshold = min(0.99, max(0.5, float(env("JARVIS_TURN_THRESHOLD", "0.9"))))
     min_pause = min(1000, max(120, int(env("JARVIS_SAVA_MIN_PAUSE_MS", "200"))))
+    hold_below = min(0.5, max(0.0, float(env("JARVIS_SAVA_HOLD_BELOW", "0.1"))))
     hearing = HearingSettings(end_of_turn_ms=end_ms, hold_ms=hold_ms, margin_db=margin,
                               detector=detector, turn_threshold=turn_threshold,
-                              sava_min_pause_ms=min_pause)
+                              sava_min_pause_ms=min_pause, sava_hold_below=hold_below)
     service = Service(speaker, models, token, hearing)
     # Warm up so the first real piece and the first turn are not the slow ones.
     loop = asyncio.get_running_loop()
@@ -291,7 +293,8 @@ async def main() -> None:
         log.info("jarvis-voice ready on %s:%s (voice %s, hearing %s, end %d ms, hold %d ms, margin %.0f dB, "
                  "turns %s%s)", host, port, speaker.default_voice, "on" if models else "off", end_ms, hold_ms,
                  margin, detector,
-                 f" threshold {turn_threshold:.2f} min pause {min_pause} ms" if detector == "sava" else "")
+                 f" threshold {turn_threshold:.2f} min pause {min_pause} ms hold below {hold_below:.2f}"
+                 if detector == "sava" else "")
         await asyncio.Future()
 
 

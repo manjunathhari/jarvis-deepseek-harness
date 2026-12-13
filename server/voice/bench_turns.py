@@ -85,6 +85,28 @@ def run(listener, audio):
     return events, cpu
 
 
+def watch(listener, into, ends):
+    """Note SAVA's end-of-turn chance the first time each pause reaches 800 ms, and how each
+    turn ended, to see where the thresholds should sit."""
+    if listener._sava is None:
+        return listener
+    inner, seen = listener._sava_end, {"done": False}
+
+    def wrapped():
+        pause = (listener._still + listener._sava_model.lag) * 40 if listener._still else 0
+        if pause < 760:
+            seen["done"] = False
+        elif not seen["done"]:
+            seen["done"] = True
+            into.append(listener._p_turn)
+        got = inner()
+        if any(e["type"] in ("heard.final", "heard.none") for e in got):
+            ends.append(listener.last_end.get("why", "?"))
+        return got
+    listener._sava_end = wrapped
+    return listener
+
+
 def finals(events):
     return [(t, e) for t, e in events if e["type"] == "heard.final"]
 
@@ -92,7 +114,8 @@ def finals(events):
 def bench(models, settings, kokoro, rng_seed=11):
     rng = np.random.default_rng(rng_seed)
     out = {"delays": [], "missed": 0, "wrong": 0, "cuts": 0, "paused_ok": 0,
-           "noise_starts": 0, "noise_finals": 0, "tv_finals": 0, "cpu": 0.0, "audio": 0.0}
+           "noise_starts": 0, "noise_finals": 0, "tv_finals": 0, "cpu": 0.0, "audio": 0.0,
+           "pt_finished": [], "pt_paused": [], "ends": []}
 
     def go(listener, audio):
         events, cpu = run(listener, audio)
@@ -101,7 +124,7 @@ def bench(models, settings, kokoro, rng_seed=11):
         return events
 
     for voice, text in FINISHED:
-        listener = Listener(models, settings)
+        listener = watch(Listener(models, settings), out["pt_finished"], out["ends"])
         speech = say(kokoro, text, voice)
         lead = room(16000, rng)
         audio = np.concatenate([lead, speech + room(speech.size, rng), room(4 * RATE, rng)])
@@ -117,7 +140,7 @@ def bench(models, settings, kokoro, rng_seed=11):
             out["wrong"] += 1
     for pause_ms in (700, 1000):
         for voice, a, b in PAUSED:
-            listener = Listener(models, settings)
+            listener = watch(Listener(models, settings), out["pt_paused"], out["ends"])
             first, second = say(kokoro, a, voice), say(kokoro, b, voice)
             gap = room(int(pause_ms * RATE / 1000), rng)
             audio = np.concatenate([room(16000, rng), first, gap, second, room(4 * RATE, rng)])
@@ -184,6 +207,12 @@ def main():
     row("Cut-offs in all (a turn ended mid-sentence)", lambda r, d: str(r["cuts"]))
     row("Fan + typing + coughs, 20 s: turns opened / sent", lambda r, d: f"{r['noise_starts']} / {r['noise_finals']}")
     row("Television across the room, 12 lines: turns sent", lambda r, d: str(r["tv_finals"]))
+    def pts(v):
+        return f"median {np.median(v):.2f} (min {min(v):.2f}, max {max(v):.2f}, n {len(v)})" if v else "-"
+    row("SAVA end-of-turn chance at 800 ms of pause: finished requests", lambda r, d: pts(r["pt_finished"]))
+    row("...at 800 ms of pause: the pause inside a sentence (first pause only matters)", lambda r, d: pts(r["pt_paused"]))
+    row("How SAVA's turns ended (turn / pause / silence)", lambda r, d: (
+        f"{r['ends'].count('turn')} / {r['ends'].count('pause')} / {r['ends'].count('silence')}" if r["ends"] else "-"))
     row("CPU per second of audio (hearing + detector)", lambda r, d: f"{1000 * r['cpu'] / r['audio']:.0f} ms")
     report = "\n".join([
         "## Turn detection: classic vs SAVA", "",

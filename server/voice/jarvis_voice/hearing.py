@@ -7,11 +7,14 @@ soon after he has finished (not at his first pause).
   talking, sets the bar and a voice near the microphone clears it). The room is learnt as it
   is heard, so the first few seconds after the microphone opens are less strict.
 - Who says when the turn is over is a setting (`detector`):
-  - "sava" (the default): SAVA (see turns.py) hears speech and the end of a turn every 40 ms.
-    The turn ends once the pause has lasted sava_min_pause_ms and SAVA is sure the sentence is
-    finished (turn_threshold), and in any case after hold_ms of quiet. When the words so far
-    stop on a word that cannot end a sentence ("and", "the", "to"), SAVA is not believed
-    before end_of_turn_ms, so a dangling word is never answered early.
+  - "sava" (the default): a turn still OPENS exactly as in classic (Silero, min_speech_ms and
+    the loudness bar: SAVA hears quiet speech as speech whatever its level, so on its own it
+    would let a television in). Once open, SAVA (see turns.py) says, every 40 ms, whether the
+    speech goes on and whether the turn has ended:
+      - SAVA sure it is over (turn_threshold): the turn ends after sava_min_pause_ms, or after
+        end_of_turn_ms when the words stop on a dangling word ("and", "the", "to");
+      - SAVA sure it is NOT over (below sava_hold_below): held, up to hold_ms;
+      - in between: the classic timing (end_of_turn_ms, or hold_ms on a dangling word).
   - "classic": Silero VAD and a fixed silence, end_of_turn_ms when the words so far look
     finished, and hold_ms when they stop on a dangling word. The fallback, and what runs when
     SAVA's model is missing.
@@ -42,7 +45,6 @@ RATE = 16000
 FRAME_MS = 40              # SAVA's frame
 VAD_WINDOW = 512           # samples Silero reads at a time (32 ms)
 PRE_ROLL_S = 0.5           # audio kept from just before speech was detected
-SAVA_PRE_ROLL_S = 0.8      # SAVA's speech verdicts come 120 ms late, so keep more
 FLUSH_PAD_S = 1.3          # silence fed at the end so the model's last chunk is decoded
 PARTIAL_EVERY_S = 0.15     # at most this often
 VAD_GAP_S = 0.25           # Silero reports "no speech" after this much quiet; we count the rest
@@ -73,6 +75,7 @@ class HearingSettings:
     detector: str = "sava"         # "sava" or "classic" (used when SAVA is not loaded)
     turn_threshold: float = 0.9    # SAVA: how sure it must be that the turn has ended
     sava_min_pause_ms: int = 200   # SAVA: the shortest pause it may end a finished sentence on
+    sava_hold_below: float = 0.1   # SAVA: below this the sentence goes on; held up to hold_ms
     speech_threshold: float = 0.5  # SAVA: a frame is speech above this
 
 
@@ -167,8 +170,7 @@ class Listener:
         self._still = 0                 # SAVA: quiet frames in a row
         self.last_end: dict[str, Any] = {}   # how the last turn ended (counts only, for the log)
         self._pending = np.zeros(0, dtype=np.float32)
-        pre_roll = SAVA_PRE_ROLL_S if self._sava is not None else PRE_ROLL_S
-        self._pre = deque(maxlen=int(pre_roll * RATE / VAD_WINDOW) + 1)
+        self._pre = deque(maxlen=int(PRE_ROLL_S * RATE / VAD_WINDOW) + 1)
         self._stream: Any = None
         self._last_partial = ""
         self._partial_at = 0.0
@@ -228,36 +230,31 @@ class Listener:
             events.extend(self._window(window))
         return events
 
-    def _sava_step(self, window: np.ndarray) -> bool:
-        """Push a window through SAVA (it steps a frame every 640 samples, so most windows
-        give one frame and some none) and say whether this is speech, as Silero would: while
-        no turn is open, only after min_speech_ms of it in a row."""
+    def _sava_step(self, window: np.ndarray) -> None:
+        """Push a window through SAVA. It steps a frame every 640 samples, so most windows give
+        one frame and some none. SAVA runs all the time (its state is the stream so far)."""
         frames = self._sava.push(window)
-        s = self.settings
         for i in range(len(frames)):
             self._p_speech, self._p_turn = float(frames.speech[i]), float(frames.turn[i])
-            if self._p_speech >= s.speech_threshold:
+            if self._p_speech >= self.settings.speech_threshold:
                 self._run, self._still = self._run + 1, 0
             else:
                 self._run, self._still = 0, self._still + 1
-        if self._stream is None:
-            return self._run * FRAME_MS >= s.min_speech_ms
-        return self._still == 0
 
     def _window(self, window: np.ndarray) -> list[Event]:
         events: list[Event] = []
         if self._sava is not None:
             try:
-                speaking = self._sava_step(window)
+                self._sava_step(window)
             except Exception as e:  # SAVA broke mid-stream: hear on with classic, never go deaf
                 log.error("SAVA failed, this microphone falls back to classic: %s", type(e).__name__)
                 self._sava, self.detector = None, "classic"
                 self._quiet = 0
-        if self._sava is None:
-            self._vad.accept_waveform(window)
-            speaking = self._vad.is_speech_detected()
-            while not self._vad.empty():   # finished segments; the stream already has the audio
-                self._vad.pop()
+        # Silero always runs: it opens every turn, in both modes.
+        self._vad.accept_waveform(window)
+        speaking = self._vad.is_speech_detected()
+        while not self._vad.empty():   # finished segments; the stream already has the audio
+            self._vad.pop()
         if self._stream is None:
             self._pre.append(window)
             db = level_db(window)
@@ -322,13 +319,15 @@ class Listener:
         text = self._text()
         pause_ms = (self._still + self._sava_model.lag) * FRAME_MS if self._still else 0
         self._quiet = int(pause_ms * RATE / 1000)
+        finished = sounds_finished(text)
         why = ""
         if pause_ms >= s.hold_ms:
-            why = "silence"          # SAVA was never sure; the longest wait is up
+            why = "silence"          # the longest wait is up, whatever SAVA says
         elif pause_ms and self._p_turn >= s.turn_threshold:
-            least = s.sava_min_pause_ms if sounds_finished(text) else s.end_of_turn_ms
-            if pause_ms >= least:
-                why = "turn"
+            if pause_ms >= (s.sava_min_pause_ms if finished else s.end_of_turn_ms):
+                why = "turn"         # SAVA is sure the sentence is over
+        elif finished and pause_ms >= s.end_of_turn_ms and self._p_turn >= s.sava_hold_below:
+            why = "pause"            # SAVA is not sure either way: the classic timing
         if not why and self._samples_in_turn >= s.max_turn_s * RATE:
             why = "long"
         if why:

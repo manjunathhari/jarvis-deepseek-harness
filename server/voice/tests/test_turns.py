@@ -79,16 +79,16 @@ class FakeRecognizer:
 
 
 class FakeVad:
-    """Classic mode's Silero stand-in: loud is speech."""
+    """Silero's stand-in: loud is speech, once it has lasted 300 ms (10 windows)."""
 
     def __init__(self):
-        self.speech = False
+        self.run = 0
 
     def accept_waveform(self, w):
-        self.speech = np.abs(w).mean() > 0.05
+        self.run = self.run + 1 if np.abs(w).mean() > 0.05 else 0
 
     def is_speech_detected(self):
-        return self.speech
+        return self.run >= 10
 
     def empty(self):
         return True
@@ -97,7 +97,7 @@ class FakeVad:
         pass
 
     def reset(self):
-        self.speech = False
+        self.run = 0
 
 
 class FakeModels:
@@ -138,15 +138,22 @@ def test_sava_ends_a_finished_sentence_soon():
     assert listener.last_end["why"] == "turn"
 
 
-def test_sava_unsure_waits_the_longest_pause():
-    listener = Listener(FakeModels(turns=FakeTurns(0.2)))
+def test_sava_sure_it_goes_on_waits_the_longest_pause():
+    listener = Listener(FakeModels(turns=FakeTurns(0.05)))
     delays, _ = end_after_speech(listener, np.concatenate([hush(0.5), tone(1.5), hush(3)]), 2.0)
     assert len(delays) == 1 and 1.55 <= delays[0] <= 1.75, delays
     assert listener.last_end["why"] == "silence"
 
 
+def test_sava_unsure_keeps_the_classic_timing():
+    listener = Listener(FakeModels(turns=FakeTurns(0.3)))
+    delays, _ = end_after_speech(listener, np.concatenate([hush(0.5), tone(1.5), hush(3)]), 2.0)
+    assert len(delays) == 1 and 0.78 <= delays[0] <= 0.9, delays
+    assert listener.last_end["why"] == "pause"
+
+
 def test_sava_holds_a_pause_inside_a_sentence():
-    listener = Listener(FakeModels(turns=FakeTurns(0.2)))
+    listener = Listener(FakeModels(turns=FakeTurns(0.05)))
     audio = np.concatenate([hush(0.5), tone(1.0), hush(1.0), tone(1.0), hush(3)])
     delays, events = end_after_speech(listener, audio, 3.5)
     assert len(delays) == 1, events
@@ -183,7 +190,7 @@ def test_reset_starts_a_new_sava_stream():
     assert listener._sava is not first
 
 
-@pytest.mark.parametrize("threshold,why", [(0.9, "turn"), (0.99, "silence")])
+@pytest.mark.parametrize("threshold,why", [(0.9, "turn"), (0.99, "pause")])
 def test_the_threshold_is_a_setting(threshold, why):
     listener = Listener(FakeModels(turns=FakeTurns(0.95)), HearingSettings(turn_threshold=threshold))
     end_after_speech(listener, np.concatenate([hush(0.5), tone(1.5), hush(3)]), 2.0)

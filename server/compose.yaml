@@ -136,6 +136,7 @@ services:
       JARVIS_TURN_DETECTOR: ${JARVIS_TURN_DETECTOR:-sava}
       JARVIS_TURN_THRESHOLD: ${JARVIS_TURN_THRESHOLD:-0.9}
       JARVIS_SAVA_MIN_PAUSE_MS: ${JARVIS_SAVA_MIN_PAUSE_MS:-200}
+      JARVIS_SAVA_HOLD_BELOW: ${JARVIS_SAVA_HOLD_BELOW:-0.1}
       JARVIS_VOICE_THREADS: "3"
     # George may use three of the server's four CPUs while he makes a piece (a second or so),
     # leaving one for the brain and the other sites. Threads must match this limit.
