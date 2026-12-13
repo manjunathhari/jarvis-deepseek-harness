@@ -247,6 +247,9 @@ test('the prompt asks for pipefail, helpers for reading, deciding within the pla
   for (const sec of PLAN_SECTIONS) assert.ok(ALFRED_PROMPT.includes(sec), sec)
   assert.match(ALFRED_PROMPT, /the code_map tool/)
   assert.match(ALFRED_PROMPT, /changes before the receipt/)
+  assert.match(ALFRED_PROMPT, /Whenever you need to find where something lives/)
+  assert.match(ALFRED_PROMPT, /ask code_map impact on those files before opening them/)
+  assert.match(ALFRED_PROMPT, /it updates when you ask it, after a quiet minute, and before the receipt/)
   assert.ok(ALFRED_PROMPT.length < 9400, `prompt is ${ALFRED_PROMPT.length} characters`)
 })
 

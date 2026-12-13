@@ -7,9 +7,8 @@ description: Use when you need to find where something lives, who uses it, what 
 
 The `code_map` tool answers from a graph of this checkout: every function, class, import,
 call and test, for TypeScript, JavaScript, Rust, Python and the rest (code-review-graph,
-installed in your box). The worker builds it when the job starts and updates it after every
-edit (yours and your helpers'), so it is current: a question waits (up to 15 s) while an
-update is running. If an answer ever disagrees with the files, trust the files.
+installed in your box). The worker builds it when the job starts and updates it when you ask it, after a quiet minute, and before the receipt, so it is current:
+a question waits (up to 15 s) while an update is running. If an answer ever disagrees with the files, trust the files.
 
 | Question | code_map call |
 |---|---|

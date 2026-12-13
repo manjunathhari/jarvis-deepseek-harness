@@ -6,6 +6,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { CodeMap, LOCK_WAIT_S, lowPriority, MAP_BUSY, runGroup, MAP_DIR, MAP_LOCK, MapError, askMap, compactAnswer, countCall, countsLine, defaultReader, emptyCounts, emptyMapStats, isMapCall, lookupArgs, mapEnv, mapRefusal, mapStatusLine, planFiles, prepareMapDir, reasonOf } from '../src/codemap.ts'
 
 test('map calls are told apart from other commands', () => {
@@ -147,11 +148,23 @@ test('idle waits for an update in flight, but never longer than its cap', async 
 
 test('only the worker may write the map: Alfred\'s build, update, install, watch, serve are refused; lookups are not', () => {
   for (const c of ['code-review-graph build', 'code-review-graph update -q', 'cd x && code-review-graph install --platform claude-code', 'code-review-graph watch', 'code-review-graph serve', 'code-review-graph mcp', 'code-review-graph embed']) {
-    assert.match(mapRefusal(c) ?? '', /is not for you: the worker builds and updates the map/, c)
+    assert.match(mapRefusal(c) ?? '', /is not for you: the worker builds and updates the map itself: it updates when you ask it/, c)
   }
   for (const c of ['code-review-graph impact --files a.ts --detail-level compact', 'code-review-graph query callers_of x', 'code-review-graph search room', 'code-review-graph detect-changes --base main --brief', 'grep -rn "code-review-graph build" docs']) {
     assert.equal(mapRefusal(c), undefined, c)
   }
+})
+
+test('the tool description, the docs, and the skill say when the map updates, not "after every edit"', () => {
+  const index = readFileSync(fileURLToPath(new URL('../src/index.ts', import.meta.url)), 'utf8')
+  const docs = readFileSync(fileURLToPath(new URL('../../../docs/alfred.md', import.meta.url)), 'utf8')
+  const skill = readFileSync(fileURLToPath(new URL('../skills/code-map/SKILL.md', import.meta.url)), 'utf8')
+  assert.match(index, /kept current by the worker: it updates when you ask it, after a quiet minute, and before the receipt/)
+  assert.match(docs, /and updates it when he asks it, after a quiet minute, and before the receipt/)
+  assert.match(skill, /updates it when you ask it, after a quiet minute, and before the receipt/)
+  assert.doesNotMatch(index, /after every edit/)
+  assert.doesNotMatch(docs, /after every edit/)
+  assert.doesNotMatch(skill, /after every edit/)
 })
 
 test('the reason for a failure is the first real line of stderr', () => {
@@ -369,11 +382,32 @@ test('lazy updates: a busy checkout is not held back past maxDeferMs', async () 
 })
 
 test('map runs are low priority: nice 19 and idle-class disk, when the tools exist', () => {
-  assert.deepEqual(lowPriority(['flock', ['-x', 'l', 'crg', 'update']], '/usr/bin/nice', '/usr/bin/ionice'), ['/usr/bin/nice', ['-n', '19', '/usr/bin/ionice', '-c', '3', '-t', 'flock', '-x', 'l', 'crg', 'update']])
+  assert.deepEqual(lowPriority(['flock', ['-x', 'l', 'crg', 'update']], '/usr/bin/nice', '/usr/bin/ionice'), ['/usr/bin/nice', ['-n', '10', '/usr/bin/ionice', '-c', '2', '-n', '7', '-t', 'flock', '-x', 'l', 'crg', 'update']])
   assert.deepEqual(lowPriority(['crg', ['q']], null, null), ['crg', ['q']])
 })
 
 test('the receipt says whether the build brief got the map\'s answer', () => {
   assert.equal(mapStatusLine(true, { build: { ok: true, ms: 1000 }, updates: 2, failed: 0, brief: "the map's impact of 3 plan files was included (2.1 s)" }),
     "Code map: built in 1.0 s; 2 updates after edits, 0 failed; build brief: the map's impact of 3 plan files was included (2.1 s).")
+})
+
+test('a build that did not finish leaves no half map: the next refresh builds again, not update', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'alfred-map-unbuilt-'))
+  const calls = []
+  let fail = true
+  const map = new CodeMap({
+    run: async (args) => {
+      calls.push(args.join(' '))
+      // A killed build has already written part of graph.db.
+      mkdirSync(join(repo, MAP_DIR), { recursive: true }); writeFileSync(join(repo, MAP_DIR, 'graph.db'), 'half')
+      if (fail) throw new MapError('timed out after 600 s', 'timeout')
+    },
+    retryDelayMs: 1,
+  })
+  assert.equal((await map.build(repo)).ok, false)
+  fail = false
+  assert.equal((await map.refresh(repo)).ok, true)
+  assert.deepEqual(calls, ['build -q', 'build -q'], 'the half-written map is rebuilt')
+  assert.equal((await map.refresh(repo)).ok, true)
+  assert.deepEqual(calls.at(-1), 'update -q', 'once built, edits update it')
 })

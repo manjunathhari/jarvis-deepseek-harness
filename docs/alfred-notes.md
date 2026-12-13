@@ -4,7 +4,7 @@ Short notes Alfred keeps for his later jobs on this repository. He reads them at
 every job and updates them in his own pull requests. Keep each line short and true; nothing secret.
 
 ## Codebase map (open these first; don't explore)
-For what calls what, what a change touches and which tests reach it, ask `code-review-graph` (the code-map skill); this list is the quick layout.
+For what calls what, what a change touches and which tests reach it, ask the `code_map` tool (the code-map skill); this list is the quick layout.
 Each feature has its own `docs/<feature>.md` that says how it works: read that one before the code.
 - Dan's brain plugin, `server/relay/src/` (TypeScript, runs inside DSH): `index.ts` wires everything
   (tool registration, house-rule sections, frames to the apps; large, so grep it and don't read it whole).
@@ -62,6 +62,8 @@ Each feature has its own `docs/<feature>.md` that says how it works: read that o
   Only one end-to-end suite runs at a time in Alfred's box (E2E_LOCK); the first run builds the gates
   in release mode and takes several minutes.
 - The tauri app does not build in Alfred's box (no webkit libraries); `cargo check` in `app/dan-files` does.
+- `rules.ts` `ALFRED_PROMPT` has a `<9400`-char guard test (rules.test.mjs); it sits at ~9250 chars, so wording
+  changes have only ~150 chars of headroom — measure with a node script importing `ALFRED_PROMPT` before finalizing.
 
 ## Gotchas
 - A stray service on a test port makes an end-to-end run talk to the wrong process: check `ss -ltnp` first.
