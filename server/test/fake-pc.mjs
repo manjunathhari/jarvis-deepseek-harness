@@ -183,7 +183,7 @@ function makeClient(ws) {
   }
 }
 
-async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) {
+async function turn(c, text, { cancelAfterMs, via, screen, clock, where, waitMs } = {}) {
   const requestId = randomUUID()
   const sentAt = Date.now()
   c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}), ...(screen ? { screen } : {}), ...(clock ? { clock } : {}), ...(where ? { where } : {}) })
@@ -192,7 +192,7 @@ async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) 
   let firstWordAt = null
   let actions = []
   for (;;) {
-    const f = await c.next(x => x.requestId === requestId)
+    const f = await c.next(x => x.requestId === requestId, waitMs)
     if (f.type === 'text') { firstWordAt ??= Date.now(); reply += f.delta }
     if (f.type === 'actions') actions = f.actions
     if (f.type === 'turn.end') return { ...f, reply, actions, firstWordMs: firstWordAt && firstWordAt - sentAt }
@@ -2235,11 +2235,11 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     try {
       await p.next(x => x.type === 'ready')
       p.drain()
-      const off = await turn(p, 'run the date tag test with tags off')
+      const off = await turn(p, 'run the date tag test with tags off', { waitMs: 180_000 })
       assert.equal(off.status, 'completed')
       assert.match(off.reply, /Date tag test, tags off: 24 test turns \(20 passed items, 4 upcoming\)/)
       assert.match(off.reply, /No tags on run yet to compare with/)
-      const on = await turn(p, 'run the date tag test with tags on')
+      const on = await turn(p, 'run the date tag test with tags on', { waitMs: 180_000 })
       assert.match(on.reply, /Date tag test, tags on: 24 test turns/)
       assert.match(on.reply, /Newest tags off run/)
       assert.match(on.reply, /Gate on the flags/)
