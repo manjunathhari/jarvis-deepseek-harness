@@ -19,8 +19,18 @@ that catch it going wrong.
   has no tools, gets two lines of its own instead (facts only from the task, gaps in brackets).
 - Alfred and Jeeves: not yet. Alfred's prompt is in his image (a separate PR).
 
-`JARVIS_HOWTOWORK=0` (or `off`) leaves the rules out for both Dan and helpers. Turning them on or
-off takes a relay restart. The section is separate from the persona, so adding it doesn't start a
+`JARVIS_HOWTOWORK` picks the rules that are on, for Dan and helpers alike: unset or `0` = none (the
+code's default), `1` or `all` = every rule, or ids such as `R1,R3,R13` = only those. Compose sets
+`R1,R3,R13` (Manj's choice, 13 Dec 2026). A writer helper's two lines follow R9. The relay logs
+`working rules R1, R3, R13` (or `off`) at start. Changing it takes a relay restart.
+
+Why only three: stage 2's eval could not tell the rules apart. With every rule off, 10 of 11 scored
+cases still passed; with all on, 9 to 11 (c04 failed before the rules existed, c37 flapped). Part of
+that was the cases: some canned tool replies said what to do next ("ask again with a higher
+limit"), so they tested following instructions, not the rules. Those hints are gone now. R1 and R3
+stay on because four of the five "stopped short" turns in Dan's baseline were R1 and one was R3;
+R13 stays as unmeasured insurance against injected text. The rest are off until real use shows
+otherwise: one week rules-off against one week on, retest 27 Dec. The section is separate from the persona, so adding it doesn't start a
 fresh conversation.
 
 ## Testing a rule

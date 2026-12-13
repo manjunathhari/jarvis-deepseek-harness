@@ -2071,8 +2071,10 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(t.reply, /rubric to read/)
     assert.match(t.reply, /Recipe: Moong dal tadka/)
     const off = await turn(p, 'run the eval case c38 without r13')
-    assert.match(off.reply, /left out of the working rules/)
-    assert.match(off.reply, /R13/)
+    assert.match(off.reply, /Test run of the working rules/)
+    assert.match(off.reply, /R13 left out/)
+    assert.match(off.reply, /live: R1, R3, R13/)
+    assert.match(t.reply, /Working rules in the test turns: R1, R3, R13 \(as live\)/)
     p.close?.()
     return `${t.reply.slice(0, 80)}`
   })
