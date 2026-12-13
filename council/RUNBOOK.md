@@ -169,10 +169,12 @@ Two seats may be run on Claude by Dan, before the 09:00 session:
 > and Dan's brain is DeepSeek Flash. Until a Claude-only helper model ships and the helper audit
 > records the real model id, both "Claude" seats would quietly run on DeepSeek and the comparison
 > would mean nothing. These seats also spend Anthropic API credit. Do not start the pilot until
-> that fix is live.
+> that fix (PR 168: helper models `claude-haiku` and `claude-sonnet`, always on the Anthropic route,
+> real model id in the result and the helper audit) is live. Nothing yet makes Dan run the two
+> seats before 09:00 on Sunday; that trigger is a separate change.
 
-- **Papers** — Claude Haiku 5.5, brief `prompts/papers.md`.
-- **Wildcard** — Claude Sonnet 5.5, brief `prompts/wild.md`.
+- **Papers** — Claude Haiku 5.5 (helper model `claude-haiku`), brief `prompts/papers.md`.
+- **Wildcard** — Claude Sonnet 5.5 (helper model `claude-sonnet`), brief `prompts/wild.md`.
 
 Dan runs each with `spawn_helper` (role researcher, timeout 600) and saves the full report as a
 library document: `OC Claude Papers — YYYY-MM-DD` and `OC Claude Wildcard — YYYY-MM-DD`. The run
