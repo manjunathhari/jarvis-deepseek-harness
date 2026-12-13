@@ -1109,7 +1109,7 @@ export function apply(ctx: Context): void {
     description: 'Open the council dashboard: both councils (DeepSeek and Claude), their schedules, and the ranked recommendations from their weekly briefs. '
       + 'Use it when the user asks for the council dashboard, the council board, or what the councils recommend.',
     parameters: {},
-    output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' }, message: { type: 'string' } }, required: ['ok', 'message'] }, render: (_args, value) => [{ type: 'text', text: value.message ?? '' }] },
+    output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true } } }, render: (_args, value) => [{ type: 'text', text: value.message }] },
     async execute() {
       const d = findDashboard(dashboardPaths(settings.dshHome))
       if (d === undefined) return { ok: false, message: 'There is no council dashboard yet: the admin chat has not written dashboard.html in either council folder.' }
