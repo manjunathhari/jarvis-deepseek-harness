@@ -3,3 +3,12 @@ kokoro-onnx==0.6.1
 sherpa-onnx==2.0.3
 websockets==17.4
 numpy==2.5.5
+# SAVA turn detection. PyTorch from its CPU-only index: the PyPI wheel is the CUDA build, which
+# swells the install to 5.4 GB for the same speed on this server (job j22).
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+inworld-sava==1.0.0
+huggingface-hub==2.7.0
+safetensors==0.8.0
+soundfile==0.14.0
+soxr==1.2.0

@@ -114,7 +114,11 @@ are made once).
 |---|---|---|
 | `JARVIS_VOICE_NAME` | `bm_daniel` | any Kokoro v1.0 voice |
 | `JARVIS_VOICE_SPEED` | `1.0` | 0.7 to 1.3 |
-| `JARVIS_END_OF_TURN_MS` | `600` | quiet that ends a turn, 300 to 2000 |
+| `JARVIS_END_OF_TURN_MS` | `800` | quiet that ends a finished-sounding turn, 300 to 2000 |
+| `JARVIS_TURN_DETECTOR` | `sava` | `sava` or `classic`; see docs/turn-taking.md |
+| `JARVIS_TURN_THRESHOLD` | `0.9` | SAVA: how sure it must be that the turn ended, 0.5 to 0.99 |
+| `JARVIS_SAVA_MIN_PAUSE_MS` | `200` | SAVA: the shortest pause a finished sentence may end on, 120 to 1000 |
+| `JARVIS_SAVA_HOLD_BELOW` | `0.1` | SAVA: below this the sentence goes on and is held (up to `JARVIS_HOLD_MS`), 0 to 0.5 |
 | `JARVIS_VOICE_THREADS` | `3` | CPU threads for Kokoro; keep equal to the service's `cpus` limit (more threads than CPUs made pieces 2 to 3 times slower on the VPS) |
 
 On the PC: the mic button in the middle of the voice line under the orb, or Ctrl+Shift+Space, turns voice on and off.
