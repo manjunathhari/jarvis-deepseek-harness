@@ -280,6 +280,13 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                     }
                 }
                 ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::RemindersSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet | ClientFrame::TrayDo | ClientFrame::RailOpen | ClientFrame::NotifyAck | ClientFrame::ClientHello => {}
+                ClientFrame::PcControl => {
+                    // Desktop control is the PC's own switch; a phone never sends it.
+                    if device_name.starts_with("phone") {
+                        let _ = refuse_tx.send(refusal("only the PC turns desktop control on or off")).await;
+                        continue;
+                    }
+                }
                 ClientFrame::ErrorsReport => {
                     let now = Instant::now();
                     while recent_reports.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {

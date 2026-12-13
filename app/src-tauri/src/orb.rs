@@ -510,6 +510,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &dock_menu,
             &CheckMenuItem::with_id(app, "orb:ontop", "Always on top", true, p.always_on_top, None::<&str>)?,
             &CheckMenuItem::with_id(app, "orb:fs-pause", "Pause Dan's file access", true, crate::files::paused(app), None::<&str>)?,
+            &CheckMenuItem::with_id(app, "orb:pc-control", "Let Dan use this PC", true, crate::pc_control::is_on(app), None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "orb:settings", "Settings", true, None::<&str>)?,
             &MenuItem::with_id(app, "orb:close", "Close", true, None::<&str>)?,
@@ -523,7 +524,8 @@ pub fn on_menu(app: &AppHandle, event: MenuEvent) {
     match id {
         "tray:show" => show(app),
         "tray:hide" => hide(app),
-        "tray:quit" => { crate::link_goodbye(app); app.exit(0) }
+        "tray:quit" => { crate::pc_control::stop(app, "the app closed"); crate::link_goodbye(app); app.exit(0) }
+        "orb:pc-control" => crate::pc_control::toggle(app),
         "orb:fs-pause" => crate::files::set_paused(app, !crate::files::paused(app)),
         "orb:ontop" => {
             let on = !orb(app).prefs.lock().unwrap().always_on_top;
@@ -673,6 +675,7 @@ pub fn orb_close(app: AppHandle, action: String, remember: bool) -> Result<(), S
     }
     if action == "quit" {
         save(&app);
+        crate::pc_control::stop(&app, "the app closed");
         crate::link_goodbye(&app);
         app.exit(0);
     } else {

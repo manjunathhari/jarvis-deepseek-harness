@@ -22,6 +22,7 @@ jobs:
           workspaces: |
             app/src-tauri
             app/dan-files
+            app/dan-desk
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -46,6 +47,17 @@ jobs:
       - name: Dan's folder tests (path guard, approvals, Recycle Bin, audit log)
         run: cargo test --locked
         working-directory: app/dan-files
+      - name: PC control tests (how Windows-MCP is started: tailnet only, key, tools, telemetry off)
+        run: cargo test --locked
+        working-directory: app/dan-desk
+      - name: PC control smoke (the pinned Windows-MCP installs with hashes, refuses bad keys, has only phase-1 tools)
+        shell: pwsh
+        run: |
+          python -m pip install --quiet uv==0.13.15
+          uv venv --python 3.14 $env:RUNNER_TEMP\wm
+          uv pip install --require-hashes --no-deps --python $env:RUNNER_TEMP\wm\Scripts\python.exe -r app/dan-desk/requirements.lock
+          Set-Content -Path $env:RUNNER_TEMP\wm-config.toml -Value "[control]`nenabled = true`npolicy = `"relaxed`"`nconsent_countdown_seconds = 0"
+          & $env:RUNNER_TEMP\wm\Scripts\python.exe -I app/dan-desk/smoke.py $env:RUNNER_TEMP\wm\Scripts\windows-mcp.exe $env:RUNNER_TEMP\wm-config.toml
       - name: Build the installer
         run: cargo tauri build
         working-directory: app/src-tauri

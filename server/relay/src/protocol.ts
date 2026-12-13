@@ -4,6 +4,7 @@ import type { ActionChip } from './actions.ts'
 import type { Where } from './place.ts'
 import type { NotifyKind } from './notifications.ts'
 import type { Tray } from './conversations.ts'
+import { checkPcUrl } from './pc-policy.ts'
 import { RAIL_OPEN_PANELS, type RailFrame, type RailOpened, type RailOpenPanel } from './rail.ts'
 
 export const PROTOCOL_VERSION = 1 as const
@@ -37,6 +38,8 @@ export type ClientFrame =
   | { v: 1; type: 'rail.open'; panel: RailOpenPanel }
   /** Errors the device kept (a crash, a page error, a refused link), sent when the link is up (docs/errors.md). */
   | { v: 1; type: 'errors.report'; entries: DeviceError[] }
+  /** The PC app turned Windows-MCP on (its tailnet address and a fresh key) or off (docs/pc-control.md). */
+  | { v: 1; type: 'pc.control'; on: boolean; url?: string; key?: string; version?: string; reason?: string }
   | RoomEventFrame
 
 export const TRAY_ACTIONS = ['get', 'new', 'open', 'rename', 'delete', 'restore', 'show'] as const
@@ -416,6 +419,13 @@ export function parseClientFrame(raw: string): ClientFrame {
     }
     case 'ping':
       return { v: 1, type: 'ping', ...(typeof f.at === 'number' ? { at: f.at } : {}) }
+    case 'pc.control': {
+      if (typeof f.on !== 'boolean') throw new Error('invalid pc.control')
+      if (!f.on) return { v: 1, type: 'pc.control', on: false, ...(typeof f.reason === 'string' ? { reason: f.reason.slice(0, 200) } : {}) }
+      if (!str(f.url) || !checkPcUrl(f.url) || typeof f.key !== 'string' || !/^[0-9a-f]{64}$/.test(f.key)
+        || typeof f.version !== 'string' || !/^[0-9][0-9A-Za-z.+-]{0,30}$/.test(f.version)) throw new Error('invalid pc.control')
+      return { v: 1, type: 'pc.control', on: true, url: f.url, key: f.key, version: f.version }
+    }
     case 'helper.cancel':
       if (typeof f.helperId !== 'string' || !/^(h\d{1,6}|all)$/.test(f.helperId)) throw new Error('invalid helper.cancel')
       return { v: 1, type: 'helper.cancel', helperId: f.helperId }

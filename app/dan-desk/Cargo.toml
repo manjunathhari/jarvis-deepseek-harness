@@ -1,0 +1,9 @@
+[package]
+name = "dan-desk"
+version = "0.1.0"
+description = "Dan's hands on the PC: how the app starts Windows-MCP (pinned 0.9.1) for the server over Tailscale"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = "1"

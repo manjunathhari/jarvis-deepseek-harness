@@ -54,6 +54,18 @@ pub enum ClientFrame {
     ErrorsReport,
     NotifyAck,
     ClientHello,
+    PcControl,
+}
+
+/// A Windows-MCP address on the tailnet: http, an address in 100.64.0.0/10, a port from 1024, path /mcp.
+fn pc_url_ok(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    let Some((host, rest)) = rest.split_once(':') else { return false };
+    let Some(port) = rest.strip_suffix("/mcp") else { return false };
+    let Ok(ip) = host.parse::<std::net::Ipv4Addr>() else { return false };
+    let [a, b, _, _] = ip.octets();
+    let port_ok = port.len() <= 5 && port.bytes().all(|c| c.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|p| (1024..=65535).contains(&p));
+    a == 100 && (64..=127).contains(&b) && port_ok
 }
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
@@ -446,6 +458,39 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         "ping" => {
             only_keys(obj, &["v", "type", "at"])?;
             Ok(ClientFrame::Ping)
+        }
+        // The PC app turned Windows-MCP on (its tailnet address and a fresh key) or off
+        // (docs/pc-control.md). Only the PC may send it (main.rs refuses it from a phone).
+        "pc.control" => {
+            only_keys(obj, &["v", "type", "on", "url", "key", "version", "reason"])?;
+            match obj.get("on").and_then(Value::as_bool) {
+                Some(false) => {
+                    if obj.contains_key("url") || obj.contains_key("key") {
+                        return Err("pc.control off carries no address or key".into());
+                    }
+                    if let Some(r) = obj.get("reason") {
+                        if !r.as_str().is_some_and(|s| s.len() <= 200) {
+                            return Err("reason must be a short string".into());
+                        }
+                    }
+                }
+                Some(true) => {
+                    let url = obj.get("url").and_then(Value::as_str).unwrap_or_default();
+                    if !pc_url_ok(url) {
+                        return Err("pc.control url must be http://100.64-127.x.y:port/mcp".into());
+                    }
+                    let key = obj.get("key").and_then(Value::as_str).unwrap_or_default();
+                    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+                        return Err("pc.control key must be 64 lower-case hex digits".into());
+                    }
+                    let version = obj.get("version").and_then(Value::as_str).unwrap_or_default();
+                    if version.is_empty() || version.len() > 31 || !version.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)) {
+                        return Err("pc.control version is not a version".into());
+                    }
+                }
+                None => return Err("on must be true or false".into()),
+            }
+            Ok(ClientFrame::PcControl)
         }
         // Stop one of Dan's helpers (or all) from its badge on the orb.
         "helper.cancel" => {
@@ -1470,6 +1515,28 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"actor":7}"#).is_err());
         assert_eq!(check_client(r#"{"v":1,"type":"fs.result","requestId":"f1","ok":true,"data":{"entries":[]}}"#), Ok(ClientFrame::FsResult));
         assert!(check_client(r#"{"v":1,"type":"fs.result","requestId":"f1","ok":true,"data":[1]}"#).is_err());
+    }
+
+    #[test]
+    fn pc_control_frames_are_checked() {
+        let key = "a".repeat(64);
+        let on = format!(r#"{{"v":1,"type":"pc.control","on":true,"url":"http://100.101.102.103:47391/mcp","key":"{key}","version":"0.9.1"}}"#);
+        assert_eq!(check_client(&on), Ok(ClientFrame::PcControl));
+        assert_eq!(check_client(r#"{"v":1,"type":"pc.control","on":false,"reason":"switched off"}"#), Ok(ClientFrame::PcControl));
+        for bad in [
+            on.replace("100.101.102.103", "192.168.1.5"),
+            on.replace("100.101.102.103", "100.200.1.1"),
+            on.replace(":47391/mcp", ":80/mcp"),
+            on.replace("http://", "https://"),
+            on.replace(&key, "short"),
+            on.replace(&key, &"A".repeat(64)),
+            on.replace("0.9.1", "<b>"),
+            on.replace(r#""on":true"#, r#""on":"yes""#),
+            on.replace(r#""version""#, r#""extra":1,"version""#),
+        ] {
+            assert!(check_client(&bad).is_err(), "{bad}");
+        }
+        assert!(check_client(&format!(r#"{{"v":1,"type":"pc.control","on":false,"key":"{key}"}}"#)).is_err());
         let card = r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"fs_write","reason":"r","expiresAt":5,"action":{"op":"write","path":"a.md","content":"x"}}"#;
         assert_eq!(check_server(card), Ok(ServerFrame::ApprovalRequest { approval_id: "a1".into(), expires_at_ms: 5 }));
         assert!(check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5,"action":{"op":"list","path":"."}}"#).is_err());

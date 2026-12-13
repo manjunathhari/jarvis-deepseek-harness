@@ -115,6 +115,10 @@ import { registerHistoryTools } from './history.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 import { LIST_OPEN_LINE, Listing, NOTED_MARK, VOICE_TURN_RULES, finishNow, readBackRequest } from './listing.js'
 import { railFrame, railOpen, type RailOpenPanel } from './rail.js'
+import { McpClient } from './mcp.js'
+import { PcHands, auditFile } from './pc-control.js'
+import { pcApps } from './pc-policy.js'
+import { PcCards, pcAsker, registerPcTools } from './pc-tools.js'
 
 export const name = 'jarvis-relay'
 export const inject = ['tools', 'agents', 'agentDefaultModel', 'sessions', 'approval', 'systemPrompt']
@@ -1134,6 +1138,25 @@ export function apply(ctx: Context): void {
     }
   } else {
     process.stdout.write('jarvis-relay: error book off\n')
+  }
+  // ── Dan's hands on the PC: Windows-MCP over Tailscale (pc-control.ts, docs/pc-control.md) ──
+  // Off with JARVIS_PC_CONTROL=off. On, nothing happens until the PC app turns it on and hands
+  // over its address and key; the cards go to the PC orb only.
+  const pcCards = new PcCards()
+  const pcApprovalIds = new Set<string>()
+  let pcDevice: string | undefined
+  let pcHands: PcHands | undefined
+  if (process.env.JARVIS_PC_CONTROL !== 'off') {
+    const apps = pcApps(process.env.JARVIS_PC_APPS)
+    pcHands = new PcHands({
+      apps,
+      connect: link => new McpClient(link.url, { timeoutMs: 20_000, headers: { authorization: `Bearer ${link.key}` }, label: 'Windows-MCP' }),
+      audit: auditFile(process.env.JARVIS_PC_AUDIT ?? join(settings.dshHome, 'jarvis-pc', 'audit.jsonl')),
+      report: e => { try { errorBook?.add([{ source: 'relay', device: pcDevice ?? 'pc', ...e }]) } catch (error) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(error)}`) } },
+      now: () => Date.now(),
+    })
+    registerPcTools(ctx, pcHands, pcAsker(ctx, pcCards), apps)
+    process.stdout.write(`jarvis-relay: PC control ready (apps: ${apps.join(', ')}); waiting for the PC to turn it on\n`)
   }
   // A daily check that YouTube still takes the server's cookies (cookie-check.ts, docs/video-tools.md).
   /** Dan's video tools running now: the cookie check waits for them (they share the cookies file). */
@@ -2441,6 +2464,8 @@ export function apply(ctx: Context): void {
       const callId = req.callId === undefined ? undefined : String(req.callId)
       const fileAction = fileApprovals.actionFor(callId)
       const fileTarget = fileApprovals.targetFor(callId) ?? 'pc'
+      // Desktop control (docs/pc-control.md): the card is the PC's, like a file card.
+      const pcCard = pcCards.has(callId)
       // A helper's request (only its files role ever asks): the folder's device, named after the helper.
       const helper = helpers.helperOf(req.agent)
       if (helper !== undefined) note.by = helpers.label(helper)
@@ -2451,7 +2476,8 @@ export function apply(ctx: Context): void {
       const ours = ownsAgent(req.agent) || helper !== undefined
       if (helper !== undefined && fileAction === undefined) { note.how = 'auto'; return 'rejected' }
       if (fileAction !== undefined && ours && fileDevice(fileTarget) === undefined) { note.how = 'no-device'; return 'cancelled' }
-      let asker = fileAction !== undefined ? fileDevice(fileTarget) : turn?.client
+      if (pcCard && ours && pcClient() === undefined) { note.how = 'no-device'; return 'cancelled' }
+      let asker = fileAction !== undefined ? fileDevice(fileTarget) : pcCard ? pcClient() : turn?.client
       if (!ours) { note.skip = true; return next() }
       // Carrying out a card the user said yes to after it was kept for later (its yes is in the Ledger).
       const pre = preApproved
@@ -2465,7 +2491,7 @@ export function apply(ctx: Context): void {
         note.skip = true
         return 'allowed-once'
       }
-      if (!isOpen(asker) && fileAction === undefined) {
+      if (!isOpen(asker) && fileAction === undefined && !pcCard) {
         // The phone's link drops every minute or so: give the asking device a moment to come back,
         // then show the card on any device that is connected rather than nobody.
         const wanted = (asker as Client | undefined)?.device
@@ -2504,6 +2530,7 @@ export function apply(ctx: Context): void {
       }
       const approvalId = randomUUID()
       if (fileAction !== undefined) fileApprovals.shown(String(req.callId), approvalId)
+      if (pcCard) pcApprovalIds.add(approvalId)
       const reason = req.reason ?? `Dan wants to run ${req.toolName}.`
       const shownReason = helper === undefined ? reason : reason.replace(/^Dan wants/, `${helpers.label(helper)} wants`)
       let shownTo: Client = asker
@@ -2529,7 +2556,7 @@ export function apply(ctx: Context): void {
         // A decision that is not tied to a device (an ordinary tool approval, a Jeeves decision)
         // is mirrored to a connected phone: a card waiting on the PC has to reach a user who
         // walked away with their phone. A file change stays on the device that holds the folder.
-        if (fileAction === undefined) {
+        if (fileAction === undefined && !pcCard) {
           for (const phone of phoneClients()) {
             if (phone.device === asker.device || !sendTo(phone, frame)) continue
             pending.others.add(phone.device)
@@ -2746,6 +2773,7 @@ export function apply(ctx: Context): void {
     const t = turn
     if (t === undefined || t.stopping === true) return
     t.stopping = true
+    pcHands?.endSession('reply stopped')
     ctx.logger.warn(`jarvis-relay: stopping turn ${t.requestId} (${t.client.device}, ${Math.round((Date.now() - t.received) / 1000)} s, silent ${Math.round((Date.now() - t.lastActivity) / 1000)} s${t.tool ? `, in tool ${t.tool}` : ''}): ${why}`)
     const done = turnDone ?? Promise.resolve()
     try { handle?.agent.cancel({ kind: 'user' }) } catch { /* already idle */ }
@@ -3183,7 +3211,7 @@ export function apply(ctx: Context): void {
       // An approval card still open for this device (it went away while the card was up), and
       // one waiting on the PC mirrored to a phone that has just come back.
       if (approval !== undefined) {
-        const fileCard = approval.frame.type === 'approval.request' && approval.frame.action !== undefined
+        const fileCard = approval.frame.type === 'approval.request' && (approval.frame.action !== undefined || pcApprovalIds.has(approval.approvalId))
         if (approval.client === client) send(approval.frame)
         else if (approval.others.has(device)) send(approval.frame)
         else if (client.phone && !fileCard && send(approval.frame)) approval.others.add(device)
@@ -3276,8 +3304,8 @@ export function apply(ctx: Context): void {
           const stopPending = grace !== undefined
           const live = approval !== undefined && !(approval.frame.type === 'approval.request' && approval.frame.helperId !== undefined) ? approval : undefined
           const cards = [
-            ...parked.map(p => ({ id: p.approvalId, reason: p.reason, fileCard: p.fileAction !== undefined, device: p.device, kept: p as ParkedCard | undefined })),
-            ...(live === undefined ? [] : [{ id: live.approvalId, reason: live.reason, fileCard: live.fileCard, device: live.client.device, kept: undefined }]),
+            ...parked.map(p => ({ id: p.approvalId, reason: p.reason, fileCard: p.fileAction !== undefined, pc: pcApprovalIds.has(p.approvalId), device: p.device, kept: p as ParkedCard | undefined })),
+            ...(live === undefined ? [] : [{ id: live.approvalId, reason: live.reason, fileCard: live.fileCard, pc: pcApprovalIds.has(live.approvalId), device: live.client.device, kept: undefined }]),
           ]
           if (cards.length > 0) {
             const heard = readNamedReply(frame.text, cards.length)
@@ -3294,6 +3322,11 @@ export function apply(ctx: Context): void {
                   // spoken yes there themselves); a no from anywhere stops it.
                   const where = card.device === client.device ? 'on this screen' : `on the ${clientOf(card.device)?.phone === true ? 'phone' : 'PC'}`
                   lines.push(`${what}: a file change needs a tap on Approve ${where}.`)
+                  continue
+                }
+                if (yes && card.pc && card.device !== client.device) {
+                  // Using the PC's desktop only counts with a yes at the PC (said or tapped there).
+                  lines.push(`${what}: that needs a yes on the PC.`)
                   continue
                 }
                 const on = `${client.device} (said)`
@@ -3498,6 +3531,19 @@ export function apply(ctx: Context): void {
           sendRail()
           return
         }
+        case 'pc.control': {
+          // Only the PC turns its desktop on or off; a phone's frame is dropped (the gate refuses it too).
+          if (client.phone || pcHands === undefined) return
+          if (frame.on) {
+            pcHands.attach({ url: frame.url!, key: frame.key!, version: frame.version! })
+            pcDevice = client.device
+            ctx.logger.info(`jarvis-relay: PC control on (${client.device}, Windows-MCP ${frame.version})`)
+          } else {
+            pcHands.detach(frame.reason ?? 'turned off on the PC')
+            ctx.logger.info(`jarvis-relay: PC control off (${client.device}${frame.reason === undefined ? '' : `: ${frame.reason}`})`)
+          }
+          return
+        }
         case 'rail.open': {
           void onRailOpen(client, frame.panel).catch((error) => {
             ctx.logger.warn(`jarvis-relay: rail ${frame.panel}: ${errorText(error)}`)
@@ -3626,6 +3672,7 @@ export function apply(ctx: Context): void {
           surfaces.window({ kind: w.kind, windowId, device, event: 'lost', detail: `link ${endOf(code, reason.toString('utf8'), client.ownEnd).end}` })
           openWindows.delete(windowId)
         }
+        if (pcDevice === device) { pcHands?.detach('the PC disconnected'); pcDevice = undefined }
         ctx.logger.info(`jarvis-relay: ${device} disconnected`)
       }
     })

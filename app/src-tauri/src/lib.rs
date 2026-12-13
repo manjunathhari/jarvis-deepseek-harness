@@ -15,6 +15,8 @@ mod files;
 mod link_rules;
 #[cfg(desktop)]
 mod orb;
+#[cfg(desktop)]
+mod pc_control;
 #[cfg(mobile)]
 mod phone;
 mod place;
@@ -899,6 +901,9 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             set_status(app, "online");
             send_frame(app, hello_frame(option_env!("DAN_BUILD"), option_env!("DAN_COMMIT"), cfg!(desktop)));
             errlog::link_up(app);
+            // Desktop control that is on: the brain gets its address and key again (pc_control.rs).
+            #[cfg(desktop)]
+            pc_control::on_link_ready(app);
         }
         "errors.ack" => { errlog::on_ack(app, &frame); return }
         "rail" => {
@@ -1187,6 +1192,7 @@ fn run_desktop() {
         .manage(orb::Orb::default())
         .manage(voice::Voice::default())
         .manage(files::FilesState::default())
+        .manage(pc_control::PcState::default())
         .on_menu_event(orb::on_menu)
         .setup(|app| {
             let handle = app.handle().clone();
