@@ -62,6 +62,7 @@ import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, turnLegs, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
+import { danCompactionOn, mountDanCompaction } from './dan-compaction.js'
 import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
 import { cardsFor, expiredLine, parkedLine, parkedNote, readNamedReply, rerunText, waitingLine, whichLine } from './card-voice.js'
@@ -180,6 +181,8 @@ interface ActiveTurn {
   /** user: the device asked; helper: Dan speaks up because a helper finished. */
   /** 'card': Dan carrying out a card the user said yes to after it was kept for later. */
   origin: 'user' | 'helper' | 'card'
+  /** Tokens Dan's conversation held when the turn began (activity `ctxTokens`), when measured. */
+  ctxTokens?: number
   /** For a 'card' turn: the request that raised the kept card (activity log `rerunOf`). */
   rerunOf?: string
   /** The device that asked: the reply, approvals and windows go to it. */
@@ -1887,6 +1890,11 @@ export function apply(ctx: Context): void {
     rotating = (old?.dispose() ?? Promise.resolve()).catch(() => undefined).finally(() => { rotating = undefined })
   }
   const ownsAgent = (agent: unknown) => handle !== undefined && agent === handle.agent
+  // Summaries and tool-result trimming for Dan's conversation (dan-compaction.ts): DSH mounts
+  // them only inside presets, and Dan's session has none.
+  const danCompaction = danCompactionOn()
+  if (danCompaction) mountDanCompaction(ctx, ownsAgent, line => process.stdout.write(`jarvis-relay: ${line}\n`))
+  process.stdout.write(`jarvis-relay: dan compaction ${danCompaction ? 'on (summary at 25%, tool results trimmed past 8192 chars)' : 'off'}\n`)
 
   // Dan's context budget (context-budget.ts, docs/context-budget.md): the safety net under
   // DSH's own compaction, so one long conversation can never lock Dan out of the model.
@@ -2741,17 +2749,18 @@ export function apply(ctx: Context): void {
       handover = await freshConversation(sw.why, `the user ${sw.why === 'new' ? 'started a new conversation' : `reopened "${sw.title}"`}`, sw.note)
       agent = handle!.agent
     }
-    const size = conversationTokens(agent)
+    let size = conversationTokens(agent)
     if (overBudget(size, budget)) {
       handover = await freshConversation('size', `conversation ${sessionName} is ~${size} tokens (limit ${budget.resetTokens})`)
       agent = handle!.agent
+      size = conversationTokens(agent)
     }
     // The model the user picked for this kind of request, applied from this step on.
     const chosen = brain.modelFor(via)
     const route = routeOf(chosen, fallback.provider)
     agent.model.select(route)
     model = `${route.provider}/${route.model}`
-    turn = { requestId, origin, client, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
+    turn = { requestId, origin, client, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }), ...(size === undefined ? {} : { ctxTokens: size }) }
     const active = turn
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started${size === undefined ? '' : ` (~${size} tokens before)`}: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
@@ -2823,6 +2832,7 @@ export function apply(ctx: Context): void {
       ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`, text) : {}),
       req: requestId,
       ...(active.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
+      ...(active.ctxTokens === undefined ? {} : { ctxTokens: active.ctxTokens }),
     })
     // The correction's own request: the turns before it in the log are what it corrects.
     if (origin === 'user' && isCorrection(text)) activity.record({ kind: 'correction', text, device: client.device, req: requestId })
