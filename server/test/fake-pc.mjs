@@ -1718,7 +1718,7 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(rest.status, 'completed', JSON.stringify(rest))
     assert.match(rest.text, /^Quick answer: you said "What time is it"\. .*Long job done \(1 message answered/s, rest.text)
     const log = await activityLines(ls => ls.some(e => e.kind === 'turn' && e.req === asked))
-    assert.ok(log.some(e => e.kind === 'turn' && e.req === job && e.origin === 'handed-over'), 'the interrupted request is logged as handed over')
+    assert.ok(log.some(e => e.kind === 'turn' && e.req === job && e.status === 'completed' && e.via === 'text'), 'the interrupted request is logged as an ordinary turn')
     assert.ok(log.some(e => e.kind === 'turn' && e.req === asked && e.status === 'completed'), 'the new request is logged')
     return `answer + job in ${rest.timings.total} ms`
   })
@@ -1768,6 +1768,22 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     const after = await turn(phone, 'Good afternoon')
     assert.equal(after.status, 'completed')
     return ended.status
+  })
+
+  await check('steering: a message the model has not reached yet can be cancelled; the job goes on', async () => {
+    c.drain(); phone.drain()
+    const job = sayOn(c, 'Please do the long job')
+    await c.next(x => x.type === 'turn.start' && x.requestId === job)
+    await new Promise(r => setTimeout(r, 300))
+    const asked = sayOn(phone, 'Is it raining')
+    await new Promise(r => setTimeout(r, 200))
+    phone.send({ type: 'cancel', requestId: asked })
+    const gone = await phone.next(x => x.type === 'turn.end' && x.requestId === asked, 3_000)
+    assert.equal(gone.status, 'cancelled')
+    const done = await replyOf(c, job)
+    assert.equal(done.status, 'completed')
+    assert.match(done.text, /Long job done \(0 messages/, done.text)
+    return 'cancelled before it joined'
   })
 
   await check('steering: "stop" still stops the job, whoever says it', async () => {

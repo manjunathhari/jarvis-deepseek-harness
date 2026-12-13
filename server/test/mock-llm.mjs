@@ -354,6 +354,8 @@ createServer((req, res) => {
       } else {
         const from = messages.findLastIndex(m => m.role === 'user' && /do the long job/i.test(userText(m)) && !userText(m).includes(STEER_MARK))
         const steers = messages.slice(from).filter(m => m.role === 'user' && userText(m).includes(STEER_MARK)).length
+        // The rest of the job after a message joined takes a while too (so it can be stopped).
+        if (steers > 0) await sleep(2_500)
         await streamText(res, `Long job done (${steers} message${steers === 1 ? '' : 's'} answered on the way).`)
       }
     } else if (last?.role === 'tool') {

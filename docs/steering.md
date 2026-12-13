@@ -12,13 +12,17 @@ a message mid-task:
 1. The relay hands it to DSH's own steering (`agent.steer`, the same call DSH's web chat uses for
    "steer"). DSH adds it to the model's context at the **next step boundary** (after the model
    call or tool call in progress ends). Nothing is stopped and no second model is used.
-2. The new message **takes the reply over**. The request it interrupted ends there with what it
-   has said ("(Carried on below.)" if nothing yet), logged as `origin: "handed-over"`. From then
-   on the reply belongs to the new request: its id, its device, its words (`turn.words`, which
-   missions read), its first-word clock. So there is only ever one request running, and stop,
-   Force stop, approval cards, helper lines, reconnects and the stuck guard all follow it with no
-   extra bookkeeping (DeepSeek review, 13 Dec: a design with a second kind of request id broke
-   all of these).
+2. The new message **takes the reply over**, but only once the model has it: when DSH logs the
+   steered message (`user/message`, same id) at the next step boundary. Until then the step in
+   progress (the rest of what Dan was saying) stays the interrupted request's. At the handover the
+   interrupted request ends with "(Carried on below.)" added to what it said, with its own chat
+   line (and chips), activity entry, turn log and memory. From then on the reply belongs to the new
+   request: its id, its device, its words (`turn.words`, which missions read), its via, its
+   first-word clock; chips, the to-do flag and the tool count start afresh. So there is only ever
+   one request running, and stop, Force stop, approval cards, helper lines, reconnects and the
+   stuck guard all follow it (DeepSeek review, 13 Dec: a design with a second kind of request id
+   broke all of these; round 2: handing over at `agent.steer()` time gave the rest of the old
+   answer to the new request).
 3. Dan answers the new message first, briefly, and then carries on with the job; the job's
    result arrives in the same (new) reply. A second message hands over again, so the last one
    carries the reply.
@@ -44,13 +48,20 @@ course if it changes the work, then finish the work and don't repeat itself
 
 ## Edge cases
 
+- A message steered in but not yet seen can be cancelled (Force stop on its pending bubble): it is
+  taken out of DSH's inbox and ended as cancelled; the job goes on. The reply ending before the
+  model saw it: asked on its own right after (completed), or ended with the reply's status.
+- A helper's approval card is open: the message is held (asked on its own after), so the card
+  stays with the device that has it.
+- Tools already running at the handover (an artifact or window opening) finish on the device
+  that asked for them.
+- Turns never overlap: a turn started while another is still running waits for it.
+- Held messages start on the device's current link (they may wait across a reconnect).
 - The turn is closing (DSH's `agent/turn-stopping` fired, or `turn/end`): the message is not
   steered (DSH would start a turn the relay doesn't follow); it is held and asked on its own the
   moment the reply ends.
 - The conversation overflows the model in a reply that took a message: no automatic retry in a
   fresh conversation (the retry would only carry the first request's words); Dan says to ask again.
-- A steered message the model never sees (the step is rejected before it starts) is simply not
-  answered; the reply still ends normally under its id.
 
 ## Limits
 

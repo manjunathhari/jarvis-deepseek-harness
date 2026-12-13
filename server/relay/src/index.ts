@@ -222,7 +222,14 @@ interface ActiveTurn {
   via?: Via
   /** DSH is at the turn's stop boundary: a message now waits for the next turn, not steered. */
   closing?: boolean
+  /**
+   * Messages steered in that the model has not seen yet: the reply stays the interrupted
+   * request's until DSH logs each one's user/message (the next step boundary), then hands over.
+   */
+  pendingSteers?: PendingSteer[]
 }
+
+interface PendingSteer { messageId: string; client: Client; requestId: string; said: string; via: Via; context: TurnContext }
 
 interface PendingApproval {
   approvalId: string
@@ -2262,6 +2269,17 @@ export function apply(ctx: Context): void {
   ctx.on('session/event', (session: { id: unknown }, event: SessionEvent) => {
     if (turn === undefined || String(session.id) !== sessionName) return
     turn.lastActivity = Date.now()
+    // DSH found more to do at its stop boundary and runs another step: not closing after all.
+    if (event.type === 'step/start') turn.closing = false
+    // A steered message joined the model's step (steer.ts): from here the reply is its own.
+    if (event.type === 'user/message' && turn.pendingSteers !== undefined) {
+      const id = String((event.data as { id?: unknown }).id)
+      const at = turn.pendingSteers.findIndex(p => p.messageId === id)
+      if (at >= 0) {
+        const [p] = turn.pendingSteers.splice(at, 1)
+        handOver(turn, p!.client, p!.requestId, p!.said, p!.via, p!.context)
+      }
+    }
     if (event.type !== 'turn/end') return
     const reason = (event as SessionEvent<'turn/end'>).data.reason
     turn.endReason = reason?.kind
@@ -2470,7 +2488,10 @@ export function apply(ctx: Context): void {
   let turnDone: Promise<void> | undefined
   let userWaiting = false
   function runTurn(client: Client, requestId: string, text: string, via: Via, context: TurnContext = {}, origin: 'user' | 'helper' | 'card' = 'user'): Promise<void> {
-    const done = runTurnInner(client, requestId, text, via, context, origin)
+    // One turn at a time: a start that races another (a held message and a stop-then-ask at the
+    // same idle moment) runs after it instead of beside it.
+    const before = turnDone
+    const done = before === undefined ? runTurnInner(client, requestId, text, via, context, origin) : before.then(() => runTurnInner(client, requestId, text, via, context, origin))
     const settled = done.catch(() => undefined)
     turnDone = settled
     void settled.finally(() => { if (turnDone === settled) turnDone = undefined })
@@ -2597,6 +2618,7 @@ export function apply(ctx: Context): void {
     // The session itself is kept (disposing it would delete the conversation); if the agent
     // stays stuck, the next request says so plainly instead of waiting in silence.
     ctx.logger.warn(`jarvis-relay: turn ${t.requestId} did not stop within ${guard.graceMs} ms; dropped`)
+    settlePending(t, 'failed')
     turn = undefined
     turnDone = undefined
     const now = Date.now()
@@ -2616,21 +2638,28 @@ export function apply(ctx: Context): void {
    */
   function handOver(t: ActiveTurn, client: Client, requestId: string, said: string, via: Via, context: TurnContext): void {
     const now = Date.now()
-    if (t.reply.trim() === '') {
-      t.reply = CONTINUED
-      sendTo(t.client, { v: 1, type: 'text', requestId: t.requestId, delta: CONTINUED })
-    }
+    // The interrupted request always says so: its words stop here and go on under the new one.
+    const mark = t.reply.trim() === '' ? CONTINUED : `\n\n${CONTINUED}`
+    t.reply += mark
+    sendTo(t.client, { v: 1, type: 'text', requestId: t.requestId, delta: mark })
     sendTo(t.client, {
       v: 1, type: 'turn.end', requestId: t.requestId, status: 'completed',
       timings: { received: t.received, firstText: t.firstText === null ? null : t.firstText - t.received, total: now - t.received },
     })
-    chat.add({ id: `${t.requestId}:dan`, who: 'dan', text: t.reply, device: t.client.device, ...(t.origin === 'helper' ? { origin: 'helper' as const } : {}) })
-    activity.record({
-      kind: 'turn', device: t.client.device, via: t.via ?? 'text', status: 'completed', origin: 'handed-over', totalMs: now - t.received,
-      firstTextMs: t.firstText === null ? null : t.firstText - t.received, legs: turnLegs(t.received, t.legs), req: t.requestId,
+    chat.add({
+      id: `${t.requestId}:dan`, who: 'dan', text: t.reply, device: t.client.device,
+      ...(t.origin === 'helper' ? { origin: 'helper' as const } : {}), ...(t.actions === undefined ? {} : { actions: t.actions }),
     })
-    if (t.words !== undefined) turnLog.record({ device: t.client.device, via: t.via ?? 'text', status: 'completed', said: t.words, reply: t.reply })
-    ctx.logger.info(`jarvis-relay: ${client.device} spoke while turn ${t.requestId} (${t.client.device}) ran; it carries on as ${requestId}: "${said.replace(/\s+/g, ' ').slice(0, 60)}"`)
+    activity.record({
+      kind: 'turn', device: t.client.device, via: t.via ?? 'text', status: 'completed', totalMs: now - t.received,
+      firstTextMs: t.firstText === null ? null : t.firstText - t.received, legs: turnLegs(t.received, t.legs), req: t.requestId,
+      ...(t.tools === undefined ? {} : { tools: t.tools }),
+    })
+    if (t.words !== undefined) {
+      turnLog.record({ device: t.client.device, via: t.via ?? 'text', status: 'completed', said: t.words, reply: t.reply })
+      if (t.reply !== CONTINUED && t.usedTodo !== true) memory.fileExchange(t.words, t.reply, t.via ?? 'text')
+    }
+    ctx.logger.info(`jarvis-relay: turn ${t.requestId} (${t.client.device}) handed over to ${requestId} (${client.device}), which joined at the step boundary: "${said.replace(/\s+/g, ' ').slice(0, 60)}"`)
     t.requestId = requestId
     t.client = client
     t.via = via
@@ -2641,17 +2670,41 @@ export function apply(ctx: Context): void {
     t.words = said
     t.lastActivity = now
     t.steered = (t.steered ?? 0) + 1
+    t.actions = undefined
+    t.usedTodo = undefined
+    t.tools = undefined
     conversations.beginRequest(requestId)
     sendTo(client, { v: 1, type: 'turn.start', requestId })
     chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? said, device: client.device })
     lastUserTurn = now; lastUserDevice = client.device
   }
 
+  /**
+   * The reply ended with steered messages the model never saw (it stopped, or DSH dropped them):
+   * asked on their own once it is out, or ended with its status when it was stopped.
+   */
+  function settlePending(t: ActiveTurn, status: TurnStatus): void {
+    const left = t.pendingSteers ?? []
+    t.pendingSteers = undefined
+    for (const p of left) {
+      try { handle?.agent.inbox.remove(p.messageId as never) } catch { /* gone with the turn */ }
+      if (status === 'completed') {
+        held.push({ device: p.client.device, requestId: p.requestId, run: () => runTurn(clientOf(p.client.device) ?? p.client, p.requestId, p.said, p.via, p.context).catch(() => undefined) })
+        void drainHeld()
+        continue
+      }
+      const c = clientOf(p.client.device) ?? p.client
+      sendTo(c, { v: 1, type: 'turn.start', requestId: p.requestId })
+      sendTo(c, { v: 1, type: 'turn.end', requestId: p.requestId, status: status === 'cancelled' ? 'cancelled' : 'failed', ...(status === 'cancelled' ? {} : { error: { code: 'TURN_FAILED', message: 'Dan\'s reply ended before he got to this. Please say it again.' } }), timings: { received: Date.now(), firstText: null, total: 0 } })
+    }
+  }
+
   /** Into the running reply at the model's next step; 'hold' when the turn is closing. */
   function steerInto(t: ActiveTurn, client: Client, requestId: string, said: string, via: Via, context: TurnContext): 'steered' | 'hold' | 'refused' {
     const agent = handle?.agent
     if (agent === undefined || t.stopping === true) return 'refused'
-    if (t.closing === true || t.endReason !== undefined) return 'hold'
+    // Closing, or a helper's card open (its asker is the reply's device): asked on its own after.
+    if (t.closing === true || t.endReason !== undefined || approval !== undefined) return 'hold'
     // Silent for a while (a stalled stream, a tool that hangs): it may never reach its next step.
     if (Date.now() - t.lastActivity > steerQuiet) return 'refused'
     const message = createUserMessage({ content: [{ type: 'text', text: steerText(deviceLine(client.phone, context.screen, context.clock, context.where), said) }], source: { kind: 'user' } })
@@ -2661,7 +2714,9 @@ export function apply(ctx: Context): void {
       ctx.logger.warn(`jarvis-relay: could not steer ${requestId} into turn ${t.requestId}: ${errorText(error)}`)
       return 'refused'
     }
-    handOver(t, client, requestId, said, via, context)
+    ;(t.pendingSteers ??= []).push({ messageId: String(message.id), client, requestId, said, via, context })
+    t.lastActivity = Date.now()
+    ctx.logger.info(`jarvis-relay: ${client.device} spoke while turn ${t.requestId} runs; steered in as ${requestId}, joins at the next step`)
     return 'steered'
   }
 
@@ -2705,7 +2760,7 @@ export function apply(ctx: Context): void {
     const route = routeOf(chosen, fallback.provider)
     agent.model.select(route)
     model = `${route.provider}/${route.model}`
-    turn = { requestId, origin, client, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
+    turn = { requestId, origin, client, via, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
     const active = turn
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started${size === undefined ? '' : ` (~${size} tokens before)`}: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
@@ -2758,6 +2813,7 @@ export function apply(ctx: Context): void {
     const ended = statusOf(active.endReason)
     // A reply whose card was kept for later was stopped on purpose: it ended normally.
     const status = active.parked === true && ended === 'cancelled' ? 'completed' : ended
+    settlePending(active, status)
     const now = Date.now()
     // active.client, not client: the device may have come back on a new link mid-reply.
     sendTo(active.client, {
@@ -2954,9 +3010,13 @@ export function apply(ctx: Context): void {
           /** What is asked: the message, or what follows a yes or a no to a card. */
           let asked = frame.text
           let chatText: string | undefined
-          const start = () => runTurn(client, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where, ...(chatText === undefined ? {} : { chatText }) }).catch((error) => {
-            send({ v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
-          })
+          // The device's link when the turn starts: a held message may wait across a reconnect.
+          const start = () => {
+            const now = clientOf(client.device) ?? client
+            return runTurn(now, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where, ...(chatText === undefined ? {} : { chatText }) }).catch((error) => {
+              sendTo(now, { v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
+            })
+          }
           const quick = (line: string) => {
             send({ v: 1, type: 'turn.start', requestId })
             send({ v: 1, type: 'text', requestId, delta: line })
@@ -3123,6 +3183,17 @@ export function apply(ctx: Context): void {
         case 'cancel': {
           // Any device may stop the running reply, whoever asked it (the force stop on the orb
           // and the phone): asked to stop, and dropped if it will not.
+          // A message still waiting (steered in but not yet seen, or held for its own turn): dropped.
+          const pend = turn?.pendingSteers?.findIndex(p => p.requestId === frame.requestId) ?? -1
+          const heldAt = held.findIndex(h => h.requestId === frame.requestId)
+          if (pend >= 0 || heldAt >= 0) {
+            if (pend >= 0) {
+              const [p] = turn!.pendingSteers!.splice(pend, 1)
+              try { handle?.agent.inbox.remove(p!.messageId as never) } catch { /* already claimed */ }
+            } else held.splice(heldAt, 1)
+            send({ v: 1, type: 'turn.end', requestId: frame.requestId, status: 'cancelled', timings: { received: Date.now(), firstText: null, total: 0 } })
+            return
+          }
           if (turn?.requestId !== frame.requestId) return
           if (approval !== undefined || turn.hadCard === true || (steering && turn.origin !== 'helper')) {
             // A card is waiting (or was just answered). The apps send this stop just before every
