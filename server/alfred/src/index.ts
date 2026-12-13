@@ -34,7 +34,7 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
-  ALFRED_PROMPT, DEFAULT_MODELS, HANDOFF_ASK, DENIED_TOOLS, describeError, holdsSlot, isStale, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planCostLine, planModel, planTestCommands, missingSections, refusal, sha256,
+  ALFRED_PROMPT, DEFAULT_MODELS, HANDOFF_ASK, DENIED_TOOLS, describeError, holdsSlot, isStale, LEAD_ONLY_TOOLS, PLAN_SECTIONS, RECEIPT_SECTIONS, auditArgs, changesCode, failedRun, checkPlan, isTestRun, planChangesNothing, planCostLine, planModel, planTestCommands, missingSections, refusal, sha256,
   type Mode, type PlanCost,
 } from './rules.js'
 import { cgroupUse } from './cgroup.js'
@@ -78,6 +78,8 @@ export interface JobEvent {
   amendment?: boolean
   state?: JobState
   partial?: boolean
+  /** With kind receipt: the approved plan changed nothing in the repository, so the job ends here (no push, no pull request). */
+  noChange?: boolean
   /** With kind progress: the Jobs dashboard's view of the job (only the newest is kept). */
   board?: Board
   /** With kind plan: what the discussion had cost when the plan was written (the gate's count). */
@@ -103,6 +105,8 @@ interface Job {
   receiptDraft?: string
   receipt?: string
   pr?: { number: number; url: string }
+  /** The approved plan changed nothing in the repository and the job ended with its receipt alone. */
+  noChange?: boolean
   error?: string
   buildStarted?: number
   createdAt: number
@@ -1259,7 +1263,7 @@ export function apply(ctx: Context): void {
       f.dirty ? `Uncommitted changes left in the checkout:\n\`\`\`\n${f.dirty.slice(0, 2000)}\n\`\`\`` : '',
       `## Time and cost\n${f.minutes} minutes building; ${f.cost} for the whole job.${split ? `\n\n${split}` : ''}${j.counts ? `\n\n${countsLine(j.counts)}` : ''}\n\n${mapStatusLine(codeMap.enabled, j.mapStats)}`,
       `## Branch\n${a.branch}`,
-      `## Pull request\n${j.pr ? j.pr.url : partial ? 'not opened' : 'opening...'}`,
+      `## Pull request\n${j.pr ? j.pr.url : partial ? 'not opened' : j.noChange ? 'none: the approved plan changes nothing in the repository, so there was nothing to push' : 'opening...'}`,
       `## Audit log\nServer: Dan's jarvis-alfred/jobs/${j.id}/audit.log (Alfred's tool calls) and alfred-gate's audit.log (model calls, pushes), tagged ${j.id}.`,
     ].filter(Boolean).join('\n\n')
   }
@@ -1276,10 +1280,25 @@ export function apply(ctx: Context): void {
     fileJob(j, `stopped: ${why}`)
   }
 
+  /** The plan said "no repository changes" and none were committed: done, with nothing to push. */
+  async function finishNoChange(j: Job, f: Facts): Promise<void> {
+    j.noChange = true
+    j.receipt = receiptText(j, f, undefined)
+    writeFileSync(join(dirOf(j.id), 'receipt.md'), j.receipt)
+    audit(j.id, { event: 'done.no_change', ...(f.dirty ? { dirty: true } : {}) })
+    emit(j, { kind: 'receipt', text: j.receipt, noChange: true })
+    fileJob(j, 'finished: the plan changes nothing in the repository, so nothing was pushed')
+    setState(j, 'done', 'finished with no repository changes, as the plan said')
+  }
+
   async function finish(j: Job, plan: string): Promise<void> {
     const a = j.approval!
     let f = await facts(j)
-    if (!f.commits) return stopWithPartial(j, 'no changes were committed on the branch')
+    if (!f.commits) {
+      // A measurement or investigation whose approved plan changes no files ends with its receipt.
+      if (planChangesNothing(plan)) return finishNoChange(j, f)
+      return stopWithPartial(j, 'no changes were committed on the branch')
+    }
     setState(j, 'pushing', `pushing ${a.branch}`)
     const bundle = join(dirOf(j.id), 'out.bundle')
     const planB64 = Buffer.from(plan, 'utf8').toString('base64')
