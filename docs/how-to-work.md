@@ -19,7 +19,9 @@ that catch it going wrong.
   has no tools, gets two lines of its own instead (facts only from the task, gaps in brackets).
 - Alfred and Jeeves: not yet. Alfred's prompt is in his image (a separate PR).
 
-`JARVIS_HOWTOWORK=0` (or `off`) leaves the rules out for both Dan and helpers. Turning them on or
+The rules are OFF by default on the server: compose sets `JARVIS_HOWTOWORK=0`, because stage 2's
+eval (13 Dec 2026) showed no gain (rules off: 10 of 11 scored cases passed, rules on: 10-11 of 11;
+c37 flaps either way). `JARVIS_HOWTOWORK=1` turns them on for both Dan and helpers. Turning them on or
 off takes a relay restart. The section is separate from the persona, so adding it doesn't start a
 fresh conversation.
 
