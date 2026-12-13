@@ -23,7 +23,7 @@ anyhow = "1"
 uuid = { version = "1", features = ["v4"] }
 # Dan's folder on the PC and on the phone: path guard, approvals, audit log. Tested on its own.
 dan-files = { path = "../dan-files" }
-# "Let Dan use this PC": how Windows-MCP is installed and started (docs/pc-control.md). Tested on its own.
+# "Let Dan use this PC": the wall around agent-desktop (docs/pc-control.md). Tested on its own.
 dan-desk = { path = "../dan-desk" }
 
 # The floating orb only: Win+Shift+J and one copy per PC. The phone build has neither.

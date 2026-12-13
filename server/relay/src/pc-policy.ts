@@ -1,56 +1,78 @@
 /**
- * Rules for Dan's hands on the PC (Windows-MCP, docs/pc-control.md): what a
- * Windows-MCP Snapshot says is on screen, which apps Dan may touch, and which
- * clicks, typing and keys need a fresh yes on the orb even inside a session.
+ * Rules for Dan's hands on the PC (agent-desktop, docs/pc-control.md): which
+ * apps Dan may touch, what the PC's trimmed answers say is on screen, and which
+ * clicks and typing need a fresh yes on the orb even inside a session.
  * Pure functions, no DSH imports, so they are unit tested directly
- * (test/pc-policy.test.mjs). Written against Windows-MCP 0.9.1's text format.
+ * (test/pc-policy.test.mjs). Written against agent-desktop 1.4.1 as the PC's
+ * guard (app/dan-desk) trims it.
  *
- * The PC adds its own walls before any of this: Windows-MCP runs with only the
- * phase-1 tools, and the processes in PC_HIDDEN_PROCESSES are left out of its
- * UI Automation tree altogether, so they never get a label Dan could click.
+ * The PC adds its own wall before any of this (dan-desk Guard): only the listed
+ * tools and arguments, never headed input, never the processes in
+ * PC_HIDDEN_PROCESSES, and refs and window ids only from its own answers.
  */
 
-/** One element from a Snapshot's UI tree, with the window it sits in. */
-export interface PcElement {
-  /** Windows-MCP's label for this snapshot (Click/Type take it). */
-  label: number
-  x: number
-  y: number
-  /** Control type, lower case: button, edit, menuitem, document... */
-  ctrl: string
-  name: string
-  /** The innermost window (a dialog has its own). */
-  window: string
-  /** The top-level window it belongs to. */
-  top: string
-  password: boolean
+/** An app Dan may use: the name Dan and the card use, how to start it, and its process names. */
+export interface PcApp { name: string; launch: string; processes: string[] }
+
+/** One window from the PC's window list (hidden apps already dropped by the PC). */
+export interface PcWindow {
+  id: string
+  /** Process name, e.g. notepad.exe. */
+  process: string
+  title: string
   focused: boolean
+  area: number
+}
+
+/** One element from a snapshot, flattened by the PC. */
+export interface PcElement {
+  /** agent-desktop's ref, `@<snapshot>:e<N>`; only elements with one can be acted on. */
+  ref?: string
+  role: string
+  name: string
   value?: string
+  actions: string[]
+  states: string[]
+  depth: number
 }
 
 export interface PcSnapshot {
-  focused: string | undefined
-  windows: string[]
+  snapshot: string
+  window: string
+  process: string
   elements: PcElement[]
-  truncated: boolean
+  complete: boolean
 }
 
-/** Apps Dan may use in phase 1 (Start Menu names). JARVIS_PC_APPS replaces the list. */
-export const DEFAULT_PC_APPS = ['Notepad', 'Calculator', 'Paint', 'Sticky Notes'] as const
+/** Apps agent-desktop knows how to start, by the name Dan uses. */
+export const KNOWN_PC_APPS: readonly PcApp[] = [
+  { name: 'Notepad', launch: 'notepad', processes: ['notepad.exe'] },
+  { name: 'Calculator', launch: 'calc', processes: ['calculatorapp.exe', 'calc.exe', 'win32calc.exe'] },
+  { name: 'Paint', launch: 'mspaint', processes: ['mspaint.exe'] },
+  { name: 'WordPad', launch: 'write', processes: ['wordpad.exe'] },
+]
+
+/** Apps Dan may use in phase 1. JARVIS_PC_APPS replaces the list. */
+export const DEFAULT_PC_APPS = ['Notepad', 'Calculator', 'Paint'] as const
 
 /**
- * Processes the PC hides from Windows-MCP (WINDOWS_MCP_EXCLUDE_PROCESSES, set by the app):
- * Dan's own app (he must never click his own cards), shells, system tools, browsers and
- * password managers. Listed here too so the docs and the tests name one list.
+ * Processes the PC never shows or touches (app/dan-desk HIDDEN_PROCESSES, the same list):
+ * Dan's own app (he must never click his own cards), shells, system tools, File Explorer,
+ * browsers and password managers.
  */
 export const PC_HIDDEN_PROCESSES = [
-  'dan.exe', 'jarvis.exe', 'msedgewebview2.exe',
-  'cmd.exe', 'powershell.exe', 'pwsh.exe', 'WindowsTerminal.exe', 'OpenConsole.exe', 'conhost.exe', 'wsl.exe', 'bash.exe',
-  'regedit.exe', 'mmc.exe', 'Taskmgr.exe', 'SecHealthUI.exe', 'SystemSettings.exe', 'control.exe', 'msconfig.exe', 'UserAccountControlSettings.exe',
+  'dan.exe', 'jarvis.exe', 'msedgewebview2.exe', 'agent-desktop.exe',
+  'cmd.exe', 'powershell.exe', 'pwsh.exe', 'windowsterminal.exe', 'openconsole.exe', 'conhost.exe', 'wsl.exe', 'bash.exe',
+  'explorer.exe', 'regedit.exe', 'mmc.exe', 'taskmgr.exe', 'sechealthui.exe', 'systemsettings.exe', 'control.exe', 'msconfig.exe',
+  'useraccountcontrolsettings.exe', 'consent.exe', 'credentialuibroker.exe', 'logonui.exe', 'lockapp.exe', 'mstsc.exe',
+  'searchhost.exe', 'startmenuexperiencehost.exe', 'shellexperiencehost.exe',
   'chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'opera.exe', 'vivaldi.exe',
-  '1Password.exe', 'Bitwarden.exe', 'KeePass.exe', 'KeePassXC.exe', 'Dashlane.exe', 'LastPass.exe',
-  'Tailscale-IPN.exe', 'tailscale-ipn.exe',
+  '1password.exe', 'bitwarden.exe', 'keepass.exe', 'keepassxc.exe', 'dashlane.exe', 'lastpass.exe',
+  'tailscale-ipn.exe', 'tailscale.exe',
 ] as const
+
+const HIDDEN = new Set<string>(PC_HIDDEN_PROCESSES)
+const PLAIN = /^[A-Za-z0-9 ._-]{1,64}$/
 
 /** Window titles of dialogs where every action asks first (file pickers, confirmations). */
 const DIALOG_TITLES = /^(save|save as|open|browse|select|choose|print|page setup|replace|confirm|delete|warning|security|user account control|properties|options|settings|export|import|upload|download)\b/i
@@ -58,54 +80,116 @@ const DIALOG_TITLES = /^(save|save as|open|browse|select|choose|print|page setup
 /** Element names whose click always asks first. */
 const RISKY_NAME = /\b(send|buy|pay|purchase|order|checkout|delete|remove|erase|clear all|sign ?in|log ?in|sign ?out|log ?out|submit|install|uninstall|update|allow|confirm|accept|agree|ok|yes|save|save as|open|browse|upload|download|share|publish|post|print|format (?:disk|drive)|reset|empty|discard|don'?t save|replace|overwrite|run|exit|close|quit|move to|copy to|rename)\b/i
 
-/** Keys Dan may press inside a session without another card. */
-export const SAFE_KEYS = new Set([
-  'enter', 'tab', 'shift+tab', 'escape', 'esc', 'backspace', 'delete', 'space',
-  'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown',
-  'ctrl+home', 'ctrl+end', 'shift+up', 'shift+down', 'shift+left', 'shift+right', 'shift+home', 'shift+end',
-  'ctrl+left', 'ctrl+right',
-  'ctrl+a', 'ctrl+c', 'ctrl+x', 'ctrl+v', 'ctrl+z', 'ctrl+y', 'ctrl+b', 'ctrl+i', 'ctrl+u', 'ctrl+f', 'ctrl+n',
-  'ctrl+plus', 'ctrl+minus', 'ctrl+0', 'f3',
-])
-
-/** Keys that ask first (they can save, print, close or open files). */
-export const CARD_KEYS = new Set(['ctrl+s', 'ctrl+shift+s', 'ctrl+o', 'ctrl+p', 'ctrl+w', 'alt+f4', 'f12', 'ctrl+h'])
-
-/** Never, even with a card: they leave the session's app or reach the system. */
-const NEVER_KEY = /(^|\+)(win|meta|super|cmd)(\+|$)|ctrl\+alt|ctrl\+shift\+esc|alt\+tab|alt\+esc|ctrl\+esc|^alt$|^f10$/i
-
-export type KeyVerdict = { ok: true; card: boolean; key: string } | { ok: false; reason: string }
-
-/** Normalise a shortcut ("Ctrl + S" -> "ctrl+s") and say whether Dan may press it. */
-export function checkKey(raw: string): KeyVerdict {
-  const key = raw.toLowerCase().replace(/\s+/g, '').replace(/control/g, 'ctrl').replace(/return/g, 'enter')
-  if (key === '' || key.length > 30) return { ok: false, reason: 'no key given' }
-  if (NEVER_KEY.test(key)) return { ok: false, reason: `${raw} could leave the app or reach Windows itself, so it is never allowed` }
-  if (SAFE_KEYS.has(key)) return { ok: true, card: false, key }
-  if (CARD_KEYS.has(key)) return { ok: true, card: true, key }
-  if (/^[a-z0-9]$/.test(key) || /^shift\+[a-z0-9]$/.test(key)) return { ok: true, card: false, key }
-  return { ok: false, reason: `${raw} is not on the list of keys Dan may press` }
+function hiddenProcess(p: string): boolean {
+  const x = p.trim().toLowerCase()
+  return HIDDEN.has(x.endsWith('.exe') ? x : `${x}.exe`)
 }
 
-/** The apps Dan may use: JARVIS_PC_APPS (comma separated) or the default list. */
-export function pcApps(raw: string | undefined): string[] {
-  const list = (raw ?? '').split(',').map(s => s.trim()).filter(s => s !== '' && s.length <= 60)
-  return list.length > 0 ? list : [...DEFAULT_PC_APPS]
-}
-
-/** Which allowed app a top-level window title belongs to ("Untitled - Notepad" -> Notepad). */
-export function appOf(title: string, apps: readonly string[]): string | undefined {
-  const t = title.trim().toLowerCase()
-  for (const app of apps) {
-    const a = app.toLowerCase()
-    if (t === a || t.endsWith(` - ${a}`) || t.endsWith(` – ${a}`) || t.startsWith(`${a} - `) || t.startsWith(`${a} – `)) return app
+/**
+ * The apps Dan may use, from JARVIS_PC_APPS (comma separated): a known name ("Notepad"),
+ * or "Name=launch:process.exe|other.exe" for another app. Hidden processes and odd names
+ * are dropped. Empty or nothing usable means the default list.
+ */
+export function pcApps(raw: string | undefined): PcApp[] {
+  const out: PcApp[] = []
+  for (const part of (raw ?? '').split(',').map(s => s.trim()).filter(Boolean)) {
+    const custom = /^([^=]{1,40})=([^:]{1,64}):(.{1,200})$/.exec(part)
+    if (custom !== null) {
+      const [name, launch, procs] = [custom[1]!.trim(), custom[2]!.trim(), custom[3]!]
+      const processes = procs.split('|').map(p => p.trim().toLowerCase()).filter(p => PLAIN.test(p) && p.endsWith('.exe'))
+      if (PLAIN.test(name) && PLAIN.test(launch) && !hiddenProcess(launch) && processes.length > 0 && !processes.some(hiddenProcess)) {
+        out.push({ name, launch, processes })
+      }
+      continue
+    }
+    const known = KNOWN_PC_APPS.find(a => a.name.toLowerCase() === part.toLowerCase())
+    if (known !== undefined) out.push({ ...known, processes: [...known.processes] })
   }
-  return undefined
+  if (out.length > 0) return out
+  return DEFAULT_PC_APPS.map(n => { const k = KNOWN_PC_APPS.find(a => a.name === n)!; return { ...k, processes: [...k.processes] } })
 }
 
-/** True for dialog windows where every action asks first. */
-export function isDialog(title: string): boolean {
-  return DIALOG_TITLES.test(title.trim())
+/** Which allowed app a process belongs to. */
+export function appOfProcess(process: string, apps: readonly PcApp[]): PcApp | undefined {
+  const p = process.trim().toLowerCase()
+  if (hiddenProcess(p)) return undefined
+  return apps.find(a => a.processes.includes(p))
+}
+
+/** An answer from the PC: agent-desktop's trimmed JSON, or an error. */
+export type PcReply = { ok: true; data: Record<string, unknown> } | { ok: false; code: string; message: string; retry?: string }
+
+/** Read one `pc.result` text (the PC's trimmed agent-desktop answer). */
+export function readReply(text: string | undefined): PcReply {
+  if (text === undefined || text.trim() === '') return { ok: false, code: 'EMPTY', message: 'the PC gave no answer' }
+  let v: unknown
+  try { v = JSON.parse(text) } catch { return { ok: false, code: 'REFUSED', message: text.slice(0, 300) } }
+  if (typeof v !== 'object' || v === null) return { ok: false, code: 'BAD', message: 'the PC\'s answer was not an object' }
+  const o = v as Record<string, unknown>
+  if (o.ok === true) return { ok: true, data: o }
+  const e = (typeof o.error === 'object' && o.error !== null ? o.error : {}) as Record<string, unknown>
+  return {
+    ok: false,
+    code: typeof e.code === 'string' ? e.code : 'FAILED',
+    message: typeof e.message === 'string' ? e.message.slice(0, 300) : 'it failed',
+    ...(typeof e.retry === 'string' ? { retry: e.retry } : {}),
+  }
+}
+
+const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '')
+const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 12) : [])
+
+/** The PC's window list (`desktop_list_windows`, trimmed by the PC). */
+export function parseWindows(data: Record<string, unknown>): PcWindow[] {
+  const list = Array.isArray(data.windows) ? data.windows : []
+  const out: PcWindow[] = []
+  for (const w of list.slice(0, 80)) {
+    if (typeof w !== 'object' || w === null) continue
+    const o = w as Record<string, unknown>
+    const id = str(o.id, 40)
+    const process = str(o.app, 64)
+    if (id === '' || process === '' || hiddenProcess(process)) continue
+    const b = (typeof o.bounds === 'object' && o.bounds !== null ? o.bounds : {}) as Record<string, unknown>
+    const area = (typeof b.width === 'number' ? b.width : 0) * (typeof b.height === 'number' ? b.height : 0)
+    out.push({ id, process, title: str(o.title, 200), focused: o.focused === true, area })
+  }
+  return out
+}
+
+/** A snapshot from the PC (`desktop_snapshot`, flattened by the PC). */
+export function parseSnapshot(data: Record<string, unknown>): PcSnapshot {
+  const elements: PcElement[] = []
+  for (const e of (Array.isArray(data.elements) ? data.elements : []).slice(0, 2_000)) {
+    if (typeof e !== 'object' || e === null) continue
+    const o = e as Record<string, unknown>
+    const ref = str(o.ref, 60)
+    elements.push({
+      ...(/^@[a-z0-9]{1,40}:e\d{1,6}$/i.test(ref) ? { ref } : {}),
+      role: str(o.role, 40) || 'element',
+      name: str(o.name, 120),
+      ...(typeof o.value === 'string' ? { value: o.value.slice(0, 200) } : {}),
+      actions: strs(o.actions),
+      states: strs(o.states),
+      depth: typeof o.d === 'number' ? o.d : 0,
+    })
+  }
+  return { snapshot: str(data.snapshot, 40), window: str(data.window, 40), process: str(data.app, 64), elements, complete: data.complete !== false }
+}
+
+/**
+ * Which windows of an app are dialogs: a title like Save As / Open / Print, or any window of
+ * the app that is not its largest (a prompt in front of the main window).
+ */
+export function dialogIds(windows: readonly PcWindow[]): Set<string> {
+  const out = new Set<string>()
+  const byProcess = new Map<string, PcWindow[]>()
+  for (const w of windows) byProcess.set(w.process, [...(byProcess.get(w.process) ?? []), w])
+  for (const list of byProcess.values()) {
+    const main = list.reduce((a, b) => (b.area > a.area ? b : a))
+    for (const w of list) if (w !== main || DIALOG_TITLES.test(w.title.trim())) out.add(w.id)
+  }
+  for (const w of windows) if (DIALOG_TITLES.test(w.title.trim())) out.add(w.id)
+  return out
 }
 
 /** True for a name whose click asks first. */
@@ -113,141 +197,79 @@ export function isRiskyName(name: string): boolean {
   return RISKY_NAME.test(name)
 }
 
-/** The first data row's Name column of a tabulate "simple" table that follows `heading`. */
-function tableNames(text: string, heading: string): string[] {
-  const at = text.indexOf(`${heading}\n`)
-  if (at < 0) return []
-  const all = text.slice(at + heading.length + 1).split('\n')
-  // The table ends at the first blank line ("No active window found" is no table at all).
-  const end = all.findIndex(l => l.trim() === '')
-  const lines = end < 0 ? all : all.slice(0, end)
-  const dash = lines.findIndex(l => /^-{2,}/.test(l.trim()))
-  if (dash < 0) return []
-  // The Name column is as wide as its run of dashes.
-  const width = (/^-+/.exec(lines[dash]!.trimStart())?.[0].length) ?? 0
-  const names: string[] = []
-  for (const line of lines.slice(dash + 1)) {
-    if (line.trim() === '') break
-    names.push(line.slice(0, width).trim())
-  }
-  return names
+/** A password field, as UI Automation marks it. */
+export function isPassword(el: PcElement): boolean {
+  return /password/i.test(el.role) || el.states.some(s => /^(protected|password)$/i.test(s))
 }
 
-const ELEMENT = /\[#(\d+)\] \((-?\d+),(-?\d+)\) (\S+) "(.*?)"  \[action: [^\]]*\](.*)$/
-const WINDOW = /window "(.*)"\s*$/
+/** One element in one window. */
+export interface Found { el: PcElement; window: PcWindow; snap: PcSnapshot }
 
-/** Read a Windows-MCP Snapshot's text. */
-export function parseSnapshot(text: string): PcSnapshot {
-  const focusedRow = tableNames(text, 'Focused Window:')[0]
-  const windows = tableNames(text, 'Opened Windows:')
-  const elements: PcElement[] = []
-  const treeAt = text.indexOf('UI Tree:\n')
-  // Windows by indent: an element belongs to the nearest window above it with a smaller indent.
-  const stack: Array<{ indent: number; name: string }> = []
-  if (treeAt >= 0) {
-    for (const line of text.slice(treeAt + 9).split('\n')) {
-      const indent = line.search(/[^ │├└─]/)
-      const win = WINDOW.exec(line)
-      if (win !== null && !ELEMENT.test(line)) {
-        while (stack.length > 0 && stack[stack.length - 1]!.indent >= indent) stack.pop()
-        stack.push({ indent, name: win[1]! })
-        continue
-      }
-      const m = ELEMENT.exec(line)
-      if (m === null) continue
-      while (stack.length > 0 && stack[stack.length - 1]!.indent >= indent) stack.pop()
-      const meta = m[6] ?? ''
-      const value = /\[value:"(.*?)"\]/.exec(meta)?.[1]
-      elements.push({
-        label: Number(m[1]), x: Number(m[2]), y: Number(m[3]), ctrl: m[4]!.toLowerCase(), name: m[5]!,
-        window: stack[stack.length - 1]?.name ?? '', top: stack[0]?.name ?? '',
-        password: meta.includes('[password]'), focused: meta.includes('[focused]'),
-        ...(value === undefined ? {} : { value }),
-      })
-    }
-  }
-  return {
-    focused: focusedRow === undefined || focusedRow === '' ? undefined : focusedRow,
-    windows,
-    elements,
-    truncated: text.includes('[truncated:'),
-  }
-}
-
-export type FindResult = { ok: true; element: PcElement } | { ok: false; reason: string }
+export type FindResult = { ok: true; found: Found } | { ok: false; reason: string }
 
 /**
- * Find an element by its name in an allowed window: an exact name first, then one that
- * contains the words. `control` narrows it (button, edit, menuitem...). More than one
- * match is refused with the choices, never guessed.
+ * Find an element by name among the snapshots of the session's windows: an exact name first,
+ * then one containing the words, only elements with a ref and not disabled. `role` narrows it
+ * (button, menuitem, textfield...). More than one match is refused with the choices, never guessed.
  */
-export function findElement(snap: PcSnapshot, name: string, apps: readonly string[], control?: string): FindResult {
+export function findElement(views: readonly { window: PcWindow; snap: PcSnapshot }[], name: string, role?: string): FindResult {
   const want = name.trim().toLowerCase()
   if (want === '') return { ok: false, reason: 'no element name given' }
-  const allowed = snap.elements.filter(e => appOf(e.top, apps) !== undefined)
-  const typed = control === undefined || control.trim() === '' ? allowed : allowed.filter(e => e.ctrl === control.trim().toLowerCase())
-  const exact = typed.filter(e => e.name.trim().toLowerCase() === want)
-  const pool = exact.length > 0 ? exact : typed.filter(e => e.name.toLowerCase().includes(want))
-  if (pool.length === 1) return { ok: true, element: pool[0]! }
-  // Prefer the focused window when the name is in more than one.
-  const inFocus = pool.filter(e => e.top === snap.focused || e.window === snap.focused)
-  if (inFocus.length === 1) return { ok: true, element: inFocus[0]! }
-  if (pool.length === 0) {
-    const elsewhere = snap.elements.some(e => e.name.toLowerCase().includes(want))
-    return { ok: false, reason: elsewhere ? `"${name}" is only in a window Dan may not use` : `no element called "${name}" is on screen` }
-  }
-  const choices = pool.slice(0, 6).map(e => `${e.ctrl} "${e.name}" in ${e.window}`).join('; ')
-  return { ok: false, reason: `more than one element matches "${name}": ${choices}. Name it exactly, or give its control type` }
+  const all: Found[] = views.flatMap(v => v.snap.elements.filter(e => e.ref !== undefined).map(el => ({ el, window: v.window, snap: v.snap })))
+  const typed = role === undefined || role.trim() === '' ? all : all.filter(f => f.el.role.toLowerCase() === role.trim().toLowerCase())
+  const exact = typed.filter(f => f.el.name.trim().toLowerCase() === want)
+  let pool = exact.length > 0 ? exact : typed.filter(f => f.el.name.toLowerCase().includes(want))
+  const enabled = pool.filter(f => !f.el.states.includes('disabled'))
+  if (enabled.length > 0) pool = enabled
+  if (pool.length === 1) return { ok: true, found: pool[0]! }
+  if (pool.length === 0) return { ok: false, reason: `no element called "${name}" is in ${views.map(v => v.window.title || v.window.process).join(' or ') || 'the session\'s windows'}` }
+  const choices = pool.slice(0, 6).map(f => `${f.el.role} "${f.el.name}" in ${f.window.title}`).join('; ')
+  return { ok: false, reason: `more than one element matches "${name}": ${choices}. Name it exactly, or give its role` }
+}
+
+/** The agent-desktop tool a click becomes: the element's own action, headless. */
+export function clickTool(el: PcElement, double: boolean): string {
+  const has = (a: string) => el.actions.some(x => x.toLowerCase() === a)
+  if (double) return 'desktop_double_click'
+  if (has('click') || has('invoke')) return 'desktop_click'
+  if (has('toggle')) return 'desktop_toggle'
+  if (has('expand') && el.states.includes('collapsed')) return 'desktop_expand'
+  if (has('collapse') && el.states.includes('expanded')) return 'desktop_collapse'
+  if (has('expand')) return 'desktop_expand'
+  return 'desktop_click'
 }
 
 /** Why this action needs a fresh card even inside a session, or undefined. */
-export function actionCardReason(kind: 'click' | 'type', el: PcElement): string | undefined {
-  if (isDialog(el.window)) return `it is in the "${el.window}" dialog`
-  if (kind === 'type' && el.password) return 'it is a password field'
-  if (kind === 'click' && isRiskyName(el.name)) return `"${el.name}" can save, send, delete or open something`
+export function actionCardReason(kind: 'click' | 'type', f: Found, dialogs: ReadonlySet<string>): string | undefined {
+  if (dialogs.has(f.window.id)) return `it is in the "${f.window.title}" dialog`
+  if (kind === 'type' && isPassword(f.el)) return 'it is a password field'
+  if (kind === 'click' && isRiskyName(f.el.name)) return `"${f.el.name}" can save, send, delete or open something`
   return undefined
 }
 
-/** A short view of the screen for Dan: the focused window's elements, the others by title. */
-export function describeScreen(snap: PcSnapshot, apps: readonly string[], max = 80): string {
-  const focusApp = snap.focused === undefined ? undefined : appOf(snap.focused, apps)
-  const lines: string[] = []
-  lines.push(snap.focused === undefined
-    ? 'Focused window: none Dan may see.'
-    : focusApp === undefined ? 'Focused window: an app Dan may not use.' : `Focused window: ${snap.focused} (${focusApp})`)
-  const shown = snap.elements.filter(e => focusApp !== undefined && appOf(e.top, apps) === focusApp)
-  if (shown.length > 0) {
-    lines.push('Elements (name them to pc_click / pc_type):')
-    for (const e of shown.slice(0, max)) {
-      const bits = [`${e.ctrl} "${e.name}"`]
-      if (e.window !== e.top) bits.push(`in ${e.window}`)
-      if (e.focused) bits.push('[focused]')
-      if (e.password) bits.push('[password]')
-      if (e.value !== undefined && !e.password) bits.push(`value: "${e.value.slice(0, 200)}"`)
-      lines.push(`- ${bits.join(' ')}`)
-    }
-    if (shown.length > max) lines.push(`… and ${shown.length - max} more.`)
+/** A short view of one window for Dan: its elements by name, with what can be done to them. */
+export function describeWindow(window: PcWindow, snap: PcSnapshot, app: string, dialog: boolean, max = 80): string {
+  const lines = [`${dialog ? 'Dialog' : 'Window'}: ${window.title} (${app})`]
+  const shown = snap.elements.filter(e => e.ref !== undefined || e.name !== '')
+  for (const e of shown.slice(0, max)) {
+    const bits = [`${'  '.repeat(Math.min(e.depth, 6))}- ${e.role}${e.name === '' ? '' : ` "${e.name}"`}`]
+    if (e.value !== undefined && !isPassword(e)) bits.push(`value: "${e.value}"`)
+    if (isPassword(e)) bits.push('[password]')
+    const states = e.states.filter(s => ['disabled', 'checked', 'selected', 'expanded', 'collapsed', 'focused'].includes(s))
+    if (states.length > 0) bits.push(`[${states.join(', ')}]`)
+    if (e.ref === undefined) bits.push('(text)')
+    lines.push(bits.join(' '))
   }
-  // Other windows: titles only for apps Dan may use (a mail or document title can be private).
-  const others = snap.windows.filter(w => w !== snap.focused)
-  const mine = others.filter(w => appOf(w, apps) !== undefined).slice(0, 12)
-  const rest = others.length - others.filter(w => appOf(w, apps) !== undefined).length
-  if (mine.length > 0 || rest > 0) {
-    lines.push(`Other windows: ${[...mine, ...(rest > 0 ? [`${rest} other window${rest === 1 ? '' : 's'} Dan may not use`] : [])].join('; ')}`)
-  }
-  if (snap.truncated) lines.push('(The screen has more elements than were read.)')
+  if (shown.length > max) lines.push(`… and ${shown.length - max} more.`)
+  if (!snap.complete) lines.push('(The window has more elements than were read.)')
   return lines.join('\n')
 }
 
-/** Windows-MCP's answers that mean the user has the desktop (takeover or a refused consent). */
-export function userTookOver(text: string): boolean {
-  return /\bUSER_CONTROL\b|\bCONTROL_DENIED\b/.test(text)
-}
-
-/** A pc.control frame's address must be plain http to a tailnet (100.64/10) address on a high port. */
-export function checkPcUrl(raw: string): boolean {
-  const m = /^http:\/\/100\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{4,5})\/mcp$/.exec(raw)
-  if (m === null) return false
-  const [b, c, d, port] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]
-  return b >= 64 && b <= 127 && c <= 255 && d <= 255 && port >= 1024 && port <= 65535
+/** Other windows for Dan: titles only for apps he may use (a mail or document title can be private). */
+export function describeOthers(windows: readonly PcWindow[], apps: readonly PcApp[], hiddenCount: number): string {
+  const mine = windows.filter(w => appOfProcess(w.process, apps) !== undefined)
+  const rest = windows.length - mine.length + hiddenCount
+  const parts = mine.slice(0, 12).map(w => `${w.title} (${appOfProcess(w.process, apps)!.name})`)
+  if (rest > 0) parts.push(`${rest} other window${rest === 1 ? '' : 's'} Dan may not use`)
+  return parts.length === 0 ? 'No windows are open.' : `Open windows: ${parts.join('; ')}`
 }

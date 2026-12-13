@@ -1,9 +1,10 @@
 [package]
 name = "dan-desk"
 version = "0.1.0"
-description = "Dan's hands on the PC: how the app starts Windows-MCP (pinned 0.9.1) for the server over Tailscale"
+description = "Dan's hands on the PC: the PC-side wall around agent-desktop (pinned 1.4.1), tested anywhere"
 edition = "2021"
 publish = false
 
 [dependencies]
 serde_json = "1"
+sha2 = "0.10"

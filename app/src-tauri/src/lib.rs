@@ -883,6 +883,12 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             tauri::async_runtime::spawn(async move { handle_desk_command(&app2, &frame).await });
             return;
         }
+        #[cfg(desktop)]
+        "pc.call" => {
+            // One step of Dan's on this PC: checked by dan_desk::Guard, run by agent-desktop (pc_control.rs).
+            pc_control::on_call(app, &frame);
+            return;
+        }
         "fs.command" => {
             // Dan's folder: checked and run on this device, PC or phone (files.rs and the dan-files crate).
             files::on_command(app, frame);
@@ -901,7 +907,7 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             set_status(app, "online");
             send_frame(app, hello_frame(option_env!("DAN_BUILD"), option_env!("DAN_COMMIT"), cfg!(desktop)));
             errlog::link_up(app);
-            // Desktop control that is on: the brain gets its address and key again (pc_control.rs).
+            // Desktop control that is on: the brain is told again (pc_control.rs).
             #[cfg(desktop)]
             pc_control::on_link_ready(app);
         }

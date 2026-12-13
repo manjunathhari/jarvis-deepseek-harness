@@ -232,6 +232,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
     let approvals = approval.clone();
     let says_per_minute = config.says_per_minute;
     let device_name = device.to_string();
+    let is_phone = device_name.starts_with("phone");
     let to_brain = async move {
         let mut recent_says: std::collections::VecDeque<Instant> = Default::default();
         let mut recent_reports: std::collections::VecDeque<Instant> = Default::default();
@@ -280,7 +281,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                     }
                 }
                 ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::RemindersSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet | ClientFrame::TrayDo | ClientFrame::RailOpen | ClientFrame::NotifyAck | ClientFrame::ClientHello => {}
-                ClientFrame::PcControl => {
+                ClientFrame::PcControl | ClientFrame::PcResult => {
                     // Desktop control is the PC's own switch; a phone never sends it.
                     if device_name.starts_with("phone") {
                         let _ = refuse_tx.send(refusal("only the PC turns desktop control on or off")).await;
@@ -324,7 +325,11 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                         Ok(ServerFrame::ApprovalClosed { approval_id }) => {
                             approval.lock().await.closed(&approval_id);
                         }
-                        Ok(ServerFrame::Other) => {}
+                        Ok(ServerFrame::PcCall) if is_phone => {
+                            warn!("dropped a pc.call meant for a phone");
+                            continue;
+                        }
+                        Ok(ServerFrame::PcCall | ServerFrame::Other) => {}
                         Err(reason) => {
                             warn!(%reason, "dropped a frame from the brain");
                             continue;

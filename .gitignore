@@ -23,3 +23,4 @@ app/android/awake-test/build/
 app/android/awake-test/.gradle/
 app/android/awake-test/.kotlin/
 app/dan-desk/target/
+app/dan-desk/bin/

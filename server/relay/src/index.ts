@@ -115,8 +115,7 @@ import { registerHistoryTools } from './history.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 import { LIST_OPEN_LINE, Listing, NOTED_MARK, VOICE_TURN_RULES, finishNow, readBackRequest } from './listing.js'
 import { railFrame, railOpen, type RailOpenPanel } from './rail.js'
-import { McpClient } from './mcp.js'
-import { PcHands, auditFile } from './pc-control.js'
+import { PcHands, auditFile, type PcLink } from './pc-control.js'
 import { pcApps } from './pc-policy.js'
 import { PcCards, pcAsker, registerPcTools } from './pc-tools.js'
 
@@ -1139,24 +1138,46 @@ export function apply(ctx: Context): void {
   } else {
     process.stdout.write('jarvis-relay: error book off\n')
   }
-  // ── Dan's hands on the PC: Windows-MCP over Tailscale (pc-control.ts, docs/pc-control.md) ──
-  // Off with JARVIS_PC_CONTROL=off. On, nothing happens until the PC app turns it on and hands
-  // over its address and key; the cards go to the PC orb only.
+  // ── Dan's hands on the PC: agent-desktop over the PC's own link (pc-control.ts, docs/pc-control.md) ──
+  // Off with JARVIS_PC_CONTROL=off. On, nothing happens until the PC app turns it on; each step is
+  // a pc.call to that PC and its pc.result; the cards go to the PC orb only.
   const pcCards = new PcCards()
   const pcApprovalIds = new Set<string>()
   let pcDevice: string | undefined
   let pcHands: PcHands | undefined
+  // Each answer is taken only from the PC the call went to.
+  const pcWaiters = new Map<string, { ws: WebSocket; resolve: (a: { ok: boolean; text?: string; error?: string }) => void }>()
+  const pcLink: PcLink = {
+    async call(tool, args, signal) {
+      const device = [...clients.values()].find(c => isOpen(c) && !c.phone && c.device === pcDevice)
+      if (device === undefined) return { ok: false, error: 'the PC is offline' }
+      const requestId = randomUUID()
+      const answer = new Promise<{ ok: boolean; text?: string; error?: string }>((resolve) => {
+        const done = (a: { ok: boolean; text?: string; error?: string }) => { clearTimeout(timer); signal?.removeEventListener('abort', giveUp); resolve(a) }
+        const giveUp = () => { if (pcWaiters.delete(requestId)) done({ ok: false, error: 'the PC did not answer in time' }) }
+        const timer = setTimeout(giveUp, 30_000)
+        timer.unref()
+        signal?.addEventListener('abort', giveUp, { once: true })
+        pcWaiters.set(requestId, { ws: device.ws, resolve: done })
+      })
+      if (!sendTo(device, { v: 1, type: 'pc.call', requestId, tool, args })) {
+        pcWaiters.get(requestId)?.resolve({ ok: false, error: 'the PC is offline' })
+        pcWaiters.delete(requestId)
+      }
+      return await answer
+    },
+  }
   if (process.env.JARVIS_PC_CONTROL !== 'off') {
     const apps = pcApps(process.env.JARVIS_PC_APPS)
     pcHands = new PcHands({
       apps,
-      connect: link => new McpClient(link.url, { timeoutMs: 20_000, headers: { authorization: `Bearer ${link.key}` }, label: 'Windows-MCP' }),
       audit: auditFile(process.env.JARVIS_PC_AUDIT ?? join(settings.dshHome, 'jarvis-pc', 'audit.jsonl')),
       report: e => { try { errorBook?.add([{ source: 'relay', device: pcDevice ?? 'pc', ...e }]) } catch (error) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(error)}`) } },
       now: () => Date.now(),
     })
-    registerPcTools(ctx, pcHands, pcAsker(ctx, pcCards), apps)
-    process.stdout.write(`jarvis-relay: PC control ready (apps: ${apps.join(', ')}); waiting for the PC to turn it on\n`)
+    const names = apps.map(a => a.name)
+    registerPcTools(ctx, pcHands, pcAsker(ctx, pcCards), names)
+    process.stdout.write(`jarvis-relay: PC control ready (apps: ${names.join(', ')}); waiting for the PC to turn it on\n`)
   }
   // A daily check that YouTube still takes the server's cookies (cookie-check.ts, docs/video-tools.md).
   /** Dan's video tools running now: the cookie check waits for them (they share the cookies file). */
@@ -3535,9 +3556,9 @@ export function apply(ctx: Context): void {
           // Only the PC turns its desktop on or off; a phone's frame is dropped (the gate refuses it too).
           if (client.phone || pcHands === undefined) return
           if (frame.on) {
-            pcHands.attach({ url: frame.url!, key: frame.key!, version: frame.version! })
             pcDevice = client.device
-            ctx.logger.info(`jarvis-relay: PC control on (${client.device}, Windows-MCP ${frame.version})`)
+            pcHands.attach(pcLink, frame.version!)
+            ctx.logger.info(`jarvis-relay: PC control on (${client.device}, agent-desktop ${frame.version})`)
           } else {
             pcHands.detach(frame.reason ?? 'turned off on the PC')
             ctx.logger.info(`jarvis-relay: PC control off (${client.device}${frame.reason === undefined ? '' : `: ${frame.reason}`})`)
@@ -3627,6 +3648,17 @@ export function apply(ctx: Context): void {
             return
           }
           void handleRoomEvent(morning, room, client.phone ? 'phone' : 'pc', frame as RoomEvent, m => ctx.logger.warn(`jarvis-relay: ${m}`))
+          return
+        }
+        case 'pc.result': {
+          const waiter = pcWaiters.get(frame.requestId)
+          if (waiter === undefined || waiter.ws !== ws) return // only from the PC that was asked
+          pcWaiters.delete(frame.requestId)
+          waiter.resolve({
+            ok: frame.ok,
+            ...(frame.error === undefined ? {} : { error: frame.error }),
+            ...(frame.text === undefined ? {} : { text: frame.text }),
+          })
           return
         }
         case 'desk.result':

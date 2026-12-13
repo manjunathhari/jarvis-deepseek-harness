@@ -55,18 +55,18 @@ pub enum ClientFrame {
     NotifyAck,
     ClientHello,
     PcControl,
+    PcResult,
 }
 
-/// A Windows-MCP address on the tailnet: http, an address in 100.64.0.0/10, a port from 1024, path /mcp.
-fn pc_url_ok(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else { return false };
-    let Some((host, rest)) = rest.split_once(':') else { return false };
-    let Some(port) = rest.strip_suffix("/mcp") else { return false };
-    let Ok(ip) = host.parse::<std::net::Ipv4Addr>() else { return false };
-    let [a, b, _, _] = ip.octets();
-    let port_ok = port.len() <= 5 && port.bytes().all(|c| c.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|p| (1024..=65535).contains(&p));
-    a == 100 && (64..=127).contains(&b) && port_ok
-}
+/// The agent-desktop tools the brain may ask the PC to run (`pc.call`). The PC checks
+/// each again, with its arguments (app/dan-desk Guard); this list is the same.
+pub const PC_TOOLS: &[&str] = &[
+    "desktop_list_windows", "desktop_snapshot", "desktop_launch", "desktop_close_app", "desktop_click", "desktop_double_click",
+    "desktop_expand", "desktop_collapse", "desktop_toggle", "desktop_check", "desktop_uncheck", "desktop_set_value", "desktop_type",
+    "desktop_clear", "desktop_scroll", "desktop_version",
+];
+/// Longest answer text from the PC (`pc.result`), inside the 64 KB frame.
+const MAX_PC_TEXT: usize = 60 * 1024;
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
 const JEEVES_TOPICS: &[&str] = &["models", "harness", "voice", "memory", "safety"];
@@ -459,15 +459,12 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             only_keys(obj, &["v", "type", "at"])?;
             Ok(ClientFrame::Ping)
         }
-        // The PC app turned Windows-MCP on (its tailnet address and a fresh key) or off
+        // The PC app turned agent-desktop on (with its version) or off (with why)
         // (docs/pc-control.md). Only the PC may send it (main.rs refuses it from a phone).
         "pc.control" => {
-            only_keys(obj, &["v", "type", "on", "url", "key", "version", "reason"])?;
+            only_keys(obj, &["v", "type", "on", "version", "reason"])?;
             match obj.get("on").and_then(Value::as_bool) {
                 Some(false) => {
-                    if obj.contains_key("url") || obj.contains_key("key") {
-                        return Err("pc.control off carries no address or key".into());
-                    }
                     if let Some(r) = obj.get("reason") {
                         if !r.as_str().is_some_and(|s| s.len() <= 200) {
                             return Err("reason must be a short string".into());
@@ -475,22 +472,36 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
                     }
                 }
                 Some(true) => {
-                    let url = obj.get("url").and_then(Value::as_str).unwrap_or_default();
-                    if !pc_url_ok(url) {
-                        return Err("pc.control url must be http://100.64-127.x.y:port/mcp".into());
-                    }
-                    let key = obj.get("key").and_then(Value::as_str).unwrap_or_default();
-                    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
-                        return Err("pc.control key must be 64 lower-case hex digits".into());
-                    }
                     let version = obj.get("version").and_then(Value::as_str).unwrap_or_default();
                     if version.is_empty() || version.len() > 31 || !version.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)) {
                         return Err("pc.control version is not a version".into());
+                    }
+                    if obj.contains_key("reason") {
+                        return Err("pc.control on carries no reason".into());
                     }
                 }
                 None => return Err("on must be true or false".into()),
             }
             Ok(ClientFrame::PcControl)
+        }
+        // The answer to one `pc.call`: agent-desktop's answer as the PC trimmed it, or why not.
+        "pc.result" => {
+            only_keys(obj, &["v", "type", "requestId", "ok", "error", "text"])?;
+            id(obj, "requestId")?;
+            if !obj.get("ok").is_some_and(Value::is_boolean) {
+                return Err("ok must be true or false".into());
+            }
+            if let Some(e) = obj.get("error") {
+                if !e.as_str().is_some_and(|s| s.len() <= 500) {
+                    return Err("error must be a short string".into());
+                }
+            }
+            if let Some(t) = obj.get("text") {
+                if !t.as_str().is_some_and(|s| s.len() <= MAX_PC_TEXT) {
+                    return Err("text must be a string under 60 KB".into());
+                }
+            }
+            Ok(ClientFrame::PcResult)
         }
         // Stop one of Dan's helpers (or all) from its badge on the orb.
         "helper.cancel" => {
@@ -804,6 +815,8 @@ fn check_work_view(v: &Value) -> Result<(), String> {
 pub enum ServerFrame {
     ApprovalRequest { approval_id: String, expires_at_ms: u64 },
     ApprovalClosed { approval_id: String },
+    /// One step for agent-desktop on the PC: never sent to a phone (main.rs).
+    PcCall,
     Other,
 }
 
@@ -855,7 +868,7 @@ fn check_error_entries(obj: &Map<String, Value>) -> Result<(), String> {
 
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
-    "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
+    "window.open", "window.update", "window.close", "desk.command", "fs.command", "pc.call", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
     "rail", "rail.opened", "actions",
 ];
@@ -1097,6 +1110,17 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             approval_id: id(obj, "approvalId")?,
             expires_at_ms: obj.get("expiresAt").and_then(Value::as_u64).ok_or("approval.request needs expiresAt")?,
             })
+        }
+        "pc.call" => {
+            only_keys(obj, &["v", "type", "requestId", "tool", "args"])?;
+            id(obj, "requestId")?;
+            if !obj.get("tool").and_then(Value::as_str).is_some_and(|t| PC_TOOLS.contains(&t)) {
+                return Err("pc.call tool is not allowed".into());
+            }
+            if !obj.get("args").is_some_and(Value::is_object) {
+                return Err("pc.call args must be an object".into());
+            }
+            Ok(ServerFrame::PcCall)
         }
         "fs.command" => {
             only_keys(obj, &["v", "type", "requestId", "op", "args", "approvalId", "actor"])?;
@@ -1519,24 +1543,38 @@ mod tests {
 
     #[test]
     fn pc_control_frames_are_checked() {
-        let key = "a".repeat(64);
-        let on = format!(r#"{{"v":1,"type":"pc.control","on":true,"url":"http://100.101.102.103:47391/mcp","key":"{key}","version":"0.9.1"}}"#);
-        assert_eq!(check_client(&on), Ok(ClientFrame::PcControl));
+        let on = r#"{"v":1,"type":"pc.control","on":true,"version":"1.4.1"}"#;
+        assert_eq!(check_client(on), Ok(ClientFrame::PcControl));
         assert_eq!(check_client(r#"{"v":1,"type":"pc.control","on":false,"reason":"switched off"}"#), Ok(ClientFrame::PcControl));
         for bad in [
-            on.replace("100.101.102.103", "192.168.1.5"),
-            on.replace("100.101.102.103", "100.200.1.1"),
-            on.replace(":47391/mcp", ":80/mcp"),
-            on.replace("http://", "https://"),
-            on.replace(&key, "short"),
-            on.replace(&key, &"A".repeat(64)),
-            on.replace("0.9.1", "<b>"),
+            on.replace("1.4.1", "<b>"),
+            on.replace("1.4.1", ""),
             on.replace(r#""on":true"#, r#""on":"yes""#),
-            on.replace(r#""version""#, r#""extra":1,"version""#),
+            on.replace(r#""version""#, r#""url":"http://100.1.1.1:1/mcp","version""#),
+            on.replace(r#""version""#, r#""key":"aa","version""#),
+            on.replace(r#""version""#, r#""reason":"x","version""#),
         ] {
             assert!(check_client(&bad).is_err(), "{bad}");
         }
-        assert!(check_client(&format!(r#"{{"v":1,"type":"pc.control","on":false,"key":"{key}"}}"#)).is_err());
+        assert!(check_client(&format!(r#"{{"v":1,"type":"pc.control","on":false,"reason":"{}"}}"#, "x".repeat(201))).is_err());
+        // pc.result: a short error or the trimmed text, nothing else.
+        assert_eq!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":true,"text":"{\"ok\":true}"}"#), Ok(ClientFrame::PcResult));
+        assert_eq!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":false,"error":"refused on the PC"}"#), Ok(ClientFrame::PcResult));
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":true,"data":{}}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":"yes"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":true,"text":7}"#).is_err());
+        // pc.call: only the listed tools, args an object.
+        assert_eq!(check_server(r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_snapshot","args":{"window_id":"w-1"}}"#), Ok(ServerFrame::PcCall));
+        for bad in [
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_clipboard_get","args":{}}"#,
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_press","args":{"combo":"win+r"}}"#,
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_sandbox_exec","args":{}}"#,
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_launch","args":"notepad"}"#,
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_launch"}"#,
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_launch","args":{},"headed":true}"#,
+        ] {
+            assert!(check_server(bad).is_err(), "{bad}");
+        }
         let card = r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"fs_write","reason":"r","expiresAt":5,"action":{"op":"write","path":"a.md","content":"x"}}"#;
         assert_eq!(check_server(card), Ok(ServerFrame::ApprovalRequest { approval_id: "a1".into(), expires_at_ms: 5 }));
         assert!(check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5,"action":{"op":"list","path":"."}}"#).is_err());
