@@ -53,24 +53,62 @@ def main():
         if t["name"] in ("desktop_snapshot", "desktop_click", "desktop_type", "desktop_launch", "desktop_press", "desktop_scroll",
                          "desktop_list_apps", "desktop_list_windows", "desktop_set_value", "desktop_close_app", "desktop_find"):
             print("SCHEMA", t["name"], json.dumps(t.get("inputSchema"))[:1500])
-    steps = [
-        ("status", "desktop_status", {}),
-        ("apps0", "desktop_list_apps", {}),
-        ("launch", "desktop_launch", {"app": "notepad"}),
-        ("wait", None, 3),
-        ("apps1", "desktop_list_apps", {}),
-        ("windows", "desktop_list_windows", {}),
-        ("snap1", "desktop_snapshot", {"app": "notepad", "interactive": True}),
-        ("snap1c", "desktop_snapshot", {"app": "Notepad", "interactive": True, "compact": True}),
-    ]
-    results = {}
-    for label, name, args in steps:
-        if name is None:
-            time.sleep(args)
-            continue
-        r = m.tool(name, args)
+    def text(r):
+        try:
+            return r["result"]["content"][0]["text"]
+        except Exception:
+            return json.dumps(r)
+
+    def data(r):
+        try:
+            return json.loads(text(r))
+        except Exception:
+            return {}
+
+    def show(label, r, n=6000):
         results[label] = r
-        print("STEP", label, json.dumps(r)[:3000])
+        print("STEP", label, text(r)[:n])
+
+    def refs(node, out):
+        if isinstance(node, dict):
+            if node.get("ref_id"):
+                out.append((node.get("role"), node.get("name"), node["ref_id"], node.get("available_actions"), node.get("states")))
+            for c in node.get("children", []) or []:
+                refs(c, out)
+        return out
+
+    results = {}
+    show("skill", m.tool("desktop_skills_get", {"name": "desktop"}), 20000)
+    show("launch", m.tool("desktop_launch", {"app": "notepad"}))
+    time.sleep(2)
+    s1 = m.tool("desktop_snapshot", {"app": "notepad.exe", "interactive_only": True, "compact": True})
+    show("snap1", s1, 8000)
+    tree = (data(s1).get("data") or {}).get("tree")
+    r1 = refs(tree, [])
+    print("REFS1", r1[:60])
+    edit = next((r for r in r1 if r[0] in ("textfield", "document", "textarea", "edit", "text")), None)
+    print("EDIT", edit)
+    if edit:
+        show("type", m.tool("desktop_type", {"ref_id": edit[2], "text": "hello from Dan"}))
+        s2 = m.tool("desktop_snapshot", {"app": "notepad.exe", "interactive_only": True, "compact": True})
+        show("snap2", s2, 8000)
+        show("stale", m.tool("desktop_click", {"ref_id": edit[2]}))
+        show("press", m.tool("desktop_press", {"app": "notepad.exe", "combo": "ctrl+a"}))
+        show("press_win", m.tool("desktop_press", {"combo": "win+r"}))
+        show("press_altf4", m.tool("desktop_press", {"app": "notepad.exe", "combo": "alt+f4"}))
+    show("full", m.tool("desktop_snapshot", {"app": "notepad.exe", "compact": True}), 8000)
+    show("close", m.tool("desktop_close_app", {"app": "notepad.exe"}))
+    time.sleep(2)
+    show("windows", m.tool("desktop_list_windows", {}))
+    show("dialog_snap", m.tool("desktop_snapshot", {"app": "notepad.exe", "interactive_only": True, "compact": True}), 8000)
+    show("dialog_focused", m.tool("desktop_snapshot", {"app": "notepad.exe", "surface": "focused", "interactive_only": True}), 8000)
+    show("settings", m.tool("desktop_launch", {"app": "ms-settings:sound"}))
+    time.sleep(3)
+    show("windows2", m.tool("desktop_list_windows", {}))
+    show("calc", m.tool("desktop_launch", {"app": "calc"}))
+    time.sleep(3)
+    show("windows3", m.tool("desktop_list_windows", {}))
+    show("headed", m.call("tools/call", {"name": "desktop_snapshot", "arguments": {"app": "notepad.exe", "headed": True}}))
     with open(os.path.join(out, "results.json"), "w", encoding="utf-8") as f:
         json.dump(results, f, indent=1)
     m.p.stdin.close()
