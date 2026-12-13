@@ -45,8 +45,8 @@ import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
-import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
+import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
 import { SERVER_BOARD_RULES, registerServerBoard } from './server-board.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
@@ -721,8 +721,8 @@ export function apply(ctx: Context): void {
   const fileSaver = registerFileTools(ctx, fileBridge, fileApprovals)
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
   registerMemoryInfoTool(ctx)
-  registerDiskInfoTool(ctx)
   registerNetworkInfoTool(ctx)
+  registerDiskInfoTool(ctx)
 
   // ── sync between the two folders: only while both devices are connected; each device
   // runs sync steps only with its own Settings switch on (sync.ts, dan-files sync.rs).
@@ -2047,18 +2047,18 @@ export function apply(ctx: Context): void {
       text: MEMORY_INFO_RULES,
       interpolate: false,
     })
-    // Server disk: mounts and the biggest folders, its own section.
-    agentCtx.systemPrompt.section({
-      name: 'deployment:disk-info',
-      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9,
-      text: DISK_INFO_RULES,
-      interpolate: false,
-    })
     // Network info: one read-only line, its own section.
     agentCtx.systemPrompt.section({
       name: 'deployment:network-info',
-      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9.5,
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9,
       text: NETWORK_INFO_RULES,
+      interpolate: false,
+    })
+    // Server disk: mounts and the biggest folders, its own section.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:disk-info',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9.5,
+      text: DISK_INFO_RULES,
       interpolate: false,
     })
     // The Server board: the four server tools on one board.

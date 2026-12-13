@@ -49,7 +49,7 @@ function fixture(opts = {}) {
   ].join('\n') + '\n')
   const book = new ErrorBook(join(home, 'errors'), { now: () => clock.t })
   const clock = { t: T0 }
-  const registered = new Set(['sightglass_status', 'sightglass_ask', 'sightglass_propose', 'fs_read', 'fs_write', 'errors_find', 'health_check', 'lookout_search', 'device_info', 'memory_info', 'disk_info', 'network_info', 'server_board'])
+  const registered = new Set(['sightglass_status', 'sightglass_ask', 'sightglass_propose', 'fs_read', 'fs_write', 'errors_find', 'health_check', 'lookout_search', 'device_info', 'memory_info', 'network_info', 'disk_info', 'server_board'])
   const env = {
     DSH_HOME: home, OPENAI_API_KEY: SECRET, JARVIS_UPSTREAM_TOKEN: PLANTED_TOKEN, JARVIS_VIDEO: '0',
     JARVIS_MEMORY_URL: 'http://mempalace:8080', JARVIS_MEMORY_TOKEN: 'memtoken-abcdef123', ...opts.env,
