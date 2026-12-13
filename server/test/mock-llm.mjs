@@ -479,6 +479,7 @@ createServer((req, res) => {
         [/ask alfred for a developer loop job/, 'alfred_start', { request: 'a developer loop job' }],
         [/ask alfred for a key check job/, 'alfred_start', { request: 'a key check job' }],
         [/ask alfred for a verify job/, 'alfred_start', { request: 'a verify job' }],
+        [/ask alfred for a measure job/, 'alfred_start', { request: 'a measure job' }],
         [/^tell alfred (.+)/, 'alfred_say', m => ({ jobId, message: m[1] })],
         [/^show the alfred plan/, 'alfred_plan', { jobId }],
         [/^ask alfred to change the plan: (.+)/, 'alfred_revise', m => ({ jobId, comments: m[1] })],

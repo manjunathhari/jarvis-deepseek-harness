@@ -373,8 +373,8 @@ export function planTestCommands(markdown: string): string[] {
 const RESULT_CUE = /(?:\b(?:expect(?:s|ed|ing)?|prints?|printed|reports?|reported|shows?|shown|outputs?|returns?|returned|says|reads|contains?|ends? with|last line(?: is)?|should (?:be|say|print|show|read|contain)|exits? with|gives?|yields?)|=>|→)\s*[:("'“]*\s*$/i
 /** A command's first word: a program or path in lower case, or an env assignment (CI=1 npm test). */
 const FIRST_WORD = /^(?:[A-Z_][A-Z0-9_]*=\S*|[a-z_.~\/][\w.+~\/@-]*)$/
-/** First words that are results or no-ops, never a check: `exit 0`, `ok`, `true`. */
-const NOT_A_CHECK = new Set(['exit', 'true', 'false', 'ok', 'pass', 'passed', 'fail', 'failed', 'yes', 'no', 'none', 'null', 'undefined', 'error', 'done'])
+/** First words that are results, never a check: `exit 0`, `ok`, `PASS`. (`true` and `false` stay: they are real commands.) */
+const NOT_A_CHECK = new Set(['exit', 'ok', 'pass', 'passed', 'fail', 'failed', 'yes', 'no', 'none', 'null', 'undefined', 'error', 'done'])
 /** A lone file or path ("`docs/notes.md`", "`/tmp/x/REPORT.md`"), named in prose rather than run. */
 const LONE_FILE = /^(?:[\w.-]+\.[A-Za-z0-9]+|[\w.~\/-]*\/[\w.-]+\.(?:md|txt|json|jsonl|ya?ml|toml|csv|tsv|log|html?|png|jpe?g|svg|wav|mp3|db|lock|bundle|patch|diff))$/
 
