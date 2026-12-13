@@ -73,11 +73,15 @@ const FLOCK = ['/usr/bin/flock', '/bin/flock'].find(f => existsSync(f))
 const NICE = ['/usr/bin/nice', '/bin/nice'].find(f => existsSync(f))
 const IONICE = ['/usr/bin/ionice', '/bin/ionice'].find(f => existsSync(f))
 
-/** The map runs behind everything else on the box: lowest CPU priority, idle-class disk (when the tools are there). */
+/**
+ * The map gives way to Alfred's own work but is never starved: low CPU priority (nice 10) and the
+ * lowest best-effort disk class. The idle disk class (-c 3) only runs when nothing else touches the
+ * disk, which on a busy box meant a first build that never finished (j20: timed out after 300 s).
+ */
 export function lowPriority([cmd, argv]: [string, string[]], nice: string | null | undefined = NICE, ionice: string | null | undefined = IONICE): [string, string[]] {
   let out: [string, string[]] = [cmd, argv]
-  if (ionice) out = [ionice, ['-c', '3', '-t', out[0], ...out[1]]]
-  if (nice) out = [nice, ['-n', '19', out[0], ...out[1]]]
+  if (ionice) out = [ionice, ['-c', '2', '-n', '7', '-t', out[0], ...out[1]]]
+  if (nice) out = [nice, ['-n', '10', out[0], ...out[1]]]
   return out
 }
 
@@ -183,6 +187,8 @@ export class CodeMap {
   private readonly pending = new Map<string, Promise<MapResult>>()
   /** Full builds, one at a time across checkouts. */
   private builds: Promise<unknown> = Promise.resolve()
+  /** Checkouts whose last full build did not finish: a half-written graph.db is rebuilt, never updated. */
+  private readonly unbuilt = new Set<string>()
   /** Checkouts whose last update failed: the map is behind the files. */
   private readonly behind = new Set<string>()
   readonly enabled: boolean
@@ -198,7 +204,7 @@ export class CodeMap {
     this.busy = opts.busy ?? (() => false)
     this.enabled = opts.enabled ?? true
     this.timeoutMs = opts.timeoutMs ?? 120_000
-    this.buildTimeoutMs = opts.buildTimeoutMs ?? 300_000
+    this.buildTimeoutMs = opts.buildTimeoutMs ?? 600_000
     this.retryDelayMs = opts.retryDelayMs ?? 3_000
     this.run = opts.run ?? defaultRunner(opts.bin ?? (existsSync(REAL_BIN) ? REAL_BIN : MAP_BIN), mapEnv(opts.env ?? process.env))
   }
@@ -224,10 +230,12 @@ export class CodeMap {
     const t0 = Date.now()
     try {
       await this.run(args, repo, args[0] === 'build' ? this.buildTimeoutMs : this.timeoutMs)
+      if (args[0] === 'build') this.unbuilt.delete(repo)
       this.behind.delete(repo)
       return { ok: true, ms: Date.now() - t0 }
     } catch (e) {
       this.behind.add(repo)
+      if (args[0] === 'build') this.unbuilt.add(repo)
       const code = e instanceof MapError ? e.code : undefined
       const why = e instanceof Error ? e.message.split('\n')[0]!.slice(0, 240) : String(e)
       return { ok: false, ms: Date.now() - t0, error: code === MAP_BUSY ? `another writer held the map's lock (${why})` : why, ...(code !== undefined ? { code } : {}) }
@@ -246,7 +254,7 @@ export class CodeMap {
     const waiting = this.pending.get(repo)
     if (waiting !== undefined) return waiting
     // Decided when it runs: a build still queued ahead of it makes the database.
-    const p = this.queue(repo, () => existsSync(join(repo, MAP_DIR, 'graph.db')) ? ['update', '-q'] : ['build', '-q'], () => this.pending.delete(repo))
+    const p = this.queue(repo, () => existsSync(join(repo, MAP_DIR, 'graph.db')) && !this.unbuilt.has(repo) ? ['update', '-q'] : ['build', '-q'], () => this.pending.delete(repo))
       .then(async r => {
         if (r.ok || !retry) return r
         // Once more after a pause (a busy lock clears, a killed run is redone); later edits fold into it.

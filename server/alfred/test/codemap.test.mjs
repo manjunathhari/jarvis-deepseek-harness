@@ -382,11 +382,32 @@ test('lazy updates: a busy checkout is not held back past maxDeferMs', async () 
 })
 
 test('map runs are low priority: nice 19 and idle-class disk, when the tools exist', () => {
-  assert.deepEqual(lowPriority(['flock', ['-x', 'l', 'crg', 'update']], '/usr/bin/nice', '/usr/bin/ionice'), ['/usr/bin/nice', ['-n', '19', '/usr/bin/ionice', '-c', '3', '-t', 'flock', '-x', 'l', 'crg', 'update']])
+  assert.deepEqual(lowPriority(['flock', ['-x', 'l', 'crg', 'update']], '/usr/bin/nice', '/usr/bin/ionice'), ['/usr/bin/nice', ['-n', '10', '/usr/bin/ionice', '-c', '2', '-n', '7', '-t', 'flock', '-x', 'l', 'crg', 'update']])
   assert.deepEqual(lowPriority(['crg', ['q']], null, null), ['crg', ['q']])
 })
 
 test('the receipt says whether the build brief got the map\'s answer', () => {
   assert.equal(mapStatusLine(true, { build: { ok: true, ms: 1000 }, updates: 2, failed: 0, brief: "the map's impact of 3 plan files was included (2.1 s)" }),
     "Code map: built in 1.0 s; 2 updates after edits, 0 failed; build brief: the map's impact of 3 plan files was included (2.1 s).")
+})
+
+test('a build that did not finish leaves no half map: the next refresh builds again, not update', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'alfred-map-unbuilt-'))
+  const calls = []
+  let fail = true
+  const map = new CodeMap({
+    run: async (args) => {
+      calls.push(args.join(' '))
+      // A killed build has already written part of graph.db.
+      mkdirSync(join(repo, MAP_DIR), { recursive: true }); writeFileSync(join(repo, MAP_DIR, 'graph.db'), 'half')
+      if (fail) throw new MapError('timed out after 600 s', 'timeout')
+    },
+    retryDelayMs: 1,
+  })
+  assert.equal((await map.build(repo)).ok, false)
+  fail = false
+  assert.equal((await map.refresh(repo)).ok, true)
+  assert.deepEqual(calls, ['build -q', 'build -q'], 'the half-written map is rebuilt')
+  assert.equal((await map.refresh(repo)).ok, true)
+  assert.deepEqual(calls.at(-1), 'update -q', 'once built, edits update it')
 })

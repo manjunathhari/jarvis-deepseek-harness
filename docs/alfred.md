@@ -330,7 +330,7 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   took 5 minutes instead of 45 s): an edit only marks the map stale; it is brought up to date
   when code_map or the build brief asks, or after a quiet minute, and that background update
   waits while a shell command or a worker check is running (at most 10 minutes). Every map run
-  is `nice -n 19` with idle-class disk (`ionice -c 3`). The receipt's "Code map:" line also
+  is `nice -n 10` with the lowest best-effort disk class (`ionice -c 2 -n 7`; the idle class starved the first build). A first build gets 10 minutes, and one that did not finish is rebuilt, never updated. The receipt's "Code map:" line also
   says whether the build brief got the map's answer. Shell lookups (`code-review-graph` in the
   shell) do not trigger an update, so they may lag the last edit by up to a minute; the tool
   never does. The map lives
