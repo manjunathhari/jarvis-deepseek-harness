@@ -32,6 +32,26 @@ overwritten. `JARVIS_EVAL=0` turns the tools off.
 A case has no earlier conversation, so `context` is put in front of the request as
 "(The situation: ...)". Ids are lower-case letters, digits and dashes.
 
+A case may also give made-up answers to its tool calls, by tool name or `tool:action`:
+
+```json
+"toolReplies": { "reminder:list": "1 reminder: dentist, Tue 15 Dec 17:00.", "fs_read": "notes/house.md: ..." }
+```
+
+A call the case answers gets that text back as its result (an exact `tool:action` wins over the
+bare name). Every other call gets the usual refusal. Either way, no tool of a test turn is ever
+run: the answers come from a wrapper that never calls the tool. This lets a case test what Dan
+does with a result (an empty search, page 1 of 4, part 1 of 3) instead of with a refusal.
+
+`"scored": true` makes the checks the verdict: a reply that passes them counts as passed even
+with a rubric, which is then listed under "rubric to read". A `calls` rule may end in `twice`
+("calls lookout_read twice", "calls fs_search or recall twice"): at least two calls between the
+tools named.
+
+`run_eval` with `without` ("R3", "R3, R5" or "all") leaves those working rules
+([how-to-work.md](how-to-work.md)) out of the test turns. That run is marked `without`, compared
+with the last full run, and never becomes the baseline.
+
 ### The rules a machine checks
 
 | Rule | Checks |
