@@ -14,6 +14,7 @@
 //! itself with ALFRED_SECRET (Alfred's container never has it). Every action is
 //! written to an audit log, tagged with the job id.
 
+mod audit;
 mod board;
 mod git;
 mod github;
@@ -340,6 +341,27 @@ async fn board_prs(State(s): State<S>, headers: HeaderMap, Query(q): Query<PrsQu
         });
     }
     Json(json!({ "ok": true, "prs": prs })).into_response()
+}
+
+/// The gate's own audit log for one job (or all), newest first: model calls, pushes, pull
+/// requests, GitHub reads. Reads only the last 8 MB, off the async threads; never writes it.
+async fn board_audit(State(s): State<S>, headers: HeaderMap, Query(q): Query<audit::AuditQuery>) -> Response {
+    relay_only!(s, headers);
+    let c = match audit::check(&q) {
+        Ok(c) => c,
+        Err(why) => return err(StatusCode::BAD_REQUEST, why),
+    };
+    let path = s.cfg.data.join("audit.log");
+    let read = tokio::task::spawn_blocking(move || audit::read_tail(&path, audit::MAX_READ_BYTES)).await;
+    match read {
+        Ok(Ok(None)) => Json(json!({ "ok": true, "exists": false, "entries": [], "matched": 0, "truncated": false })).into_response(),
+        Ok(Ok(Some((lines, truncated, size)))) => {
+            let (entries, matched) = audit::select(&lines, &c);
+            Json(json!({ "ok": true, "exists": true, "entries": entries, "matched": matched, "truncated": truncated, "bytes": size })).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("could not read the gate's audit log: {}", e.kind())),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "could not read the gate's audit log"),
+    }
 }
 
 /// Which keys the gate holds (set or not), never a value; the GitHub token's expiry as GitHub states it.
@@ -823,6 +845,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/board/ci", get(board_ci))
         .route("/board/secrets", get(board_secrets))
         .route("/board/prs", get(board_prs))
+        .route("/board/audit", get(board_audit))
         .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(listen).await?;
