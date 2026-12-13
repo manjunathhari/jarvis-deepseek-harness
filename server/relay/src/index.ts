@@ -56,7 +56,7 @@ import { ARCHIFY_RULES, findArchify, registerArchifyTools } from './archify.js'
 import { SERVIER_RULES, registerServierTools } from './servier.js'
 import { SCHOLAR_SKILLS, findArs, scholarTools } from './scholar.js'
 import { actorStore, startHelpers } from './helper-agents.js'
-import { HELPER_RULES, type Helper } from './helpers.js'
+import { HELPER_RULES, claudeHelperRoute, type Helper, type HelperModel } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
 import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
@@ -850,7 +850,10 @@ export function apply(ctx: Context): void {
   }))
 
   // ── helpers: background agents Dan starts (docs/helpers.md) ─────────────
-  const helperModel = (name: 'haiku' | 'sonnet' | 'opus'): string => {
+  const helperModel = (name: HelperModel): string => {
+    // claude-haiku / claude-sonnet: always the Anthropic route, whatever Dan's brain is.
+    const claude = claudeHelperRoute(name)
+    if (claude !== undefined) return claude
     const env = process.env[`JARVIS_HELPER_MODEL_${name.toUpperCase()}`]?.trim()
     if (env) return env
     // On a non-Claude brain (DeepSeek, Gemini...) helpers use that same brain:
