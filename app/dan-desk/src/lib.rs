@@ -296,11 +296,12 @@ impl Guard {
     }
 }
 
-/// An error envelope, without the long internals.
+/// An error envelope, without the long internals. Its `suggestion` is left out: it is advice
+/// for an agent ("retry with --force", "use --headed") that Dan may never follow.
 fn compact_error(env: &Value) -> Value {
     let e = env.get("error").cloned().unwrap_or(Value::Null);
     let mut out = Map::new();
-    for key in ["code", "message", "suggestion"] {
+    for key in ["code", "message"] {
         if let Some(v) = e.get(key) {
             out.insert(key.into(), v.clone());
         }
@@ -513,10 +514,11 @@ mod tests {
     fn errors_are_short_and_big_answers_are_cut() {
         let mut g = Guard::new();
         let err = json!({ "ok": false, "error": { "code": "POLICY_DENIED", "message": "no", "details": { "x": "y".repeat(5000) },
-            "disposition": { "retry": "safe" } } }).to_string();
+            "disposition": { "retry": "safe" }, "suggestion": "Pass --force only if the user asked" } }).to_string();
         let out: Value = serde_json::from_str(&g.answer("desktop_click", &json!({}), &err)).unwrap();
         assert_eq!(out["error"]["code"], "POLICY_DENIED");
         assert_eq!(out["error"]["retry"], "safe");
+        assert!(!out.to_string().contains("--force"), "agent advice is not passed on");
         assert!(out.to_string().len() < 200);
         // A huge snapshot is trimmed to fit a frame.
         g.answer("desktop_list_windows", &json!({}), &windows_answer());
