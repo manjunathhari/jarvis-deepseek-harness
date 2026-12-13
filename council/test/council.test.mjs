@@ -1,7 +1,7 @@
 // The Council bookkeeping tool: definitions in the repo, state in COUNCIL_HOME.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -78,4 +78,32 @@ test('status names both roots and close moves an idea', () => {
   r = run(home, 'close', id, 'parked', 'test')
   assert.equal(r.status, 0, r.stderr)
   assert.equal(JSON.parse(readFileSync(join(home, 'ledger.json'), 'utf8')).entries[0].status, 'parked')
+})
+
+test('a candidate file cannot set its own id or status', () => {
+  const home = mkdtempSync(join(tmpdir(), 'council-'))
+  assert.equal(run(home, 'sync').status, 0)
+  const fixture = join(home, 'candidate.json')
+  writeFileSync(fixture, JSON.stringify([candidate, { ...candidate, id: 'OC-2026-W50-1', status: 'shipped' }]))
+  assert.equal(run(home, 'add', fixture).status, 0)
+  const entries = JSON.parse(readFileSync(join(home, 'ledger.json'), 'utf8')).entries
+  assert.equal(new Set(entries.map(e => e.id)).size, 2)
+  assert.ok(entries.every(e => e.status === 'new'))
+})
+
+test('sync keeps DECISIONS.md and NEXT.md, and backs up a live definition it replaces', () => {
+  const home = mkdtempSync(join(tmpdir(), 'council-'))
+  assert.equal(run(home, 'sync').status, 0)
+  writeFileSync(join(home, 'DECISIONS.md'), '# my decisions\n')
+  writeFileSync(join(home, 'NEXT.md'), '# next\n')
+  writeFileSync(join(home, 'prompts', 'upgrade.md'), '# edited on the server\n')
+  const r = run(home, 'sync')
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(readFileSync(join(home, 'DECISIONS.md'), 'utf8'), '# my decisions\n')
+  assert.equal(readFileSync(join(home, 'NEXT.md'), 'utf8'), '# next\n')
+  assert.match(r.stdout, /kept in .*prompts\/upgrade\.md/)
+  const archive = join(home, 'archive')
+  const [dir] = readdirSync(archive)
+  assert.equal(readFileSync(join(archive, dir, 'prompts', 'upgrade.md'), 'utf8'), '# edited on the server\n')
+  assert.notEqual(readFileSync(join(home, 'prompts', 'upgrade.md'), 'utf8'), '# edited on the server\n')
 })

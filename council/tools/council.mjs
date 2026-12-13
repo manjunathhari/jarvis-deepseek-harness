@@ -16,7 +16,7 @@
  * Set COUNCIL_HOME to use another state directory (tests do).
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -125,12 +125,14 @@ function add(file) {
     if (entry.recurringOf && !ledger.entries.some(existing => existing.id === entry.recurringOf)) {
       die(`entry ${i + 1}: recurringOf ${entry.recurringOf} does not exist`)
     }
+    // The tool assigns the id, dates and status: a candidate file cannot set them (an `id` in the
+    // file would otherwise replace the assigned one and could duplicate an existing idea).
     ledger.entries.push({
+      ...entry,
       id: ids[i],
       created: today(),
       updated: today(),
       status: 'new',
-      ...entry,
       title: entry.title.trim(),
       score: { ...entry.score },
     })
@@ -194,11 +196,28 @@ function sync() {
   mkdirSync(REPORTS, { recursive: true })
   mkdirSync(SEATS, { recursive: true })
   mkdirSync(join(STATE, 'tools'), { recursive: true })
-  for (const file of ['CHARTER.md', 'RUNBOOK.md', 'README.md', 'DECISIONS.md']) {
-    if (existsSync(join(ROOT, file))) cpSync(join(ROOT, file), join(STATE, file), { force: true })
+  // DECISIONS.md and NEXT.md are state: never copied over. A live definition that differs from the
+  // repo's (edited in place on the server) is kept in archive/sync-<time>/ before it is replaced.
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const backup = join(STATE, 'archive', `sync-${stamp}`)
+  const kept = []
+  const place = (from, rel) => {
+    const to = join(STATE, rel)
+    if (existsSync(to) && statSync(to).isFile() && !readFileSync(to).equals(readFileSync(from))) {
+      mkdirSync(dirname(join(backup, rel)), { recursive: true })
+      cpSync(to, join(backup, rel))
+      kept.push(rel)
+    }
+    mkdirSync(dirname(to), { recursive: true })
+    cpSync(from, to, { force: true })
   }
-  cpSync(join(ROOT, 'prompts'), join(STATE, 'prompts'), { recursive: true, force: true })
-  cpSync(join(ROOT, 'tools', 'council.mjs'), join(STATE, 'tools', 'council.mjs'), { force: true })
+  for (const file of ['CHARTER.md', 'RUNBOOK.md', 'README.md']) {
+    if (existsSync(join(ROOT, file))) place(join(ROOT, file), file)
+  }
+  for (const file of readdirSync(join(ROOT, 'prompts')).filter(f => statSync(join(ROOT, 'prompts', f)).isFile())) {
+    place(join(ROOT, 'prompts', file), join('prompts', file))
+  }
+  place(join(ROOT, 'tools', 'council.mjs'), join('tools', 'council.mjs'))
   if (!existsSync(LEDGER)) save({ version: 1, entries: [] })
   for (const seat of ['papers', 'systems', 'models', 'human', 'wild']) {
     const path = join(SEATS, `${seat}.md`)
@@ -207,6 +226,7 @@ function sync() {
     }
   }
   console.log(`synced definitions from ${ROOT} to ${STATE}`)
+  if (kept.length > 0) console.log(`live copies that differed, kept in ${backup}: ${kept.join(', ')}`)
   console.log('state kept: ledger.json, reports/, seats/, DECISIONS.md, NEXT.md, archive/')
 }
 

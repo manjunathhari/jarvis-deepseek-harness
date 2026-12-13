@@ -164,6 +164,13 @@ verify.
 
 Two seats may be run on Claude by Dan, before the 09:00 session:
 
+> **Not ready yet (13 Dec review).** On today's main, a helper asked for Haiku or Sonnet runs on
+> Dan's own brain when that brain is not Claude (`helperModel()` in `server/relay/src/index.ts`),
+> and Dan's brain is DeepSeek Flash. Until a Claude-only helper model ships and the helper audit
+> records the real model id, both "Claude" seats would quietly run on DeepSeek and the comparison
+> would mean nothing. These seats also spend Anthropic API credit. Do not start the pilot until
+> that fix is live.
+
 - **Papers** — Claude Haiku 5.5, brief `prompts/papers.md`.
 - **Wildcard** — Claude Sonnet 5.5, brief `prompts/wild.md`.
 
