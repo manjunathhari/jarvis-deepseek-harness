@@ -47,7 +47,7 @@ jobs:
       - name: Dan's folder tests (path guard, approvals, Recycle Bin, audit log)
         run: cargo test --locked
         working-directory: app/dan-files
-      - name: PC control tests (how Windows-MCP is started: tailnet only, key, tools, telemetry off)
+      - name: PC control tests (how Windows-MCP is started - tailnet only, key, tools, telemetry off)
         run: cargo test --locked
         working-directory: app/dan-desk
       - name: PC control smoke (the pinned Windows-MCP installs with hashes, refuses bad keys, has only phase-1 tools)
