@@ -8,6 +8,8 @@
 //   "slow"                    writes a plan at once; the build runs `sleep 60` (for cancel)
 //   "verify job"              plan checks `true`, `grep -n palette sketch.js` and `false`: the worker runs them
 //                             itself; after the failed one he says it is not his change and finishes again
+//   "measure job"             plan changes no files ("None"), Tests prose names an expected output in
+//                             backticks (`All set:`, j22): he measures, commits nothing, writes the receipt
 // Every reply ends with a usage line, so alfred-gate can count the job's cost.
 
 const planFor = (job, name, extra = '', tests = '\`node --test\`') => `# ${name}
@@ -82,7 +84,8 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
   const all = messages.map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')).join('\n').toLowerCase()
   const kind = all.includes('expensive') ? 'expensive' : all.includes('slow job') ? 'slow'
     : all.includes("jeeves's idea") ? 'jeeves'
-    : all.includes('developer loop job') ? 'loop' : all.includes('verify job') ? 'verify' : 'normal'
+    : all.includes('developer loop job') ? 'loop' : all.includes('verify job') ? 'verify'
+    : all.includes('measure job') ? 'measure' : 'normal'
   const usage = { prompt_tokens: 1200, completion_tokens: 300 }
   const run = async (script, last) => {
     if (steps < script.length) { const [tool, args] = script[steps]; streamToolCall(res, tool, typeof args === 'function' ? args() : args) }
@@ -115,6 +118,9 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
     if (kind !== 'normal') {
       if (steps === 0) streamToolCall(res, 'write_plan', { markdown: kind === 'verify'
         ? planFor(job, 'Verify job', '', '- `true`\n- `grep -n palette sketch.js`\n- `false`')
+        : kind === 'measure'
+          ? planFor(job, 'Measure job', '', '- `grep -c palette sketch.js` exits 0 and prints `All set:` style counts; the note says `2 turns`.')
+            .replace('## Files to change\n- sketch.js\n- test/sketch.test.mjs\n', '## Files to change\nNone in the repository: scratch work in /tmp/measure (measure.py, REPORT.md).\n')
         : planFor(job, { slow: 'Slow job', expensive: 'Expensive job', loop: 'Developer loop job', jeeves: 'Phone folder fallback' }[kind]) })
       else await streamText(res, 'Plan v1 is written.')
     } else if (steps === 0) streamToolCall(res, 'read', { file_path: 'sketch.js' })
@@ -155,6 +161,13 @@ export async function alfredReply(res, messages, { streamText, streamToolCall, l
         ['write_receipt', { markdown: RECEIPT() }],
         ...finishGoal,
       ], 'Done.')
+    } else if (kind === 'measure') {
+      await run([
+        ['bash', { command: 'mkdir -p /tmp/measure && grep -c palette sketch.js > /tmp/measure/REPORT.md', description: 'Measure' }],
+        ['bash', { command: 'grep -c palette sketch.js', description: 'Run the plan check' }],
+        ['write_receipt', { markdown: RECEIPT().replace('Add a dark palette: done.', 'Measure: done (nothing changed in the repository).') }],
+        ...finishGoal,
+      ], 'Done: measured, nothing committed, as planned.')
     } else if (kind === 'loop') {
       const helper = (name, task) => ['subagent', { description: task, name, prompt: `Helper task from Alfred: ${task}` }]
       await run([

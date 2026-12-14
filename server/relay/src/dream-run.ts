@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import {
-  ARCHIVE_AFTER_MS, DEADLINE_MS, MAX_ARCHIVE, MAX_CONVERSATIONS, MAX_DIGEST, MAX_MERGE,
+  ARCHIVE_AFTER_MS, DEADLINE_MS, MAX_ARCHIVE, MAX_DIGEST, MAX_MERGE,
   MAX_PROMOTE, MAX_REFILE, MAX_REJECTED, MAX_SCAN, SYSTEM_ROOMS, classifyTopic, dreamNote, isFolder,
   mergeKey, normalizeText, parseUserTyped, preview, promotionCandidates, promotionKey, type DreamCounts,
 } from './dream-policy.ts'
@@ -90,14 +90,22 @@ async function listRooms(host: DreamHost): Promise<Array<[string, number]>> {
     .filter(([, count]) => count > 0)
 }
 
-/** The ids and filing dates in one room, paged. `more` means the cap cut the room short. */
-async function listDrawers(host: DreamHost, room: string, cap: number): Promise<{ entries: ListedDrawer[]; more: boolean }> {
+/**
+ * The ids and filing dates in one room, paged, oldest filing first (MemPalace
+ * lists in insertion order). `since` (inclusive) and `before` (exclusive) are
+ * passed to MemPalace, which filters on filed_at before paging, so a cap only
+ * ever cuts inside the asked-for window. `total` is the room's count after that
+ * filter; `more` means the cap cut it short.
+ */
+async function listDrawers(
+  host: DreamHost, room: string, cap: number, filter: { since?: string; before?: string } = {},
+): Promise<{ entries: ListedDrawer[]; more: boolean; total: number }> {
   const entries: ListedDrawer[] = []
   const seen = new Set<string>()
   let offset = 0
   let total = 0
   while (entries.length < cap) {
-    const data = await callJson(host, 'mempalace_list_drawers', { wing: host.wing, room, limit: PAGE, offset })
+    const data = await callJson(host, 'mempalace_list_drawers', { wing: host.wing, room, limit: PAGE, offset, ...filter })
     const drawers = Array.isArray(data.drawers) ? data.drawers : []
     if (typeof data.total === 'number') total = data.total
     for (const drawer of drawers) {
@@ -113,7 +121,7 @@ async function listDrawers(host: DreamHost, room: string, cap: number): Promise<
     if (drawers.length < PAGE) break
     offset += PAGE
   }
-  return { entries, more: total > entries.length }
+  return { entries, more: total > entries.length, total: Math.max(total, entries.length) }
 }
 
 /** Full content for the listed drawers, in batches of 200. Missing or unreadable ids are skipped. */
@@ -245,20 +253,26 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
   // Deterministic order: room order, then id. Everything below follows this.
   knowledge.sort((a, b) => (roomOrder.get(a.room) ?? 99) - (roomOrder.get(b.room) ?? 99) || a.id.localeCompare(b.id))
 
-  const conversations = await listDrawers(host, ROOM_TRANSCRIPT, MAX_CONVERSATIONS)
-  if (conversations.more) stop(`conversation cap (${conversations.entries.length} of ${conversationsTotal})`)
+  // Two filtered listings, not one capped listing of the whole archive: the
+  // archive is listed oldest first, so a cap over all of it cut off the newest
+  // chats, exactly the ones the window is for (14 Dec: "1000 of 1474").
   const sinceMs = Date.parse(promotionSince)
   const archiveAt = Date.parse(archiveBefore)
-  const recentConversations = conversations.entries
-    .filter(entry => Number.isFinite(at(entry.filedAt)) && (at(entry.filedAt) as number) >= sinceMs)
-    .sort(byFiling)
-  const oldConversations = conversations.entries
-    .filter(entry => Number.isFinite(at(entry.filedAt)) && (at(entry.filedAt) as number) < archiveAt)
-    .sort(byFiling)
-  if (recentConversations.length > MAX_PROMOTION_DRAWERS) stop(`promotion cap (${MAX_PROMOTION_DRAWERS} of ${recentConversations.length} conversations in the window)`)
-  if (oldConversations.length > MAX_ARCHIVE) stop(`archive cap (${MAX_ARCHIVE} of ${oldConversations.length})`)
-  const promotionListed = recentConversations.slice(0, MAX_PROMOTION_DRAWERS)
-  const archiveListed = oldConversations.slice(0, MAX_ARCHIVE)
+  const inWindow = (entry: ListedDrawer): boolean => Number.isFinite(at(entry.filedAt)) && (at(entry.filedAt) as number) >= sinceMs
+  const archiveAge = (entry: ListedDrawer): boolean => Number.isFinite(at(entry.filedAt)) && (at(entry.filedAt) as number) < archiveAt
+  const recent = await listDrawers(host, ROOM_TRANSCRIPT, MAX_PROMOTION_DRAWERS, { since: promotionSince })
+  // Checked again here: a MemPalace without the filter returns the whole room.
+  const recentConversations = recent.entries.filter(inWindow).sort(byFiling)
+  const conversationsInWindow = recent.entries.length === recentConversations.length ? recent.total : recentConversations.length
+  if (recent.more) stop(`promotion cap (${MAX_PROMOTION_DRAWERS} of ${conversationsInWindow} conversations in the window)`)
+  const old = await listDrawers(host, ROOM_TRANSCRIPT, MAX_ARCHIVE, { before: archiveBefore })
+  const oldConversations = old.entries.filter(archiveAge).sort(byFiling)
+  if (old.more) stop(`archive cap (${MAX_ARCHIVE} of ${old.total})`)
+  const promotionListed = recentConversations
+  const archiveListed = oldConversations
+  // When the promotion cap cut the window, the cursor stops at the last chat
+  // read, so the rest are read the next night instead of being skipped for good.
+  const lastRead = recent.more ? at(promotionListed[promotionListed.length - 1]?.filedAt) : undefined
 
   let promotionDrawers: Drawer[] = []
   try {
@@ -422,7 +436,7 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
       knowledge: knowledgeTotal,
       knowledgeRead: knowledge.length,
       conversations: conversationsTotal,
-      conversationsInWindow: recentConversations.length,
+      conversationsInWindow,
       conversationsRead: promotionDrawers.length,
     },
     counts,
@@ -453,7 +467,10 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
   // The cursor advances only after the report is safely on disk. A failed write
   // leaves the window where it was, so the next night tries again.
   state.lastReportAt = new Date(now).toISOString()
-  state.promotionSince = new Date(Math.max(now, Number.isFinite(previous) ? previous : 0)).toISOString()
+  const advanceTo = lastRead !== undefined && Number.isFinite(lastRead)
+    ? Math.max(lastRead, windowStart + 1)
+    : now
+  state.promotionSince = new Date(Math.max(advanceTo, Number.isFinite(previous) ? previous : 0)).toISOString()
   markReported(state, promote.map(item => promotionKey(item.quote)))
   for (const item of digest) state.digestHashes[item.room] = item.hash
   try {

@@ -439,6 +439,29 @@ await check("11. the worker runs the plan's checks itself: passes recorded, a fa
   return `${worker.length} worker runs, receipt names the failure`
 })
 
+await check('12. a measure-only job (plan says Files to change: None) ends done with its receipt, no commit, no PR; an expected output in backticks is not run', async () => {
+  const t = await turn('ask alfred for a measure job')
+  const id = /Opened Alfred job (j\d+)/.exec(t.reply)?.[1]
+  assert.ok(id, t.reply)
+  await heard(new RegExp(`alfred ${id} \\(awaiting_review\\): plan v1`))
+  const a = await turn(`approve alfred's plan v1 for ${id}`)
+  assert.match(a.reply, /Approved plan v1/)
+  await heard(/Job done: the plan changes nothing in the repository/, 300_000)
+  const receipt = readFileSync(file(id, 'receipt.md'), 'utf8')
+  assert.doesNotMatch(receipt, /\(partial\)|Stopped/)
+  assert.match(receipt, /## Pull request\nnone: the approved plan changes nothing/)
+  assert.match(receipt, /## Commits\n\(none\)/)
+  const audit = readFileSync(join(process.env.ALFRED_WORK, 'jobs', id, 'audit.log'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+  const ran = audit.filter(l => l.event === 'tests').map(l => l.cmd)
+  assert.ok(!ran.some(c => /All set|2 turns/.test(c)), `expected outputs were run as checks: ${ran.join(' | ')}`)
+  assert.ok(audit.some(l => l.event === 'done.no_change'))
+  assert.ok(!audit.some(l => l.event === 'pushed'))
+  const view = await workerJob(id)
+  assert.equal(view.state, 'done')
+  assert.ok(!(await github()).prs.some(p => p.head.ref.startsWith(`alfred/${id}-`)), 'no pull request')
+  return 'done, no commit, no PR'
+})
+
 ws.close()
 const failed = results.filter(r => !r.ok).length
 console.log(`\n${results.length - failed}/${results.length} Alfred checks passed`)

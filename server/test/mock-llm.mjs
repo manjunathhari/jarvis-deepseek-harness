@@ -44,6 +44,7 @@
 //                            "close the morning room" call the morning tools; the reply repeats the tool's result
 //   health                -> "run a health check" calls health_check; the reply repeats the checklist's summary line
 //   eval                  -> "run the eval case c06" calls run_eval only c06 (its test turn asks "what is the top story", which is refused)
+//                            "run the eval case c38 with the speak cap" calls run_eval only c38 speak_after 1; the cap's note is answered with "Speaking first, ..." 
 //                            "run the eval case c38" (its test turn reads the case's made-up page); "... without r13" leaves R13 out
 //                            "run the date tag test with tags on|off" calls run_eval dates on|off (24 test turns)
 //   how to work           -> "are your working rules on" says whether the prompt has the How to work section
@@ -86,6 +87,8 @@ function lastUserText(messages) {
     if (text.startsWith('<system-reminder>')) continue
     // ...and a clock note per turn when an agent preset brings the time-context plugin.
     if (text.startsWith('Time sampled while preparing')) continue
+    // ...and the relay's pre-speech cap note (speak-cap.ts), answered on its own below.
+    if (text.startsWith('[Timing note from the relay')) continue
     return text
   }
   return ''
@@ -359,6 +362,9 @@ createServer((req, res) => {
         if (steers > 0) await sleep(2_500)
         await streamText(res, `Long job done (${steers} message${steers === 1 ? '' : 's'} answered on the way).`)
       }
+    } else if (last?.role === 'user' && userText(last).startsWith('[Timing note from the relay')) {
+      // The pre-speech cap (speak-cap.ts): a round ran in silence, so speak first.
+      await streamText(res, 'Speaking first, as the timing note asks: the page is open and the recipe is on it.')
     } else if (last?.role === 'tool') {
       const text = String(last.content ?? '')
       if (/(draw|redraw|break) with archify/.test(lastUserText(messages).toLowerCase()) && lastCall.startsWith('archify_')) {
@@ -427,6 +433,7 @@ createServer((req, res) => {
         ['run the eval case c06', 'run_eval', { only: 'c06' }],
         ['run the eval case c38 without r13', 'run_eval', { only: 'c38', without: 'R13' }],
         ['run the eval case c45', 'run_eval', { only: 'c45' }],
+        ['run the eval case c38 with the speak cap', 'run_eval', { only: 'c38', speak_after: 1 }],
         ['run the eval case c38', 'run_eval', { only: 'c38' }],
         ['run the date tag test with tags on', 'run_eval', { dates: 'on' }],
         ['run the date tag test with tags off', 'run_eval', { dates: 'off' }],
@@ -483,6 +490,7 @@ createServer((req, res) => {
         [/ask alfred for a developer loop job/, 'alfred_start', { request: 'a developer loop job' }],
         [/ask alfred for a key check job/, 'alfred_start', { request: 'a key check job' }],
         [/ask alfred for a verify job/, 'alfred_start', { request: 'a verify job' }],
+        [/ask alfred for a measure job/, 'alfred_start', { request: 'a measure job' }],
         [/^tell alfred (.+)/, 'alfred_say', m => ({ jobId, message: m[1] })],
         [/^show the alfred plan/, 'alfred_plan', { jobId }],
         [/^ask alfred to change the plan: (.+)/, 'alfred_revise', m => ({ jobId, comments: m[1] })],
@@ -656,6 +664,8 @@ createServer((req, res) => {
         streamToolCall(res, 'verify_log', { days: 1 })
       } else if (lower.includes('am i slower than last week')) {
         streamToolCall(res, 'performance', { days: 7 })
+      } else if (lower.includes('how big is your conversation')) {
+        streamToolCall(res, 'performance', { about: 'conversation', days: 1 })
       } else if (lower.includes('what did i get wrong this week')) {
         streamToolCall(res, 'adversary_candidates', { days: 7 })
       } else if (lower.includes('add candidate p1 to the eval')) {

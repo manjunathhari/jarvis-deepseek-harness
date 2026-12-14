@@ -63,7 +63,16 @@ function fakeHost(dir, drawers) {
         return { ok: true, text: JSON.stringify({ wing: 'dan', rooms }) }
       }
       if (name === 'mempalace_list_drawers') {
-        const list = drawers.filter(item => item.room === args.room)
+        // Like MemPalace 3.12: insertion order, since inclusive, before exclusive,
+        // a drawer without filed_at dropped while a bound is set, then paged.
+        const since = args.since === undefined ? undefined : Date.parse(args.since)
+        const before = args.before === undefined ? undefined : Date.parse(args.before)
+        const list = drawers.filter(item => item.room === args.room).filter((item) => {
+          if (since === undefined && before === undefined) return true
+          const filed = Date.parse(item.metadata.filed_at ?? '')
+          if (!Number.isFinite(filed)) return false
+          return (since === undefined || filed >= since) && (before === undefined || filed < before)
+        })
         const offset = Number(args.offset) || 0
         const limit = Number(args.limit) || 20
         const page = list.slice(offset, offset + limit)
@@ -221,4 +230,47 @@ test('words the user asked Dan to remember are not promoted again from the same 
   const report = (await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })).report
   assert.deepEqual(report.promote.map(item => item.quote), ['I prefer green tea after lunch.'])
   assert.equal(report.skipped.find(item => item.reason === 'saved by remember in the same turn')?.count, 1)
+})
+
+test('the newest chats are read even when over a thousand older ones were filed first', async (t) => {
+  const dir = scratch(t)
+  const older = []
+  for (let index = 0; index < 1_200; index++) {
+    const when = NOW - 10 * DAY + index * 1_000
+    older.push(drawer(`drawer_dan_conversations_o${String(index).padStart(4, '0')}`, 'conversations',
+      exchange(when, 'typed', `Older chat number ${index}.`), when))
+  }
+  const recent = drawer('drawer_dan_conversations_new', 'conversations',
+    exchange(NOW - 3_600_000, 'typed', 'I prefer green tea after lunch.'), NOW - 3_600_000)
+  const host = fakeHost(dir, [...older, recent])
+  const report = (await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })).report
+  assert.equal(report.bound, null)
+  assert.equal(report.totals.conversations, 1_201)
+  assert.equal(report.totals.conversationsInWindow, 1)
+  assert.equal(report.totals.conversationsRead, 1)
+  assert.deepEqual(report.promote.map(item => item.quote), ['I prefer green tea after lunch.'])
+  const lists = host.calls.filter(call => call.name === 'mempalace_list_drawers' && call.args.room === 'conversations')
+  assert.ok(lists.every(call => call.args.since !== undefined || call.args.before !== undefined))
+})
+
+test('a window over the promotion cap moves the cursor only to the last chat read', async (t) => {
+  const dir = scratch(t)
+  const chats = []
+  const first = NOW - 20 * 3_600_000
+  for (let index = 0; index < 310; index++) {
+    const when = first + index * 60_000
+    chats.push(drawer(`drawer_dan_conversations_c${String(index).padStart(3, '0')}`, 'conversations',
+      exchange(when, 'typed', `I prefer tea number ${index}.`), when))
+  }
+  const host = fakeHost(dir, chats)
+  const report = (await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })).report
+  assert.match(report.bound, /promotion cap \(300 of 310 conversations in the window\)/)
+  assert.equal(report.totals.conversationsInWindow, 310)
+  assert.equal(report.totals.conversationsRead, 300)
+  const state = loadReportState(join(dir, 'report-state.json'))
+  assert.equal(state.promotionSince, new Date(first + 299 * 60_000).toISOString())
+
+  const next = (await runDreamReport(host, { now: NOW + DAY, timeZone: 'Asia/Kolkata' })).report
+  assert.equal(next.bound, null)
+  assert.equal(next.totals.conversationsInWindow, 11)
 })

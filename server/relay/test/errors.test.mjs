@@ -4,7 +4,7 @@ import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ErrorBook, cleanText, fingerprint, findText, summaryText, takeReport } from '../src/errors.ts'
+import { ERROR_RULES, ErrorBook, cleanText, fingerprint, findText, summaryText, takeReport } from '../src/errors.ts'
 
 const DAY = 86_400_000
 const T0 = Date.parse('2026-12-08T12:00:00Z')
@@ -225,4 +225,12 @@ test('a new class is announced once, after the entries are kept', () => {
   const bad = new ErrorBook(mkdtempSync(join(tmpdir(), 'errs-')), { onNewClass: () => { throw new Error('x') } })
   bad.add([{ source: 'relay', severity: 'error', kind: 'a.b', message: 'kept anyway' }])
   assert.equal(bad.find({ limit: 10 }).length, 1)
+})
+
+test('Dan may read the book on his own when something looks wrong, but not every turn', () => {
+  assert.match(ERROR_RULES, /on your own, without being asked/)
+  assert.match(ERROR_RULES, /one errors_find call \(hours 1\) before you answer/)
+  assert.match(ERROR_RULES, /Do not read it every turn/)
+  // Deleting still needs the user.
+  assert.match(ERROR_RULES, /errors_forget deletes entries: only when the user asks, with confirm true/)
 })

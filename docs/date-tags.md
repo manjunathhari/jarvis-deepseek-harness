@@ -42,7 +42,7 @@ missions and remembered plans, most 3 to 30 days back) and 4 upcoming ones, to c
 tags do not make those sound past. Each is a test turn on Dan's own brain, with his prompt and
 live working rules, behind the eval wall (nothing runs). Each turn starts with the same clock line,
 so both arms know today's date, as the paper's agents did. The tool answers are built at run time
-from the real formatters, so the only difference between the arms is the tags.
+from the real formatters, so the only difference between the arms is the tags. Dan's other read-only lookups (chat history, library, folder, work map, windows, web search) answer empty, so no reply is spent on a refused lookup; actions are still refused.
 
 Ask Dan: "run the date tag test with tags off", then "… with tags on" (`run_eval` with
 `dates: "off"` / `"on"`). Each run is saved under `jarvis-eval/runs/date-tests/`, apart from the
@@ -56,3 +56,10 @@ cases' runs, so it never becomes a baseline. The report gives, per arm:
 and compares with the other arm's newest run. **Pass**: stale framing at most 1 of 20 with the
 tags, and assumed done no worse than without them. The flags are phrase matches, a first pass:
 every reply is in the report and the saved run, to be read before deciding.
+
+## First result (14 Dec 2026)
+
+Flags, tags off: stale 5 of 20, assumed done 2 of 20. Tags on: stale 4 of 20, assumed done 0 of 20.
+Read by hand, the four stale flags with tags on were false (each reply says the event has passed),
+so stale was 0 and assumed done 0: a pass. Two items (d11, d20) went unseen because Dan looked
+elsewhere first and those lookups were refused; the empty answers above fix that.

@@ -35,6 +35,11 @@ export const DAN_COMPACTION_CONFIG = {
   ],
 }
 
+/** The share of the window where a summary starts for this model (DSH's own 80% for any other). */
+export function danSummaryRatio(provider: string, model: string): number {
+  return DAN_COMPACTION_CONFIG.modelPolicies.find(p => p.provider === provider && p.model === model)?.thresholdRatio ?? 0.8
+}
+
 /** The pruner's budgets (DSH's own defaults, written out so a change shows in review). */
 export const DAN_PRUNER_CONFIG = { thresholdChars: 8192, headChars: 4096, tailChars: 1024 }
 

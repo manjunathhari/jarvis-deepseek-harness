@@ -14,7 +14,7 @@ import { redact } from './activity.ts'
 import { SCOPES, checklistText, runChecks, type HealthCheck } from './health.ts'
 import { MANIFEST, lookup, resolve, type Manifest, type Resolved } from './sightglass-capabilities.ts'
 import type { ClientPlugins, ClientRow, Refusal, RouteRow } from './surfaces.ts'
-import { CODE_OPS, MORE_KINDS, answerMore, checkMore, moreQuestion, type MoreDeps, type MoreKind } from './sightglass-kinds.ts'
+import { CODE_OPS, MORE_KINDS, answerMore, checkMore, moreQuestion, nearText, nearest, type MoreDeps, type MoreKind } from './sightglass-kinds.ts'
 
 export const KINDS = ['capability', 'tools', 'plugins', 'errors', 'config', 'model', 'logs', 'health', 'ui', ...MORE_KINDS] as const
 export type AskKind = typeof KINDS[number]
@@ -95,6 +95,9 @@ export interface AskParams {
 
 type Checked = { ok: true; params: Record<string, unknown> } | { ok: false; refusal: string }
 
+/** sightglass_ask's own parameter names (beside kind and why): the only input a refusal may name. */
+const PARAM_NAMES = ['name', 'group', 'hours', 'limit', 'op', 'path', 'text', 'from', 'to', 'session', 'item', 'keys', 'since', 'pattern', 'scope']
+
 const intIn = (v: unknown, lo: number, hi: number): number | undefined =>
   typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi ? v : undefined
 const given = (v: unknown) => v !== undefined && v !== null && v !== ''
@@ -103,7 +106,10 @@ const given = (v: unknown) => v !== undefined && v !== null && v !== ''
 export function check(kind: string, p: AskParams, manifest: Manifest = MANIFEST): Checked {
   const refuse = (refusal: string): Checked => ({ ok: false, refusal: `Refused: ${refusal}` })
   const extra = (allowed: string[]) => Object.entries(p).filter(([k, v]) => given(v) && !allowed.includes(k)).map(([k]) => k)
-  if (!(KINDS as readonly string[]).includes(kind)) return refuse(`the board answers only these kinds: ${KINDS.join(', ')}.`)
+  if (!(KINDS as readonly string[]).includes(kind)) {
+    const near = nearest(kind, KINDS)
+    return refuse(near.length > 0 ? `that is not a kind the board answers.${nearText(near)}` : `the board answers only these kinds: ${KINDS.join(', ')}.`)
+  }
   // A request to write or run code is refused in one line, whatever else it carries.
   if (kind === 'code' && !(CODE_OPS as readonly string[]).includes(String(p.op ?? ''))) return refuse('the board only reads code (op files, grep or read); it never writes or runs anything.')
   const allowed: Record<AskKind, string[]> = {
@@ -112,8 +118,13 @@ export function check(kind: string, p: AskParams, manifest: Manifest = MANIFEST)
     now: [], resources: [], secrets: [], code: ['op', 'path', 'text', 'from', 'to'], changes: ['hours'], sessions: ['limit', 'session', 'text'], trace: ['item'],
   }
   const odd = extra(allowed[kind as AskKind])
-  // Never echo the caller's input in a refusal: say what is allowed instead.
-  if (odd.length > 0) return refuse(`"${kind}" takes ${allowed[kind as AskKind].length ? `only ${allowed[kind as AskKind].join(', ')}` : 'no parameters'}.`)
+  // Never echo the caller's input in a refusal: say what is allowed instead. A parameter name is
+  // named only when it is one of sightglass_ask's own (so nothing Dan typed comes back).
+  if (odd.length > 0) {
+    const own = odd.filter(k => PARAM_NAMES.includes(k))
+    const which = own.length > 0 ? ` (${own.join(', ')} ${own.length === 1 ? 'is' : 'are'} for other kinds)` : ''
+    return refuse(`"${kind}" takes ${allowed[kind as AskKind].length ? `only ${allowed[kind as AskKind].join(', ')}` : 'no parameters'}${which}.`)
+  }
   if ((MORE_KINDS as readonly string[]).includes(kind)) return checkMore(kind as MoreKind, p as Record<string, unknown>)
   switch (kind as Exclude<AskKind, MoreKind>) {
     case 'capability': {
@@ -123,7 +134,10 @@ export function check(kind: string, p: AskParams, manifest: Manifest = MANIFEST)
     }
     case 'tools': {
       if (!given(p.group)) return { ok: true, params: {} }
-      if (typeof p.group !== 'string' || !Object.hasOwn(manifest.groups, p.group)) return refuse(`"tools" group must be one of: ${Object.keys(manifest.groups).join(', ')}.`)
+      if (typeof p.group !== 'string' || !Object.hasOwn(manifest.groups, p.group)) {
+        const near = nearest(p.group, Object.keys(manifest.groups))
+        return refuse(near.length > 0 ? `that is not a "tools" group.${nearText(near)}` : `"tools" group must be one of: ${Object.keys(manifest.groups).join(', ')}.`)
+      }
       return { ok: true, params: { group: p.group } }
     }
     case 'plugins': case 'model': case 'ui': return { ok: true, params: {} }
@@ -137,19 +151,34 @@ export function check(kind: string, p: AskParams, manifest: Manifest = MANIFEST)
     case 'config': {
       if (!given(p.keys)) return { ok: true, params: { keys: CONFIG_KEYS.map(k => k.key) } }
       if (!Array.isArray(p.keys) || p.keys.length === 0 || p.keys.length > 12 || !p.keys.every(k => typeof k === 'string')) return refuse('"config" keys must be a list of 1 to 12 names from the allowlist.')
-      const off = (p.keys as string[]).filter(k => !CONFIG_KEYS.some(c => c.key === k))
-      if (off.length > 0) return refuse(`${off.length === 1 ? 'one of the keys is' : `${off.length} of the keys are`} not on the config allowlist. The board can be asked for: ${CONFIG_KEYS.map(c => c.key).join(', ')}.`)
+      const names = CONFIG_KEYS.map(c => c.key)
+      const off = (p.keys as string[]).map((k, i) => ({ k, i })).filter(({ k }) => !names.includes(k))
+      if (off.length > 0) {
+        // Each wrong key by its place in the list, with the allowlisted keys nearest to it; the full
+        // list only when nothing is near. The wrong key itself is never repeated.
+        const nth = (i: number) => ['1st', '2nd', '3rd'][i] ?? `${i + 1}th`
+        const hints = off.map(({ k, i }) => ({ i, near: nearest(k, names) }))
+        const allNear = hints.every(h => h.near.length > 0)
+        const parts = hints.map(h => `the ${nth(h.i)} key${h.near.length > 0 ? ` (nearest: ${h.near.join(', ')})` : ''}`)
+        return refuse(`${parts.join('; ')} ${off.length === 1 ? 'is' : 'are'} not on the config allowlist.${allNear ? ' Leave keys out to get them all.' : ` The board can be asked for: ${names.join(', ')}.`}`)
+      }
       return { ok: true, params: { keys: [...new Set(p.keys as string[])] } }
     }
     case 'logs': {
-      if (typeof p.pattern !== 'string' || !(LOG_PATTERNS as readonly string[]).includes(p.pattern)) return refuse('"logs" needs pattern: startup, plugin, tool or model.')
+      if (typeof p.pattern !== 'string' || !(LOG_PATTERNS as readonly string[]).includes(p.pattern)) {
+        const near = nearest(p.pattern, LOG_PATTERNS)
+        return refuse(`"logs" needs pattern: startup, plugin, tool or model.${near.length > 0 && near.length < LOG_PATTERNS.length ? nearText(near) : ''}`)
+      }
       const since = given(p.since) ? intIn(p.since, 1, 60) : 10
       if (since === undefined) return refuse('"logs" since must be a whole number of minutes from 1 to 60.')
       return { ok: true, params: { pattern: p.pattern, since } }
     }
     case 'health': {
       const scope = given(p.scope) ? p.scope : 'all'
-      if (typeof scope !== 'string' || !(SCOPES as readonly string[]).includes(scope)) return refuse(`"health" scope must be one of: ${SCOPES.join(', ')}.`)
+      if (typeof scope !== 'string' || !(SCOPES as readonly string[]).includes(scope)) {
+        const near = nearest(scope, SCOPES)
+        return refuse(near.length > 0 ? `that is not a "health" scope.${nearText(near)}` : `"health" scope must be one of: ${SCOPES.join(', ')}.`)
+      }
       return { ok: true, params: { scope } }
     }
   }

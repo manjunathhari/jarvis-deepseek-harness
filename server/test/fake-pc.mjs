@@ -833,6 +833,14 @@ await check('performance: answers "am I slower" from the activity log', async ()
   return t.reply.split('\n')[1]
 })
 
+await check('performance: says how big Dan\'s conversation is and when it was last summarised', async () => {
+  const t = await turn(c, 'how big is your conversation')
+  assert.match(t.reply, /Conversation jarvis-main-\d+: ~\d+k? tokens now \(summary at ~\d+k, fresh conversation at \d+k?\)/)
+  assert.match(t.reply, /No summary since the relay started|Last summary since the relay started/)
+  assert.match(t.reply, /Size at the start of the last \d+ turns? \(activity log\)/)
+  return t.reply.split('\n')[0]
+})
+
 await check('ledger: lists the cards Dan showed and how they were answered', async () => {
   const t = await turn(c, 'what did you do today')
   assert.match(t.reply, /Ledger, last 1 day \(with a card\): [1-9]\d* entr/)
@@ -2243,6 +2251,26 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(t.reply, /Working rules in the test turns: R1, R3, R13 \(as live\)/)
     p.close?.()
     return `${t.reply.slice(0, 80)}`
+  })
+
+  await check('tool rounds: turn lines count rounds before the first word; run_eval reports them; the speak cap reaches a test turn only when chosen', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await p.next(x => x.type === 'ready')
+    p.drain()
+    const t = await turn(p, 'run the eval case c38')
+    assert.match(t.reply, /Tool rounds \(cap off\): 1 in 1 test turns, 1 of them before the first word/)
+    assert.doesNotMatch(t.reply, /Speaking first/)
+    const capped = await turn(p, 'run the eval case c38 with the speak cap')
+    assert.match(capped.reply, /Test run of the pre-speech cap: the test turns had the cap after 1 silent tool round; live: off/)
+    assert.match(capped.reply, /Tool rounds \(cap after 1\)/)
+    assert.match(capped.reply, /Speaking first, as the timing note asks/)
+    // The live turn that ran run_eval: one round (the run_eval call) before the first word.
+    const log = await activityLines(ls => ls.some(e => e.kind === 'turn' && e.req === capped.requestId))
+    const line = log.find(e => e.kind === 'turn' && e.req === capped.requestId)
+    assert.equal(line.legs.rounds, 1, JSON.stringify(line))
+    assert.equal(line.legs.preRounds, 1, JSON.stringify(line))
+    p.close?.()
+    return `rounds ${line.legs.rounds} pre ${line.legs.preRounds}`
   })
 
   await check('date tags: run_eval dates runs the 24 dated items in test turns, each arm kept apart and compared with the other', async () => {

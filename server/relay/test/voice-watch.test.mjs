@@ -18,9 +18,9 @@ function watch() {
   return { w, filed }
 }
 
-test('a turn that ends at low confidence files exactly one cut-off entry, numbers only', () => {
+test('a turn that ends at low confidence in the plausible band files exactly one cut-off entry, numbers only', () => {
   const { w, filed } = watch()
-  const turns = [rec(START + 10_000), rec(START + 30_000, { why: 'pause', turn: 0.42, quietMs: 800 }), rec(START + 60_000)]
+  const turns = [rec(START + 10_000), rec(START + 30_000, { why: 'pause', turn: 0.72, quietMs: 800 }), rec(START + 60_000)]
   w.take(report(turns))
   assert.equal(filed.length, 1)
   const e = filed[0]
@@ -28,29 +28,60 @@ test('a turn that ends at low confidence files exactly one cut-off entry, number
   assert.equal(e.severity, 'info')
   assert.equal(e.device, 'mypc')
   const d = JSON.parse(e.detail)
-  assert.deepEqual({ reason: d.reason, detector: d.detector, turn: d.turn, speechMs: d.speechMs, quietMs: d.quietMs, device: d.device }, { reason: 'low-confidence', detector: 'sava', turn: 0.42, speechMs: 2000, quietMs: 800, device: 'mypc' })
+  assert.deepEqual({ reason: d.reason, detector: d.detector, turn: d.turn, speechMs: d.speechMs, quietMs: d.quietMs, device: d.device }, { reason: 'low-confidence', detector: 'sava', turn: 0.72, speechMs: 2000, quietMs: 800, device: 'mypc' })
+  assert.equal(d.ruleVersion, '2')
   assert.doesNotMatch(JSON.stringify(e), /text|words/)
   // the same report again files nothing more
   w.take(report(turns))
   assert.equal(filed.length, 1)
 })
 
-test('speaking again within 1 s of a turn ending marks that turn, once, even if it was also low', () => {
+test('a SAVA turn below the floor (0.6) files nothing', () => {
   const { w, filed } = watch()
-  const first = rec(START + 10_000, { turn: 0.5, why: 'pause' })
+  w.take(report([rec(START + 10_000), rec(START + 30_000, { why: 'pause', turn: 0.3 })]))
+  assert.equal(filed.length, 0)
+})
+
+test('a SAVA turn the hold ran out on (why: silence) files nothing even at a plausible P(turn)', () => {
+  const { w, filed } = watch()
+  w.take(report([rec(START + 10_000), rec(START + 30_000, { why: 'silence', turn: 0.8, quietMs: 1600 })]))
+  assert.equal(filed.length, 0)
+})
+
+test('speaking again within 1.5 s of a turn ending marks that turn, once, and not at 1.5 s or more', () => {
+  const { w, filed } = watch()
+  const first = rec(START + 10_000, { why: 'pause' })
   // began 10000+500: ended 12800, spoke 2000, quiet 300 -> began 10500, 500 ms after the first ended
-  const second = rec(START + 12_800)
-  w.take(report([first, second]))
+  const soon = rec(START + 12_800)
+  w.take(report([first, soon]))
   assert.equal(filed.length, 1)
   assert.match(filed[0].id, new RegExp(`-${first.seq}$`))
-  const third = rec(START + 30_000) // 15 s later: not a cut-off
-  w.take(report([first, second, third]))
+  assert.equal(JSON.parse(filed[0].detail).reason, 'spoke-again')
+  assert.equal(JSON.parse(filed[0].detail).gapMs, 500)
+  const later = rec(START + 30_000) // began well after: not a cut-off
+  w.take(report([first, soon, later]))
   assert.equal(filed.length, 1)
 })
 
-test('a gap of a second or more, another device, or only noise is not a cut-off', () => {
+test('a gap of exactly 1.5 s is not a cut-off (strict less-than)', () => {
   const { w, filed } = watch()
-  w.take(report([rec(START + 10_000), rec(START + 13_400), rec(START + 13_600, { device: 'phone' }), rec(START + 13_700, { heard: false, turn: null })]))
+  const first = rec(START + 10_000, { why: 'pause' })
+  const second = rec(START + 13_800) // began exactly 1500 ms after the first ended
+  w.take(report([first, second]))
+  assert.equal(filed.length, 0)
+})
+
+test('speaking again soon never marks a hold-ended SAVA turn (why: silence)', () => {
+  const { w, filed } = watch()
+  const first = rec(START + 10_000, { why: 'silence', turn: 0.8, quietMs: 1600 })
+  const second = rec(START + 12_800) // began 500 ms after the first ended
+  w.take(report([first, second]))
+  assert.equal(filed.length, 0)
+})
+
+test('a gap of 1.5 s or more, another device, or only noise is not a cut-off', () => {
+  const { w, filed } = watch()
+  w.take(report([rec(START + 10_000), rec(START + 14_000), rec(START + 13_600, { device: 'phone' }), rec(START + 13_700, { heard: false, turn: null })]))
   assert.equal(filed.length, 0)
 })
 
@@ -59,7 +90,7 @@ test('the first look after the relay starts files nothing; a voice restart start
   const w = new VoiceWatch({ now: () => START, book: e => filed.push(...e) })
   w.take(report([rec(START + 1000, { turn: 0.2 })]))
   assert.equal(filed.length, 0)
-  w.take(report([{ ...rec(START + 5000, { turn: 0.3 }), seq: 1 }], { startedAt: START + 4000 }))
+  w.take(report([{ ...rec(START + 5000, { turn: 0.7 }), seq: 1 }], { startedAt: START + 4000 }))
   assert.equal(filed.length, 1)
 })
 
@@ -74,12 +105,12 @@ test("the day's line has all five numbers and resets once taken", () => {
   const { w } = watch()
   w.take(report([
     rec(START + 10_000, { turn: 0.95, quietMs: 250 }),
-    rec(START + 30_000, { turn: 0.5, why: 'pause', quietMs: 800 }),
+    rec(START + 30_000, { turn: 0.75, why: 'pause', quietMs: 800 }),
     rec(START + 50_000, { detector: 'classic', why: 'silence', turn: null, quietMs: 1600 }),
     rec(START + 70_000, { heard: false, turn: null }),
   ]))
   const line = w.dayLine(START + 24 * 3600_000, 'Asia/Kolkata', true)
-  assert.match(line, /3 turns heard; median P\(turn\) 0\.72; 1 cut-off event; 2 fell back to classic; longest wait before Dan's turn began 1600 ms\./)
+  assert.match(line, /3 turns heard; median P\(turn\) 0\.85; 1 cut-off event; 2 fell back to classic; longest wait before Dan's turn began 1600 ms\./)
   assert.match(w.dayLine(START + 24 * 3600_000), /0 turns heard; median P\(turn\) none; 0 cut-off events/)
 })
 

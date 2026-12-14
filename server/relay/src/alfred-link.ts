@@ -42,7 +42,7 @@ export interface AlfredHost {
    * (docs/notifications.md): a question, a plan, a failure, a pull request. `ref` makes the
    * event repeat exactly, so the same thing is only ever sent once.
    */
-  phone(event: { id: string; what: 'question' | 'plan' | 'failed' | 'pr'; ref: string; line: string }): void
+  phone(event: { id: string; what: 'question' | 'plan' | 'failed' | 'pr' | 'done'; ref: string; line: string }): void
   /** Show an artifact (update its window, or open one); with onlyIfOpen a closed one stays closed. */
   show?(artifactId: string, onlyIfOpen: boolean): Promise<{ ok: boolean; error?: string }>
   /** The user's time zone, for the Jobs dashboard's clock and "today". */
@@ -76,6 +76,8 @@ interface WorkerEvent {
   amendment?: boolean
   state?: JobState
   partial?: boolean
+  /** With kind receipt: the approved plan changed nothing in the repository; the job is done, with no pull request. */
+  noChange?: boolean
   /** With kind plan: what the discussion had cost when the plan was written (the gate's count). */
   cost?: PlanCost
 }
@@ -286,7 +288,13 @@ export function startAlfred(host: AlfredHost): AlfredRuntime | undefined {
         else j.receiptArtifact = host.artifacts.create('markdown', title, e.text ?? '', undefined, undefined, undefined, j.conversationId, j.askedIn ?? '').artifactId
         j.receiptPartial = !!e.partial
         store.save(j)
-        if (!e.partial) {
+        if (!e.partial && e.noChange) {
+          // A measurement or investigation: the receipt is the result. Nothing to push, no checks to wait for.
+          setState(j, 'done', 'finished with no repository changes, as the plan said')
+          store.audit(j, { event: 'state', state: 'done', note: 'no repository changes' })
+          say(j, `Job done: the plan changes nothing in the repository, so there is no pull request and nothing to merge. The result is in the receipt: artifact ${j.receiptArtifact}; show it (get_artifact show true).`)
+          host.phone({ id: j.id, what: 'done', ref: 'receipt', line: `Alfred finished ${j.id}: the result is in his receipt.` })
+        } else if (!e.partial) {
           const view = await worker(`/jobs/${j.id}`).catch(() => undefined)
           const pr = view?.body.pr as { number: number; url: string } | undefined
           if (pr) j.pr = pr
