@@ -587,7 +587,7 @@ fn voice_state(app: AppHandle, asleep: bool, voice: String, since: Option<u64>, 
     Ok(())
 }
 
-const LISTEN_BY: &[&str] = &["phrase", "button", "dan", "timer", "start", "voice-off"];
+const LISTEN_BY: &[&str] = &["phrase", "wake-phrase", "button", "dan", "timer", "start", "voice-off"];
 
 fn voice_state_frame(asleep: bool, voice: &str, since: Option<u64>, until: Option<u64>, by: Option<&str>, request_id: Option<&str>) -> Result<Value, String> {
     if voice != "on" && voice != "off" { return Err("voice must be on or off".into()) }

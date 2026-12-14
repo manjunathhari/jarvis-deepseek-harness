@@ -18,7 +18,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 /** Who put the device to sleep or woke it. */
-export const LISTEN_BY = ['phrase', 'button', 'dan', 'timer', 'start', 'voice-off'] as const
+export const LISTEN_BY = ['phrase', 'wake-phrase', 'button', 'dan', 'timer', 'start', 'voice-off'] as const
 export type ListenBy = typeof LISTEN_BY[number]
 
 /** The longest timed sleep (12 hours). A plain "sleep" has no end: until woken or the app restarts. */
@@ -54,6 +54,7 @@ function hhmm(ms: number, timeZone: string): string {
 
 const BY_TEXT: Record<ListenBy, string> = {
   phrase: 'when Manj said so',
+  'wake-phrase': 'when Manj said "wake up Dan"',
   button: 'by the microphone button',
   dan: 'by Dan',
   timer: 'when the timed sleep ended',
@@ -136,7 +137,7 @@ export function parseListenReport(f: Record<string, unknown>): ListenReport {
   return out
 }
 
-export const VOICE_LISTEN_RULES = `Sleep and wake (voice_listen): when Manj asks you to sleep, go to sleep, mute, or stop listening (optionally for a time, e.g. "for ten minutes"), call voice_listen with action sleep (and minutes); when he asks you to wake up or listen again, call it with action wake; for "are you listening?" or "are you asleep?" use status. The phone usually catches the spoken words itself and goes to sleep at once without asking you; you are called for typed requests and for anything it missed. While asleep the device sends no sound at all, so you cannot hear Manj; he wakes you by tapping the microphone button or by typing. After sleep or wake, reply with ONE short line only (e.g. "Very good. Tap the microphone when you need me." or "I'm listening."): the device does not add a line of its own when you did it. Never claim to be asleep or awake unless the tool said so.`
+export const VOICE_LISTEN_RULES = `Sleep and wake (voice_listen): when Manj asks you to sleep, go to sleep, mute, or stop listening (optionally for a time, e.g. "for ten minutes"), call voice_listen with action sleep (and minutes); when he asks you to wake up or listen again, call it with action wake; for "are you listening?" or "are you asleep?" use status. The phone usually catches the spoken words itself and goes to sleep at once without asking you; you are called for typed requests and for anything it missed. While asleep the device sends no sound at all, so you cannot hear Manj; he wakes you by tapping the microphone button, by typing, or on the phone by saying "wake up Dan" (a small detector on the phone itself hears only that phrase, when Manj has it on in Settings). After sleep or wake, reply with ONE short line only (e.g. "Very good. Tap the microphone when you need me." or "I'm listening."): the device does not add a line of its own when you did it. Never claim to be asleep or awake unless the tool said so.`
 
 export interface ListenTarget {
   /** The device's name in the relay (mypc, phone...). */

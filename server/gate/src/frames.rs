@@ -822,7 +822,7 @@ const SERVER_TYPES: &[&str] = &[
 ];
 
 /// Who changed a device's listening (`voice.state` by).
-const LISTEN_BY: &[&str] = &["phrase", "button", "dan", "timer", "start", "voice-off"];
+const LISTEN_BY: &[&str] = &["phrase", "wake-phrase", "button", "dan", "timer", "start", "voice-off"];
 /// The longest timed sleep, in minutes (12 hours).
 const MAX_SLEEP_MINUTES: u64 = 720;
 
@@ -1768,6 +1768,7 @@ mod tests {
     #[test]
     fn voice_sleep_frames() {
         assert_eq!(check_client(r#"{"v":1,"type":"voice.state","asleep":true,"voice":"on","since":1765700000000,"until":1765700600000,"by":"phrase"}"#), Ok(ClientFrame::VoiceState));
+        assert_eq!(check_client(r#"{"v":1,"type":"voice.state","asleep":false,"voice":"on","since":1765700000000,"by":"wake-phrase"}"#), Ok(ClientFrame::VoiceState));
         assert_eq!(check_client(r#"{"v":1,"type":"voice.state","asleep":false,"voice":"on","by":"start"}"#), Ok(ClientFrame::VoiceState));
         assert_eq!(check_client(r#"{"v":1,"type":"voice.state","asleep":false,"voice":"off","requestId":"vl-1b2c3d4e-0000-4000-8000-000000000000"}"#), Ok(ClientFrame::VoiceState));
         assert!(check_client(r#"{"v":1,"type":"voice.state","asleep":"yes","voice":"on"}"#).is_err());

@@ -3,8 +3,8 @@
 Manj can say **"sleep"** (or "go to sleep", "mute", "stop listening", with "Dan", "please" or
 "now" around it) and Dan stops picking up speech until he is woken. **"Sleep for ten minutes"**
 (or "for an hour", "for half an hour", "for 2 hours", up to 12 hours) ends by itself. Dan wakes
-when Manj **taps the microphone button**, types "wake up" (Dan calls `voice_listen wake`), or the
-timed sleep ends.
+when Manj **taps the microphone button**, says **"wake up Dan"** (phone, see below), types "wake
+up" (Dan calls `voice_listen wake`), or the timed sleep ends.
 
 ## Where it lives
 
@@ -30,7 +30,8 @@ Dan still speaks replies while asleep (e.g. to a typed message): asleep means "n
 ## What you see and hear
 
 - Phone: the orb dims and slows (activity `asleep`), the mic button shows a moon, and the line
-  under the orb says "Asleep since 19:20 (until 19:30). Tap the mic to wake me."
+  under the orb says "Asleep since 19:20 (until 19:30). Tap the mic to wake me." (or "Say "wake up Dan"
+  or tap the mic." while the phrase listener runs)
 - Dan's two lines, "Going to sleep. Tap the microphone to wake me." and "I'm listening.", are
   made once per run, when the voice service has been idle for 20 s (asked for at once they
   queued ahead of the first reply and delayed Dan's first word), and kept on the device, so
@@ -48,26 +49,54 @@ Dan still speaks replies while asleep (e.g. to a typed message): asleep means "n
 - Health check `voice.listening`: "phone: asleep since 19:20, until woken (when Manj said so)".
   Never a failure. The relay keeps the last report per device in memory only.
 - Sightglass: tool group `voice` = `voice_turns`, `voice_listen` (88 tools in the manifest);
-  capability `voice.sleep`; `voice.wake_phrase` declared absent.
+  capabilities `voice.sleep` and `voice.wake_phrase`.
 - SAVA and the turn settings (`JARVIS_TURN_THRESHOLD`, `JARVIS_SAVA_MIN_PAUSE_MS`,
   `JARVIS_SAVA_HOLD_BELOW`, the detector) are untouched.
 
-## A spoken wake phrase: measured, not shipped
+## "Wake up Dan" (phone only)
 
-While asleep no sound leaves the phone, so a spoken wake needs a detector **on the phone**.
-The cheapest fit found is sherpa-onnx's keyword spotter (the same family as the voice service's
-hearing), model `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`, int8, phrase
-**"wake up Dan"** (three words; "Dan" alone is too short to tell from noise). Measured on 14 Dec
-2026 with sherpa-onnx 2.0.4, one thread, in the build container (x86):
+While asleep no sound leaves the phone, so the spoken wake is heard **on the phone itself**:
+`app/android/kotlin/DanWake.kt`, sherpa-onnx's keyword spotter (the same family as the voice
+service's hearing) with model `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` (int8) and
+the phrases in `app/android/wake/keywords.txt`: **"wake up Dan"** and "Dan, wake up". "Dan" alone
+is too short to tell from noise, and "wake up" alone too common.
+
+- It runs **only while asleep**, after the page has closed its own microphone (300 ms later), and
+  stops before the page opens it again on waking. Resting (screen off and idle, DanService) stops
+  it; coming back from rest while still asleep starts it again. Voice off stops it.
+- On the phrase it tells the page `wake-phrase` (awake.js), which wakes Dan as the button does
+  (`by: wake-phrase` in `voice.state` and health), with his "I'm listening." line.
+- Nothing it hears is kept, logged or sent: audio goes from `AudioRecord` into the spotter and is
+  dropped. One thread, 100 ms reads at 16 kHz.
+- Settings > Voice: "While Dan is asleep, listen for \"wake up Dan\"" (`dan.wakePhrase`, on by
+  default), with what it has cost so far on this phone (minutes listened, % of one core, times
+  heard; DanWake measures its own thread). With "Keep Dan running" off, Android lets it hear only
+  while the app is on screen.
+- Model and library are pinned by hash in `app/android/wake/fetch.py` (sherpa-onnx Android AAR
+  v2.0.4, only the phone's ABI unpacked): the APK grows by about 34 MB (onnxruntime 22 MB, the
+  sherpa JNI library 7 MB, model 5 MB).
+- The asleep line under the orb reads "Asleep since 19:20. Say "wake up Dan" or tap the mic."
+  while it listens.
+
+### Measured
+
+`app/android/wake/check_wake.py` (CI job `wake-phrase` in app-android.yml, same model, keywords
+and sherpa-onnx version as the app): Kokoro says the phrases in 6 voices, 3 speeds, 2 noise levels,
+after other speech; 16 other sentences (including "Wake up.", "Dan.", "Good morning Dan.",
+"Danny, wake the kids up.", "Take up dance lessons.") and a minute of room noise must never wake.
+14 Dec 2026, build container (x86, one thread):
 
 | | |
 |---|---|
-| CPU | 21.6 ms per second of audio (about 2% of one core) |
+| Heard | 144 of 144 "wake up Dan" phrasings |
+| False wakes | 0 in 96 other sentences, 0 in a minute of noise |
+| CPU | 19.7-21.6 ms per second of audio (about 2% of one core) |
 | Memory | +36 MB once loaded, about +52 MB while running |
 | Model files | 5.2 MB (encoder 4.8 MB, decoder 0.3, joiner 0.2) |
-| False wakes | none in 60 s of quiet room noise |
 
-On a phone core expect roughly 2-3 times the CPU (about 5-7% of one core) while asleep. It would
-run either as WebAssembly inside the app's page or natively in DanService (sherpa-onnx's Android
-library). Not built: it needs real-phone measurements of battery and of false wakes with the TV
-on, and a positive test on Manj's voice. The mic button is the wake for now.
+Synthetic voices are kinder than a real room. Still to measure on the real phone: battery per
+hour asleep, false wakes with the TV on, and how well it hears Manj's own voice. On a phone core
+expect roughly 2-3 times the CPU above (about 5-7% of one core) while asleep.
+
+The emulator check (`app/android/emulator-check.sh`) starts the listener through the debug
+build's web view and reads its stats, so a model or native-library failure shows in CI.

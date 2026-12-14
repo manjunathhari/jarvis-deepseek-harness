@@ -94,7 +94,7 @@ test('registered as voice_listen; in the voice group with voice_turns; the rules
   const total = Object.values(MANIFEST.groups).reduce((n, g) => n + g.length, 0)
   assert.equal(total, 88, '86 tools before, plus voice_turns and voice_listen')
   assert.equal(lookup('voice.sleep')[0].evidence, 'tool:voice_listen')
-  assert.equal(lookup('voice.wake_phrase')[0].present, false)
+  assert.equal(lookup('voice.wake_phrase')[0].evidence, 'tool:voice_listen')
   assert.match(VOICE_LISTEN_RULES, /voice_listen/)
   assert.match(VOICE_LISTEN_RULES, /ONE short line/)
 })

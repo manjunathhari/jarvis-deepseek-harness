@@ -39,6 +39,7 @@ test('the line under the orb, and the minutes Dan may send', () => {
   const since = Date.UTC(2026, 11, 14, 13, 50)
   assert.equal(S.asleepText({ since }, fmt), 'Asleep since 13:50. Tap the mic to wake me.')
   assert.equal(S.asleepText({ since, until: since + 600_000 }, fmt), 'Asleep since 13:50 until 14:00. Tap the mic to wake me.')
+  assert.equal(S.asleepText({ since }, fmt, { phrase: true }), 'Asleep since 13:50. Say "wake up Dan" or tap the mic.')
   assert.equal(S.minutesOf(10), 10)
   for (const v of [0, 721, 2.5, '10', null, undefined]) assert.equal(S.minutesOf(v), undefined)
   assert.deepEqual(Object.keys(S.LINES), ['sleep', 'wake'])

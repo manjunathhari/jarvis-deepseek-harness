@@ -71,7 +71,7 @@ assert len(activities) == 1, f"expected one MainActivity.kt, found {activities}"
 activity = activities[0]
 src = activity.read_text()
 package = re.search(r"^package\s+([\w.]+)", src, re.M).group(1)
-for name in ("DanAwake.kt", "DanService.kt", "DanReminders.kt", "DanNotifications.kt"):
+for name in ("DanAwake.kt", "DanService.kt", "DanReminders.kt", "DanNotifications.kt", "DanWake.kt"):
     code = (here / "kotlin" / name).read_text()
     code = re.sub(r"^package\s+[\w.]+", f"package {package}", code, count=1, flags=re.M)
     (activity.parent / name).write_text(code)
@@ -142,6 +142,18 @@ members = """
         /** A card answered or expired: its notification (tag "approval:<id>") leaves the shade. */
         @android.webkit.JavascriptInterface
         fun cancelNotification(tag: String) { DanNotifications.cancel(this@MainActivity, tag) }
+
+        /**
+         * Sleep and wake (DanWake.kt, docs/voice-sleep.md): listen on the phone for "wake up Dan"
+         * while Dan is asleep (on), or stop and give the microphone back to the page (off).
+         * Returns whether it is listening.
+         */
+        @android.webkit.JavascriptInterface
+        fun wakeListen(on: Boolean): Boolean = if (on) DanWake.start(this@MainActivity) else { DanWake.stop(); false }
+
+        /** What the wake phrase listener costs on this phone, for Settings (JSON). */
+        @android.webkit.JavascriptInterface
+        fun wakeStats(): String = DanWake.stats()
 
         /** Something happened that counts as use (a reply arrived, the user spoke). */
         @android.webkit.JavascriptInterface
@@ -225,3 +237,17 @@ if "Dan (app/android/patch.py)" not in src:
     activity.write_text(src)
 print("--- MainActivity.kt ---")
 print(activity.read_text())
+
+# --- Sleep and wake: the wake phrase detector (DanWake.kt) ------------------------------------
+# sherpa-onnx's Kotlin classes, from the jar app/android/wake/fetch.py puts in app/libs (with the
+# model in assets/kws and the two native libraries in jniLibs/<abi>).
+gradle = gen / "app" / "build.gradle.kts"
+g = gradle.read_text()
+dep = 'implementation(files("libs/sherpa-onnx-classes.jar"))'
+if dep not in g:
+    m = re.search(r"^dependencies\s*\{", g, re.M)
+    assert m, "no dependencies block in app/build.gradle.kts"
+    g = g[: m.end()] + "\n    " + dep + g[m.end():]
+    gradle.write_text(g)
+print("--- app/build.gradle.kts dependencies ---")
+print(g[g.find("dependencies"):][:600])
