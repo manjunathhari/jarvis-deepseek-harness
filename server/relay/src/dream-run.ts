@@ -28,6 +28,13 @@ export interface DreamHost {
   /** The dream folder: reports and report-state.json live here. */
   dir: string
   logger?: { info?: (message: string) => void; warn?: (message: string) => void }
+  /** Other nightly numbers for the report (the day's voice line); taken() runs once the report is on disk. */
+  nightly?: NightlyExtra
+}
+
+export interface NightlyExtra {
+  line(now: number, timeZone: string): string
+  taken(now: number): void
 }
 
 export interface DreamRunOptions {
@@ -436,7 +443,12 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
       .slice(0, 8),
   }
 
+  let voice: string | undefined
+  try { voice = host.nightly?.line(now, timeZone) } catch (error) { host.logger?.warn?.(`jarvis-relay: dream: the voice line failed: ${String(error)}`) }
+  if (voice !== undefined) report.voice = voice
+
   const paths = writeReport(host.dir, report)
+  if (voice !== undefined) host.nightly?.taken(now)
 
   // The cursor advances only after the report is safely on disk. A failed write
   // leaves the window where it was, so the next night tries again.

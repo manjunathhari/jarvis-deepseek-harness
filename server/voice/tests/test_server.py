@@ -60,6 +60,7 @@ async def test_turn_records_need_the_token(fake_engine):
     status, body = await asyncio.to_thread(get_json, url + "/turns", TOKEN)
     assert status == 200
     assert body["turns"] == [] and body["detector"] in ("sava", "classic")
+    assert body["heardSinceStart"] == 0 and body["startedAt"] > 0
     server.close()
 
 
@@ -118,6 +119,7 @@ async def test_hears_through_the_socket(fake_engine):
     assert status == 200
     [rec] = body["turns"]
     assert rec["device"] == "mypc" and rec["heard"] is True and rec["words"] >= 4
+    assert rec["seq"] == 1 and body["heardSinceStart"] == 1
     assert rec["why"] and rec["quietMs"] > 0
     assert "text" not in rec   # numbers only, never the words
     server.close()

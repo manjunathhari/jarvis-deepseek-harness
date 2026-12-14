@@ -1373,7 +1373,9 @@ if (process.env.EXPECT_MORNING) {
       return { id: start.requestId, text: text.delta }
     }
     const t = await step('start', turn(c, 'start the morning review'))
-    assert.match(t.reply, /starts as soon as you finish this reply \(about \d+ minutes?, Weather, Most covered, World, India, Bengaluru, Live TV\)/)
+    // Mondays add "The week" (the Quality loop's weekly line) after the weather.
+    assert.match(t.reply, /starts as soon as you finish this reply \(about \d+ minutes?, Weather, (The week, )?Most covered, World, India, Bengaluru, Live TV\)/)
+    const weekly = /Weather, The week,/.test(t.reply)
     const l1 = await line()
     assert.match(l1.text, /^Good morning\. In Bengaluru it is 24 degrees/)
     assert.equal((await step('focus', c.next(f => f.type === 'room.cmd' && f.action === 'focus', 1_000))).tile, 't-weather')
@@ -1382,7 +1384,12 @@ if (process.env.EXPECT_MORNING) {
     assert.equal(bar.windowId, room.windowId)
     // The PC says it has read the line: the next comes.
     c.send({ type: 'spoken', requestId: l1.id })
-    const l2 = await line()
+    let l2 = await line()
+    // On a Monday, read through The week's lines to the most covered story.
+    for (let i = 0; weekly && i < 8 && !/^The story most outlets/.test(l2.text); i++) {
+      c.send({ type: 'spoken', requestId: l2.id })
+      l2 = await line()
+    }
     assert.match(l2.text, /^The story most outlets are covering: Magnitude 7\.1 earthquake/)
     // "Skip" by voice: handled at once, no model turn; the World part starts.
     const t0 = Date.now()
