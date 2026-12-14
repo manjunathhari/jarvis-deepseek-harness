@@ -193,3 +193,12 @@ if grep -q "jarvis-lookout: ready (search: $([ "${BROWSER_E2E:-1}" = 1 ] && echo
 else
   echo "FAIL lookout row loaded from the relay bundle"; grep -i lookout "$WORK/dsh.log" | tail -5; exit 1
 fi
+
+# Dan's summariser is mounted in his own agent and hears his steps (dan-compaction.ts).
+if grep -q "jarvis-relay: dan compaction on" "$WORK/dsh.log" \
+  && grep -q "jarvis-relay: dan compaction: checking Dan's conversation" "$WORK/dsh.log" \
+  && ! grep -q "dan compaction SKIPPED" "$WORK/dsh.log"; then
+  echo "PASS dan compaction mounted on Dan's agent and checking his steps"
+else
+  echo "FAIL dan compaction mounted on Dan's agent and checking his steps"; grep -i "compaction" "$WORK/dsh.log" | tail -5; exit 1
+fi

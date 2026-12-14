@@ -191,6 +191,8 @@ interface ActiveTurn {
   origin: 'user' | 'helper' | 'card'
   /** Tokens Dan's conversation held when the turn began (activity `ctxTokens`), when measured. */
   ctxTokens?: number
+  /** Time spent summarising Dan's conversation in this turn (activity `compactMs`), if any. */
+  compactMs?: number
   /** For a 'card' turn: the request that raised the kept card (activity log `rerunOf`). */
   rerunOf?: string
   /** The device that asked: the reply, approvals and windows go to it. */
@@ -1957,10 +1959,37 @@ export function apply(ctx: Context): void {
   }
   const ownsAgent = (agent: unknown) => handle !== undefined && agent === handle.agent
   // Summaries and tool-result trimming for Dan's conversation (dan-compaction.ts): DSH mounts
-  // them only inside presets, and Dan's session has none.
+  // them only inside presets, and Dan's session has none, so the relay mounts them in his setup.
   const danCompaction = danCompactionOn()
-  if (danCompaction) mountDanCompaction(ctx, ownsAgent, line => process.stdout.write(`jarvis-relay: ${line}\n`))
-  process.stdout.write(`jarvis-relay: dan compaction ${danCompaction ? 'on (summary at 25%, tool results trimmed past 8192 chars)' : 'off'}\n`)
+  process.stdout.write(`jarvis-relay: dan compaction ${danCompaction ? 'on (summary at 25%, keeps the newest 5%, tool results trimmed past 8192 chars)' : 'off'}\n`)
+  let compactionChecked = false
+  /** Mount Dan's summariser on his agent's own context, unless a host-wide one already hears every agent. */
+  function mountDanSummariser(agentCtx: Context): void {
+    if (!danCompaction) return
+    if (ctx.get('compaction') !== undefined) {
+      // A compaction row in the live profile would summarise Dan too, and two engines on one
+      // conversation fail each other's summaries: keep the host's and say so loudly.
+      process.stdout.write('jarvis-relay: dan compaction SKIPPED: a host compaction service is live (remove the compaction-basic / tool-result-pruner row from the profile)\n')
+      ctx.logger.error('jarvis-relay: dan compaction skipped: a host compaction service is live')
+      return
+    }
+    mountDanCompaction(agentCtx, {
+      checking: trigger => {
+        if (compactionChecked) return
+        compactionChecked = true
+        process.stdout.write(`jarvis-relay: dan compaction: checking Dan's conversation (${trigger})\n`)
+      },
+      summarising: () => {
+        process.stdout.write(`jarvis-relay: dan compaction: summarising Dan's conversation${turn?.ctxTokens === undefined ? '' : ` (~${turn.ctxTokens} tokens at turn start)`}\n`)
+      },
+      summarised: (ms, ok) => {
+        if (turn !== undefined) turn.compactMs = (turn.compactMs ?? 0) + ms
+        process.stdout.write(`jarvis-relay: dan compaction: summary ${ok ? 'done' : 'FAILED'} in ${(ms / 1000).toFixed(1)} s\n`)
+        if (ms > 60_000) ctx.logger.warn(`jarvis-relay: dan compaction: summary took ${Math.round(ms / 1000)} s (the turn waited)`)
+      },
+      compacted: (trigger, tokens) => process.stdout.write(`jarvis-relay: dan compaction: folded ~${tokens} tokens (${trigger})\n`),
+    })
+  }
 
   // Dan's context budget (context-budget.ts, docs/context-budget.md): the safety net under
   // DSH's own compaction, so one long conversation can never lock Dan out of the model.
@@ -2393,6 +2422,7 @@ export function apply(ctx: Context): void {
     const setup = (agentCtx: Context) => {
       installModelSelection(agentCtx)
       danPrompt(agentCtx)
+      mountDanSummariser(agentCtx)
     }
     let agent: AgentHandle
     try {
@@ -3126,6 +3156,7 @@ export function apply(ctx: Context): void {
       req: active.requestId,
       ...(active.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
       ...(active.ctxTokens === undefined ? {} : { ctxTokens: active.ctxTokens }),
+      ...(active.compactMs === undefined ? {} : { compactMs: active.compactMs }),
     })
     // The correction's own request: the turns before it in the log are what it corrects.
     if (origin === 'user' && isCorrection(active.words ?? text)) activity.record({ kind: 'correction', text: active.words ?? text, device: active.client.device, req: active.requestId })
