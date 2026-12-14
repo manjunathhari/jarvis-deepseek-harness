@@ -44,6 +44,7 @@ import { qualityLoop, qualityLoopLine } from './quality-loop.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
+import { VOICE_TURNS_RULES, registerVoiceTurnsTool } from './voice-turns.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
 import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
@@ -62,6 +63,8 @@ import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, turnLegs, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
+import { danCompactionOn, mountDanCompaction } from './dan-compaction.js'
+import { registerWorkRatesTool } from './work-rates.js'
 import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
 import { steerQuietMs, steerText, steeringOn } from './steer.js'
@@ -184,6 +187,8 @@ interface ActiveTurn {
   /** user: the device asked; helper: Dan speaks up because a helper finished. */
   /** 'card': Dan carrying out a card the user said yes to after it was kept for later. */
   origin: 'user' | 'helper' | 'card'
+  /** Tokens Dan's conversation held when the turn began (activity `ctxTokens`), when measured. */
+  ctxTokens?: number
   /** For a 'card' turn: the request that raised the kept card (activity log `rerunOf`). */
   rerunOf?: string
   /** The device that asked: the reply, approvals and windows go to it. */
@@ -812,6 +817,8 @@ export function apply(ctx: Context): void {
   }
   const fileSaver = registerFileTools(ctx, fileBridge, fileApprovals)
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
+  // How Dan's spoken turns ended (voice service /turns, numbers only): docs/turn-taking.md.
+  registerVoiceTurnsTool(ctx)
   registerMemoryInfoTool(ctx)
   registerNetworkInfoTool(ctx)
   registerDiskInfoTool(ctx)
@@ -1619,6 +1626,8 @@ export function apply(ctx: Context): void {
   // The Ledger: what Dan did, per tool call, with its card (docs/ledger.md).
   const ledgerOn = process.env.JARVIS_LEDGER !== '0'
   if (ledgerOn) registerLedgerTool(ctx, hours => activity.read(hours), () => notifyZone())
+  // How often Dan stops short, period against period: the real-use gate for the working rules (docs/work-rates.md).
+  registerWorkRatesTool(ctx, { events: hours => activity.read(hours), lines: since => conversations.linesSince(since), zone: () => notifyZone() })
   process.stdout.write(`jarvis-relay: ledger ${ledgerOn ? 'on' : 'off'}\n`)
   process.stdout.write(`jarvis-relay: performance ${performanceOn ? 'on' : 'off'}\n`)
   // Document library (docs/documents.md): Dan's index of files in his library and workspace. Off with JARVIS_DOCUMENTS=0.
@@ -1911,6 +1920,11 @@ export function apply(ctx: Context): void {
     rotating = (old?.dispose() ?? Promise.resolve()).catch(() => undefined).finally(() => { rotating = undefined })
   }
   const ownsAgent = (agent: unknown) => handle !== undefined && agent === handle.agent
+  // Summaries and tool-result trimming for Dan's conversation (dan-compaction.ts): DSH mounts
+  // them only inside presets, and Dan's session has none.
+  const danCompaction = danCompactionOn()
+  if (danCompaction) mountDanCompaction(ctx, ownsAgent, line => process.stdout.write(`jarvis-relay: ${line}\n`))
+  process.stdout.write(`jarvis-relay: dan compaction ${danCompaction ? 'on (summary at 25%, tool results trimmed past 8192 chars)' : 'off'}\n`)
 
   // Dan's context budget (context-budget.ts, docs/context-budget.md): the safety net under
   // DSH's own compaction, so one long conversation can never lock Dan out of the model.
@@ -2181,6 +2195,13 @@ export function apply(ctx: Context): void {
       name: 'deployment:device-info',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
       text: DEVICE_INFO_RULES,
+      interpolate: false,
+    })
+    // Hearing: Dan reads how his spoken turns ended and proposes (never makes) changes.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:turn-log',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.1,
+      text: VOICE_TURNS_RULES,
       interpolate: false,
     })
     // Server memory: one read-only line, its own section.
@@ -2964,10 +2985,11 @@ export function apply(ctx: Context): void {
       handover = await freshConversation(sw.why, `the user ${sw.why === 'new' ? 'started a new conversation' : `reopened "${sw.title}"`}`, sw.note)
       agent = handle!.agent
     }
-    const size = conversationTokens(agent)
+    let size = conversationTokens(agent)
     if (overBudget(size, budget)) {
       handover = await freshConversation('size', `conversation ${sessionName} is ~${size} tokens (limit ${budget.resetTokens})`)
       agent = handle!.agent
+      size = conversationTokens(agent)
     }
     // The model the user picked for this kind of request, applied from this step on.
     const chosen = brain.modelFor(via)
@@ -2978,7 +3000,7 @@ export function apply(ctx: Context): void {
     if (skipCancelled(client, requestId, text, context, origin)) return
     starting.delete(requestId)
     if (box.settled !== undefined) turnDone = box.settled
-    turn = { requestId, origin, client, via, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
+    turn = { requestId, origin, client, via, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }), ...(size === undefined ? {} : { ctxTokens: size }) }
     const active = turn
     box.turn = active
     box.free?.()
@@ -3054,6 +3076,7 @@ export function apply(ctx: Context): void {
       ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`, active.words ?? text) : {}),
       req: active.requestId,
       ...(active.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
+      ...(active.ctxTokens === undefined ? {} : { ctxTokens: active.ctxTokens }),
     })
     // The correction's own request: the turns before it in the log are what it corrects.
     if (origin === 'user' && isCorrection(active.words ?? text)) activity.record({ kind: 'correction', text: active.words ?? text, device: active.client.device, req: active.requestId })
@@ -3646,6 +3669,8 @@ export function apply(ctx: Context): void {
     })
   }).catch((error: unknown) => {
     ctx.logger.error(`jarvis-relay: failed to start: ${errorText(error)}`)
+    // ctx.logger does not reach the container log; this line does.
+    process.stdout.write(`jarvis-relay: failed to start: ${errorText(error)}\n`)
   })
 
   ctx.effect(() => () => {

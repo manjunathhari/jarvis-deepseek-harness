@@ -6,9 +6,18 @@ soon after he has finished (not at his first pause).
   loud moments of the last few seconds outside a turn, so a fan, or a television that keeps
   talking, sets the bar and a voice near the microphone clears it). The room is learnt as it
   is heard, so the first few seconds after the microphone opens are less strict.
-- A turn ends after a real silence: end_of_turn_ms when the words so far look finished, and
-  hold_ms when they stop on a word that cannot end a sentence ("and", "the", "to"), so a
-  pause in the middle of a sentence is not taken as the end of it.
+- Who says when the turn is over is a setting (`detector`):
+  - "sava" (the default): a turn still OPENS exactly as in classic (Silero, min_speech_ms and
+    the loudness bar: SAVA hears quiet speech as speech whatever its level, so on its own it
+    would let a television in). Once open, SAVA (see turns.py) says, every 40 ms, whether the
+    speech goes on and whether the turn has ended:
+      - SAVA sure it is over (turn_threshold): the turn ends after sava_min_pause_ms, or after
+        end_of_turn_ms when the words stop on a dangling word ("and", "the", "to");
+      - SAVA sure it is NOT over (below sava_hold_below): held, up to hold_ms;
+      - in between: the classic timing (end_of_turn_ms, or hold_ms on a dangling word).
+  - "classic": Silero VAD and a fixed silence, end_of_turn_ms when the words so far look
+    finished, and hold_ms when they stop on a dangling word. The fallback, and what runs when
+    SAVA's model is missing.
 - A streaming Zipformer transducer (sherpa-onnx, Kroko English model) turns the speech into text
   as it arrives. At the end of the turn the stream is padded and flushed, which takes ~40 ms on
   the CPU, so the end-of-turn pause is the only real wait.
@@ -18,6 +27,7 @@ Nothing heard is stored or logged: only counts and timings.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections import deque
 from collections.abc import Callable
@@ -29,7 +39,10 @@ import numpy as np
 
 from jarvis_voice.text import is_noise
 
+log = logging.getLogger("jarvis-voice")
+
 RATE = 16000
+FRAME_MS = 40              # SAVA's frame
 VAD_WINDOW = 512           # samples Silero reads at a time (32 ms)
 PRE_ROLL_S = 0.5           # audio kept from just before speech was detected
 FLUSH_PAD_S = 1.3          # silence fed at the end so the model's last chunk is decoded
@@ -59,12 +72,17 @@ class HearingSettings:
     margin_db: float = 6.0         # how far above the room's background speech must be (0 = off)
     vad_threshold: float = 0.5
     max_turn_s: float = 30.0
+    detector: str = "sava"         # "sava" or "classic" (used when SAVA is not loaded)
+    turn_threshold: float = 0.9    # SAVA: how sure it must be that the turn has ended
+    sava_min_pause_ms: int = 200   # SAVA: the shortest pause it may end a finished sentence on
+    sava_hold_below: float = 0.1   # SAVA: below this the sentence goes on; held up to hold_ms
+    speech_threshold: float = 0.5  # SAVA: a frame is speech above this
 
 
 class Models:
     """The recognizer and the VAD model path, loaded once and shared by every connection."""
 
-    def __init__(self, asr_dir: str, vad_model: str, threads: int = 1):
+    def __init__(self, asr_dir: str, vad_model: str, threads: int = 1, turns: Any = None):
         folder = Path(asr_dir)
         files = {n: folder / f"{n}.onnx" for n in ("encoder", "decoder", "joiner")}
         files["tokens"] = folder / "tokens.txt"
@@ -85,6 +103,7 @@ class Models:
             decoding_method="greedy_search",
         )
         self.vad_model = vad_model
+        self.turns = turns   # a SavaTurns, or None: then every listener is "classic"
 
     def warm_up(self) -> None:
         """Run the recognizer once so the first real turn is not the slow one (the first
@@ -94,6 +113,8 @@ class Models:
         stream.input_finished()
         while self.recognizer.is_ready(stream):
             self.recognizer.decode_stream(stream)
+        if self.turns is not None:
+            self.turns.warm_up()
 
     def vad(self, s: HearingSettings) -> Any:
         cfg = self.sherpa.VadModelConfig()
@@ -140,6 +161,14 @@ class Listener:
         self.settings = settings or HearingSettings()
         self.clock = clock
         self._vad = models.vad(self.settings)
+        self._sava_model = models.turns if self.settings.detector == "sava" else None
+        self.detector = "sava" if self._sava_model is not None else "classic"
+        self._sava: Any = self._sava_model.session() if self._sava_model is not None else None
+        self._p_speech = 0.0            # SAVA's latest speech verdict (on audio 120 ms old)
+        self._p_turn = 0.0              # ...and its latest end-of-turn probability (on time)
+        self._run = 0                   # SAVA: speech frames in a row
+        self._still = 0                 # SAVA: quiet frames in a row
+        self.last_end: dict[str, Any] = {}   # how the last turn ended (counts only, for the log)
         self._pending = np.zeros(0, dtype=np.float32)
         self._pre = deque(maxlen=int(PRE_ROLL_S * RATE / VAD_WINDOW) + 1)
         self._stream: Any = None
@@ -163,6 +192,10 @@ class Listener:
 
     def reset(self) -> None:
         self._vad.reset()
+        if self._sava is not None:   # the microphone stopped: a new stream, not a gap in the old
+            self._sava = self._sava_model.session()
+            self._p_speech = self._p_turn = 0.0
+            self._run = self._still = 0
         self._pending = np.zeros(0, dtype=np.float32)
         self._pre.clear()
         self._stream = None
@@ -197,8 +230,27 @@ class Listener:
             events.extend(self._window(window))
         return events
 
+    def _sava_step(self, window: np.ndarray) -> None:
+        """Push a window through SAVA. It steps a frame every 640 samples, so most windows give
+        one frame and some none. SAVA runs all the time (its state is the stream so far)."""
+        frames = self._sava.push(window)
+        for i in range(len(frames)):
+            self._p_speech, self._p_turn = float(frames.speech[i]), float(frames.turn[i])
+            if self._p_speech >= self.settings.speech_threshold:
+                self._run, self._still = self._run + 1, 0
+            else:
+                self._run, self._still = 0, self._still + 1
+
     def _window(self, window: np.ndarray) -> list[Event]:
         events: list[Event] = []
+        if self._sava is not None:
+            try:
+                self._sava_step(window)
+            except Exception as e:  # SAVA broke mid-stream: hear on with classic, never go deaf
+                log.error("SAVA failed, this microphone falls back to classic: %s", type(e).__name__)
+                self._sava, self.detector = None, "classic"
+                self._quiet = 0
+        # Silero always runs: it opens every turn, in both modes.
         self._vad.accept_waveform(window)
         speaking = self._vad.is_speech_detected()
         while not self._vad.empty():   # finished segments; the stream already has the audio
@@ -234,6 +286,8 @@ class Listener:
         else:
             self._accept(window)
         self._decode()
+        if self._sava is not None:
+            return events + self._sava_end()
         if speaking:
             self._quiet = 0
             self._held = 0
@@ -249,11 +303,40 @@ class Listener:
         if self._quiet:
             wait_ms = self.settings.end_of_turn_ms if sounds_finished(text) else self.settings.hold_ms
             if self._quiet * 1000 >= wait_ms * RATE:
+                self.last_end = {"detector": "classic", "why": "silence"}
                 events.append(self._finish())
                 return events
         if self._samples_in_turn >= self.settings.max_turn_s * RATE:
+            self.last_end = {"detector": "classic", "why": "long"}
             events.append(self._finish())
             return events
+        return events + self._partial(text)
+
+    def _sava_end(self) -> list[Event]:
+        """SAVA's end of turn. The pause is counted from the last speech frame SAVA judged,
+        which is `lag` frames older than its verdict, so the lag is part of the pause."""
+        s = self.settings
+        text = self._text()
+        pause_ms = (self._still + self._sava_model.lag) * FRAME_MS if self._still else 0
+        self._quiet = int(pause_ms * RATE / 1000)
+        finished = sounds_finished(text)
+        why = ""
+        if pause_ms >= s.hold_ms:
+            why = "silence"          # the longest wait is up, whatever SAVA says
+        elif pause_ms and self._p_turn >= s.turn_threshold:
+            if pause_ms >= (s.sava_min_pause_ms if finished else s.end_of_turn_ms):
+                why = "turn"         # SAVA is sure the sentence is over
+        elif finished and pause_ms >= s.end_of_turn_ms and self._p_turn >= s.sava_hold_below:
+            why = "pause"            # SAVA is not sure either way: the classic timing
+        if not why and self._samples_in_turn >= s.max_turn_s * RATE:
+            why = "long"
+        if why:
+            self.last_end = {"detector": "sava", "why": why, "turn": round(self._p_turn, 2)}
+            return [self._finish()]
+        return self._partial(text)
+
+    def _partial(self, text: str) -> list[Event]:
+        events: list[Event] = []
         now = self.clock()
         if text and text != self._last_partial and now - self._partial_at >= PARTIAL_EVERY_S:
             self._last_partial, self._partial_at = text, now
@@ -284,6 +367,7 @@ class Listener:
         self._stream = None
         self._quiet = 0
         self._vad.reset()
+        self._run = 0   # SAVA's stream carries on (its state is the conversation so far)
         if not text or is_noise(text):
             return {"type": "heard.none"}
         return {"type": "heard.final", "text": text,

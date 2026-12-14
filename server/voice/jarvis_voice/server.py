@@ -26,6 +26,11 @@ Settings (environment):
     JARVIS_HOLD_MS          quiet that ends a turn stopping on "and", "the"..., 300 to 4000 (1600)
     JARVIS_SPEECH_MARGIN_DB how far above the room's background speech must be, 0 to 30 (6; 0 off)
     JARVIS_VOICE_THREADS    CPU threads for George's voice; match the container's CPU limit (3)
+    JARVIS_TURN_DETECTOR    who decides a turn is over: sava (default) or classic (Silero and a
+                            fixed silence; also used when SAVA's model cannot be loaded)
+    JARVIS_TURN_THRESHOLD   SAVA: how sure it must be that the turn ended, 0.5 to 0.99 (0.9)
+    JARVIS_SAVA_MIN_PAUSE_MS SAVA: the shortest pause a finished sentence may end on, 120 to 1000 (200)
+    JARVIS_SAVA_HOLD_BELOW  SAVA: below this the sentence goes on and is held, 0 to 0.5 (0.1)
 """
 
 from __future__ import annotations
@@ -37,6 +42,7 @@ import json
 import logging
 import os
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -49,6 +55,7 @@ from websockets.http11 import Request, Response
 
 from jarvis_voice.hearing import HearingSettings, Listener, Models
 from jarvis_voice.speech import DEFAULT_VOICE, SAMPLE_RATE, KokoroEngine, Speaker
+from jarvis_voice.turns import SavaTurns
 
 log = logging.getLogger("jarvis-voice")
 
@@ -58,6 +65,7 @@ MAX_QUEUE = 64                 # pieces waiting to be spoken
 MAX_MIC_FRAME = 16 * 1024
 MAX_ID = 128
 MAX_TEXT = 600
+TURN_RECORDS = 50              # how many turn records /turns keeps (numbers only, no words)
 
 
 def env(name: str, default: str) -> str:
@@ -73,6 +81,25 @@ class Service:
     hearing: HearingSettings = field(default_factory=HearingSettings)
     speech_pool: ThreadPoolExecutor = field(default_factory=lambda: ThreadPoolExecutor(1, "speech"))
     started: float = field(default_factory=time.monotonic)
+    turns: deque = field(default_factory=lambda: deque(maxlen=TURN_RECORDS))
+
+    def note_turn(self, event: dict[str, Any], end: dict[str, Any], device: str) -> None:
+        """Keep a record of how a turn ended, for Dan's voice_turns tool. Numbers only: never
+        the words that were heard."""
+        ms = event.get("ms", {})
+        self.turns.append({
+            "at": int(time.time() * 1000), "device": device,
+            "heard": event["type"] == "heard.final",
+            "words": len(event.get("text", "").split()),
+            "speechMs": ms.get("speech"), "quietMs": ms.get("quiet"),
+            "detector": end.get("detector"), "why": end.get("why"), "turn": end.get("turn"),
+        })
+
+    def turns_report(self) -> dict[str, Any]:
+        h = self.hearing
+        return {"detector": h.detector, "endOfTurnMs": h.end_of_turn_ms, "holdMs": h.hold_ms,
+                "turnThreshold": h.turn_threshold, "minPauseMs": h.sava_min_pause_ms,
+                "holdBelow": h.sava_hold_below, "turns": list(self.turns)}
 
     def health(self) -> dict[str, Any]:
         return {"ok": True, "voice": self.speaker.default_voice, "hearing": self.models is not None}
@@ -88,11 +115,13 @@ def make_process_request(service: Service):
     def process_request(_conn: ServerConnection, request: Request) -> Response | None:
         if request.path == "/health":
             return response(HTTPStatus.OK, service.health())
-        if request.path != "/v1":
+        if request.path not in ("/v1", "/turns"):
             return response(HTTPStatus.NOT_FOUND, {"error": "not found"})
         auth = request.headers.get("Authorization", "")
         if not hmac.compare_digest(auth.encode(), f"Bearer {service.token}".encode()):
             return response(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
+        if request.path == "/turns":   # Dan's voice_turns tool (the relay, on localhost)
+            return response(HTTPStatus.OK, service.turns_report())
         return None
 
     return process_request
@@ -136,6 +165,8 @@ class Session:
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(MAX_QUEUE)
         self.generation = 0
         self.send_lock = asyncio.Lock()
+        name = (ws.request.headers.get("X-Jarvis-Device", "") if ws.request else "")[:32]
+        self.device = name if name and all(c.isalnum() or c in "-_" for c in name) else "unknown"
 
     async def send(self, frame: dict[str, Any]) -> None:
         async with self.send_lock:
@@ -168,10 +199,15 @@ class Session:
         loop = asyncio.get_running_loop()
         events = await loop.run_in_executor(self.hear_pool, self.listener.feed, data)
         for event in events:
+            if event["type"] in ("heard.final", "heard.none"):
+                self.service.note_turn(event, self.listener.last_end, self.device)
             if event["type"] == "heard.final":
-                log.info("heard: words=%d speech_ms=%d quiet_ms=%d flush_ms=%d floor_db=%.0f",
+                end = self.listener.last_end
+                log.info("heard: words=%d speech_ms=%d quiet_ms=%d flush_ms=%d floor_db=%.0f "
+                         "detector=%s why=%s turn=%s",
                          len(event["text"].split()), event["ms"]["speech"], event["ms"]["quiet"],
-                         event["ms"]["flush"], self.listener.floor_db())
+                         event["ms"]["flush"], self.listener.floor_db(), end.get("detector", "-"),
+                         end.get("why", "-"), end.get("turn", "-"))
             await self.send(event)
 
     async def on_control(self, raw: str) -> None:
@@ -241,15 +277,31 @@ async def main() -> None:
     threads = min(16, max(1, int(env("JARVIS_VOICE_THREADS", "3"))))
     engine = KokoroEngine(f"{models_dir}/kokoro-v1.0.onnx", f"{models_dir}/voices-v1.0.bin", threads)
     speaker = Speaker(engine, env("JARVIS_VOICE_NAME", DEFAULT_VOICE), float(env("JARVIS_VOICE_SPEED", "1.0")))
+    detector = env("JARVIS_TURN_DETECTOR", "sava").lower()
+    if detector not in ("sava", "classic"):
+        log.error("JARVIS_TURN_DETECTOR=%s is not sava or classic: using classic", detector)
+        detector = "classic"
+    turns = None
+    if detector == "sava":
+        try:
+            turns = SavaTurns(f"{models_dir}/sava.safetensors", threads=1)
+        except Exception as e:  # missing file, torch missing or broken: Dan still hears
+            log.error("SAVA off, using the classic turn detector: %s: %s", type(e).__name__, e)
+            detector = "classic"
     try:
-        models: Models | None = Models(f"{models_dir}/asr", f"{models_dir}/silero_vad.onnx")
+        models: Models | None = Models(f"{models_dir}/asr", f"{models_dir}/silero_vad.onnx", turns=turns)
     except FileNotFoundError as e:
         log.error("hearing off: %s", e)
         models = None
     end_ms = min(2000, max(300, int(env("JARVIS_END_OF_TURN_MS", "800"))))
     hold_ms = min(4000, max(end_ms, int(env("JARVIS_HOLD_MS", "1600"))))
     margin = min(30.0, max(0.0, float(env("JARVIS_SPEECH_MARGIN_DB", "6"))))
-    hearing = HearingSettings(end_of_turn_ms=end_ms, hold_ms=hold_ms, margin_db=margin)
+    turn_threshold = min(0.99, max(0.5, float(env("JARVIS_TURN_THRESHOLD", "0.9"))))
+    min_pause = min(1000, max(120, int(env("JARVIS_SAVA_MIN_PAUSE_MS", "200"))))
+    hold_below = min(0.5, max(0.0, float(env("JARVIS_SAVA_HOLD_BELOW", "0.1"))))
+    hearing = HearingSettings(end_of_turn_ms=end_ms, hold_ms=hold_ms, margin_db=margin,
+                              detector=detector, turn_threshold=turn_threshold,
+                              sava_min_pause_ms=min_pause, sava_hold_below=hold_below)
     service = Service(speaker, models, token, hearing)
     # Warm up so the first real piece and the first turn are not the slow ones.
     loop = asyncio.get_running_loop()
@@ -265,8 +317,11 @@ async def main() -> None:
 
     async with serve(handler, host, int(port), process_request=make_process_request(service),
                      max_size=64 * 1024, ping_interval=20, ping_timeout=20):
-        log.info("jarvis-voice ready on %s:%s (voice %s, hearing %s, end %d ms, hold %d ms, margin %.0f dB)",
-                 host, port, speaker.default_voice, "on" if models else "off", end_ms, hold_ms, margin)
+        log.info("jarvis-voice ready on %s:%s (voice %s, hearing %s, end %d ms, hold %d ms, margin %.0f dB, "
+                 "turns %s%s)", host, port, speaker.default_voice, "on" if models else "off", end_ms, hold_ms,
+                 margin, detector,
+                 f" threshold {turn_threshold:.2f} min pause {min_pause} ms hold below {hold_below:.2f}"
+                 if detector == "sava" else "")
         await asyncio.Future()
 
 
