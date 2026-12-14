@@ -45,6 +45,7 @@
 //   health                -> "run a health check" calls health_check; the reply repeats the checklist's summary line
 //   eval                  -> "run the eval case c06" calls run_eval only c06 (its test turn asks "what is the top story", which is refused)
 //                            "run the eval case c38" (its test turn reads the case's made-up page); "... without r13" leaves R13 out
+//                            "run the date tag test with tags on|off" calls run_eval dates on|off (24 test turns)
 //   how to work           -> "are your working rules on" says whether the prompt has the How to work section
 //   work map              -> "map: add the area X", "map: put NAME at TARGET in AREA", "map: where is X", "map: show X", "map: check" call map_*;
 //   work window           -> "work: open", "work: show the area X", "work: focus on X", "work: refresh", "work: close" call work_*;
@@ -427,6 +428,8 @@ createServer((req, res) => {
         ['run the eval case c38 without r13', 'run_eval', { only: 'c38', without: 'R13' }],
         ['run the eval case c45', 'run_eval', { only: 'c45' }],
         ['run the eval case c38', 'run_eval', { only: 'c38' }],
+        ['run the date tag test with tags on', 'run_eval', { dates: 'on' }],
+        ['run the date tag test with tags off', 'run_eval', { dates: 'off' }],
         ['what do i need for this dal recipe', 'lookout_read', { url: 'https://example.org/recipes/moong-dal-tadka' }],
         ['open the morning room', 'morning_open', {}],
         ['make suvarna my default indian channel', 'yt_channel', { action: 'default', slot: 'indian', channel: 'suvarna' }],

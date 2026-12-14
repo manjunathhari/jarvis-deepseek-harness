@@ -2713,6 +2713,7 @@ export function apply(ctx: Context): void {
       touch: () => { if (turn !== undefined) turn.lastActivity = Date.now() },
       model: () => brain.modelFor('text'),
       liveRules: () => liveRuleIds().ids,
+      zone: morningZone,
     })
   }
 
@@ -2776,6 +2777,7 @@ export function apply(ctx: Context): void {
       dir: missionsDir,
       isDan: agent => ownsAgent(agent),
       today: () => localDate(morningZone(), Date.now()),
+      zone: morningZone,
       ...(verifyOn ? { verdicts: async () => (await readVerdicts(process.env.JARVIS_VERIFY_DIR ?? join(settings.dshHome, 'verify'), { limit: 50, days: 1, failuresOnly: false })).rows } : {}),
       userWords: () => turn?.words,
     })

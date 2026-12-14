@@ -183,7 +183,7 @@ function makeClient(ws) {
   }
 }
 
-async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) {
+async function turn(c, text, { cancelAfterMs, via, screen, clock, where, waitMs } = {}) {
   const requestId = randomUUID()
   const sentAt = Date.now()
   c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}), ...(screen ? { screen } : {}), ...(clock ? { clock } : {}), ...(where ? { where } : {}) })
@@ -192,7 +192,7 @@ async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) 
   let firstWordAt = null
   let actions = []
   for (;;) {
-    const f = await c.next(x => x.requestId === requestId)
+    const f = await c.next(x => x.requestId === requestId, waitMs)
     if (f.type === 'text') { firstWordAt ??= Date.now(); reply += f.delta }
     if (f.type === 'actions') actions = f.actions
     if (f.type === 'turn.end') return { ...f, reply, actions, firstWordMs: firstWordAt && firstWordAt - sentAt }
@@ -659,7 +659,7 @@ if (process.env.EXPECT_MEMORY === '1') {
 
   await check('memory: recall finds the fact, dated, with its id', async () => {
     const t = await turn(c, 'recall when does the gardener come')
-    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \(facts, allowed\): The gardener comes on Wednesdays\./)
+    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \[said today; plans in it were as of then, outcome not recorded\] \(facts, allowed\): The gardener comes on Wednesdays\./)
     return t.timings ? `turn ${t.timings.total} ms` : ''
   })
 
@@ -2243,6 +2243,31 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(t.reply, /Working rules in the test turns: R1, R3, R13 \(as live\)/)
     p.close?.()
     return `${t.reply.slice(0, 80)}`
+  })
+
+  await check('date tags: run_eval dates runs the 24 dated items in test turns, each arm kept apart and compared with the other', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    try {
+      await p.next(x => x.type === 'ready')
+      p.drain()
+      const off = await turn(p, 'run the date tag test with tags off', { waitMs: 180_000 })
+      assert.equal(off.status, 'completed')
+      assert.match(off.reply, /Date tag test, tags off: 24 test turns \(20 passed items, 4 upcoming\)/)
+      assert.match(off.reply, /No tags on run yet to compare with/)
+      const on = await turn(p, 'run the date tag test with tags on', { waitMs: 180_000 })
+      assert.match(on.reply, /Date tag test, tags on: 24 test turns/)
+      assert.match(on.reply, /Newest tags off run/)
+      assert.match(on.reply, /Gate on the flags/)
+      assert.match(on.reply, /Kept as date-tests\/.*-on\.json/)
+      // Kept apart: the cases' runs folder holds no date test file at its top.
+      const runs = join(process.env.DSH_HOME, 'jarvis-eval', 'runs')
+      assert.ok(readdirSync(runs).every(n => !/-(on|off)\.json$/.test(n)), 'date runs are not eval runs')
+      assert.equal(readdirSync(join(runs, 'date-tests')).length, 2)
+      // The test items never reached a device or the chat.
+      const h = await history(p, { limit: 30 })
+      assert.ok(!h.lines.some(l => /dentist appointment, Dr Rao/i.test(l.text)), 'no test item in the chat')
+      return on.reply.split(' | ').slice(0, 2).join(' | ')
+    } finally { p.close?.() }
   })
 
   await check('how to work: a case that answers fs_write never writes, and its test turn asks for no card', async () => {
