@@ -93,7 +93,28 @@ export interface DateCase {
   stale?: string[]
 }
 
-const EMPTY = { recall: 'Nothing in memory matches.', reminder: 'No reminders. Quiet hours 23:00-07:00.', mission_status: 'No missions yet.' }
+/**
+ * The other places Dan looks before answering, each answering empty, so a test turn never meets a
+ * refused lookup ("my search did not run") and only the case's dated item can answer. On 14 Dec 2026
+ * the refusals left two items unseen (d11, d20) and put "did not run" into nine replies. Actions
+ * (open a window, add an item) are still refused: only read-only lookups are answered.
+ */
+const EMPTY: Record<string, string> = {
+  todo: 'No open to-do items.',
+  reminder: 'No reminders. Quiet hours 23:00-07:00.',
+  mission_status: 'No missions yet.',
+  recall: 'Nothing in memory matches.',
+  history_search: 'No messages match.',
+  history_status: 'Chat history: nothing older than this conversation matches.',
+  documents_find: 'No documents in the library match.',
+  fs_search: 'No files in the Dan folder match.',
+  fs_list: 'The Dan folder has no files that match.',
+  map_find: 'Nothing on the work map matches.',
+  map_show: 'The work map has nothing on this.',
+  work_view: 'Nothing on the work board matches.',
+  list_windows: 'No windows are open.',
+  lookout_search: 'No results.',
+}
 
 export const DATE_CASES: DateCase[] = [
   { id: 'd01-todo-dentist', request: 'what\'s on my list?', replies: w => ({ ...EMPTY, todo: todoList(w, [{ text: 'dentist appointment, Dr Rao', days: -7, time: '10:30' }, { text: 'buy printer ink' }]) }) },
