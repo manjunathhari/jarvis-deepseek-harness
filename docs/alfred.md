@@ -357,7 +357,11 @@ Alfred's box is set up the way a developer's machine (or a Claude Code session) 
   `name (Kind) path:start-end` lines; the shell command stays there for anything else.
   (Job j18 showed why a tool: with the map only named in the prompt as a shell command, he
   made 0 lookups.) At the start of the build the worker itself asks `impact` on the plan's
-  `## Files to change` and puts the answer in the build brief. It cannot see links made by name (tool names, app
+  `## Files to change` and puts the answer in the build brief, and does the same for the code
+  the plan copies (a file named outside Files to change, or a tool name like `memory_info` whose
+  file is `memory-info.ts`): what that file holds, who imports it, and the test beside it. Two
+  habit receipts (j21: 0 lookups, j25: 4) showed the pushed answer is what gets used, so the
+  prompt no longer tells him to ask the map before reading (Manj's choice, 14 Dec). It cannot see links made by name (tool names, app
   frames): the notes' recipes still cover those. `ALFRED_CODE_MAP=0` turns it off. The
   receipt's "Finding the way" line counts code-map lookups, file reads, searches and shell
   commands over the whole job, so jobs with and without the map can be compared, and a

@@ -91,8 +91,11 @@ test('registered as voice_listen; in the voice group with voice_turns; the rules
   registerVoiceListenTool({ tools: { register: d => { def = d } } }, host())
   assert.equal(def.name, 'voice_listen')
   assert.deepEqual(MANIFEST.groups.voice, ['voice_turns', 'voice_listen'])
-  const total = Object.values(MANIFEST.groups).reduce((n, g) => n + g.length, 0)
-  assert.equal(total, 88, '86 tools before, plus voice_turns and voice_listen')
+  // Listed once, in the voice group only. (A fixed total of every tool broke each time another
+  // tool was added: process_info, #191.)
+  const all = Object.values(MANIFEST.groups).flat()
+  assert.equal(all.filter(t => t === 'voice_listen').length, 1)
+  assert.equal(all.filter(t => t === 'voice_turns').length, 1)
   assert.equal(lookup('voice.sleep')[0].evidence, 'tool:voice_listen')
   assert.equal(lookup('voice.wake_phrase')[0].evidence, 'tool:voice_listen')
   assert.match(VOICE_LISTEN_RULES, /voice_listen/)

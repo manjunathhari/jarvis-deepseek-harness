@@ -411,3 +411,15 @@ test('a build that did not finish leaves no half map: the next refresh builds ag
   assert.equal((await map.refresh(repo)).ok, true)
   assert.deepEqual(calls.at(-1), 'update -q', 'once built, edits update it')
 })
+
+test('the code a plan copies: named outside Files to change, resolved to one tracked file, tests left out', async () => {
+  const { planModels, testsBeside } = await import('../src/codemap.ts')
+  const tracked = ['server/relay/src/memory-info.ts', 'server/relay/src/index.ts', 'server/relay/test/memory-info.test.mjs', 'server/relay/src/disk-info.ts', 'a/x.ts', 'b/x.ts']
+  const plan = '## Goal\nAdd `process_info`, same pattern as memory_info.\n\n## Files to change\n- server/relay/src/process-info.ts (new)\n- server/relay/src/index.ts\n\n## Approach\nMirror `memory-info.ts`; see x.ts and memory-info.test.mjs.\n'
+  assert.deepEqual(planModels(plan, tracked, ['server/relay/src/index.ts']), ['server/relay/src/memory-info.ts'])
+  assert.deepEqual(planModels('## Approach\nlike disk_info and server/relay/src/index.ts\n', tracked, ['server/relay/src/index.ts']), ['server/relay/src/disk-info.ts'])
+  assert.deepEqual(planModels('## Approach\nnothing to copy\n', tracked, []), [])
+  assert.equal(planModels('## Approach\nmemory_info disk_info index.ts\n', tracked, []).length, 2)
+  assert.deepEqual(testsBeside('server/relay/src/memory-info.ts', tracked), ['server/relay/test/memory-info.test.mjs'])
+  assert.deepEqual(testsBeside('a/x.ts', tracked), [])
+})
