@@ -49,6 +49,7 @@ fn main() {
             "voice_stop",
             "voice_audio",
             "voice_control",
+            "voice_state",
             "note_closed",
             "phone_notes",
             "artifact_info",

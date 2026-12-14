@@ -1,7 +1,7 @@
 // Unit tests for Dan's helpers: queue, limits, cancel, timeout, budget, results, notices.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { HelperManager, HelperError, ROLE_TOOLS, helperPrompt, parseFinal, readHelperLimits, shortTask } from '../src/helpers.ts'
+import { HelperManager, HelperError, MAX_CONTEXT, MAX_TASK, ROLE_TOOLS, helperPrompt, parseFinal, readHelperLimits, shortTask, spillNote, splitTask } from '../src/helpers.ts'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const limits = (over = {}) => ({ ...readHelperLimits({}), ...over })
@@ -161,4 +161,36 @@ test('a claude-sonnet helper keeps its model name for a writer', async () => {
   await sleep(0)
   assert.equal(m.get(h.id).model, 'claude-sonnet')
   runs.get(h.id).finish('SUMMARY: done.\nText.')
+})
+
+test('J-33: an over-long task starts: the head stays the task, the rest moves into context, and the split is counted', () => {
+  const m = new HelperManager(limits(), scripted().runner)
+  const para = 'Check the sports feed and list every fixture for the week with times in IST. '
+  const task = `${para.repeat(40)}\n\n${'Then write a short note for Manj on what changed since Monday. '.repeat(30)}`
+  assert.ok(task.length > MAX_TASK)
+  const h = m.spawn({ task, role: 'writer', context: 'Manj is in Bengaluru.' })
+  assert.equal(h.state, 'running')
+  assert.ok(h.task.length <= MAX_TASK)
+  assert.equal(`${h.task} ${h.taskRest}`.replace(/\s+/g, ' '), task.trim().replace(/\s+/g, ' '), 'nothing is dropped')
+  assert.ok(h.task.endsWith('IST.'), 'the cut falls on a break, not mid-word')
+  assert.deepEqual(h.spill, { kept: h.task.length, moved: h.taskRest.length })
+  assert.equal(h.context, 'Manj is in Bengaluru.')
+  assert.match(spillNote(h.spill), new RegExp(`kept the first ${h.task.length.toLocaleString('en')} characters as the task and the rest \\(${h.taskRest.length.toLocaleString('en')} characters\\) is in context`))
+})
+
+test('J-33: a task that fits is not split, and a split with no break cuts at the limit', () => {
+  const m = new HelperManager(limits(), scripted().runner)
+  const h = m.spawn({ task: 'short task', role: 'writer' })
+  assert.equal(h.taskRest, '')
+  assert.equal(h.spill, undefined)
+  const solid = 'x'.repeat(MAX_TASK + 10)
+  assert.deepEqual(splitTask(solid), { head: 'x'.repeat(MAX_TASK), rest: 'x'.repeat(10) })
+})
+
+test('J-33: the moved text shares the context room; only past that is a task refused, and the refusal says what to do', () => {
+  const m = new HelperManager(limits(), scripted().runner)
+  const fits = 'word '.repeat(Math.floor((MAX_TASK + MAX_CONTEXT - 200) / 5))
+  assert.doesNotThrow(() => m.spawn({ task: fits, role: 'writer' }))
+  assert.throws(() => m.spawn({ task: fits, role: 'writer', context: 'c'.repeat(1_000) }), /together they can be at most 24,000 characters; shorten them or split the work into two helpers/)
+  assert.throws(() => m.spawn({ task: 'x', role: 'writer', context: 'c'.repeat(MAX_CONTEXT + 1) }), /the context is longer than/)
 })

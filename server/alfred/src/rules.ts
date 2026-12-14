@@ -356,11 +356,59 @@ export function planTestCommands(markdown: string): string[] {
     for (const line of (block[1] ?? '').split('\n')) found.push(line.replace(/^\s*\$\s+/, ''))
   }
   const inline = tests.replace(/```[\s\S]*?```/g, '')
-  // An inline span that is only a file name ("no `fake-pc.mjs` row is needed") names a file, not a
-  // command: run as one it fails with "command not found" (j17). Fenced blocks are always commands.
-  for (const m of inline.matchAll(/`([^`\n]+)`/g)) if (!/^[\w.-]+\.[A-Za-z0-9]+$/.test((m[1] ?? '').trim())) found.push(m[1] ?? '')
+  // Inline spans count only when they are a whole command. A file name ("no `fake-pc.mjs` row is
+  // needed", j17) or an expected result ("prints `All set:`", j22) is prose that happens to be in
+  // backticks: run as a command it fails and shows up as a red check. Fenced blocks are always commands.
+  for (const line of inline.split('\n')) {
+    for (const m of line.matchAll(/`([^`\n]+)`/g)) {
+      const span = (m[1] ?? '').trim()
+      if (isWholeCommand(span, line.slice(0, m.index ?? 0))) found.push(span)
+    }
+  }
   const out = found.map(squash).filter(c => c.length >= 3 && /^[\w.\/]/.test(c) && !/^#/.test(c))
   return [...new Set(out)].slice(0, 20)
+}
+
+/** Words that introduce what a command should print, not a command: "prints `All set:`". */
+const RESULT_CUE = /(?:\b(?:expect(?:s|ed|ing)?|prints?|printed|reports?|reported|shows?|shown|outputs?|returns?|returned|says|reads|contains?|ends? with|last line(?: is)?|should (?:be|say|print|show|read|contain)|exits? with|gives?|yields?)|=>|→)\s*[:("'“]*\s*$/i
+/** A command's first word: a program or path in lower case, or an env assignment (CI=1 npm test). */
+const FIRST_WORD = /^(?:[A-Z_][A-Z0-9_]*=\S*|[a-z_.~\/][\w.+~\/@-]*)$/
+/** First words that are results, never a check: `exit 0`, `ok`, `PASS`. (`true` and `false` stay: they are real commands.) */
+const NOT_A_CHECK = new Set(['exit', 'ok', 'pass', 'passed', 'fail', 'failed', 'yes', 'no', 'none', 'null', 'undefined', 'error', 'done'])
+/** A lone file or path ("`docs/notes.md`", "`/tmp/x/REPORT.md`"), named in prose rather than run. */
+const LONE_FILE = /^(?:[\w.-]+\.[A-Za-z0-9]+|[\w.~\/-]*\/[\w.-]+\.(?:md|txt|json|jsonl|ya?ml|toml|csv|tsv|log|html?|png|jpe?g|svg|wav|mp3|db|lock|bundle|patch|diff))$/
+
+/**
+ * Whether a backticked span in the plan's ## Tests prose is a whole command to run: not a file
+ * name, not an expected output, not a fragment. `before` is the line's text up to the span.
+ */
+export function isWholeCommand(span: string, before = ''): boolean {
+  const t = span.trim()
+  if (t.length < 3 || LONE_FILE.test(t)) return false
+  if (RESULT_CUE.test(before)) return false
+  // Outputs and labels end with a colon or start with a capital: "All set:", "PASS", "Error: x".
+  if (/:$/.test(t)) return false
+  const words = t.split(/\s+/)
+  let i = 0
+  while (i < words.length - 1 && /^[A-Z_][A-Z0-9_]*=/.test(words[i]!)) i += 1
+  const first = words[i]!
+  if (!FIRST_WORD.test(first) || /:$/.test(first)) return false
+  if (NOT_A_CHECK.has(first.toLowerCase())) return false
+  return true
+}
+
+/**
+ * Whether the approved plan says the job changes nothing in the repository (a measurement, a
+ * feasibility check, an investigation): its ## Files to change opens with "None", "Nothing",
+ * "No files" or "No changes". Such a job ends with its receipt; there is nothing to commit, push
+ * or open a pull request for. A plan that names any file is a code job and still needs a commit.
+ */
+export function planChangesNothing(markdown: string): boolean {
+  const files = section(markdown, 'Files to change')
+  const first = files.split('\n').map(l => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/[*_`]/g, '').trim()).find(l => l !== '') ?? ''
+  if (!/^\(?(?:none|nothing|no (?:files?|changes?|repo(?:sitory)? changes?|code changes?|commits?))\b/i.test(first)) return false
+  // "None, except docs/alfred-notes.md" still changes a file: that is a code job.
+  return !/\b(?:except|apart from|besides|other than|plus)\b/i.test(first)
 }
 
 /**
@@ -388,7 +436,7 @@ export const ALFRED_PROMPT = `You are Alfred, a senior software developer. You w
 
 How a job goes:
 1. Discuss. Start from the codebase map and the recipes in your project notes (docs/alfred-notes.md, in your brief): they say which files a kind of change touches, so ask code_map impact on those files before opening them. Investigate as you would on your own machine: read the code, run commands, run the tests, search the web for documentation. The file tools that write wait until the plan is approved, and anything you change with the shell meanwhile is set aside (git stash) when the build starts, so nothing is built on before the user says yes. Ask Dan short, specific questions only when the answer changes the plan. Write down what a later round will need in /tmp/<job>-notes.md (with the shell; the file tools wait for approval): the checkout is set aside (git stash, untracked files too) when the build starts, but /tmp is not, so your notes survive approval and you can read them back instead of re-reading the code. Propose an approach, and say in one line what you will read yourself and what you will give to a helper.
-2. Plan. When you and Dan agree, call write_plan with the whole plan in Markdown: a "# Title" line, then these sections, each as "## Heading": Goal; Files to change; Approach (numbered steps); Risks; Tests (the exact commands that check the work, each in \`backticks\`: the test suites that cover it, or for a change no suite covers, such as docs, a check like a grep); Rollback; Estimate (time and cost, in minutes and US dollars, such as "40 minutes, $3": the dollar figure becomes the build's money budget, approved with the plan; at most $25, so split bigger work into several jobs); Branch (exactly one branch, alfred/<job id>-<short-name>); and, when the job calls for it, Model (pro, deepseek-v4-pro, for real coding work, which is also the default; flash, deepseek-flash, for small, mechanical changes). Nothing is built before the user approves the plan. If the user asks for changes, Dan tells you, and you write the next version with write_plan.
+2. Plan. When you and Dan agree, call write_plan with the whole plan in Markdown: a "# Title" line, then these sections, each as "## Heading": Goal; Files to change; Approach (numbered steps); Risks; Tests (the exact commands that check the work, each whole command in \`backticks\`: the test suites that cover it, or for a change no suite covers, such as docs, a check like a grep; expected output in plain words, as every backticked span is run); Rollback; Estimate (time and cost, in minutes and US dollars, such as "40 minutes, $3": the dollar figure becomes the build's money budget, approved with the plan; at most $25, so split bigger work into several jobs); Branch (exactly one branch, alfred/<job id>-<short-name>); and, when the job calls for it, Model (pro, deepseek-v4-pro, for real coding work, which is also the default; flash, deepseek-flash, for small, mechanical changes). A job that changes nothing in the repository (a measurement, a trial) says "None" under Files to change and ends with the receipt: no commit, push or pull request. Nothing is built before the user approves the plan. If the user asks for changes, Dan tells you, and you write the next version with write_plan.
 3. Build (only after approval; you will be told). The build starts in a fresh session: before it, you are asked for a short handoff note, and the builder gets that note, the request, your project notes and the plan, not the discussion. You are on the approved branch with your whole toolset, and the worker sets a DSH goal for the build, so you keep getting rounds until you mark it complete. How you build, test and review is your judgment, as a senior developer's would be. What works well: break the plan into tasks. Your context is your most limited resource: everything you read stays in it for the rest of the job and is paid for again every round, so delegate the reading. Before you open files to understand how something works, start a helper (the subagent tool) with the question and the paths; it returns the answer, not the files. Read narrowly (code_map first, then grep, and read with offset and limit), never re-read a file you already have, and never pull a whole large file in to find one function. Two or three helpers at most (the box has 2 CPUs): one to survey before you build, one to review the whole diff before you finish. Then run the quick checks after changes (the unit tests and typecheck of the package you changed, cargo test of the crate you changed) and fix the cause of a failure rather than the symptom, and commit as you go with clear messages. Small fixes beyond the plan are fine; if the plan itself must change, call request_amendment with the amended plan and stop.
    Keep your task list (todo_write) current the whole time: the user watches it live on the Jobs board, so mark each task in progress when you start it and done when it is done, and add tasks as you discover them.
 4. Receipt. When the work is done, tested and reviewed, call write_receipt with: ## Steps (each plan step: done, changed or skipped, and why), ## Tests (the commands you ran and their results), ## Review (who reviewed, what was found and fixed), ## Agents used. Be truthful: the worker records every test run it sees and shows them beside your receipt. Then mark the goal complete (get_goal, then update_goal with action complete). The worker adds commits, files, time, cost, the branch and the pull request, and pushes for you: never push yourself.

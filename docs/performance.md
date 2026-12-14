@@ -27,3 +27,20 @@ Only the user's own requests count as turns; Jeeves's and other background turns
 as in `health_check`. It keeps nothing. `JARVIS_PERFORMANCE=0` turns it off.
 
 It cannot tell a fast wrong answer from a good one; that needs an eval set.
+
+## Dan's conversation (`about: "conversation"`)
+
+"How big is your conversation, and when was it last summarised?" calls `performance` with
+`about: "conversation"`. It answers:
+
+- the conversation's name (`jarvis-main-N`) and its size now (DSH's token meter);
+- where a summary starts (25% of the model's window for DeepSeek's own models, DSH's 80% for any
+  other; read from the model each time) and where the relay starts a fresh conversation
+  (`JARVIS_CONTEXT_RESET_TOKENS`), or that the summariser is off;
+- the last summary since the relay started: when, done or failed, how long, how much it folded
+  (kept in memory, so it resets on a restart);
+- from the activity log (survives restarts): the size at the start of the last 5 turns
+  (`ctxTokens`, any turn in Dan's conversation, helper ones included) and the turns that waited on
+  a summary (`compactMs`).
+
+Times are in the user's zone. See docs/context-budget.md for the summariser itself.

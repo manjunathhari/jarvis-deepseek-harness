@@ -40,7 +40,8 @@
     "allow-voice-start",
     "allow-voice-stop",
     "allow-voice-audio",
-    "allow-voice-control"
+    "allow-voice-control",
+    "allow-voice-state"
   ],
   "platforms": [
     "windows",

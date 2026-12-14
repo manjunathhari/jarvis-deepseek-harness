@@ -74,7 +74,7 @@ Every notification carries a key that repeats exactly:
 | kind | key |
 |---|---|
 | approval | `approval:<approvalId>`, `approval:expired:<approvalId>` (ran out), `approval:nobody:<callId>` (no device) |
-| alfred | `alfred:<job>:<question\|plan\|failed\|pr>:<seq\|v<n>\|failed\|<pr number>>` |
+| alfred | `alfred:<job>:<question\|plan\|failed\|pr\|done>:<seq\|v<n>\|failed\|<pr number>\|receipt>` |
 | jeeves | `jeeves:<date>` |
 | helper | `helper:<h1>` |
 | error | `error:<class key>` |
@@ -124,7 +124,7 @@ not taken yet.
 - `server/relay/src/notifications.ts` — the store: text limits, dedupe, quiet hours, the queue.
 - `server/relay/src/index.ts` — where each of the five is posted, the `notify` frame, the mirror
   of a card to a phone, the "nobody was asked" line, and the 60-second flush.
-- `server/relay/src/alfred-link.ts` — the four Alfred moments (`host.phone`).
+- `server/relay/src/alfred-link.ts` — the five Alfred moments (done = a job that changes nothing in the repository ended with its receipt) (`host.phone`).
 - `server/relay/src/jeeves-agent.ts` — the brief once a day (`host.briefReady`, scheduled runs only).
 - `server/relay/src/errors.ts` — `onNewClass`, fired after COMMIT when the error book sees a class for the first time.
 - `server/gate/src/frames.rs` — `check_notify`: known kinds, 1–10 plain lines of at most 300

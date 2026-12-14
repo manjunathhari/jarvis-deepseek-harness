@@ -87,10 +87,12 @@ they need Manj's yes and a voice restart.
 - **Health check `voice.turns`** (scope `voice`, in `health_check` and the board's health and
   trace): `up; detector sava; threshold 0.90, min pause 200 ms, hold below 0.10; N turns heard
   since HH:MM`, or `down: not reachable (ECONNREFUSED)` (fail) when the service is stopped.
-- **Error class `voice.turn.cutoff`** (info, source `voice`): at most one entry per turn, when
-  a SAVA turn ended with P(turn) below the threshold (`reason: low-confidence`), or the user
-  began speaking again within 1 s of it ending, on the same device (`reason: spoke-again`,
-  `gapMs`). The detail has detector, turn, speechMs, quietMs and device only. Entry ids are
+- **Error class `voice.turn.cutoff`** (info, source `voice`, rule v2): at most one entry per turn,
+  when a SAVA turn ended with P(turn) in the plausible band — at least 0.6 and below the
+  threshold (`reason: low-confidence`) — or the user began speaking again within 1.5 s of it
+  ending, on the same device (`reason: spoke-again`, `gapMs`). Never when the turn ended because
+  the hold ran out after a long silence (`why: silence`). The detail has reason, detector, turn,
+  speechMs, quietMs, device, the threshold (and the gap for spoke-again), and the rule version only. Entry ids are
   `voice-<voice start>-<seq>`, so a repeat is ignored. The first read after a relay start only
   sets the cursor.
 - **Nightly line** in Dream's 03:00 report: turns heard, median P(turn), cut-off events, turns

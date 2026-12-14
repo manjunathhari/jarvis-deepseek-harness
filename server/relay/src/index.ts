@@ -8,6 +8,7 @@
  */
 
 import { FrameGate } from './frame-gate.js'
+import { SPEAK_NOTE, installSpeakCap, isToolCallStart, speakAfterFrom } from './speak-cap.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
@@ -38,7 +39,7 @@ interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?
 import { registerWindowTools, type DeskAnswer, type DeviceTarget, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
-import { PERFORMANCE_RULES, registerPerformanceTool } from './performance.js'
+import { PERFORMANCE_RULES, registerPerformanceTool, type ConversationNow } from './performance.js'
 import { VERIFY_RULES, prepareRoots, readVerdicts, registerVerifyTools } from './verify.js'
 import { qualityLoop, qualityLoopLine } from './quality-loop.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
@@ -46,6 +47,7 @@ import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsT
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
 import { VOICE_TURNS_RULES, VOICE_TURNS_URL, fetchTurns, registerVoiceTurnsTool } from './voice-turns.js'
 import { VoiceWatch, probeOf } from './voice-watch.js'
+import { ListenBook, VOICE_LISTEN_RULES, registerVoiceListenTool, type ListenReport } from './voice-listen.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
 import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
@@ -64,7 +66,7 @@ import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, turnLegs, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
-import { danCompactionOn, mountDanCompaction } from './dan-compaction.js'
+import { danCompactionOn, danSummaryRatio, mountDanCompaction } from './dan-compaction.js'
 import { registerWorkRatesTool } from './work-rates.js'
 import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
@@ -201,6 +203,8 @@ interface ActiveTurn {
   client: Client
   received: number
   firstText: number | null
+  /** Dan has said words in this request (not just blanks): a tool round after this is not silent. */
+  heard?: boolean
   /** When the model was first asked, its first token, and the step that began the first word (server clock). */
   legs: { firstStart?: number; firstChunk?: number; stepStart?: number; textStart?: number; steps: number; frames: FrameGate }
   /** Dan's reply as streamed, for filing in long-term memory after the turn. */
@@ -283,8 +287,18 @@ function statusOf(reason: string | undefined): TurnStatus {
 }
 
 /** The first word's legs for the log line: ask/token/text-step in ms, then the step count. */
-function legsText(l: { ask: number | null; token: number | null; textStep: number | null; steps: number }): string {
-  return `ask ${l.ask ?? '-'} token ${l.token ?? '-'} step ${l.textStep ?? '-'} steps ${l.steps}`
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    /** The pre-speech cap's note (speak-cap.ts). */
+    'jarvis-speak-cap': { kind: 'jarvis-speak-cap'; form: 'notice'; summary: string }
+  }
+}
+
+/** JARVIS_SPEAK_AFTER_ROUNDS: tool rounds Dan may run before he says a word (0 = no cap). */
+const SPEAK_AFTER_ROUNDS = speakAfterFrom(process.env.JARVIS_SPEAK_AFTER_ROUNDS)
+
+function legsText(l: { ask: number | null; token: number | null; textStep: number | null; steps: number; rounds?: number; preRounds?: number }): string {
+  return `ask ${l.ask ?? '-'} token ${l.token ?? '-'} step ${l.textStep ?? '-'} steps ${l.steps}${l.rounds === undefined ? '' : ` rounds ${l.rounds} pre ${l.preRounds ?? 0}`}`
 }
 
 function errorText(error: unknown): string {
@@ -825,6 +839,30 @@ export function apply(ctx: Context): void {
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
   // How Dan's spoken turns ended (voice service /turns, numbers only): docs/turn-taking.md.
   registerVoiceTurnsTool(ctx)
+  // Sleep and wake (voice-listen.ts, docs/voice-sleep.md): the app holds the state; the relay
+  // keeps each device's last word for health and asks a device to sleep or wake for Dan.
+  const listenBook = new ListenBook(process.env.JARVIS_TIMEZONE?.trim() || 'Asia/Kolkata')
+  const listenWaiters = new Map<string, { ws: WebSocket; resolve: (r: ListenReport | undefined) => void }>()
+  registerVoiceListenTool(ctx, {
+    book: listenBook,
+    target: (device) => {
+      const asker = turn?.client
+      const c = device === 'phone' ? phoneClient()
+        : device === 'pc' ? pcClient()
+        : isOpen(asker) ? asker : phoneClient() ?? pcClient()
+      if (!isOpen(c)) return undefined
+      return {
+        name: c.device,
+        phone: c.phone,
+        ask: (action, minutes) => new Promise<ListenReport | undefined>((resolve) => {
+          const requestId = `vl-${randomUUID()}`
+          const timer = setTimeout(() => { listenWaiters.delete(requestId); resolve(undefined) }, 4_000)
+          listenWaiters.set(requestId, { ws: c.ws, resolve: (r) => { clearTimeout(timer); listenWaiters.delete(requestId); resolve(r) } })
+          if (!sendTo(c, { v: 1, type: 'voice.listen', requestId, action, ...(minutes === undefined ? {} : { minutes }) })) listenWaiters.get(requestId)?.resolve(undefined)
+        }),
+      }
+    },
+  })
   // The voice path, watched (voice-watch.ts): measurement only. Reads the same 50-turn ring,
   // files voice.turn.cutoff entries and counts the day for the dream report. JARVIS_VOICE_WATCH_MS=0 off.
   const voiceToken = process.env.JARVIS_UPSTREAM_TOKEN ?? ''
@@ -1041,7 +1079,8 @@ export function apply(ctx: Context): void {
       const title = event.what === 'question' ? 'Alfred needs you'
         : event.what === 'plan' ? "Alfred's plan is ready"
           : event.what === 'failed' ? "Alfred's job stopped"
-            : "Alfred's pull request is ready"
+            : event.what === 'done' ? "Alfred's result is ready"
+              : "Alfred's pull request is ready"
       notifications.post({ kind: 'alfred', key: `alfred:${event.id}:${event.what}:${event.ref}`, title, lines: [event.line] })
       flushNotifications()
     },
@@ -1587,7 +1626,7 @@ export function apply(ctx: Context): void {
       },
       ...(errorBook === undefined ? {} : { errors: { recent: (hours: number) => errorBook!.recent(hours) } }),
       turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
-      voice: { probe: async signal => probeOf(await fetchTurns(VOICE_TURNS_URL(), voiceToken, signal)), timeZone: voiceZone },
+      voice: { probe: async signal => probeOf(await fetchTurns(VOICE_TURNS_URL(), voiceToken, signal)), timeZone: voiceZone, listening: () => listenBook.line() },
     }
   }
   registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })
@@ -1710,7 +1749,7 @@ export function apply(ctx: Context): void {
   })()
   // Performance numbers from the activity log (docs/performance.md). Off with JARVIS_PERFORMANCE=0.
   const performanceOn = process.env.JARVIS_PERFORMANCE !== '0'
-  if (performanceOn) registerPerformanceTool(ctx, hours => activity.read(hours))
+  if (performanceOn) registerPerformanceTool(ctx, hours => activity.read(hours), Date.now, { conversation: () => conversationNow(), zone: () => notifyZone() })
   // The Ledger: what Dan did, per tool call, with its card (docs/ledger.md).
   const ledgerOn = process.env.JARVIS_LEDGER !== '0'
   if (ledgerOn) registerLedgerTool(ctx, hours => activity.read(hours), () => notifyZone())
@@ -2013,6 +2052,8 @@ export function apply(ctx: Context): void {
   const danCompaction = danCompactionOn()
   process.stdout.write(`jarvis-relay: dan compaction ${danCompaction ? 'on (summary at 25%, keeps the newest 5%, tool results trimmed past 8192 chars)' : 'off'}\n`)
   let compactionChecked = false
+  /** The last summary of Dan's conversation since the relay started (performance about: conversation). */
+  let lastSummary: { at: number; ms: number; ok: boolean; tokens?: number } | undefined
   /** Mount Dan's summariser on his agent's own context, unless a host-wide one already hears every agent. */
   function mountDanSummariser(agentCtx: Context): void {
     if (!danCompaction) return
@@ -2033,11 +2074,15 @@ export function apply(ctx: Context): void {
         process.stdout.write(`jarvis-relay: dan compaction: summarising Dan's conversation${turn?.ctxTokens === undefined ? '' : ` (~${turn.ctxTokens} tokens at turn start)`}\n`)
       },
       summarised: (ms, ok) => {
+        lastSummary = { at: Date.now(), ms, ok }
         if (turn !== undefined) turn.compactMs = (turn.compactMs ?? 0) + ms
         process.stdout.write(`jarvis-relay: dan compaction: summary ${ok ? 'done' : 'FAILED'} in ${(ms / 1000).toFixed(1)} s\n`)
         if (ms > 60_000) ctx.logger.warn(`jarvis-relay: dan compaction: summary took ${Math.round(ms / 1000)} s (the turn waited)`)
       },
-      compacted: (trigger, tokens) => process.stdout.write(`jarvis-relay: dan compaction: folded ~${tokens} tokens (${trigger})\n`),
+      compacted: (trigger, tokens) => {
+        if (lastSummary !== undefined) lastSummary.tokens = tokens
+        process.stdout.write(`jarvis-relay: dan compaction: folded ~${tokens} tokens (${trigger})\n`)
+      },
     })
   }
 
@@ -2046,6 +2091,29 @@ export function apply(ctx: Context): void {
   const budget = contextBudget(process.env)
   let pendingHandover = ''
   /** Tokens Dan's conversation would send now, by DSH's token meter; undefined when unknown. */
+  /** Dan's conversation now, for performance about: conversation. */
+  async function conversationNow(): Promise<ConversationNow> {
+    const agent = handle?.agent
+    const tokens = agent === undefined ? undefined : conversationTokens(agent)
+    let summaryAt: number | undefined
+    try {
+      const selection = ctx.agentDefaultModel.currentSelection()
+      const llm = ctx.get('llm') as { resolveModelInfo?: (p: string, m: string) => Promise<{ context?: { contextWindow: number } }> } | undefined
+      const info = await llm?.resolveModelInfo?.(selection.provider, selection.model)
+      const window = info?.context?.contextWindow
+      if (window !== undefined) summaryAt = Math.floor(window * danSummaryRatio(selection.provider, selection.model))
+    } catch (error) {
+      ctx.logger.warn(`jarvis-relay: could not read the model's window: ${errorText(error)}`)
+    }
+    return {
+      session: sessionName,
+      ...(tokens === undefined ? {} : { tokens }),
+      ...(summaryAt === undefined || !danCompaction ? {} : { summaryAt }),
+      resetAt: budget.resetTokens,
+      summariserOn: danCompaction,
+      ...(lastSummary === undefined ? {} : { lastSummary }),
+    }
+  }
   function conversationTokens(agent: AgentHandle['agent']): number | undefined {
     try {
       const meter = ctx.get('tokenMeter') as { measure?: (session: unknown) => { totalTokens: number } } | undefined
@@ -2184,7 +2252,26 @@ export function apply(ctx: Context): void {
   }
 
   // Dan's prompt sections: his session, and the eval's test sessions (eval.ts), get the same ones.
-  function danPrompt(agentCtx: Context, opts: { rules?: readonly string[] } = {}): void {
+  /**
+   * The relay request a step of Dan's live agent belongs to, for the speak cap: a steered message
+   * entering the step is its own request already (the relay hands the turn over to it only on the
+   * user/message event, after the pre-step); otherwise the request now running.
+   */
+  function capRequest(messages?: readonly unknown[]): string | undefined {
+    const ids = (messages ?? []).map(m => String((m as { id?: unknown } | null)?.id))
+    // The last one: with two steers in one step, the relay's handovers leave the reply to the last.
+    const steered = ids.length === 0 ? undefined : turn?.pendingSteers?.findLast(p => ids.includes(p.messageId))
+    return steered?.requestId ?? turn?.requestId
+  }
+
+  function danPrompt(agentCtx: Context, opts: { rules?: readonly string[]; speakAfter?: number; live?: boolean } = {}): void {
+    // The pre-speech cap (speak-cap.ts): off unless JARVIS_SPEAK_AFTER_ROUNDS is set; an eval run can choose its own.
+    installSpeakCap(agentCtx, opts.speakAfter ?? SPEAK_AFTER_ROUNDS,
+      () => createUserMessage({ content: [{ type: 'text', text: SPEAK_NOTE }], source: { kind: 'jarvis-speak-cap', form: 'notice', summary: 'speak first: a tool round ran in silence' } }),
+      m => ctx.logger.info(`jarvis-relay: ${m}`),
+      // Dan's live agent only: a new request taking the turn over (steering) restarts the count.
+      // An eval test agent is one request of its own, whatever the live turn does meanwhile.
+      opts.live === true ? capRequest : undefined)
     // The user's persona (Settings) for this session only, read fresh on every step,
     // followed by the fixed house rules that keep windows and model switching working.
     agentCtx.systemPrompt.section({
@@ -2317,6 +2404,13 @@ export function apply(ctx: Context): void {
       name: 'deployment:turn-log',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.1,
       text: VOICE_TURNS_RULES,
+      interpolate: false,
+    })
+    // Sleep and wake: the device holds it; Dan asks it to (voice-listen.ts).
+    agentCtx.systemPrompt.section({
+      name: 'deployment:voice-sleep',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.15,
+      text: VOICE_LISTEN_RULES,
       interpolate: false,
     })
     // Server memory: one read-only line, its own section.
@@ -2467,7 +2561,7 @@ export function apply(ctx: Context): void {
     model = `${selection.provider}/${selection.model}`
     const setup = (agentCtx: Context) => {
       installModelSelection(agentCtx)
-      danPrompt(agentCtx)
+      danPrompt(agentCtx, { live: true })
       mountDanSummariser(agentCtx)
     }
     let agent: AgentHandle
@@ -2513,8 +2607,17 @@ export function apply(ctx: Context): void {
       }
       return
     }
+    // Every end settles its attempt's held tool call (a stale one is dropped, never a round).
+    if (frame.type === 'end') frames.end(frame.attemptId, frame.outcome.kind === 'committed' && frame.outcome.eventType === 'assistant/message')
     if (!frames.owns(frame.attemptId)) return
     if (frame.type === 'chunk' && turn.firstText === null) turn.legs.firstChunk ??= at
+    // A tool round (Outside Council 13 Dec): a step that calls tools; before the first word, the
+    // user is waiting in silence for it. Counted when the call starts streaming, so a step that
+    // speaks first and then calls a tool is a round after the first word.
+    // The block start is the reliable signal (an adapter may send no argument piece for a call
+    // without arguments); the first argument piece is the fallback. Only words count as speaking.
+    if (frame.type === 'chunk' && isToolCallStart(frame.chunk)) frames.toolCall(frame.attemptId, turn.heard === true)
+    if (frame.type === 'chunk' && frame.chunk.type === 'text-delta' && frame.chunk.text.trim() !== '') turn.heard = true
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
     if (turn.firstText === null) { turn.firstText = at; turn.legs.textStart = turn.legs.stepStart }
     if (turn.reply.length < 20_000) turn.reply += frame.chunk.text
@@ -2795,6 +2898,7 @@ export function apply(ctx: Context): void {
   }
   {
     const rules = liveRuleIds()
+    ctx.logger.info(`jarvis-relay: speak cap ${SPEAK_AFTER_ROUNDS === 0 ? 'off' : `after ${SPEAK_AFTER_ROUNDS} silent tool round${SPEAK_AFTER_ROUNDS === 1 ? '' : 's'}`}`)
     ctx.logger.info(`jarvis-relay: working rules ${rules.ids.length === 0 ? 'off' : rules.ids.join(', ')}${rules.unknown.length === 0 ? '' : ` (unknown in JARVIS_HOWTOWORK, ignored: ${rules.unknown.join(', ')})`}`)
   }
   if (loop.eval) {
@@ -2813,6 +2917,7 @@ export function apply(ctx: Context): void {
       touch: () => { if (turn !== undefined) turn.lastActivity = Date.now() },
       model: () => brain.modelFor('text'),
       liveRules: () => liveRuleIds().ids,
+      liveSpeakAfter: () => SPEAK_AFTER_ROUNDS,
       zone: morningZone,
     })
   }
@@ -2941,7 +3046,9 @@ export function apply(ctx: Context): void {
     t.via = via
     t.received = now
     t.firstText = null
+    t.heard = false
     t.legs = { steps: 0, frames: t.legs.frames }
+    t.legs.frames.resetRounds()
     t.reply = ''
     t.words = said
     t.lastActivity = now
@@ -3730,6 +3837,15 @@ export function apply(ctx: Context): void {
           void reminderClock.check()
           return
         }
+        case 'voice.state': {
+          // An answer to voice_listen goes to its waiter (only from the device asked); every report is kept for health.
+          const { v: _v, type: _t, ...report } = frame
+          const waiter = report.requestId === undefined ? undefined : listenWaiters.get(report.requestId)
+          if (waiter !== undefined && waiter.ws === ws) { waiter.resolve(report); return }
+          listenBook.take(client.device, client.phone, report, Date.now())
+          ctx.logger.info(`jarvis-relay: ${listenBook.describe(listenBook.get(client.device)!)}`)
+          return
+        }
         case 'notify.ack':
           // The phone app has the notification: it leaves the queue (docs/notifications.md).
           if (client.phone) notifications.ack(frame.id)
@@ -3811,6 +3927,7 @@ export function apply(ctx: Context): void {
       }
       if (clients.get(ws) === client) {
         clients.delete(ws)
+        listenBook.offline(client.device)
         // A dropped link keeps its open approval card until it expires: the device may be back
         // in a moment (the phone's link drops often) and is shown the card again.
         for (const [windowId, w] of openWindows) {

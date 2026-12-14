@@ -75,6 +75,9 @@ button { font: inherit; }
 .idle .orb { --ga: .38; border-color: rgba(148, 197, 230, .35); animation: float 4s ease-in-out infinite, breathe-quiet 4s ease-in-out infinite; }
 .idle .orb canvas { filter: saturate(.4) brightness(.78); }
 .listening .orb { --ga: .8; animation: listen 1.4s ease-in-out infinite; }
+/* Asleep (sleep and wake, docs/voice-sleep.md): the orb dims and barely moves; the mic shows a moon. */
+.asleep .orb { --ga: .14; border-color: rgba(148, 163, 184, .3); animation: breathe-quiet 6s ease-in-out infinite; }
+.asleep .orb canvas { filter: saturate(.15) brightness(.5); }
 .thinking .orb { --ga: .7; animation: pulse 1.1s ease-in-out infinite; }
 .speaking .orb { --ga: .75; animation: glow .5s ease-in-out infinite alternate; }
 .offline .orb { --grgb: 148, 163, 184; --ga: .35; filter: grayscale(.85) brightness(.6); animation: none; }
@@ -105,6 +108,8 @@ button { font: inherit; }
 .mic:hover, .mic:focus-visible { opacity: 1; }
 .mic:focus-visible { outline: 2px solid var(--jarvis); outline-offset: 3px; }
 .mic.on { opacity: 1; border-color: rgba(224, 242, 254, .95); box-shadow: 0 0 12px rgba(var(--jarvis-rgb), .8); }
+.mic.asleep { opacity: 1; border-color: rgba(203, 213, 225, .75); box-shadow: none; }
+.mic.asleep::after { content: "☾"; position: absolute; right: -5px; top: -7px; font-size: 13px; line-height: 1; color: #e2e8f0; text-shadow: 0 0 4px #000; pointer-events: none; animation: none; }
 .listening .mic.on::before, .listening .mic.on::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; pointer-events: none;
   border: 1.5px solid rgba(125, 211, 252, .8); animation: ripple 1.6s ease-out infinite; }
 .listening .mic.on::after { animation-delay: .8s; }
@@ -117,6 +122,7 @@ button { font: inherit; }
 .heard { max-width: 90%; min-height: 14px; margin-top: 2px; font-size: 11px; font-style: italic; color: rgba(186,230,253,.85); text-shadow: 0 0 6px #000; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .heard:empty { visibility: hidden; }
 .heard.error { color: #fca5a5; font-style: normal; }
+.heard.asleep { color: #cbd5e1; font-style: normal; }
 
 /* ── cards ───────────────────────────────────────────────────────────── */
 .reply, .card, .box, .setup {

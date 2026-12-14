@@ -16,6 +16,7 @@
   // ── tuning ───────────────────────────────────────────────────────────────
   const Filler = window.DanFiller;   // filler.js: when a filler may play, and which one
   const Tone = window.DanTone;       // wait-tone.js: the waiting tone
+  const Sleep = window.DanSleep;     // sleep.js: the sleep words, timed sleep, Dan's two lines
   // From the user's last word to the heard text arriving: the quiet the server waited
   // (heard.final ms.quiet: 800 ms, or 1.6 s after a word like "and") plus the link's lag.
   const HEARD_LAG_MS = 150;
@@ -56,6 +57,12 @@
   let roomAt = 0;               // when the morning review last read a line here
   let nativePaused = false;     // the phone paused Dan for a call (DanService audio focus)
   let resting = false;          // the phone let Dan rest (screen off, idle): mic closed for now
+  // Asleep on request ("sleep", "mute", "stop listening", or Dan's voice_listen): the mic is
+  // closed, no sound is sent and no turn opens until the mic button (or Dan) wakes him, or a
+  // timed sleep ends. Never saved: an app restart always comes back awake (docs/voice-sleep.md).
+  let asleep = null;            // { since, until?, timer } while asleep
+  let awakeSince = Date.now();
+  const lineBufs = {};          // Dan's own sleep and wake lines, made once and kept, so waking needs no network
 
   // ── small helpers ────────────────────────────────────────────────────────
   const words = (t) => t.split(/\s+/).filter(Boolean);
@@ -68,15 +75,19 @@
   function control(frame) { if (linked) invoke('voice_control', { frame }).catch(() => {}); }
   function setButtons() {
     for (const b of document.querySelectorAll('.mic, .chat-mic')) {
-      b.classList.toggle('on', enabled);
-      b.setAttribute('aria-pressed', String(enabled));
-      b.title = enabled ? 'Voice on: Jarvis is listening (Ctrl+Shift+Space turns it off)' : 'Talk to Jarvis (Ctrl+Shift+Space)';
+      b.classList.toggle('on', enabled && !asleep);
+      b.classList.toggle('asleep', !!asleep);
+      b.setAttribute('aria-pressed', String(enabled && !asleep));
+      b.title = asleep ? 'Dan is asleep: tap to wake him'
+        : enabled ? 'Voice on: Jarvis is listening (Ctrl+Shift+Space turns it off)' : 'Talk to Jarvis (Ctrl+Shift+Space)';
     }
+    document.body.classList.toggle('dan-asleep', !!asleep);
   }
   function isSpeaking() { return playing.size > 0; }
   function refreshState() {
     if (!enabled) return orb.setVoiceState(null);
     if (isSpeaking()) return orb.setVoiceState('speaking');
+    if (asleep) return orb.setVoiceState('asleep');
     if (turn && !turn.ended) return orb.setVoiceState(null);   // thinking: the orb shows it
     orb.setVoiceState(linked ? 'listening' : null);
   }
@@ -92,8 +103,10 @@
       linked = true;
       retryMs = 2000;
       showHeard('');
+      showSleep();
       ptt.open = false;
-      control({ type: 'listen', on: true });   // push-to-talk opens the gate once ready says it may
+      // Asleep: the link stays up (for Dan's voice) but the server is told not to listen.
+      control({ type: 'listen', on: !asleep });   // push-to-talk opens the gate once ready says it may
     } catch (error) {
       showHeard(String(error), 'error');
       scheduleRetry();
@@ -117,6 +130,7 @@
         if (ptt.held) openGate(true);
         if (!f.hearing) showHeard('I can speak, but my hearing is off on the server.', 'error');
         prepareFillers();
+        prepareLinesSoon();
         break;
       case 'speech.start':
         check.speech++;
@@ -134,6 +148,7 @@
         showHeard('');
         break;
       case 'heard.final':
+        if (asleep) { showSleep(); break; }   // a turn that was already open as he fell asleep: dropped
         onHeard(f.text, f.ms);
         if (ptt.releasedAt) endPtt();
         break;
@@ -182,6 +197,12 @@
   function onHeard(text, ms) {
     duck(false);
     const cleaned = norm(text).join(' ');
+    const sleepAsk = SLEEP_HERE ? Sleep.parse(text) : null;
+    if (sleepAsk && !(isSpeaking() && isOwnVoice(text))) {
+      // Caught here, on the device, so it takes effect at once and asks nothing of the brain.
+      goToSleep({ minutes: sleepAsk.minutes, by: 'phrase', say: true });
+      return;
+    }
     if (STOP_WORDS.test(cleaned)) {
       hush(); orb.stop(); showHeard('Stopped.');
       // During the morning review, "stop" or "wait" also goes to the server, which stops
@@ -212,12 +233,17 @@
   const check = { sent: 0, refused: 0, lastError: '', serverError: '', speech: 0, loudSince: 0, speechAtLoud: 0 };
   window.danVoiceCheck = () => ({ ...check, linked, enabled, rate: micCtx?.sampleRate, state: micCtx?.state, aec: aecOn });
   document.addEventListener('pointerdown', () => { if (micCtx && micCtx.state === 'suspended') micCtx.resume().catch(() => {}); }, true);
+  let micGen = 0;               // counts stopMic calls: a start that a stop overtook gives up
   async function startMic() {
     if (micStream) return true;
+    const gen = micGen;
     try {
-      micStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       });
+      // Closed again while Android asked for the mic (asleep, resting): never leave it open.
+      if (gen !== micGen) { stream.getTracks().forEach((t) => t.stop()); return false; }
+      micStream = stream;
     } catch (error) {
       showHeard(error.name === 'NotAllowedError' ? 'Microphone access was refused. Allow it to talk to Jarvis.' : 'No microphone found.', 'error');
       return false;
@@ -227,24 +253,28 @@
     // the same check).
     aecOn = micStream.getAudioTracks()[0]?.getSettings().echoCancellation === true;
     if (!aecOn) console.warn('voice: echo cancellation is off; talk-over limited to stop words');
-    micCtx = new AudioContext({ sampleRate: 16000 });
+    const ctx = micCtx = new AudioContext({ sampleRate: 16000 });
     // A context made without a fresh tap (voice back on at start-up) can begin suspended,
     // which would leave the microphone silent: wake it now and on the next tap.
-    if (micCtx.state !== 'running') micCtx.resume().catch(() => {});
-    await micCtx.audioWorklet.addModule('mic-worklet.js');
-    micNode = new AudioWorkletNode(micCtx, 'mic-capture');
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    // The mic may be closed again while the worklet loads (Dan put to sleep, the screen off):
+    // then this start is over, and a later one opens it afresh.
+    try { await ctx.audioWorklet.addModule('mic-worklet.js'); } catch (error) { if (micCtx !== ctx) return false; throw error; }
+    if (micCtx !== ctx) return false;
+    micNode = new AudioWorkletNode(ctx, 'mic-capture');
     micNode.port.onmessage = ({ data }) => {
       micLevel = rms16(data);
       watchHearing();
-      if (linked) invoke('voice_audio', new Uint8Array(data)).then(() => { check.sent++; }, (error) => {
+      if (linked && !asleep) invoke('voice_audio', new Uint8Array(data)).then(() => { check.sent++; }, (error) => {
         check.refused++; check.lastError = String(error);
         if (!micFailed) { micFailed = true; console.warn('voice: microphone audio refused:', error); showHeard(`Microphone audio not sent: ${error}`, 'error'); }
       });
     };
-    micCtx.createMediaStreamSource(micStream).connect(micNode);
+    ctx.createMediaStreamSource(micStream).connect(micNode);
     return true;
   }
   function stopMic() {
+    micGen++;
     if (micStream) micStream.getTracks().forEach((t) => t.stop());
     if (micCtx) micCtx.close().catch(() => {});
     micStream = micCtx = micNode = null;
@@ -335,6 +365,13 @@
     const buf = toBuffer(p.chunks, p.rate || 24000);
     const filler = /^filler-(\d+)$/.exec(id);
     if (filler) { fillerBufs[Number(filler[1])] = buf; return; }
+    const line = /^line-(sleep|wake)(-now)?$/.exec(id);
+    if (line) {
+      lineBufs[line[1]] = buf;
+      // Asked for because it was needed now (not made yet): play it, if it still fits the state.
+      if (line[2] && (line[1] === 'sleep') === !!asleep) playLine(line[1]);
+      return;
+    }
     if (!turn || !id.startsWith(turn.prefix)) return;   // an old turn's piece
     clearTimeout(fillerTimer);
     awaitingReply = false;
@@ -343,6 +380,27 @@
     schedule(buf);
     turn.got++;
     roomDone();
+  }
+  // Dan's two sleep lines, made once per run while the link is up and kept on the device.
+  // Only when the voice service is idle (it makes one piece at a time): asked for at once they
+  // would queue ahead of the first reply and delay Dan's first word. Until they are made, a
+  // sleep asks for its line on the spot, and a wake with no network has no line.
+  const LINES_AFTER_MS = window.__danLinesAfterMs ?? 20_000;
+  let linesTimer = null;
+  function prepareLinesSoon() {
+    clearTimeout(linesTimer);
+    linesTimer = setTimeout(() => {
+      linesTimer = null;
+      if (!linked) return;
+      if ((turn && !turn.ended) || isSpeaking() || awaitingReply || pending.size) { prepareLinesSoon(); return; }
+      for (const kind of ['sleep', 'wake']) if (!lineBufs[kind]) control({ type: 'speak', id: `line-${kind}`, text: Sleep.LINES[kind] });
+    }, LINES_AFTER_MS);
+  }
+  function playLine(kind) {
+    const buf = lineBufs[kind];
+    if (!buf) { if (linked) control({ type: 'speak', id: `line-${kind}-now`, text: Sleep.LINES[kind] }); return; }
+    spokenRecently = spokenRecently.concat(norm(Sleep.LINES[kind])).slice(-80);
+    schedule(buf);
   }
   function prepareFillers() {
     FILLERS.forEach((text, k) => { if (!fillerBufs[k]) control({ type: 'speak', id: `filler-${k}`, text }); });
@@ -577,15 +635,19 @@
       out();   // inside the click, so the page may play sound
       if (!(await startMic())) { enabled = false; setButtons(); refreshState(); return; }
       connect();
+      report();
     } else {
       hush();
+      if (asleep) { clearTimeout(asleep.timer); asleep = null; awakeSince = Date.now(); }
       clearTimeout(retryTimer); retryTimer = null;
       control({ type: 'listen', on: false });
       invoke('voice_stop').catch(() => {});
       linked = false;
       stopMic();
       showHeard('');
+      report('voice-off');
     }
+    setButtons();
     refreshState();
   }
 
@@ -609,6 +671,7 @@
     document.body.classList.remove('ptt');
   }
   function micTap() {
+    if (asleep) { wakeUp({ by: 'button', say: true }); return; }
     if (isSpeaking()) { hush(); orb.stop?.(); showHeard('Stopped.'); return; }
     setEnabled(!enabled);
   }
@@ -621,6 +684,7 @@
     b.addEventListener('pointerdown', (event) => {
       event.stopPropagation();   // not an orb drag
       clearTimeout(ptt.timer);
+      if (asleep) return;        // asleep: the tap (click) wakes him; no push-to-talk until awake
       ptt.timer = setTimeout(() => {
         ptt.timer = null; ptt.held = true;
         if (isSpeaking()) hush();
@@ -650,7 +714,7 @@
     const b = $('mic').cloneNode(true);
     b.removeAttribute('id');
     b.className = 'chat-mic';
-    b.addEventListener('click', () => setEnabled(!enabled));
+    b.addEventListener('click', () => (asleep ? wakeUp({ by: 'button', say: true }) : setEnabled(!enabled)));
     form.insertBefore(b, input.nextSibling);
   }
 
@@ -662,7 +726,7 @@
       event.stopImmediatePropagation();
     } else if (event.ctrlKey && event.shiftKey && event.code === 'Space') {
       event.preventDefault();
-      setEnabled(!enabled);
+      if (asleep) wakeUp({ by: 'button', say: true }); else setEnabled(!enabled);
     }
   }, true);
   $('orb').addEventListener('click', () => { if (isSpeaking()) hush(); }, true);
@@ -711,8 +775,74 @@
     resting = on;
     if (!enabled) return;
     if (on) { control({ type: 'listen', on: false }); stopMic(); }
+    else if (asleep) { /* still asleep: the mic stays closed until he is woken */ }
     else if (await startMic()) { control({ type: 'listen', on: true }); }
   }
+
+  // ── sleep and wake (docs/voice-sleep.md) ─────────────────────────────────
+  // Only where the phone app runs this file for now; the PC orb keeps its old behaviour.
+  const SLEEP_HERE = !!document.querySelector('main.app.phone') || document.body.dataset.sleep === 'on';
+  let lastBy = 'start';
+  const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  function showSleep() { if (asleep) showHeard(Sleep.asleepText(asleep, clock), 'asleep'); }
+  // Tell the server (for health). Needs no answer: when the link is down it is said again on reconnect.
+  function report(by, requestId) {
+    if (by) lastBy = by;
+    invoke('voice_state', {
+      asleep: !!asleep, voice: enabled ? 'on' : 'off',
+      since: asleep ? asleep.since : awakeSince, until: asleep?.until ?? null,
+      by: by ?? null, requestId: requestId ?? null,
+    }).catch(() => {});
+  }
+  // say: Dan's own short line (the phrase and the button); Dan's tool replies with his own words instead.
+  function goToSleep({ minutes, by, say = false, requestId } = {}) {
+    if (!enabled) { report(by, requestId); return false; }   // voice off: not listening anyway
+    if (asleep) clearTimeout(asleep.timer);
+    const now = Date.now();
+    const m = Sleep.minutesOf(minutes);
+    asleep = { since: asleep?.since ?? now, ...(m ? { until: now + m * 60_000 } : {}), timer: null };
+    if (m) asleep.timer = setTimeout(checkTimedSleep, m * 60_000 + 50);
+    // No sound leaves the device from here on: tell the server, then close the microphone.
+    control({ type: 'listen', on: false });
+    stopMic();
+    clearTimeout(ptt.timer); ptt.timer = null; ptt.held = false; ptt.started = false; ptt.open = false;
+    clearTimeout(ptt.endTimer); ptt.endTimer = null; ptt.releasedAt = 0;
+    document.body.classList.remove('ptt');
+    clearTimeout(fillerTimer); awaitingReply = false; stopTone(300);
+    if (say) { hush(); playLine('sleep'); }
+    setButtons();
+    refreshState();
+    showSleep();
+    report(by, requestId);
+    return true;
+  }
+  async function wakeUp({ by, say = false, requestId } = {}) {
+    if (!asleep) { report(by, requestId); return true; }
+    clearTimeout(asleep.timer);
+    asleep = null;
+    awakeSince = Date.now();
+    setButtons();
+    showHeard('');
+    refreshState();
+    report(by, requestId);
+    if (say) playLine('wake');
+    if (!enabled || resting) return true;
+    // The microphone opens on the device at once; the server listens again when the link is up.
+    if (await startMic()) control({ type: 'listen', on: true });
+    if (!linked) connect();
+    return true;
+  }
+  // A timed sleep ends by itself (also checked when the screen comes back, as timers sleep with it).
+  function checkTimedSleep() {
+    if (asleep?.until && Date.now() >= asleep.until) wakeUp({ by: 'timer', say: true });
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkTimedSleep(); });
+  // Dan's voice_listen: answered with voice.state and the same requestId.
+  orb.onFrame?.((f) => {
+    if (f?.type !== 'voice.listen' || typeof f.requestId !== 'string') return;
+    if (f.action === 'sleep') goToSleep({ minutes: f.minutes, by: 'dan', requestId: f.requestId });
+    else if (f.action === 'wake') wakeUp({ by: 'dan', requestId: f.requestId });
+  });
   // The network came back: try the voice link now instead of waiting out the retry.
   function reconnect() {
     if (!enabled || linked) return;
@@ -723,6 +853,9 @@
   window.jarvisVoice = {
     read: readAloud, stop: () => { hush(); refreshState(); }, speaking: isSpeaking,
     enabled: () => enabled, setEnabled, stopTurn, native: nativeAction, rest, reconnect,
+    asleep: () => (asleep ? { since: asleep.since, until: asleep.until ?? null } : null),
+    sleep: (minutes) => goToSleep({ minutes, by: 'phrase', say: true }),
+    wake: () => wakeUp({ by: 'button', say: true }),
   };
 
   heardEl = $('heard');
@@ -733,6 +866,8 @@
   // Voice was on last time: listen again once the link to the brain is up.
   window.__TAURI__.event.listen('jarvis-status', ({ payload }) => {
     if (payload === 'online' && enabled && !linked) setEnabled(true);
+    // The server forgets on a restart, and a new app run starts awake: say where things stand.
+    if (payload === 'online') report(lastBy);
   });
   invoke('link_status').then((s) => { if (s === 'online' && enabled) setEnabled(true); });
 })();

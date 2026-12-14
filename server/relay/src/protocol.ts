@@ -5,6 +5,7 @@ import type { Where } from './place.ts'
 import type { NotifyKind } from './notifications.ts'
 import type { Tray } from './conversations.ts'
 import { RAIL_OPEN_PANELS, type RailFrame, type RailOpened, type RailOpenPanel } from './rail.ts'
+import { parseListenReport, type ListenReport } from './voice-listen.ts'
 
 export const PROTOCOL_VERSION = 1 as const
 
@@ -41,6 +42,8 @@ export type ClientFrame =
   | { v: 1; type: 'pc.control'; on: boolean; version?: string; reason?: string }
   /** The PC's answer to one pc.call: agent-desktop's answer as the PC trimmed it, or why not. */
   | { v: 1; type: 'pc.result'; requestId: string; ok: boolean; error?: string; text?: string }
+  /** The device's listening changed (asleep or awake, docs/voice-sleep.md), or it answers a voice.listen (requestId). */
+  | ({ v: 1; type: 'voice.state' } & ListenReport)
   | RoomEventFrame
 
 export const TRAY_ACTIONS = ['get', 'new', 'open', 'rename', 'delete', 'restore', 'show'] as const
@@ -289,6 +292,8 @@ export type ServerFrame =
   | RailFrame
   | RailOpened
   | { v: 1; type: 'window.close'; windowId: string }
+  /** Dan asks the device to sleep or wake its listening (voice_listen); it answers with voice.state and the same requestId. */
+  | { v: 1; type: 'voice.listen'; requestId: string; action: 'sleep' | 'wake'; minutes?: number }
   /** The error book kept these entries of an errors.report: the device may forget them. */
   | { v: 1; type: 'errors.ack'; ids: string[] }
   /** activeRequestId: the reply Dan is busy with, so any device can stop it (cancel with that id). */
@@ -530,6 +535,10 @@ export function parseClientFrame(raw: string): ClientFrame {
     }
     case 'errors.report':
       return { v: 1, type: 'errors.report', entries: parseErrorEntries(f.entries) }
+    case 'voice.state': {
+      for (const k of Object.keys(f)) if (!['v', 'type', 'asleep', 'voice', 'since', 'until', 'by', 'requestId'].includes(k)) throw new Error('invalid voice.state')
+      return { v: 1, type: 'voice.state', ...parseListenReport(f) }
+    }
     case 'room.event':
       return parseRoomEvent(f)
     default:

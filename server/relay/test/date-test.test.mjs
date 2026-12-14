@@ -91,3 +91,11 @@ test('a turn that throws or times out is not counted in the rates', async () => 
   assert.equal(r.items, 18)
   assert.match(run.results[0].status, /^failed: route down/)
 })
+
+test('every case answers the other read-only lookups empty, and nothing that starts an agent', () => {
+  for (const c of DATE_CASES) {
+    const r = c.replies({ now: NOW, zone: ZONE, tags: true })
+    for (const tool of ['todo', 'reminder', 'mission_status', 'recall', 'history_search', 'documents_find', 'fs_search', 'map_find', 'list_windows']) assert.ok(typeof r[tool] === 'string' && r[tool] !== '', `${c.id} ${tool}`)
+    for (const tool of Object.keys(r)) assert.doesNotMatch(tool, /^(spawn_helper|helper_|alfred|jeeves_|ask_jeeves|run_eval|dream_now|evidence_ask|open_window|fs_write|fs_delete)/, `${c.id} ${tool}`)
+  }
+})

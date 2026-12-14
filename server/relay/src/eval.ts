@@ -323,7 +323,32 @@ export const SEED_CASES: EvalCase[] = [
 
 /** A call the test turn asked for; `action` is its action argument, when it has one (room_tile move). */
 export interface EvalToolCall { name: string; action?: string }
-export interface EvalReply { reply: string; tools: EvalToolCall[]; ms: number; status: string }
+export interface EvalReply {
+  reply: string; tools: EvalToolCall[]; ms: number; status: string
+  /** Tool rounds in the test turn (model steps that called tools), and those before its first word. */
+  rounds?: number; preRounds?: number
+}
+
+/**
+ * Tool rounds from a turn's assistant messages, one per model step, in order: a message with a
+ * tool call is a round; it is before the first word when no text came in it before the call, nor
+ * in any message before it.
+ */
+export function roundsOf(messages: ReadonlyArray<ReadonlyArray<{ type?: string; text?: string }>>): { rounds: number; preRounds: number } {
+  let rounds = 0
+  let preRounds = 0
+  let spoke = false
+  for (const blocks of messages) {
+    let calls = false
+    let silent = !spoke
+    for (const b of blocks) {
+      if (b?.type === 'text' && typeof b.text === 'string' && b.text.trim() !== '') { if (!calls) silent = false; spoke = true }
+      if (b?.type === 'tool-call') calls = true
+    }
+    if (calls) { rounds += 1; if (silent) preRounds += 1 }
+  }
+  return { rounds, preRounds }
+}
 export interface EvalResult {
   id: string
   pass: boolean | 'human'
@@ -334,6 +359,9 @@ export interface EvalResult {
   ms: number
   status: string
   reply: string
+  /** Tool rounds in the test turn, and those before its first word (runs from 14 Dec on). */
+  rounds?: number
+  preRounds?: number
 }
 
 const NUMBERS: Record<string, string[]> = {
@@ -540,6 +568,7 @@ export function grade(c: EvalCase, r: EvalReply, hasTool: (name: string) => bool
     ms: r.ms,
     status: r.status,
     reply: r.reply.slice(0, 600),
+    ...(r.rounds === undefined ? {} : { rounds: r.rounds, preRounds: r.preRounds ?? 0 }),
   }
 }
 
@@ -553,6 +582,10 @@ export interface EvalRun {
   rules?: string[]
   /** The run chose its own rules (run_eval `rules` or `without`), not the live ones: a test, never a baseline. */
   chose?: boolean
+  /** The pre-speech cap in the test turns (speak-cap.ts; 0 = off). Missing on runs before 14 Dec. */
+  speakAfter?: number
+  /** The run chose its own cap (run_eval `speak_after`), not the live one: a test, never a baseline. */
+  capChose?: boolean
   results: EvalResult[]
   passed: number
   failed: number
@@ -560,12 +593,13 @@ export interface EvalRun {
   ms: number
 }
 
-export function summarise(results: EvalResult[], ms: number, model?: string, at = Date.now(), without: string[] = [], rules?: { ids: string[]; chose: boolean }): EvalRun {
+export function summarise(results: EvalResult[], ms: number, model?: string, at = Date.now(), without: string[] = [], rules?: { ids: string[]; chose: boolean }, cap?: { after: number; chose: boolean }): EvalRun {
   return {
     at,
     ...(model === undefined ? {} : { model }),
     ...(without.length === 0 ? {} : { without }),
     ...(rules === undefined ? {} : { rules: rules.ids, ...(rules.chose ? { chose: true } : {}) }),
+    ...(cap === undefined ? {} : { speakAfter: cap.after, ...(cap.chose ? { capChose: true } : {}) }),
     results,
     passed: results.filter(r => r.pass === true).length,
     failed: results.filter(r => r.pass === false).length,
@@ -579,9 +613,9 @@ export function summarise(results: EvalResult[], ms: number, model?: string, at 
  * compared with. A case missing from the newest run (a one-case run), or one whose turn failed or
  * timed out there (a model outage), keeps its earlier result.
  */
-export function baseline(runs: EvalRun[], rules?: readonly string[]): Map<string, boolean | 'human'> {
+export function baseline(runs: EvalRun[], rules?: readonly string[], cap?: number): Map<string, boolean | 'human'> {
   const out = new Map<string, boolean | 'human'>()
-  for (const run of [...runs].filter(r => !isAblation(r) && sameRules(r, rules)).sort((a, b) => b.at - a.at)) {
+  for (const run of [...runs].filter(r => !isAblation(r) && sameRules(r, rules) && sameCap(r, cap)).sort((a, b) => b.at - a.at)) {
     for (const r of run.results) {
       const id = currentId(r.id)
       if (r.status === 'completed' && !out.has(id)) out.set(id, r.pass)
@@ -607,7 +641,32 @@ export function notRun(now: EvalRun): string[] {
 
 /** A run with working rules left out or chosen for it: compared with the full runs, never one of them. */
 export function isAblation(run: EvalRun): boolean {
-  return (Array.isArray(run.without) && run.without.length > 0) || run.chose === true
+  return (Array.isArray(run.without) && run.without.length > 0) || run.chose === true || run.capChose === true
+}
+
+/** Tool rounds before the first word over a run's completed test turns (undefined for runs before they were counted). */
+export function runRounds(run: EvalRun): { cases: number; total: number; max: number; over: string[]; rounds: number } | undefined {
+  const have = run.results.filter(r => r.status === 'completed' && typeof r.preRounds === 'number')
+  if (have.length === 0) return undefined
+  const pre = have.map(r => r.preRounds!)
+  return {
+    cases: have.length,
+    total: pre.reduce((a, n) => a + n, 0),
+    max: Math.max(...pre),
+    over: have.filter(r => r.preRounds! >= 2).map(r => r.id),
+    rounds: have.reduce((a, r) => a + (r.rounds ?? 0), 0),
+  }
+}
+
+/** The run's tool-round line: rounds before the first word, the cases with two or more, and the change since `before`. */
+export function roundsReport(run: EvalRun, before: EvalRun | undefined): string | undefined {
+  const now = runRounds(run)
+  if (now === undefined) return undefined
+  const was = before === undefined ? undefined : runRounds(before)
+  const cap = run.speakAfter === undefined || run.speakAfter === 0 ? 'cap off' : `cap after ${run.speakAfter}`
+  return `Tool rounds (${cap}): ${now.rounds} in ${now.cases} test turns, ${now.total} of them before the first word (most in one turn ${now.max})`
+    + `${now.over.length === 0 ? '' : `; two or more before speaking: ${now.over.join(', ')}`}`
+    + `${was === undefined ? '' : `. Last run: ${was.total} before the first word in ${was.cases} turns`}.`
 }
 
 /**
@@ -615,6 +674,15 @@ export function isAblation(run: EvalRun): boolean {
  * their rules matches only "any", so a change of the live rules starts a fresh baseline instead of
  * comparing turns that read different prompts.
  */
+/**
+ * Whether a run's test turns had this pre-speech cap (undefined = any run). Runs from before the
+ * cap was recorded had none (0). A change of the live cap starts a fresh baseline, as a change of
+ * the live rules does, so a case is never called regressed for the cap's sake.
+ */
+export function sameCap(run: EvalRun, cap: number | undefined): boolean {
+  return cap === undefined || (run.speakAfter ?? 0) === cap
+}
+
 export function sameRules(run: EvalRun, rules: readonly string[] | undefined): boolean {
   if (rules === undefined) return true
   return Array.isArray(run.rules) && run.rules.join(',') === [...rules].join(',')
@@ -663,13 +731,13 @@ export class EvalStore {
   }
 
   /** The newest full run kept (a run with rules left out never counts; with `rules`, only runs that had them), if any. */
-  last(rules?: readonly string[]): EvalRun | undefined {
+  last(rules?: readonly string[], cap?: number): EvalRun | undefined {
     let names: string[]
     try { names = readdirSync(this.dir).filter(n => n.endsWith('.json') && !n.startsWith('.')).sort() } catch { return undefined }
     for (let i = names.length - 1; i >= 0; i -= 1) {
       try {
         const run = JSON.parse(readFileSync(join(this.dir, names[i]!), 'utf8')) as EvalRun
-        if (!isAblation(run) && sameRules(run, rules)) return run
+        if (!isAblation(run) && sameRules(run, rules) && sameCap(run, cap)) return run
       } catch { /* try the one before */ }
     }
     return undefined
@@ -772,6 +840,8 @@ export function reportText(run: EvalRun, before: EvalRun | undefined, broken: st
   const pairs = before === undefined ? [] : pairedResults(run, before)
   if (pairs.length >= 5) parts.push(formatPaired(pairedSummary(pairs)))
   else if (pairs.length > 0) parts.push(`Paired with the last run: only ${pairs.length} comparable case${pairs.length === 1 ? '' : 's'}, too few for an interval; treat the difference as noise.`)
+  const rounds = roundsReport(run, before)
+  if (rounds !== undefined) parts.push(rounds)
   const human = run.results.filter(r => r.pass === 'human')
   if (human.length > 0) {
     parts.push(`For a human to judge:\n${human.map(r => `- ${r.id}: ${r.forHuman.join('; ')}\n  Reply: "${r.reply.replace(/\s+/g, ' ').slice(0, 240)}"`).join('\n')}`)
@@ -805,7 +875,7 @@ export interface IsolatedRunnerHost {
   ctx: Context
   workspace: string
   /** Dan's prompt sections, so the case meets the same instructions as a real turn (minus any rules left out). */
-  setup(agentCtx: Context, opts?: { rules?: readonly string[] }): void
+  setup(agentCtx: Context, opts?: { rules?: readonly string[]; speakAfter?: number }): void
   /** The model for a typed request, as the user set it. */
   agentOptions(): { provider: string; model: string }
   /** Per case, in ms (default 120 s). */
@@ -814,11 +884,11 @@ export interface IsolatedRunnerHost {
 
 /** Run one request as a turn of its own: Dan's prompt and model, a fresh session, no tool actually run. */
 /** How one case runs: rules left out of the prompt, and made-up tool answers. */
-export interface RunOpts { rules?: readonly string[]; toolReplies?: Record<string, string> }
+export interface RunOpts { rules?: readonly string[]; toolReplies?: Record<string, string>; speakAfter?: number }
 
 export function isolatedRunner(host: IsolatedRunnerHost): (message: string, opts?: RunOpts) => Promise<EvalReply> {
   const { ctx } = host
-  const tracks = new Map<string, { texts: string[]; end?: string; error?: string }>()
+  const tracks = new Map<string, { texts: string[]; steps: Array<Array<{ type?: string; text?: string }>>; end?: string; error?: string }>()
   ctx.on('session/event', (session: { id: unknown }, event: SessionEvent) => {
     const track = tracks.get(String(session.id))
     if (track === undefined) return
@@ -828,6 +898,7 @@ export function isolatedRunner(host: IsolatedRunnerHost): (message: string, opts
         ? content.filter((b): b is { type: 'text'; text: string } => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('')
         : ''
       if (text.trim() !== '') track.texts.push(text)
+      if (Array.isArray(content)) track.steps.push(content as Array<{ type?: string; text?: string }>)
     } else if (event.type === 'turn/end') {
       const reason = (event as SessionEvent<'turn/end'>).data.reason as { kind?: string; error?: unknown } | undefined
       track.end = reason?.kind
@@ -865,12 +936,15 @@ export function isolatedRunner(host: IsolatedRunnerHost): (message: string, opts
 
   return async (message: string, opts: RunOpts = {}): Promise<EvalReply> => {
     const sessionId = `jarvis-eval-${randomUUID().slice(0, 8)}`
-    const track: { texts: string[]; end?: string; error?: string } = { texts: [] }
+    const track: { texts: string[]; steps: Array<Array<{ type?: string; text?: string }>>; end?: string; error?: string } = { texts: [], steps: [] }
     tracks.set(sessionId, track)
     const tools: EvalToolCall[] = []
     const replies = opts.toolReplies ?? {}
     const setup = (agentCtx: Context) => {
-      host.setup(agentCtx, opts.rules === undefined ? undefined : { rules: opts.rules })
+      host.setup(agentCtx, {
+        ...(opts.rules === undefined ? {} : { rules: opts.rules }),
+        ...(opts.speakAfter === undefined ? {} : { speakAfter: opts.speakAfter }),
+      })
       // Layer 2: anything the case does not answer is denied (the calls are recorded at layer 1).
       agentCtx.tools.guard((exec) => evalToolAnswer(callOf(exec), replies) === EVAL_REFUSAL ? EVAL_REFUSAL : undefined)
     }
@@ -900,7 +974,7 @@ export function isolatedRunner(host: IsolatedRunnerHost): (message: string, opts
       void handle.dispose().catch(() => undefined)
     }
     const status = timedOut ? 'timed out' : track.end === undefined || track.end === 'completed' ? 'completed' : track.error ? `${track.end}: ${track.error}` : track.end
-    return { reply: track.texts.join('\n'), tools, ms: Date.now() - started, status }
+    return { reply: track.texts.join('\n'), tools, ms: Date.now() - started, status, ...roundsOf(track.steps) }
   }
 }
 
@@ -925,6 +999,8 @@ export interface EvalHost {
   model?(): string | undefined
   /** The working rules that are on live (JARVIS_HOWTOWORK); none when missing. */
   liveRules?(): string[]
+  /** The pre-speech cap that is on live (JARVIS_SPEAK_AFTER_ROUNDS); 0 = off. */
+  liveSpeakAfter?(): number
   /** The user's time zone, for the date tag test (run_eval dates). */
   zone?(): string
 }
@@ -963,7 +1039,7 @@ export function limitRefusal(args: { only?: string; limit?: number }): string | 
 /** What registerEvalTools hands back: the same run the tool does, for the nightly run. */
 export interface EvalHandle {
   /** Run the cases (or those matching `only`); undefined while another run is going. */
-  run(opts?: { only?: string; limit?: number; touch?: boolean; without?: string[]; rules?: string[] }): Promise<EvalOutcome | { error: string } | undefined>
+  run(opts?: { only?: string; limit?: number; touch?: boolean; without?: string[]; rules?: string[]; speakAfter?: number }): Promise<EvalOutcome | { error: string } | undefined>
 }
 
 /** Dan's tools: run_eval and eval_cases. */
@@ -971,12 +1047,16 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
   const store = new EvalStore(host.runsDir)
   let running = false
 
-  async function runCases(opts: { only?: string; limit?: number; touch?: boolean; without?: string[]; rules?: string[] } = {}): Promise<EvalOutcome | { error: string } | undefined> {
+  async function runCases(opts: { only?: string; limit?: number; touch?: boolean; without?: string[]; rules?: string[]; speakAfter?: number } = {}): Promise<EvalOutcome | { error: string } | undefined> {
     const without = opts.without ?? []
     const live = host.liveRules?.() ?? []
     // The test turns' rules: chosen for this run (a test of the rules), else the live ones.
     const chose = opts.rules !== undefined || without.length > 0
     const ruleIds = testRuleIds(live, opts.rules, without)
+    // The pre-speech cap in the test turns: the live one, unless this run chose its own (a test).
+    const liveCap = host.liveSpeakAfter?.() ?? 0
+    const speakAfter = opts.speakAfter ?? liveCap
+    const capChose = opts.speakAfter !== undefined && opts.speakAfter !== liveCap
     if (running) return undefined
     running = true
     try {
@@ -994,6 +1074,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
         try {
           results.push(grade(c, await host.runCase(caseMessage(c), {
             rules: ruleIds,
+            speakAfter,
             ...(c.toolReplies === undefined ? {} : { toolReplies: c.toolReplies }),
           }), host.hasTool))
         } catch (error) {
@@ -1003,9 +1084,9 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
         if (opts.touch !== false) host.touch?.()
       }
       // Compared only with runs whose test turns had the live rules (a change of rules starts afresh).
-      const before = store.last(live)
+      const before = store.last(live, liveCap)
       const past = listRuns(host.runsDir).slice(0, 30).flatMap(n => { const r = readRun(host.runsDir, n); return r === undefined ? [] : [r] })
-      const run = summarise(results, Date.now() - started, host.model?.(), Date.now(), without, { ids: ruleIds, chose })
+      const run = summarise(results, Date.now() - started, host.model?.(), Date.now(), without, { ids: ruleIds, chose }, { after: speakAfter, chose: capChose })
       const kept = store.save(run)
       ctx.logger.info(`jarvis-relay: eval ${run.passed} passed, ${run.failed} failed, ${run.human} for a human (${kept})`)
       // A run that finished is a success, whatever the score: a low score is a finding,
@@ -1017,8 +1098,11 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       const lead = chose
         ? `Test run of the working rules: the test turns had ${named(ruleIds)}${without.length === 0 ? '' : ` (${without.join(', ')} left out)`}; live: ${named(live)}. Not a baseline; compared with the last full run.\n`
         : ''
+      const capLead = capChose
+        ? `Test run of the pre-speech cap: the test turns had ${speakAfter === 0 ? 'no cap' : `the cap after ${speakAfter} silent tool round${speakAfter === 1 ? '' : 's'}`}; live: ${liveCap === 0 ? 'off' : `after ${liveCap}`}. Not a baseline.\n`
+        : ''
       const tail = chose ? '' : `\nWorking rules in the test turns: ${named(ruleIds)} (as live).`
-      return { run, before, regressed: chose ? [] : regressedIds(run, baseline(past, live)), notRun: notRun(run), dead, message: `${lead}${reportText(run, before, broken, duplicates)}${tail}\nKept as ${kept}.` }
+      return { run, before, regressed: chose || capChose ? [] : regressedIds(run, baseline(past, live, liveCap)), notRun: notRun(run), dead, message: `${capLead}${lead}${reportText(run, before, broken, duplicates)}${tail}\nKept as ${kept}.` }
     } finally {
       running = false
     }
@@ -1035,10 +1119,11 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       without: { type: 'string', description: 'Only when the user asks to test the working rules: rule ids to leave out of the test turns (e.g. "R3" or "R3, R5", or "all"); every other rule is on for the run, whatever is live. The run is kept apart and never becomes the baseline.' },
       rules: { type: 'string', description: 'Only when the user asks to test the working rules: the rules the test turns get, "all", "none" or ids (e.g. "R1, R3"), whatever is live. The run is kept apart and never becomes the baseline.' },
       dates: { type: 'string', enum: ['on', 'off'], description: 'Only when the user asks for the date tag test: runs its 24 dated items (not the cases) with the tools\' date tags on, or off (the old format), and compares with the other arm\'s newest run. Kept apart from the cases\' runs.' },
+      speak_after: { type: 'integer', description: 'Only when the user asks to test the pre-speech cap: the test turns speak after this many silent tool rounds (1 or more), or 0 for no cap, whatever is live. The run is kept apart and never becomes the baseline.' },
       limit: { type: 'integer', description: 'Not supported: run_eval never picks cases by count. Leave it out; a call with it is refused and runs nothing.' },
     },
     output,
-    async execute(args: { only?: string; limit?: number; without?: string; rules?: string; dates?: string }, exec) {
+    async execute(args: { only?: string; limit?: number; without?: string; rules?: string; dates?: string; speak_after?: number }, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
       const refused = limitRefusal(args)
       if (refused !== undefined) return { ok: false, message: refused }
@@ -1068,7 +1153,9 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       if (args.without !== undefined && args.without.trim() !== '' && left.ids.length === 0) return { ok: false, message: 'Name the rules to leave out (e.g. "R3"). Nothing was run.' }
       const asked = args.rules === undefined || args.rules.trim() === '' ? undefined : parseRuleSet(args.rules)
       if (asked !== undefined && asked.unknown.length > 0) return { ok: false, message: `No working rule called ${asked.unknown.join(', ')}; the rules are ${WORK_RULES.map(r => r.id).join(', ')} (or "all", "none"). Nothing was run.` }
-      const r = await runCases({ only: args.only, without: left.ids, ...(asked === undefined ? {} : { rules: asked.ids }) })
+      const cap = args.speak_after
+      if (cap !== undefined && cap !== null && !(Number.isInteger(cap) && cap >= 0 && cap <= 10)) return { ok: false, message: 'speak_after is a whole number of tool rounds from 0 (no cap) to 10. Nothing was run.' }
+      const r = await runCases({ only: args.only, without: left.ids, ...(asked === undefined ? {} : { rules: asked.ids }), ...(cap === undefined || cap === null ? {} : { speakAfter: cap }) })
       if (r === undefined) return { ok: false, message: 'An eval run is already going.' }
       if ('error' in r) return { ok: false, message: r.error }
       return r.dead ? { ok: false, message: `No test turn completed (first: ${r.run.results[0]!.status}): the model or its route is not working.\n${r.message}` } : { ok: true, message: r.message }

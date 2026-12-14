@@ -577,6 +577,29 @@ fn notify_ack(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// The page's listening changed, asleep or awake, or it answers Dan's voice.listen
+/// (docs/voice-sleep.md). Sleep itself lives in the page and needs no network: this only tells
+/// the server, so health can say "asleep since 19:20". Dropped quietly when the link is down;
+/// the page says it again when the link comes back.
+#[tauri::command]
+fn voice_state(app: AppHandle, asleep: bool, voice: String, since: Option<u64>, until: Option<u64>, by: Option<String>, request_id: Option<String>) -> Result<(), String> {
+    let mut frame = voice_state_frame(asleep, &voice, since, until, by.as_deref(), request_id.as_deref())?;
+    if let Some(obj) = frame.as_object_mut() { obj.retain(|_, v| !v.is_null()); }
+    send_frame(&app, frame);
+    Ok(())
+}
+
+const LISTEN_BY: &[&str] = &["phrase", "button", "dan", "timer", "start", "voice-off"];
+
+fn voice_state_frame(asleep: bool, voice: &str, since: Option<u64>, until: Option<u64>, by: Option<&str>, request_id: Option<&str>) -> Result<Value, String> {
+    if voice != "on" && voice != "off" { return Err("voice must be on or off".into()) }
+    if by.is_some_and(|b| !LISTEN_BY.contains(&b)) { return Err("not a known cause".into()) }
+    if request_id.is_some_and(|r| r.is_empty() || r.len() > 64 || !r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+        return Err("not a request id".into());
+    }
+    Ok(json!({ "v": 1, "type": "voice.state", "asleep": asleep, "voice": voice, "since": since, "until": until, "by": by, "requestId": request_id }))
+}
+
 #[tauri::command]
 fn link_status(app: AppHandle) -> String {
     shared(&app).status.lock().unwrap().clone()
@@ -855,7 +878,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "rail", "rail.opened", "actions"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "rail", "rail.opened", "actions", "voice.listen"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -1146,6 +1169,7 @@ fn run_phone() {
             cancel_helper,
             answer_approval,
             notify_ack,
+            voice_state,
             link_status,
             link_kick,
             errlog::net_changed,
@@ -1296,6 +1320,7 @@ fn run_desktop() {
             cancel_helper,
             answer_approval,
             notify_ack,
+            voice_state,
             link_status,
             link_kick,
             errlog::net_changed,

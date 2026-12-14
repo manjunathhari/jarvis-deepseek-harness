@@ -13,6 +13,16 @@ finishes, without being asked.
   what to say and what to show.
 - **Helpers see nothing of the conversation.** Dan passes a task and, if needed,
   some context. Helpers cannot start helpers.
+- **A long task is never refused for its length** (J-33). The task field holds
+  4,000 characters; past that, the relay keeps the head (cut at a paragraph,
+  line, sentence or word break) as the task and moves the rest into the
+  context's room (20,000 characters, shared with the context Dan passed). The
+  helper gets the moved part labelled as the rest of its task, ahead of the
+  context. `spawn_helper`'s reply names the split ("kept the first N characters
+  as the task and the rest (M characters) is in context"), the relay log line
+  says `spill kept=N moved=M`, and the helper audit's `start` line carries
+  `spill: {kept, moved, rest}` (first 300 characters of the moved text). Only a
+  task plus context over 24,000 characters is refused, with what to do.
 - **At most 3 run at once**; more wait in a queue (up to 10), never dropped.
   Default timeout 5 minutes, per task 10 s to 30 min.
 

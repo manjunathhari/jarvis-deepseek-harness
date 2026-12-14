@@ -265,3 +265,20 @@ Odd values are clamped and logged once at start; they never stop the relay.
 - POST routes are served by one `prefix` route handler, because the web server's resource routes
   answer GET and HEAD only.
 - "Hand to Alfred" is "Copy for Alfred" in v1: the board never creates a job.
+
+## Refusals that help (Jeeves J-34, reduced; Manj's yes 14 Dec 2026)
+
+sightglass_ask failed 18 of 72 calls in the week to 14 Dec; on 13 Dec three of them were refusals of an
+intent the board could have served: `code` with path `"."` twice in one minute (then `"src"` worked), and
+`config` with a key off the allowlist (the refusal listed every key and did not say which was wrong).
+
+- **Code paths:** `"."` (and `"./"`) is the repository's top, the same as no path; `"./x"` is `x`; a path that
+  differs from a plain relative one only by leading slashes (`"/server/relay/src"`) is read as relative,
+  unless it starts at a system folder (`/etc`, `/data`, `/home`, ...). Every result still has to pass
+  `CODE_PATH` (no `..`, plain characters), so nothing outside the repository becomes reachable. The refusal
+  now gives an example of the wanted form.
+- **Nearest allowed:** a wrong kind, tools group, health scope, logs pattern or config key gets the nearest
+  allowlisted names (edit distance). A wrong config key is named by its place ("the 2nd key"). The caller's
+  input is still never echoed (T8): only allowlisted names, and only sightglass_ask's own parameter names,
+  come back in a refusal.
+- **Measure:** sightglass_ask failures in Dan's activity log (Ledger), the week before and the week after.
