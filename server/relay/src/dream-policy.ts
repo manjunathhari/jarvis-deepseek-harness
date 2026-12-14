@@ -23,7 +23,6 @@ export const SYSTEM_ROOMS: readonly string[] = [
 
 // Per-run bounds. A night's work is bounded even when the palace is large.
 export const MAX_SCAN = 1_000
-export const MAX_CONVERSATIONS = 1_000
 export const MAX_REFILE = 200
 export const MAX_MERGE = 50
 export const MAX_PROMOTE = 50
