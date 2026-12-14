@@ -156,10 +156,23 @@ pub type TrustPid<'a> = &'a dyn Fn(u64) -> bool;
 
 /// What this PC showed the server, since the last action: windows from the latest list
 /// (id -> process) and the exact refs it sent.
-#[derive(Default)]
+/// Whether the PC itself hides dialogs (Save As, Open, prompts) from the server. Off for now
+/// (Manj, 14 Dec): dialogs are shown, and the relay asks on the orb before every step in one.
+/// That card is server policy, so a compromised server could use them; turn this on to make
+/// it a wall (the tests cover both).
+pub const BLOCK_DIALOGS: bool = false;
+
 pub struct Guard {
     windows: HashMap<String, (String, u64)>,
     refs: HashSet<String>,
+    /// Set from [`BLOCK_DIALOGS`] (tests set it directly).
+    block_dialogs: bool,
+}
+
+impl Default for Guard {
+    fn default() -> Self {
+        Self { windows: HashMap::new(), refs: HashSet::new(), block_dialogs: BLOCK_DIALOGS }
+    }
 }
 
 impl Guard {
@@ -167,9 +180,14 @@ impl Guard {
         Self::default()
     }
 
+    /// A guard that hides dialogs whatever [`BLOCK_DIALOGS`] says.
+    pub fn blocking_dialogs() -> Self {
+        Self { block_dialogs: true, ..Self::default() }
+    }
+
     /// Forget everything shown (switched off, the link dropped, or a new agent-desktop process).
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self { block_dialogs: self.block_dialogs, ..Self::default() };
     }
 
     /// May this call run? Returns the arguments to pass on, or why not.
@@ -299,10 +317,11 @@ impl Guard {
                 // Only each app's main window: dialogs (Save As, Open, Print, "save changes?") are the
                 // way from these apps to the rest of the disk, so the PC never shows them. Per process:
                 // the largest window that is not minimized and not titled like a picker.
+                let block = self.block_dialogs;
                 let mains = main_windows(&candidates.iter().map(|(w, _, id, pid)| (id.as_str(), *pid, w)).collect::<Vec<_>>());
                 let mut dialogs = 0;
                 for (w, process, id, pid) in candidates {
-                    if !mains.contains(&id) {
+                    if block && !mains.contains(&id) {
                         dialogs += 1;
                         continue;
                     }
@@ -343,7 +362,7 @@ impl Guard {
                     return error("NO_SNAPSHOT", "the snapshot had no id");
                 }
                 // A picker or prompt drawn inside the main window: the same door, refused.
-                if data.get("tree").is_some_and(|t| has_dialog(t, 0)) {
+                if self.block_dialogs && data.get("tree").is_some_and(|t| has_dialog(t, 0)) {
                     return error("DIALOG", "a dialog is open in that window; the user answers it");
                 }
                 let mut elements = Vec::new();
@@ -800,8 +819,27 @@ mod tests {
     }
 
     #[test]
-    fn only_each_app_s_main_window_is_shown_never_a_dialog() {
+    fn with_the_block_off_dialogs_are_listed_and_snapshotted() {
         let mut g = Guard::new();
+        assert!(!BLOCK_DIALOGS, "dialogs are shown for now; the relay cards them");
+        let yes = |_: u64| true;
+        let list = json!({ "command": "list-windows", "ok": true, "data": [
+            { "app_name": "notepad.exe", "id": "w-1", "pid": 7, "title": "*notes.txt - Notepad", "bounds": { "width": 768.0, "height": 519.0 } },
+            { "app_name": "notepad.exe", "id": "w-2", "pid": 7, "title": "Notepad", "bounds": { "width": 366.0, "height": 141.0 } },
+        ]}).to_string();
+        let out: Value = serde_json::from_str(&g.answer("desktop_list_windows", &json!({}), &list, &yes)).unwrap();
+        assert_eq!(out["windows"].as_array().unwrap().len(), 2);
+        assert!(g.check("desktop_snapshot", &json!({ "window_id": "w-2" })).is_ok());
+        g.reset();
+        assert!(!g.block_dialogs);
+        let mut b = Guard::blocking_dialogs();
+        b.reset();
+        assert!(b.block_dialogs, "a reset keeps the setting");
+    }
+
+    #[test]
+    fn with_the_block_on_only_each_app_s_main_window_is_shown_never_a_dialog() {
+        let mut g = Guard::blocking_dialogs();
         let yes = |_: u64| true;
         let list = json!({ "command": "list-windows", "ok": true, "data": [
             { "app_name": "notepad.exe", "id": "w-1", "pid": 7, "title": "*notes.txt - Notepad", "bounds": { "width": 768.0, "height": 519.0 } },

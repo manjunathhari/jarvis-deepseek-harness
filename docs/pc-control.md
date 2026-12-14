@@ -64,16 +64,15 @@ Dan (relay, pc-control.ts)  --pc.call-->  gate  --link-->  PC app (pc_control.rs
     name), shells and terminals, script hosts (mshta, wscript, rundll32...), File
     Explorer, Settings, Task Manager, Registry, UAC, browsers, password managers and
     Tailscale;
-  - **only each app's main window, never a dialog** (Manj's choice, 14 Dec). Save As,
-    Open, Print and the "save changes?" prompt are the way from these apps to the rest
-    of the disk (read any file through Open, write a script into Startup through Save
-    As), so the PC never shows them, even to a compromised server. Per process the main
-    window is the largest one that is not minimized and not titled like a picker
-    (`DIALOG_TITLES` in the guard, in the same languages as the relay's lists); every
-    other window of the app is left out and only counted (`dialogs`). A snapshot with a
-    dialog near the top of its tree (a picker drawn inside the window) is refused
-    (`DIALOG`). Dan tells the user a dialog is open and asks them to answer it. Files
-    stay with the Dan folder tools;
+  - dialogs (Save As, Open, Print, the "save changes?" prompt) **are shown for now**
+    (Manj, 14 Dec: "as it was before, we can change it later"). They are guarded by the
+    relay's cards only (below), which is server policy: a compromised server could skip
+    the card and use Notepad's Open or Save As to read or write the user's files. The
+    PC-side block is built and tested but off: `BLOCK_DIALOGS` in the guard. On, it shows
+    only each app's main window (the largest one, not minimized and not titled like a
+    picker, `DIALOG_TITLES` in 13 languages), counts the rest as `dialogs`, and refuses a
+    snapshot with a dialog near the top of its tree (`DIALOG`); Dan then asks the user
+    to answer dialogs;
   - a window id must be in the **latest** window list, and an element ref must be one
     the guard actually sent (exact text, after any trimming). A new window list or any action uses all refs
     up, so after a click or a typed line Dan must look again. On a link drop the guard
@@ -121,9 +120,6 @@ returns a fresh view after, so Dan needs fewer rounds. After a card the element 
 again by its **exact** name and role in the same window; if that is not exactly one
 element (the screen changed, "Save all" became "Save"), nothing is done.
 
-**Dialogs are not Dan's** (the wall above). The relay still treats anything that looks
-like a dialog as one, as a second line.
-
 **A fresh card every time, even inside a session:** a click on a name like Save,
 Don't Save, Open, Delete, Send, OK, Yes, Close, Sign in, Install, Print, Replace,
 Paste, Clear, and the same words in German, French, Spanish, Italian, Dutch,
@@ -133,7 +129,9 @@ Print title in those languages, any window of the app that
 is not its largest, such as Notepad's "save changes?" prompt, or a snapshot whose top
 element is a dialog); typing into a password field. Paste asks because the clipboard
 can hold anything the user copied; Dan has no clipboard tools. A typing card says how
-many characters go into which field, never the text itself.
+many characters go into which field, never the text itself. Save As and Open are the
+side door to the rest of the disk, which is why they always ask. Files stay with the
+Dan folder tools.
 
 **Cards go to the PC orb only** (like file cards): never mirrored to the phone, and a
 spoken yes counts only when said at the PC. With no PC connected the card is cancelled.
@@ -174,8 +172,8 @@ switch going off, or the PC's link dropping.
 1. Install the new Windows app, right-click the orb, tick "Let Dan use this PC".
 2. "Dan, open Notepad and write: Hello from Dan." Say yes to the session card.
 3. Dan opens Notepad and types the line while you keep using the mouse elsewhere.
-4. "Dan, close Notepad." He asks first (Close). Notepad then asks about saving: Dan
-   cannot see that prompt, says a dialog is open, and asks you to answer it.
+4. "Dan, close Notepad." He asks first (Close), then Notepad asks about saving and
+   Dan asks again before answering it.
 5. Ask him to type into Windows Terminal: refused (he cannot see it).
 6. Untick "Let Dan use this PC": `agent-desktop.exe` is gone from Task Manager.
 
