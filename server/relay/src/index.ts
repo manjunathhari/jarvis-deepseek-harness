@@ -2143,7 +2143,8 @@ export function apply(ctx: Context): void {
    */
   function capRequest(messages?: readonly unknown[]): string | undefined {
     const ids = (messages ?? []).map(m => String((m as { id?: unknown } | null)?.id))
-    const steered = ids.length === 0 ? undefined : turn?.pendingSteers?.find(p => ids.includes(p.messageId))
+    // The last one: with two steers in one step, the relay's handovers leave the reply to the last.
+    const steered = ids.length === 0 ? undefined : turn?.pendingSteers?.findLast(p => ids.includes(p.messageId))
     return steered?.requestId ?? turn?.requestId
   }
 

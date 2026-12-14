@@ -19,6 +19,8 @@ export class FrameGate {
   private readonly silentToolSteps = new Set<string>()
   /** Attempts that began a tool call, until they end: only a committed step's call is a round. */
   private readonly pendingCalls = new Map<unknown, { key: string; silent: boolean }>()
+  /** Attempts that started before a handover reset the rounds: they make no round for the new request. */
+  private readonly retired = new Set<unknown>()
 
   /**
    * A start frame: 'ignored' for an older turn, 'rebound' when it replaces a turn seen first
@@ -54,7 +56,7 @@ export class FrameGate {
    * retry replaces does not. An attempt this request does not own is ignored.
    */
   toolCall(attemptId: unknown, spoke: boolean): void {
-    if (!this.owns(attemptId) || this.pendingCalls.has(attemptId)) return
+    if (!this.owns(attemptId) || this.pendingCalls.has(attemptId) || this.retired.has(attemptId)) return
     const a = this.attempts.get(attemptId)!
     this.pendingCalls.set(attemptId, { key: `${a.agent}:${a.turn}:${a.step}`, silent: !spoke })
   }
@@ -76,7 +78,12 @@ export class FrameGate {
   get preRounds(): number { return this.silentToolSteps.size }
 
   /** A new request took this one over (steering): the rounds so far were the old request's. */
-  resetRounds(): void { this.toolSteps.clear(); this.silentToolSteps.clear(); this.pendingCalls.clear() }
+  resetRounds(): void {
+    this.toolSteps.clear(); this.silentToolSteps.clear(); this.pendingCalls.clear()
+    // An old attempt's late frame must not hold a call for the new request (only the rounds:
+    // which text belongs to the reply is unchanged).
+    for (const id of this.attempts.keys()) this.retired.add(id)
+  }
 
   /** How many distinct model steps this request has started. */
   get stepCount(): number { return this.steps.size }

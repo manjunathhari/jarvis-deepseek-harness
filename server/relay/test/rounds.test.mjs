@@ -225,3 +225,14 @@ test('frame gate: a stale attempt\'s held call is cleared when the turn moves on
   g.end('old', true)
   assert.equal(g.rounds, 0)
 })
+
+test('frame gate: after a handover reset, an old attempt\'s late call is no round for the new request', () => {
+  const g = new FrameGate()
+  g.start(1, 'a', 4, 1)
+  g.resetRounds()
+  g.toolCall('a', false); g.end('a', true)
+  assert.equal(g.rounds, 0)
+  g.start(1, 'b', 4, 2)
+  g.toolCall('b', false); g.end('b', true)
+  assert.equal(g.rounds, 1)
+})
