@@ -7,8 +7,10 @@
  * guard (app/dan-desk) trims it.
  *
  * The PC adds its own wall before any of this (dan-desk Guard): only the listed
- * tools and arguments, never headed input, never the processes in
- * PC_HIDDEN_PROCESSES, and refs and window ids only from its own answers.
+ * tools and arguments, never headed input, only the four apps it knows (APPS there,
+ * KNOWN_PC_APPS here) started from Windows' own folders, never the processes in
+ * PC_HIDDEN_PROCESSES, window ids only from its latest list, and refs only as it
+ * sent them, used up by any action.
  */
 
 /** An app Dan may use: the name Dan and the card use, how to start it, and its process names. */
@@ -21,6 +23,7 @@ export interface PcWindow {
   process: string
   title: string
   focused: boolean
+  minimized: boolean
   area: number
 }
 
@@ -42,9 +45,12 @@ export interface PcSnapshot {
   process: string
   elements: PcElement[]
   complete: boolean
+  /** Elements the PC left out to fit the frame. */
+  more: number
 }
 
-/** Apps agent-desktop knows how to start, by the name Dan uses. */
+/** Apps Dan may ever use, by the name Dan uses. The PC's guard has the same table (dan-desk APPS)
+ *  and refuses any other app, so JARVIS_PC_APPS can only narrow this list. */
 export const KNOWN_PC_APPS: readonly PcApp[] = [
   { name: 'Notepad', launch: 'notepad', processes: ['notepad.exe'] },
   { name: 'Calculator', launch: 'calc', processes: ['calculatorapp.exe', 'calc.exe', 'win32calc.exe'] },
@@ -52,7 +58,7 @@ export const KNOWN_PC_APPS: readonly PcApp[] = [
   { name: 'WordPad', launch: 'write', processes: ['wordpad.exe'] },
 ]
 
-/** Apps Dan may use in phase 1. JARVIS_PC_APPS replaces the list. */
+/** Apps Dan may use in phase 1. JARVIS_PC_APPS (known names only) replaces the list. */
 export const DEFAULT_PC_APPS = ['Notepad', 'Calculator', 'Paint'] as const
 
 /**
@@ -62,23 +68,37 @@ export const DEFAULT_PC_APPS = ['Notepad', 'Calculator', 'Paint'] as const
  */
 export const PC_HIDDEN_PROCESSES = [
   'dan.exe', 'jarvis.exe', 'msedgewebview2.exe', 'agent-desktop.exe',
-  'cmd.exe', 'powershell.exe', 'pwsh.exe', 'windowsterminal.exe', 'openconsole.exe', 'conhost.exe', 'wsl.exe', 'bash.exe',
+  'cmd.exe', 'powershell.exe', 'pwsh.exe', 'windowsterminal.exe', 'wt.exe', 'openconsole.exe', 'conhost.exe', 'wsl.exe', 'bash.exe',
   'explorer.exe', 'regedit.exe', 'mmc.exe', 'taskmgr.exe', 'sechealthui.exe', 'systemsettings.exe', 'control.exe', 'msconfig.exe',
   'useraccountcontrolsettings.exe', 'consent.exe', 'credentialuibroker.exe', 'logonui.exe', 'lockapp.exe', 'mstsc.exe',
   'searchhost.exe', 'startmenuexperiencehost.exe', 'shellexperiencehost.exe',
-  'chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'opera.exe', 'vivaldi.exe',
-  '1password.exe', 'bitwarden.exe', 'keepass.exe', 'keepassxc.exe', 'dashlane.exe', 'lastpass.exe',
+  'mshta.exe', 'rundll32.exe', 'wscript.exe', 'cscript.exe', 'msiexec.exe', 'schtasks.exe', 'certutil.exe', 'reg.exe',
+  'chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'opera.exe', 'vivaldi.exe', 'iexplore.exe',
+  '1password.exe', 'bitwarden.exe', 'keepass.exe', 'keepassxc.exe', 'dashlane.exe', 'lastpass.exe', 'enpass.exe', 'protonpass.exe',
   'tailscale-ipn.exe', 'tailscale.exe',
 ] as const
 
 const HIDDEN = new Set<string>(PC_HIDDEN_PROCESSES)
-const PLAIN = /^[A-Za-z0-9 ._-]{1,64}$/
 
-/** Window titles of dialogs where every action asks first (file pickers, confirmations). */
-const DIALOG_TITLES = /^(save|save as|open|browse|select|choose|print|page setup|replace|confirm|delete|warning|security|user account control|properties|options|settings|export|import|upload|download)\b/i
+/**
+ * Window titles of dialogs where every action asks first (file pickers, confirmations), in English
+ * and the common European languages. Titles are only one sign: a smaller second window of the app
+ * and a snapshot whose top element is a dialog count too (dialogIds, isDialogSnapshot).
+ */
+const DIALOG_TITLES = new RegExp('^(' + [
+  'save', 'save as', 'open', 'browse', 'select', 'choose', 'print', 'page setup', 'replace', 'confirm', 'delete', 'warning',
+  'security', 'user account control', 'properties', 'options', 'settings', 'export', 'import', 'upload', 'download', 'font',
+  // German, French, Spanish, Italian, Dutch, Portuguese
+  'speichern', 'speichern unter', 'öffnen', 'drucken', 'ersetzen', 'löschen', 'durchsuchen', 'schriftart',
+  'enregistrer', 'enregistrer sous', 'ouvrir', 'imprimer', 'remplacer', 'supprimer', 'parcourir', 'police',
+  'guardar', 'guardar como', 'abrir', 'imprimir', 'reemplazar', 'eliminar', 'examinar', 'fuente',
+  'salva', 'salva con nome', 'apri', 'stampa', 'sostituisci', 'elimina', 'sfoglia', 'carattere',
+  'opslaan', 'opslaan als', 'openen', 'afdrukken', 'vervangen', 'verwijderen', 'bladeren', 'lettertype',
+  'salvar', 'salvar como', 'substituir', 'excluir',
+].join('|') + ')(\\b|$)', 'iu')
 
 /** Element names whose click always asks first. */
-const RISKY_NAME = /\b(send|buy|pay|purchase|order|checkout|delete|remove|erase|clear all|sign ?in|log ?in|sign ?out|log ?out|submit|install|uninstall|update|allow|confirm|accept|agree|ok|yes|save|save as|open|browse|upload|download|share|publish|post|print|format (?:disk|drive)|reset|empty|discard|don'?t save|replace|overwrite|run|exit|close|quit|move to|copy to|rename)\b/i
+const RISKY_NAME = /\b(paste|paste special|clear|select folder|send|buy|pay|purchase|order|checkout|delete|remove|erase|clear all|sign ?in|log ?in|sign ?out|log ?out|submit|install|uninstall|update|allow|confirm|accept|agree|ok|yes|save|save as|open|browse|upload|download|share|publish|post|print|format (?:disk|drive)|reset|empty|discard|don'?t save|replace|overwrite|run|exit|close|quit|move to|copy to|rename)\b/i
 
 function hiddenProcess(p: string): boolean {
   const x = p.trim().toLowerCase()
@@ -86,22 +106,13 @@ function hiddenProcess(p: string): boolean {
 }
 
 /**
- * The apps Dan may use, from JARVIS_PC_APPS (comma separated): a known name ("Notepad"),
- * or "Name=launch:process.exe|other.exe" for another app. Hidden processes and odd names
- * are dropped. Empty or nothing usable means the default list.
+ * The apps Dan may use, from JARVIS_PC_APPS (comma separated known names, e.g. "Notepad,Paint").
+ * Other names are dropped: the PC only knows KNOWN_PC_APPS. Empty or nothing usable means the default list.
  */
 export function pcApps(raw: string | undefined): PcApp[] {
   const out: PcApp[] = []
   for (const part of (raw ?? '').split(',').map(s => s.trim()).filter(Boolean)) {
-    const custom = /^([^=]{1,40})=([^:]{1,64}):(.{1,200})$/.exec(part)
-    if (custom !== null) {
-      const [name, launch, procs] = [custom[1]!.trim(), custom[2]!.trim(), custom[3]!]
-      const processes = procs.split('|').map(p => p.trim().toLowerCase()).filter(p => PLAIN.test(p) && p.endsWith('.exe'))
-      if (PLAIN.test(name) && PLAIN.test(launch) && !hiddenProcess(launch) && processes.length > 0 && !processes.some(hiddenProcess)) {
-        out.push({ name, launch, processes })
-      }
-      continue
-    }
+    if (out.some(a => a.name.toLowerCase() === part.toLowerCase())) continue
     const known = KNOWN_PC_APPS.find(a => a.name.toLowerCase() === part.toLowerCase())
     if (known !== undefined) out.push({ ...known, processes: [...known.processes] })
   }
@@ -119,21 +130,39 @@ export function appOfProcess(process: string, apps: readonly PcApp[]): PcApp | u
 /** An answer from the PC: agent-desktop's trimmed JSON, or an error. */
 export type PcReply = { ok: true; data: Record<string, unknown> } | { ok: false; code: string; message: string; retry?: string }
 
+/** What an error code means, in plain words (the PC passes only the code, never agent-desktop's prose). */
+const PLAIN_ERRORS: Record<string, string> = {
+  REFUSED: 'the PC refused that step',
+  NOT_THE_APP: 'the program that started is not the expected app, so Dan will not use it',
+  NO_SNAPSHOT: 'the window could not be read',
+  ELEMENT_NOT_FOUND: 'that element is not there any more',
+  STALE_REF: 'the window changed before the step ran',
+  WINDOW_NOT_FOUND: 'that window is closed',
+  APP_NOT_FOUND: 'the app is not open',
+  AMBIGUOUS_TARGET: 'more than one window matched',
+  TIMEOUT: 'the app did not respond in time',
+  ACTION_FAILED: 'the app did not accept the step',
+  ACTION_NOT_SUPPORTED: 'that element does not take this action',
+  PERMISSION_DENIED: 'Windows did not allow it',
+  INVALID_ARGS: 'the step was not well formed',
+}
+
+/** Plain words for an error code. */
+export function plainError(code: string): string {
+  return PLAIN_ERRORS[code] ?? `it failed (${code.toLowerCase().replace(/_/g, ' ')})`
+}
+
 /** Read one `pc.result` text (the PC's trimmed agent-desktop answer). */
 export function readReply(text: string | undefined): PcReply {
   if (text === undefined || text.trim() === '') return { ok: false, code: 'EMPTY', message: 'the PC gave no answer' }
   let v: unknown
-  try { v = JSON.parse(text) } catch { return { ok: false, code: 'REFUSED', message: text.slice(0, 300) } }
+  try { v = JSON.parse(text) } catch { return { ok: false, code: 'REFUSED', message: plainError('REFUSED') } }
   if (typeof v !== 'object' || v === null) return { ok: false, code: 'BAD', message: 'the PC\'s answer was not an object' }
   const o = v as Record<string, unknown>
   if (o.ok === true) return { ok: true, data: o }
   const e = (typeof o.error === 'object' && o.error !== null ? o.error : {}) as Record<string, unknown>
-  return {
-    ok: false,
-    code: typeof e.code === 'string' ? e.code : 'FAILED',
-    message: typeof e.message === 'string' ? e.message.slice(0, 300) : 'it failed',
-    ...(typeof e.retry === 'string' ? { retry: e.retry } : {}),
-  }
+  const code = typeof e.code === 'string' && /^[A-Z_]{1,40}$/.test(e.code) ? e.code : 'FAILED'
+  return { ok: false, code, message: plainError(code), ...(typeof e.retry === 'string' ? { retry: e.retry } : {}) }
 }
 
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '')
@@ -149,9 +178,8 @@ export function parseWindows(data: Record<string, unknown>): PcWindow[] {
     const id = str(o.id, 40)
     const process = str(o.app, 64)
     if (id === '' || process === '' || hiddenProcess(process)) continue
-    const b = (typeof o.bounds === 'object' && o.bounds !== null ? o.bounds : {}) as Record<string, unknown>
-    const area = (typeof b.width === 'number' ? b.width : 0) * (typeof b.height === 'number' ? b.height : 0)
-    out.push({ id, process, title: str(o.title, 200), focused: o.focused === true, area })
+    const area = (typeof o.width === 'number' ? o.width : 0) * (typeof o.height === 'number' ? o.height : 0)
+    out.push({ id, process, title: str(o.title, 200), focused: o.focused === true, minimized: o.minimized === true, area })
   }
   return out
 }
@@ -173,7 +201,13 @@ export function parseSnapshot(data: Record<string, unknown>): PcSnapshot {
       depth: typeof o.d === 'number' ? o.d : 0,
     })
   }
-  return { snapshot: str(data.snapshot, 40), window: str(data.window, 40), process: str(data.app, 64), elements, complete: data.complete !== false }
+  const more = typeof data.more === 'number' && data.more > 0 ? Math.floor(data.more) : 0
+  return { snapshot: str(data.snapshot, 40), window: str(data.window, 40), process: str(data.app, 64), elements, complete: data.complete !== false, more }
+}
+
+/** A snapshot whose top element is a dialog (a picker or prompt drawn inside the main window, any language). */
+export function isDialogSnapshot(snap: PcSnapshot): boolean {
+  return snap.elements.slice(0, 3).some(e => /^(dialog|alert ?dialog)$/i.test(e.role))
 }
 
 /**
@@ -228,9 +262,8 @@ export function findElement(views: readonly { window: PcWindow; snap: PcSnapshot
 }
 
 /** The agent-desktop tool a click becomes: the element's own action, headless. */
-export function clickTool(el: PcElement, double: boolean): string {
+export function clickTool(el: PcElement): string {
   const has = (a: string) => el.actions.some(x => x.toLowerCase() === a)
-  if (double) return 'desktop_double_click'
   if (has('click') || has('invoke')) return 'desktop_click'
   if (has('toggle')) return 'desktop_toggle'
   if (has('expand') && el.states.includes('collapsed')) return 'desktop_expand'
@@ -248,12 +281,12 @@ export function actionCardReason(kind: 'click' | 'type', f: Found, dialogs: Read
 }
 
 /** A short view of one window for Dan: its elements by name, with what can be done to them. */
-export function describeWindow(window: PcWindow, snap: PcSnapshot, app: string, dialog: boolean, max = 80): string {
+export function describeWindow(window: PcWindow, snap: PcSnapshot, app: string, dialog: boolean, showValues: boolean, max = 80): string {
   const lines = [`${dialog ? 'Dialog' : 'Window'}: ${window.title} (${app})`]
   const shown = snap.elements.filter(e => e.ref !== undefined || e.name !== '')
   for (const e of shown.slice(0, max)) {
     const bits = [`${'  '.repeat(Math.min(e.depth, 6))}- ${e.role}${e.name === '' ? '' : ` "${e.name}"`}`]
-    if (e.value !== undefined && !isPassword(e)) bits.push(`value: "${e.value}"`)
+    if (showValues && e.value !== undefined && !isPassword(e)) bits.push(`value: "${e.value}"`)
     if (isPassword(e)) bits.push('[password]')
     const states = e.states.filter(s => ['disabled', 'checked', 'selected', 'expanded', 'collapsed', 'focused'].includes(s))
     if (states.length > 0) bits.push(`[${states.join(', ')}]`)
@@ -261,14 +294,15 @@ export function describeWindow(window: PcWindow, snap: PcSnapshot, app: string, 
     lines.push(bits.join(' '))
   }
   if (shown.length > max) lines.push(`… and ${shown.length - max} more.`)
-  if (!snap.complete) lines.push('(The window has more elements than were read.)')
+  if (!snap.complete || snap.more > 0) lines.push('(The window has more elements than were read.)')
+  if (!showValues) lines.push('(Text in fields is shown only inside a session.)')
   return lines.join('\n')
 }
 
 /** Other windows for Dan: titles only for apps he may use (a mail or document title can be private). */
-export function describeOthers(windows: readonly PcWindow[], apps: readonly PcApp[], hiddenCount: number): string {
+export function describeOthers(windows: readonly PcWindow[], apps: readonly PcApp[], otherCount: number): string {
   const mine = windows.filter(w => appOfProcess(w.process, apps) !== undefined)
-  const rest = windows.length - mine.length + hiddenCount
+  const rest = windows.length - mine.length + otherCount
   const parts = mine.slice(0, 12).map(w => `${w.title} (${appOfProcess(w.process, apps)!.name})`)
   if (rest > 0) parts.push(`${rest} other window${rest === 1 ? '' : 's'} Dan may not use`)
   return parts.length === 0 ? 'No windows are open.' : `Open windows: ${parts.join('; ')}`

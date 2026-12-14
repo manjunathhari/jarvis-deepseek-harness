@@ -61,10 +61,11 @@ pub enum ClientFrame {
 /// The agent-desktop tools the brain may ask the PC to run (`pc.call`). The PC checks
 /// each again, with its arguments (app/dan-desk Guard); this list is the same.
 pub const PC_TOOLS: &[&str] = &[
-    "desktop_list_windows", "desktop_snapshot", "desktop_launch", "desktop_close_app", "desktop_click", "desktop_double_click",
-    "desktop_expand", "desktop_collapse", "desktop_toggle", "desktop_check", "desktop_uncheck", "desktop_set_value", "desktop_type",
-    "desktop_clear", "desktop_scroll", "desktop_version",
+    "desktop_list_windows", "desktop_snapshot", "desktop_launch", "desktop_click", "desktop_expand", "desktop_collapse",
+    "desktop_toggle", "desktop_set_value", "desktop_type", "desktop_scroll",
 ];
+/// Most `pc.call`s the brain may send one PC in a minute (a loop is a bug, not work).
+pub const PC_CALLS_PER_MINUTE: usize = 60;
 /// Longest answer text from the PC (`pc.result`), inside the 64 KB frame.
 const MAX_PC_TEXT: usize = 60 * 1024;
 
@@ -488,8 +489,12 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         "pc.result" => {
             only_keys(obj, &["v", "type", "requestId", "ok", "error", "text"])?;
             id(obj, "requestId")?;
-            if !obj.get("ok").is_some_and(Value::is_boolean) {
+            let Some(ok) = obj.get("ok").and_then(Value::as_bool) else {
                 return Err("ok must be true or false".into());
+            };
+            // A failure says why and carries no answer; a success carries no error.
+            if ok == obj.contains_key("error") || (!ok && obj.contains_key("text")) {
+                return Err("ok:false needs an error and no text; ok:true has no error".into());
             }
             if let Some(e) = obj.get("error") {
                 if !e.as_str().is_some_and(|s| s.len() <= 500) {
@@ -1563,6 +1568,14 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":true,"data":{}}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":"yes"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":true,"text":7}"#).is_err());
+        // A failure can't pass as an answer, and a success can't hide an error.
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":false}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":false,"error":"x","text":"{\"ok\":true}"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":true,"error":"x"}"#).is_err());
+        // close_app and the other dropped tools are gone.
+        for gone in ["desktop_close_app", "desktop_double_click", "desktop_check", "desktop_uncheck", "desktop_clear", "desktop_version"] {
+            assert!(check_server(&format!(r#"{{"v":1,"type":"pc.call","requestId":"p1","tool":"{gone}","args":{{}}}}"#)).is_err(), "{gone}");
+        }
         // pc.call: only the listed tools, args an object.
         assert_eq!(check_server(r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_snapshot","args":{"window_id":"w-1"}}"#), Ok(ServerFrame::PcCall));
         for bad in [

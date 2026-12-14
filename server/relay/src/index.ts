@@ -1147,6 +1147,14 @@ export function apply(ctx: Context): void {
   let pcHands: PcHands | undefined
   // Each answer is taken only from the PC the call went to.
   const pcWaiters = new Map<string, { ws: WebSocket; resolve: (a: { ok: boolean; text?: string; error?: string }) => void }>()
+  /** PC control went off or the PC went away: nobody waits for its answers any more. */
+  const dropPcWaiters = (ws: WebSocket | undefined, why: string) => {
+    for (const [id, w] of pcWaiters) {
+      if (ws !== undefined && w.ws !== ws) continue
+      pcWaiters.delete(id)
+      w.resolve({ ok: false, error: `${why}; the last step may or may not have happened` })
+    }
+  }
   const pcLink: PcLink = {
     async call(tool, args, signal) {
       const device = [...clients.values()].find(c => isOpen(c) && !c.phone && c.device === pcDevice)
@@ -1154,7 +1162,7 @@ export function apply(ctx: Context): void {
       const requestId = randomUUID()
       const answer = new Promise<{ ok: boolean; text?: string; error?: string }>((resolve) => {
         const done = (a: { ok: boolean; text?: string; error?: string }) => { clearTimeout(timer); signal?.removeEventListener('abort', giveUp); resolve(a) }
-        const giveUp = () => { if (pcWaiters.delete(requestId)) done({ ok: false, error: 'the PC did not answer in time' }) }
+        const giveUp = () => { if (pcWaiters.delete(requestId)) done({ ok: false, error: 'the PC did not answer in 30 seconds; the step may still have happened, so look before trying again' }) }
         const timer = setTimeout(giveUp, 30_000)
         timer.unref()
         signal?.addEventListener('abort', giveUp, { once: true })
@@ -2551,7 +2559,11 @@ export function apply(ctx: Context): void {
       }
       const approvalId = randomUUID()
       if (fileAction !== undefined) fileApprovals.shown(String(req.callId), approvalId)
-      if (pcCard) pcApprovalIds.add(approvalId)
+      if (pcCard) {
+        pcApprovalIds.add(approvalId)
+        // Parked cards keep their id until answered; never let the set grow without end.
+        while (pcApprovalIds.size > 200) pcApprovalIds.delete(pcApprovalIds.values().next().value!)
+      }
       const reason = req.reason ?? `Dan wants to run ${req.toolName}.`
       const shownReason = helper === undefined ? reason : reason.replace(/^Dan wants/, `${helpers.label(helper)} wants`)
       let shownTo: Client = asker
@@ -2597,6 +2609,7 @@ export function apply(ctx: Context): void {
       })
       // Kept for later: the card lives on in `parked`, and its answer is recorded there.
       if (pending?.parked === true) { note.skip = true; return 'cancelled' }
+      pcApprovalIds.delete(approvalId)
       // Answered or expired: a buzz still waiting (quiet hours, no phone) would point at a card
       // that is gone, so it is not sent late.
       notifications.withdraw(`approval:${approvalId}`)
@@ -3556,11 +3569,21 @@ export function apply(ctx: Context): void {
           // Only the PC turns its desktop on or off; a phone's frame is dropped (the gate refuses it too).
           if (client.phone || pcHands === undefined) return
           if (frame.on) {
+            // One PC at a time: a second PC turning it on while the first is connected is ignored.
+            const holder = pcDevice === undefined ? undefined : [...clients.values()].find(c => isOpen(c) && !c.phone && c.device === pcDevice)
+            if (holder !== undefined && holder !== client) {
+              ctx.logger.warn(`jarvis-relay: PC control on from ${client.device} ignored: ${pcDevice} has it`)
+              return
+            }
             pcDevice = client.device
             pcHands.attach(pcLink, frame.version!)
             ctx.logger.info(`jarvis-relay: PC control on (${client.device}, agent-desktop ${frame.version})`)
           } else {
+            // Only the PC that has it can turn it off.
+            if (client.device !== pcDevice) return
             pcHands.detach(frame.reason ?? 'turned off on the PC')
+            dropPcWaiters(ws, 'PC control was switched off')
+            pcDevice = undefined
             ctx.logger.info(`jarvis-relay: PC control off (${client.device}${frame.reason === undefined ? '' : `: ${frame.reason}`})`)
           }
           return
@@ -3704,6 +3727,7 @@ export function apply(ctx: Context): void {
           surfaces.window({ kind: w.kind, windowId, device, event: 'lost', detail: `link ${endOf(code, reason.toString('utf8'), client.ownEnd).end}` })
           openWindows.delete(windowId)
         }
+        dropPcWaiters(ws, 'the PC disconnected')
         if (pcDevice === device) { pcHands?.detach('the PC disconnected'); pcDevice = undefined }
         ctx.logger.info(`jarvis-relay: ${device} disconnected`)
       }

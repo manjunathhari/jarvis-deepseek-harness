@@ -309,6 +309,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
 
     // brain -> PC (plus the gate's own refusals)
     let to_pc = async move {
+        let mut recent_pc_calls: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
         loop {
             tokio::select! {
                 message = up_rx.next() => {
@@ -329,7 +330,18 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                             warn!("dropped a pc.call meant for a phone");
                             continue;
                         }
-                        Ok(ServerFrame::PcCall | ServerFrame::Other) => {}
+                        Ok(ServerFrame::PcCall) => {
+                            let now = Instant::now();
+                            while recent_pc_calls.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {
+                                recent_pc_calls.pop_front();
+                            }
+                            if recent_pc_calls.len() >= frames::PC_CALLS_PER_MINUTE {
+                                warn!("dropped a pc.call: over the per-minute limit");
+                                continue;
+                            }
+                            recent_pc_calls.push_back(now);
+                        }
+                        Ok(ServerFrame::Other) => {}
                         Err(reason) => {
                             warn!(%reason, "dropped a frame from the brain");
                             continue;

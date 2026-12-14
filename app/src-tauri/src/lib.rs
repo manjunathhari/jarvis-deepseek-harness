@@ -1078,6 +1078,9 @@ async fn link_loop(app: AppHandle) {
                 }
             }
         }
+        // Nothing PC control showed before the drop counts after it (pc_control.rs).
+        #[cfg(desktop)]
+        pc_control::on_link_down(&app);
         errlog::link_down(&app, why.as_deref());
         // Kept once per refusal, not on every retry; sent when a new token gets through.
         if status == "refused" && !was_refused {

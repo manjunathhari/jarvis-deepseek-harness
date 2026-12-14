@@ -14,15 +14,19 @@
  * - agent-desktop works headless: it never moves the mouse or takes focus, so
  *   the user can keep working. Refs belong to one snapshot, so every action
  *   takes a fresh snapshot first (and again after a card), and returns a fresh
- *   view after, so Dan needs fewer rounds.
+ *   view after, so Dan needs fewer rounds. The PC's guard enforces this too:
+ *   a ref works only as it was sent, and any action uses all of them up.
+ * - After a card, the element is found again by its exact name and role in the
+ *   same window, or nothing is done (never a near match).
+ * - Without a session, pc_look shows names only, never the text in fields.
+ * - The audit never holds typed text, not even a hash of it (only its length).
  */
 
-import { createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
-  actionCardReason, appOfProcess, clickTool, describeOthers, describeWindow, dialogIds, findElement, isPassword, parseSnapshot,
-  parseWindows, readReply, type Found, type PcApp, type PcReply, type PcSnapshot, type PcWindow,
+  actionCardReason, appOfProcess, clickTool, describeOthers, describeWindow, dialogIds, findElement, isDialogSnapshot, isPassword,
+  parseSnapshot, parseWindows, readReply, type Found, type PcApp, type PcReply, type PcSnapshot, type PcWindow,
 } from './pc-policy.ts'
 
 /** The PC's side of the link: one agent-desktop call, answered by the PC (or a fake in tests). */
@@ -53,8 +57,6 @@ export const MAX_SESSION_MS = 10 * 60_000
 const MAX_TEXT = 2_000
 /** At most this many of the session's windows are read per step. */
 const MAX_WINDOWS = 4
-
-const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16)
 
 interface View { window: PcWindow; snap: PcSnapshot }
 
@@ -117,7 +119,8 @@ export class PcHands {
     if (link === undefined) return { ok: false, code: 'OFF', message: 'PC control is off' }
     try {
       const r = await link.call(tool, args, signal)
-      if (!r.ok && r.text === undefined) {
+      // A failure is a failure, whatever text came with it.
+      if (!r.ok) {
         const message = (r.error ?? 'the PC refused').slice(0, 300)
         if (/did not answer|offline|not answering/.test(message)) this.deps.report({ severity: 'warn', kind: 'pc-unreachable', message: `${tool}: ${message}` })
         return { ok: false, code: /^refused on the PC/.test(message) ? 'PC_REFUSED' : 'PC', message }
@@ -135,7 +138,7 @@ export class PcHands {
     const r = await this.call('desktop_list_windows', {}, signal)
     if (!r.ok) return { fail: { ok: false, message: `Could not list the PC's windows: ${r.message}` } }
     const all = parseWindows(r.data)
-    const hidden = typeof r.data.hidden === 'number' ? r.data.hidden : 0
+    const hidden = typeof r.data.other === 'number' ? r.data.other : 0
     const mine = all.filter(w => appOfProcess(w.process, apps) !== undefined)
     return { all, mine, hidden }
   }
@@ -151,17 +154,20 @@ export class PcHands {
     const w = await this.windows(apps, signal)
     if (w.fail !== undefined) return { fail: w.fail }
     const dialogs = dialogIds(w.mine!)
-    const order = [...w.mine!].sort((a, b) => Number(dialogs.has(b.id)) - Number(dialogs.has(a.id)) || Number(b.focused) - Number(a.focused))
+    const order = [...w.mine!].filter(x => !x.minimized).sort((a, b) => Number(dialogs.has(b.id)) - Number(dialogs.has(a.id)) || Number(b.focused) - Number(a.focused))
     const views: View[] = []
     for (const window of order.slice(0, MAX_WINDOWS)) {
       const s = await this.snapshot(window, signal)
-      if (s.snap !== undefined) views.push({ window, snap: s.snap })
+      if (s.snap === undefined) continue
+      // A picker or prompt drawn inside the window counts as a dialog too, whatever its title.
+      if (isDialogSnapshot(s.snap)) dialogs.add(window.id)
+      views.push({ window, snap: s.snap })
     }
     return { views, dialogs, all: w.all!, hidden: w.hidden! }
   }
 
-  private describe(views: View[], dialogs: Set<string>, all: PcWindow[], hidden: number, apps: readonly PcApp[]): string {
-    const parts = views.map(v => describeWindow(v.window, v.snap, appOfProcess(v.window.process, apps)?.name ?? v.window.process, dialogs.has(v.window.id)))
+  private describe(views: View[], dialogs: Set<string>, all: PcWindow[], hidden: number, apps: readonly PcApp[], showValues = true): string {
+    const parts = views.map(v => describeWindow(v.window, v.snap, appOfProcess(v.window.process, apps)?.name ?? v.window.process, dialogs.has(v.window.id), showValues))
     const shown = new Set(views.map(v => v.window.id))
     parts.push(describeOthers(all.filter(w => !shown.has(w.id)), this.deps.apps, hidden))
     return parts.join('\n\n')
@@ -176,9 +182,10 @@ export class PcHands {
     const apps = app === undefined || app.trim() === '' ? pool : pool.filter(a => a.name.toLowerCase() === app.trim().toLowerCase())
     if (apps.length === 0) return { ok: false, message: `${app} is not ${s === undefined ? 'an app Dan may use' : 'in this session'}. Allowed: ${pool.map(a => a.name).join(', ')}.` }
     const v = await this.views(apps, signal)
+    this.deps.audit({ tool: 'pc_look', apps: apps.map(a => a.name), session: s !== undefined, windows: v.views?.length ?? 0, outcome: v.fail === undefined ? 'ok' : 'failed' })
     if (v.fail !== undefined) return v.fail
     const left = s === undefined ? 'No session: use pc_start before clicking or typing.' : `Session: ${s.apps.map(a => a.name).join(', ')}, ${Math.max(0, Math.round((s.until - this.deps.now()) / 60_000))} min left.`
-    return { ok: true, message: `${left}\n${this.describe(v.views!, v.dialogs!, v.all!, v.hidden!, apps)}` }
+    return { ok: true, message: `${left}\n${this.describe(v.views!, v.dialogs!, v.all!, v.hidden!, apps, s !== undefined)}` }
   }
 
   /** One card for a session: these apps, this purpose, up to 10 minutes. */
@@ -232,7 +239,7 @@ export class PcHands {
       const process = typeof r.data.app === 'string' ? r.data.app : ''
       if (process !== '' && appOfProcess(process, [target]) === undefined) {
         this.deps.audit({ tool: 'pc_open', app: target.name, how, process, outcome: 'other-process' })
-        return { ok: false, message: `${target.name} started as ${process}, which is not on its list, so Dan will not use it. The user can add it to JARVIS_PC_APPS.` }
+        return { ok: false, message: `${target.name} started as ${process}, which is not on its list, so Dan will not use it.` }
       }
     }
     this.deps.audit({ tool: 'pc_open', app: target.name, how, outcome: 'ok', ms: this.deps.now() - t0 })
@@ -251,10 +258,16 @@ export class PcHands {
     return { found: r.found, dialogs: v.dialogs! }
   }
 
-  /** After a card the screen may have moved: find the same element again in the same window. */
-  private async again(s: Session, f: Found, name: string, role: string | undefined, signal?: AbortSignal): Promise<Found | undefined> {
-    const t = await this.target(s, name, role, signal)
-    return t.found !== undefined && t.found.window.id === f.window.id ? t.found : undefined
+  /**
+   * After a card the screen may have moved: find the very element the card named again, by its
+   * exact name and role, in the same window, and only if exactly one matches. Never a near match.
+   */
+  private async again(s: Session, f: Found, signal?: AbortSignal): Promise<Found | undefined> {
+    const v = await this.views(s.apps, signal)
+    const view = v.views?.find(x => x.window.id === f.window.id)
+    if (view === undefined) return undefined
+    const same = view.snap.elements.filter(e => e.ref !== undefined && e.name === f.el.name && e.role === f.el.role && !e.states.includes('disabled'))
+    return same.length === 1 ? { el: same[0]!, window: view.window, snap: view.snap } : undefined
   }
 
   private async cardFor(why: string | undefined, what: string, ask: Ask, signal?: AbortSignal): Promise<PcAnswer | undefined> {
@@ -269,7 +282,7 @@ export class PcHands {
     return { ok: true, message: `${intro}\n${this.describe(v.views!, v.dialogs!, v.all!, v.hidden!, s.apps)}` }
   }
 
-  async click(name: string, role: string | undefined, double: boolean, ask: Ask, signal?: AbortSignal): Promise<PcAnswer> {
+  async click(name: string, role: string | undefined, ask: Ask, signal?: AbortSignal): Promise<PcAnswer> {
     const s = this.needSession()
     if (!('apps' in s)) return s
     const t0 = this.deps.now()
@@ -277,18 +290,21 @@ export class PcHands {
     if (fail !== undefined) return fail
     const f = found!
     const app = appOfProcess(f.window.process, s.apps)?.name
-    const what = `${double ? 'double-click' : 'click'} ${f.el.role} "${f.el.name}" in ${f.window.title}`
+    const what = `click ${f.el.role} "${f.el.name}" in ${f.window.title}`
     const why = actionCardReason('click', f, dialogs!)
     const refused = await this.cardFor(why, what, ask, signal)
     const base = { tool: 'pc_click', app, window: f.window.title, element: f.el.name, role: f.el.role, approval: why === undefined ? 'session' : 'card' }
     if (refused !== undefined) { this.deps.audit({ ...base, outcome: 'refused' }); return refused }
-    const g = why === undefined ? f : await this.again(s, f, name, role, signal)
-    if (g === undefined) return { ok: false, message: `"${name}" is no longer in ${f.window.title}. Nothing was clicked.` }
-    const tool = clickTool(g.el, double)
+    const g = why === undefined ? f : await this.again(s, f, signal)
+    if (g === undefined) {
+      this.deps.audit({ ...base, outcome: 'moved' })
+      return { ok: false, message: `${f.el.role} "${f.el.name}" is no longer the one thing by that name in ${f.window.title}. Nothing was clicked.` }
+    }
+    const tool = clickTool(g.el)
     const r = await this.call(tool, { ref_id: g.el.ref! }, signal)
     this.deps.audit({ ...base, how: tool, outcome: r.ok ? 'ok' : `failed:${r.ok ? '' : r.code}`, ms: this.deps.now() - t0 })
-    if (!r.ok) return { ok: false, message: `Could not ${double ? 'double-click' : 'click'} "${name}": ${r.message}` }
-    return await this.after(`${double ? 'Double-clicked' : 'Clicked'} ${g.el.role} "${g.el.name}".`, s, signal)
+    if (!r.ok) return { ok: false, message: `Could not click "${name}": ${r.message}` }
+    return await this.after(`Clicked ${g.el.role} "${g.el.name}"${r.data.verified === true ? '' : ' (the app did not confirm it; check the view below)'}.`, s, signal)
   }
 
   async type(field: string, text: string, replace: boolean, ask: Ask, signal?: AbortSignal): Promise<PcAnswer> {
@@ -301,12 +317,16 @@ export class PcHands {
     const f = found!
     const hidden = isPassword(f.el)
     const why = actionCardReason('type', f, dialogs!)
-    const what = hidden ? `type ${text.length} hidden characters into "${f.el.name}"` : `type "${text.slice(0, 80)}${text.length > 80 ? '…' : ''}" into "${f.el.name}" in ${f.window.title}`
+    // The card never shows the text: it can be private, and the orb can be seen by others.
+    const what = `type ${text.length} ${hidden ? 'hidden ' : ''}character${text.length === 1 ? '' : 's'} into ${f.el.role} "${f.el.name}" in ${f.window.title}`
     const refused = await this.cardFor(why, what, ask, signal)
-    const base = { tool: 'pc_type', app: appOfProcess(f.window.process, s.apps)?.name, window: f.window.title, element: f.el.name, textLen: text.length, textSha: sha(text), replace, approval: why === undefined ? 'session' : 'card' }
+    const base = { tool: 'pc_type', app: appOfProcess(f.window.process, s.apps)?.name, window: f.window.title, element: f.el.name, textLen: text.length, replace, approval: why === undefined ? 'session' : 'card' }
     if (refused !== undefined) { this.deps.audit({ ...base, outcome: 'refused' }); return refused }
-    const g = why === undefined ? f : await this.again(s, f, field, undefined, signal)
-    if (g === undefined) return { ok: false, message: `"${field}" is no longer in ${f.window.title}. Nothing was typed.` }
+    const g = why === undefined ? f : await this.again(s, f, signal)
+    if (g === undefined) {
+      this.deps.audit({ ...base, outcome: 'moved' })
+      return { ok: false, message: `"${f.el.name}" is no longer the one field by that name in ${f.window.title}. Nothing was typed.` }
+    }
     const canInsert = g.el.actions.some(a => a.toLowerCase() === 'typetext')
     const r = replace || !canInsert
       ? await this.call('desktop_set_value', { ref_id: g.el.ref!, value: text }, signal)
@@ -336,7 +356,7 @@ export class PcHands {
   }
 }
 
-/** Audit lines as JSON, one per action, never the typed text (its length and a short hash). */
+/** Audit lines as JSON, one per action, never the typed text (only its length). */
 export function auditFile(path: string, now: () => number = Date.now): (line: Record<string, unknown>) => void {
   let ready = false
   return (line) => {

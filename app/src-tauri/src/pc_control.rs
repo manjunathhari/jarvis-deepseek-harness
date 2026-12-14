@@ -15,11 +15,10 @@
 //! live in the relay (pc-control.ts); this side is the wall it cannot pass.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use dan_desk::Guard;
 use serde_json::{json, Value};
@@ -29,7 +28,9 @@ use crate::{errlog, log_line, send_frame};
 
 struct Running {
     child: Child,
-    stdin: ChildStdin,
+    /// Kills agent-desktop if the app dies (Windows job object); dropped after the child.
+    #[cfg(windows)]
+    _job: Option<dan_desk::win::KillOnClose>,
     next_id: u64,
     /// MCP id -> (the brain's requestId, tool, arguments).
     pending: HashMap<u64, (String, String, Value)>,
@@ -38,9 +39,13 @@ struct Running {
 #[derive(Default)]
 pub struct PcState {
     running: Mutex<Option<Running>>,
+    /// Written outside the `running` lock, so a stuck agent-desktop never blocks the menu or the link.
+    stdin: Mutex<Option<ChildStdin>>,
     guard: Mutex<Guard>,
     /// Starting: a second click is ignored.
     starting: Mutex<bool>,
+    /// What the user wants now: a start that finishes after "off" stops at once.
+    want_on: Mutex<bool>,
 }
 
 fn state(app: &AppHandle) -> State<'_, PcState> {
@@ -64,6 +69,7 @@ fn tell(app: &AppHandle, message: &str) {
 /// The orb menu's switch.
 pub fn toggle(app: &AppHandle) {
     if is_on(app) {
+        *state(app).want_on.lock().unwrap() = false;
         stop(app, "switched off on the PC");
         tell(app, "Dan can no longer use this PC.");
         return;
@@ -75,12 +81,16 @@ pub fn toggle(app: &AppHandle) {
             return;
         }
         *starting = true;
+        *st.want_on.lock().unwrap() = true;
     }
     let app2 = app.clone();
     std::thread::spawn(move || {
         let result = start(&app2);
         *state(&app2).starting.lock().unwrap() = false;
         match result {
+            Ok(()) if !*state(&app2).want_on.lock().unwrap() => {
+                stop(&app2, "switched off on the PC");
+            }
             Ok(()) => tell(&app2, "Dan can now use this PC. He asks on the orb before each task, and works in the background without moving your mouse. Untick \"Let Dan use this PC\" to stop him."),
             Err(e) => {
                 errlog::record(&app2, "error", "pc-control-start", &e, None);
@@ -90,27 +100,38 @@ pub fn toggle(app: &AppHandle) {
     });
 }
 
-/// Kill the process (if any), forget what it showed, and tell the brain. Safe to call at any time.
-pub fn stop(app: &AppHandle, reason: &str) {
+/// Kill the process (if any), forget what it showed, and tell the brain. Safe to call at any
+/// time. True when it stopped something (so only one caller reports a crash).
+pub fn stop(app: &AppHandle, reason: &str) -> bool {
     let st = state(app);
-    let had = st.running.lock().unwrap().take().map(|mut r| {
-        let _ = r.child.kill();
-        let _ = r.child.wait();
-        for (_, (request_id, _, _)) in r.pending.drain() {
-            send_frame(app, json!({ "v": 1, "type": "pc.result", "requestId": request_id, "ok": false, "error": format!("PC control stopped: {reason}") }));
-        }
-    });
+    let taken = st.running.lock().unwrap().take();
+    *st.stdin.lock().unwrap() = None;
     st.guard.lock().unwrap().reset();
-    if had.is_some() {
-        send_frame(app, dan_desk::off_frame(reason));
-        log_line(app, &format!("PC control off: {reason}"));
+    let Some(mut r) = taken else { return false };
+    let _ = r.child.kill();
+    let _ = r.child.wait();
+    for (_, (request_id, _, _)) in r.pending.drain() {
+        refuse(app, &request_id, &format!("PC control stopped: {reason}"));
     }
+    send_frame(app, dan_desk::off_frame(reason));
+    log_line(app, &format!("PC control off: {reason}"));
+    true
 }
 
 /// The link is (back) up: tell the brain PC control is on.
 pub fn on_link_ready(app: &AppHandle) {
     if state(app).running.lock().unwrap().is_some() {
         send_frame(app, dan_desk::on_frame());
+    }
+}
+
+/// The link dropped: nothing shown before counts any more, and nobody waits for old answers.
+pub fn on_link_down(app: &AppHandle) {
+    let st = state(app);
+    st.guard.lock().unwrap().reset();
+    let mut running = st.running.lock().unwrap();
+    if let Some(r) = running.as_mut() {
+        r.pending.clear();
     }
 }
 
@@ -124,27 +145,44 @@ pub fn on_call(app: &AppHandle, frame: &Value) {
     let tool = frame["tool"].as_str().unwrap_or("");
     let args = frame.get("args").cloned().unwrap_or(json!({}));
     let st = state(app);
-    let mut running = st.running.lock().unwrap();
-    let Some(run) = running.as_mut() else {
-        drop(running);
-        return refuse(app, request_id, "PC control is off on the PC");
-    };
-    let checked = st.guard.lock().unwrap().check(tool, &args);
-    let args = match checked {
-        Ok(a) => a,
-        Err(e) => {
+    let line = {
+        let mut running = st.running.lock().unwrap();
+        let Some(run) = running.as_mut() else {
             drop(running);
-            log_line(app, &format!("PC control refused {tool}: {e}"));
-            return refuse(app, request_id, &format!("refused on the PC: {e}"));
+            return refuse(app, request_id, "PC control is off on the PC");
+        };
+        if run.pending.len() >= dan_desk::MAX_IN_FLIGHT {
+            drop(running);
+            return refuse(app, request_id, "the PC is busy with earlier steps");
         }
+        let checked = {
+            let mut guard = st.guard.lock().unwrap();
+            let c = guard.check(tool, &args);
+            if c.is_ok() {
+                guard.sent(tool);
+            }
+            c
+        };
+        let args = match checked {
+            Ok(a) => a,
+            Err(e) => {
+                drop(running);
+                log_line(app, &format!("PC control refused {tool}: {e}"));
+                return refuse(app, request_id, &format!("refused on the PC: {e}"));
+            }
+        };
+        run.next_id += 1;
+        let id = run.next_id;
+        let line = dan_desk::call_line(id, tool, &args);
+        run.pending.insert(id, (request_id.to_string(), tool.to_string(), args));
+        (id, line)
     };
-    run.next_id += 1;
-    let id = run.next_id;
-    let line = dan_desk::call_line(id, tool, &args);
-    run.pending.insert(id, (request_id.to_string(), tool.to_string(), args));
-    if writeln!(run.stdin, "{line}").and_then(|_| run.stdin.flush()).is_err() {
-        run.pending.remove(&id);
-        drop(running);
+    let (id, line) = line;
+    let wrote = st.stdin.lock().unwrap().as_mut().is_some_and(|w| writeln!(w, "{line}").and_then(|_| w.flush()).is_ok());
+    if !wrote {
+        if let Some(r) = st.running.lock().unwrap().as_mut() {
+            r.pending.remove(&id);
+        }
         refuse(app, request_id, "agent-desktop is not answering");
     }
 }
@@ -168,16 +206,33 @@ fn quiet(program: &std::path::Path) -> Command {
     cmd
 }
 
+/// Open the binary so nobody can change it until it has started (Windows: share read only),
+/// and hash it through that same handle.
+fn open_pinned(exe: &std::path::Path) -> Result<std::fs::File, String> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        opts.share_mode(FILE_SHARE_READ);
+    }
+    let mut file = opts.open(exe).map_err(|e| format!("agent-desktop is missing or busy in this install ({}): {e}", exe.display()))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| format!("could not read agent-desktop: {e}"))?;
+    if !dan_desk::exe_ok(&bytes) {
+        return Err(format!("agent-desktop at {} is not the pinned {}; it was not started", exe.display(), dan_desk::VERSION));
+    }
+    Ok(file)
+}
+
 fn start(app: &AppHandle) -> Result<(), String> {
     if !cfg!(windows) {
         return Err("agent-desktop runs on Windows only.".into());
     }
     let exe = exe_path(app)?;
-    let bytes = std::fs::read(&exe).map_err(|e| format!("agent-desktop is missing from this install ({}): {e}", exe.display()))?;
-    if !dan_desk::exe_ok(&bytes) {
-        return Err(format!("agent-desktop at {} is not the pinned {}; it was not started", exe.display(), dan_desk::VERSION));
-    }
-    drop(bytes);
+    // Held (no writers) until the process is running.
+    let lock = open_pinned(&exe)?;
     let mut child = quiet(&exe)
         .args(dan_desk::mcp_args())
         .stdin(Stdio::piped())
@@ -185,6 +240,15 @@ fn start(app: &AppHandle) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("could not start agent-desktop: {e}"))?;
+    drop(lock);
+    #[cfg(windows)]
+    let job = match dan_desk::win::kill_with_app(&child) {
+        Ok(j) => Some(j),
+        Err(e) => {
+            errlog::record(app, "warn", "pc-control-start", &e, None);
+            None
+        }
+    };
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let mut lines = BufReader::new(stdout).lines();
@@ -215,10 +279,18 @@ fn start(app: &AppHandle) -> Result<(), String> {
         return Err(format!("agent-desktop said it is {}, not {}", version.unwrap_or_else(|| "unknown".into()), dan_desk::VERSION));
     }
     state(app).guard.lock().unwrap().reset();
-    *state(app).running.lock().unwrap() = Some(Running { child, stdin, next_id: 0, pending: HashMap::new() });
+    *state(app).stdin.lock().unwrap() = Some(stdin);
+    *state(app).running.lock().unwrap() = Some(Running {
+        child,
+        #[cfg(windows)]
+        _job: job,
+        next_id: 0,
+        pending: HashMap::new(),
+    });
     send_frame(app, dan_desk::on_frame());
     log_line(app, &format!("PC control on: agent-desktop {} (headless, stdio)", dan_desk::VERSION));
-    // Answers: one line each, matched to the waiting request, trimmed by the guard.
+    // The one monitor: answers, one line each, matched to the waiting request and trimmed by
+    // the guard. When stdout closes the process has ended (or stop killed it).
     let app2 = app.clone();
     std::thread::spawn(move || {
         for line in lines {
@@ -227,33 +299,21 @@ fn start(app: &AppHandle) -> Result<(), String> {
             let st = state(&app2);
             let waiting = st.running.lock().unwrap().as_mut().and_then(|r| r.pending.remove(&id));
             let Some((request_id, tool, args)) = waiting else { continue };
-            let out = st.guard.lock().unwrap().answer(&tool, &args, &text);
-            send_frame(&app2, json!({ "v": 1, "type": "pc.result", "requestId": request_id, "ok": !is_error, "text": out }));
+            if is_error {
+                refuse(&app2, &request_id, "agent-desktop could not run that step");
+                continue;
+            }
+            #[cfg(windows)]
+            let trusted = dan_desk::win::trusted_pid;
+            #[cfg(not(windows))]
+            let trusted = |_: u64| false;
+            let out = st.guard.lock().unwrap().answer(&tool, &args, &text, &trusted);
+            send_frame(&app2, json!({ "v": 1, "type": "pc.result", "requestId": request_id, "ok": true, "text": out }));
         }
-        // stdout closed: the process ended (or was killed by stop).
-        if state(&app2).running.lock().unwrap().is_some() {
+        if stop(&app2, "agent-desktop stopped") {
             errlog::record(&app2, "error", "pc-control-exit", "agent-desktop stopped", None);
-            stop(&app2, "agent-desktop stopped");
             tell(&app2, "PC control stopped: agent-desktop closed. Turn it on again from the orb's menu.");
         }
     });
-    watch(app.clone());
     Ok(())
-}
-
-/// If the process dies without closing stdout, switch off and say so.
-fn watch(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(2));
-        let st = state(&app);
-        let mut running = st.running.lock().unwrap();
-        let Some(r) = running.as_mut() else { return };
-        if let Ok(Some(status)) = r.child.try_wait() {
-            drop(running);
-            errlog::record(&app, "error", "pc-control-exit", &format!("agent-desktop stopped ({status})"), None);
-            stop(&app, "agent-desktop stopped");
-            tell(&app, "PC control stopped: agent-desktop closed. Turn it on again from the orb's menu.");
-            return;
-        }
-    });
 }

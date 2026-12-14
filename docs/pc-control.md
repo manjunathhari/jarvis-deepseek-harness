@@ -29,31 +29,62 @@ Dan (relay, pc-control.ts)  --pc.call-->  gate  --link-->  PC app (pc_control.rs
 - `agent-desktop.exe` ships inside the installer (a Tauri resource,
   `tauri.windows.conf.json`). CI fetches it from the npm tarball, checks the tarball's
   SHA-512 and the exe's SHA-256 (`app/dan-desk/fetch_agent_desktop.py`, pins in
-  `app/dan-desk/src/lib.rs`). The app checks the SHA-256 again before every start and
-  refuses any other build, and refuses a process that reports another version.
+  `app/dan-desk/src/lib.rs`). Before every start the app opens the exe with
+  share-read only (nothing can rewrite it while it is open), hashes it through that
+  same handle, and starts it while the handle is still held; any other build is
+  refused, and so is a process that reports another version.
+- The exe is not code-signed by its makers. The pin is what makes it trusted; the
+  first real-PC test should also check that Windows SmartScreen or the antivirus does
+  not block it.
+- The process runs in a Windows job object that kills it when the app goes away, even
+  if the app crashes. One reader thread watches it; when it exits, PC control goes off.
+  A start that finishes after the user turned the switch off stops again at once.
+  At most 8 steps wait for an answer at a time.
 - **The wall** (`app/dan-desk` `Guard`, the same on every call whatever the server asks):
-  - only 16 tools (`TOOLS`), each with only its listed arguments. So there is no
-    `--headed` input, no `force`, no launch arguments, no clipboard, screenshots,
-    key presses, notifications, sandboxes, sessions or traces;
-  - never the processes in `HIDDEN_PROCESSES`: Dan's own app (he must never click his
-    own cards), shells and terminals, File Explorer, Settings, Task Manager, Registry,
-    UAC, browsers, password managers and Tailscale. Their windows are dropped from
-    every list (only counted), and launching, snapshotting or closing them is refused;
-  - a window id must come from a window list the guard returned, and an element ref
-    from a snapshot the guard returned, so nothing can reach an element it was not shown;
-  - a snapshot needs a window id (no whole-desktop snapshots), and text is at most
-    2,000 characters;
-  - answers are trimmed: a snapshot becomes a flat list of role, name, value, ref,
-    actions and states, cut to fit the 64 KB frame.
+  - only 10 tools (`TOOLS`: list windows, snapshot, launch, click, expand, collapse,
+    toggle, set value, type, scroll), each with only its listed arguments. So there is
+    no `--headed` input, no `force`, no launch arguments, no closing apps, no clipboard
+    tools, screenshots, key presses, notifications, sandboxes, sessions or traces;
+  - **only the four apps the PC knows** (`APPS`: Notepad, Calculator, Paint, WordPad, by
+    process name). Every other window is dropped from the list (only counted), so no
+    other app's window id or element ever reaches the server. The server's list can
+    only narrow this one;
+  - a window is kept only if its process runs from Windows' own folders (`%SystemRoot%`
+    or `Program Files\WindowsApps`), checked by process id, so a renamed program
+    called `notepad.exe` in Downloads is not Notepad;
+  - launch takes only a name from `APPS`, and the program that starts must be that
+    app (by process name and folder), otherwise the answer is `NOT_THE_APP`;
+  - never the processes in `HIDDEN_PROCESSES` either, even if one were added to `APPS`:
+    Dan's own app (he must never click his own cards; a test reads the app's real exe
+    name), shells and terminals, script hosts (mshta, wscript, rundll32...), File
+    Explorer, Settings, Task Manager, Registry, UAC, browsers, password managers and
+    Tailscale;
+  - a window id must be in the **latest** window list, and an element ref must be one
+    the guard actually sent (exact text, after any trimming). Any action uses all refs
+    up, so after a click or a typed line Dan must look again. On a link drop the guard
+    forgets everything;
+  - a snapshot needs a window id (no whole-desktop snapshots); depth is 1 to 14, scroll
+    1 to 20 steps, text at most 2,000 characters;
+  - answers are trimmed: a window list keeps id, process, title (200 chars), focus and
+    size; a snapshot becomes a flat list of role, name, value, ref, actions and states,
+    cut so the frame, escaped as it travels, fits the 64 KB limit; an action answers
+    only whether it worked; an error keeps only its code (never agent-desktop's advice,
+    such as "use --headed"). Password fields never carry their value.
 - The gate also checks `pc.call` (tool on the same list, args an object), `pc.result`
-  (short error or text under 60 KB) and `pc.control` (version, or off with a reason),
-  and never sends `pc.call` to a phone or takes `pc.control`/`pc.result` from one.
+  (`ok:false` needs an error and no text; `ok:true` no error; text under 60 KB) and
+  `pc.control` (version, or off with a reason), sends at most 60 `pc.call`s a minute to
+  a PC, and never sends `pc.call` to a phone or takes `pc.control`/`pc.result` from one.
+- The relay takes `pc.result` only from the PC it asked, and only one PC has control
+  at a time (a second PC turning it on is ignored and logged; only the PC that has it
+  can turn it off). Switching off or a dropped link answers every waiting step with
+  "may or may not have happened". A step with no answer in 30 seconds says the same,
+  so Dan looks before trying again.
 
 ## Dan's tools
 
 | Tool | Does | Card |
 |---|---|---|
-| `pc_look` | The allowed apps' windows and what is in them; other windows only counted | none |
+| `pc_look` | The allowed apps' windows and what is in them; other windows only counted. Without a session, names only (no text in fields) | none (audited) |
 | `pc_start` | Ask for a session: named apps, purpose, 1 to 10 minutes | one card |
 | `pc_open` | Start a session app (an open one is used as it is) | session |
 | `pc_click` | Click, expand or toggle an element by name (its own headless action) | session, or a card (below) |
@@ -62,19 +93,24 @@ Dan (relay, pc-control.ts)  --pc.call-->  gate  --link-->  PC app (pc_control.rs
 | `pc_done` | Close the session | none |
 
 Apps (phase 1): Notepad, Calculator, Paint, each by its process names (so a window
-cannot claim to be Notepad by its title). `JARVIS_PC_APPS` (comma separated) replaces
-the list: a known name, or `Name=launch:process.exe|other.exe`. Hidden processes can
-never be added. `JARVIS_PC_CONTROL=off` removes the tools.
+cannot claim to be Notepad by its title). `JARVIS_PC_APPS` (comma separated known
+names: Notepad, Calculator, Paint, WordPad) narrows the list; any other app needs a
+change to the PC's table, a new app build and a review. `JARVIS_PC_CONTROL=off`
+removes the tools.
 
 Every action takes fresh snapshots of the session's windows first (dialogs first), and
-returns a fresh view after, so Dan needs fewer rounds. Refs belong to one snapshot, so
-after a card the element is found again, in the same window, before acting.
+returns a fresh view after, so Dan needs fewer rounds. After a card the element is found
+again by its **exact** name and role in the same window; if that is not exactly one
+element (the screen changed, "Save all" became "Save"), nothing is done.
 
 **A fresh card every time, even inside a session:** a click on a name like Save,
-Don't Save, Open, Delete, Send, OK, Yes, Close, Sign in, Install, Print, Replace (the
-list is in `pc-policy.ts`); anything in a dialog (a Save As, Open or Print title, or
-any window of the app that is not its largest, such as Notepad's "save changes?"
-prompt); typing into a password field. Save As and Open are the side door to the rest
+Don't Save, Open, Delete, Send, OK, Yes, Close, Sign in, Install, Print, Replace,
+Paste, Clear (the list is in `pc-policy.ts`); anything in a dialog (a Save As, Open or
+Print title in English or the common European languages, any window of the app that
+is not its largest, such as Notepad's "save changes?" prompt, or a snapshot whose top
+element is a dialog); typing into a password field. Paste asks because the clipboard
+can hold anything the user copied; Dan has no clipboard tools. A typing card says how
+many characters go into which field, never the text itself. Save As and Open are the side door to the rest
 of the disk, which is why they always ask. Files stay with the Dan folder tools.
 
 **Cards go to the PC orb only** (like file cards): never mirrored to the phone, and a
@@ -87,8 +123,8 @@ switch going off, or the PC's link dropping.
 
 - `jarvis-pc/audit.jsonl` under the DSH home (`JARVIS_PC_AUDIT` moves it): one line per
   action with time, tool, app, window, element, approval (session or card), the
-  agent-desktop action used, outcome and ms. Typed text is never written: only its
-  length and a short hash.
+  agent-desktop action used, outcome and ms; every `pc_look` too. Typed text is never
+  written, not even a hash of it: only its length.
 - Error book: `pc-version` (not 1.4.1) and `pc-unreachable` from the relay;
   `pc-control-start` and `pc-control-exit` from the PC app.
 - Sightglass lists the `pc` tool group and the `pc.desktop` capability.
@@ -101,12 +137,15 @@ switch going off, or the PC's link dropping.
   like the guard), including a check that the relay's hidden list matches the PC's and
   that the gate and the PC allow the same tools.
 - `server/gate` `pc_control_frames_are_checked`.
-- `app/dan-desk` `cargo test`: tools, arguments, hidden apps, window ids and refs only
-  from its own answers, trimming.
+- `app/dan-desk` `cargo test`: tools, arguments and clamps, the app table and trusted
+  folders, `NOT_THE_APP`, the app's own exe hidden, window ids from the latest list
+  only, refs exactly as sent and used up by an action, errors reduced to a code,
+  a big snapshot still fitting the frame once escaped.
 - Windows CI fetches the pinned binary and runs `cargo run --example smoke`: the real
-  agent-desktop behind the real guard. Refusals, hidden apps dropped from the window
-  list, Notepad opened, text typed by ref and read back, and the save prompt seen as a
-  second window.
+  agent-desktop behind the real guard. Refusals (clipboard, keys, screenshots, close,
+  cmd, mshta, launch arguments, made-up refs), only allowed apps in the window list,
+  Notepad opened in the background (never focused), text typed by ref and read back,
+  an old ref refused after an action, and set value replacing the text.
 
 ## The first live test (on the PC)
 

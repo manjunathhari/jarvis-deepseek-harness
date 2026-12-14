@@ -5,32 +5,30 @@ import * as p from '../src/pc-policy.ts'
 import { notepadElements } from './pc-fixture.mjs'
 
 const apps = p.pcApps('')
-const win = (id, process, title, area = 100) => ({ id, process, title, focused: false, area })
+const win = (id, process, title, area = 100) => ({ id, process, title, focused: false, minimized: false, area })
 
-test('the app list: known names, custom entries, hidden processes dropped', () => {
+test('the app list: known names only, never a custom entry', () => {
   assert.deepEqual(apps.map(a => a.name), ['Notepad', 'Calculator', 'Paint'])
-  assert.deepEqual(p.pcApps(' notepad , Outlook ').map(a => a.name), ['Notepad'], 'unknown plain names are dropped')
-  const custom = p.pcApps('Notepad,Notepad++=notepad++:notepad++.exe')
-  assert.equal(custom.length, 1, 'a + is not a plain name')
-  const ok = p.pcApps('Sumatra=SumatraPDF:sumatrapdf.exe')
-  assert.deepEqual(ok, [{ name: 'Sumatra', launch: 'SumatraPDF', processes: ['sumatrapdf.exe'] }])
+  assert.deepEqual(p.pcApps(' notepad , Outlook, Notepad ').map(a => a.name), ['Notepad'], 'unknown names and repeats are dropped')
+  assert.deepEqual(p.pcApps('WordPad').map(a => a.name), ['WordPad'])
+  assert.deepEqual(p.pcApps('Sumatra=SumatraPDF:sumatrapdf.exe').map(a => a.name), apps.map(a => a.name), 'the PC only knows its own table')
   assert.deepEqual(p.pcApps('Shell=cmd:cmd.exe').map(a => a.name), apps.map(a => a.name), 'a shell never gets on the list')
-  assert.deepEqual(p.pcApps('Files=notepad:explorer.exe').map(a => a.name), apps.map(a => a.name))
   assert.equal(p.appOfProcess('NOTEPAD.EXE', apps)?.name, 'Notepad')
   assert.equal(p.appOfProcess('CalculatorApp.exe', apps)?.name, 'Calculator')
   assert.equal(p.appOfProcess('outlook.exe', apps), undefined)
 })
 
 test('the PC\'s answers are read: windows, snapshots, errors', () => {
-  const ws = p.parseWindows({ windows: [{ id: 'w-1', app: 'notepad.exe', title: 'Untitled - Notepad', focused: true, bounds: { width: 10, height: 20 } }, { id: 'w-2', app: 'cmd.exe', title: 'x' }, { app: 'no id' }] })
-  assert.deepEqual(ws, [{ id: 'w-1', process: 'notepad.exe', title: 'Untitled - Notepad', focused: true, area: 200 }], 'a hidden app slipping through is dropped here too')
+  const ws = p.parseWindows({ windows: [{ id: 'w-1', app: 'notepad.exe', title: 'Untitled - Notepad', focused: true, minimized: false, width: 10, height: 20 }, { id: 'w-2', app: 'cmd.exe', title: 'x' }, { app: 'no id' }], other: 4 })
+  assert.deepEqual(ws, [{ id: 'w-1', process: 'notepad.exe', title: 'Untitled - Notepad', focused: true, minimized: false, area: 200 }], 'a hidden app slipping through is dropped here too')
   const snap = p.parseSnapshot({ snapshot: 's1', window: 'w-1', app: 'notepad.exe', complete: true, elements: notepadElements('s1', 'Hello') })
   assert.equal(snap.elements.length, 5)
   assert.deepEqual(snap.elements[0], { ref: '@s1:e1', role: 'textfield', name: 'Text Editor', value: 'Hello', actions: ['SetValue', 'TypeText', 'Scroll', 'SetFocus'], states: [], depth: 0 })
   assert.equal(snap.elements[4].ref, undefined)
   assert.equal(p.parseSnapshot({ elements: [{ ref: 'not a ref', name: 'x' }] }).elements[0].ref, undefined)
-  assert.deepEqual(p.readReply('{"ok":false,"error":{"code":"STALE_REF","message":"gone","retry":"safe"}}'), { ok: false, code: 'STALE_REF', message: 'gone', retry: 'safe' })
-  assert.equal(p.readReply('Unknown argument').ok, false)
+  assert.deepEqual(p.readReply('{"ok":false,"error":{"code":"STALE_REF","message":"use --headed","retry":"safe"}}'), { ok: false, code: 'STALE_REF', message: 'the window changed before the step ran', retry: 'safe' }, 'plain words, never the PC\'s prose')
+  assert.deepEqual(p.readReply('Unknown argument'), { ok: false, code: 'REFUSED', message: 'the PC refused that step' })
+  assert.equal(p.readReply('{"ok":false,"error":{"code":"<b>x</b>"}}').code, 'FAILED')
   assert.equal(p.readReply(undefined).ok, false)
   assert.equal(p.readReply('{"ok":true,"windows":[]}').ok, true)
 })
@@ -38,6 +36,14 @@ test('the PC\'s answers are read: windows, snapshots, errors', () => {
 test('dialogs: a titled picker, or any window of an app that is not its largest', () => {
   const d = p.dialogIds([win('w-1', 'notepad.exe', '*Untitled - Notepad', 400_000), win('w-3', 'notepad.exe', 'Notepad', 50_000), win('w-4', 'mspaint.exe', 'Save As', 9e9), win('w-5', 'calc.exe', 'Calculator', 1)])
   assert.deepEqual([...d].sort(), ['w-3', 'w-4'])
+  // Other languages' pickers and prompts.
+  for (const t of ['Speichern unter', 'Öffnen', 'Enregistrer sous', 'Ouvrir', 'Guardar como', 'Salva con nome', 'Opslaan als', 'Drucken']) {
+    assert.ok(p.dialogIds([win('w-9', 'notepad.exe', t, 9e9)]).has('w-9'), t)
+  }
+  assert.ok(!p.dialogIds([win('w-9', 'notepad.exe', 'Openings.txt - Notepad', 9e9)]).has('w-9'), 'a word boundary, not a prefix')
+  // A picker drawn inside the main window: the snapshot's top element is a dialog.
+  assert.equal(p.isDialogSnapshot(p.parseSnapshot({ elements: [{ d: 0, role: 'dialog', name: 'Ouvrir' }] })), true)
+  assert.equal(p.isDialogSnapshot(p.parseSnapshot({ elements: notepadElements('s1') })), false)
 })
 
 test('elements are found by name with a ref, enabled first, never guessed', () => {
@@ -55,11 +61,10 @@ test('elements are found by name with a ref, enabled first, never guessed', () =
 
 test('a click becomes the element\'s own headless action', () => {
   const el = (actions, states = []) => ({ role: 'x', name: 'n', actions, states, depth: 0 })
-  assert.equal(p.clickTool(el(['Click']), false), 'desktop_click')
-  assert.equal(p.clickTool(el(['Expand', 'Collapse'], ['collapsed']), false), 'desktop_expand')
-  assert.equal(p.clickTool(el(['Expand', 'Collapse'], ['expanded']), false), 'desktop_collapse')
-  assert.equal(p.clickTool(el(['Toggle']), false), 'desktop_toggle')
-  assert.equal(p.clickTool(el(['Click']), true), 'desktop_double_click')
+  assert.equal(p.clickTool(el(['Click'])), 'desktop_click')
+  assert.equal(p.clickTool(el(['Expand', 'Collapse'], ['collapsed'])), 'desktop_expand')
+  assert.equal(p.clickTool(el(['Expand', 'Collapse'], ['expanded'])), 'desktop_collapse')
+  assert.equal(p.clickTool(el(['Toggle'])), 'desktop_toggle')
 })
 
 test('cards inside a session: dialogs, password fields, risky names', () => {
@@ -71,13 +76,15 @@ test('cards inside a session: dialogs, password fields, risky names', () => {
   assert.match(p.actionCardReason('click', f('Delete'), none), /delete/)
   assert.match(p.actionCardReason('click', f('Close'), none), /can save/)
   assert.equal(p.actionCardReason('click', f('Format', 'menuitem'), none), undefined)
+  for (const n of ['Paste', 'Paste Special', 'Clear', 'Select Folder']) assert.ok(p.actionCardReason('click', f(n, 'menuitem'), none), n)
   assert.match(p.actionCardReason('type', f('PIN', 'textfield', ['protected']), none), /password/)
   assert.match(p.actionCardReason('click', f('Cancel', 'button', [], 'w-3'), new Set(['w-3'])), /dialog/)
 })
 
 test('the view names elements, hides password values, and counts other windows', () => {
   const snap = p.parseSnapshot({ snapshot: 's1', complete: false, elements: [...notepadElements('s1', 'Hello'), { d: 0, role: 'textfield', name: 'Pass', ref: '@s1:e30', value: 'hunter2', states: ['protected'] }] })
-  const text = p.describeWindow(win('w-1', 'notepad.exe', 'Untitled - Notepad'), snap, 'Notepad', false)
+  const text = p.describeWindow(win('w-1', 'notepad.exe', 'Untitled - Notepad'), snap, 'Notepad', false, true)
+  assert.doesNotMatch(p.describeWindow(win('w-1', 'notepad.exe', 'U'), snap, 'Notepad', false, false), /Hello/, 'no values without a session')
   assert.match(text, /^Window: Untitled - Notepad \(Notepad\)/)
   assert.match(text, /textfield "Text Editor" value: "Hello"/)
   assert.match(text, /statictext "Ln 1, Col 1" \(text\)/)
@@ -100,6 +107,11 @@ test('the hidden list matches the PC\'s (app/dan-desk)', async () => {
   const gate = await readFile(new URL('../../gate/src/frames.rs', import.meta.url), 'utf8')
   const gateTools = [.../pub const PC_TOOLS: &\[&str\] = &\[([\s\S]*?)\];/.exec(gate)[1].matchAll(/"([^"]+)"/g)].map(m => m[1])
   assert.deepEqual([...tools.matchAll(/\("([a-z_]+)"/g)].map(m => m[1]), gateTools, 'the gate and the PC allow the same tools')
+  assert.ok(!gateTools.includes('desktop_close_app') && !gateTools.includes('desktop_double_click'))
+  // The PC's app table is this file's KNOWN_PC_APPS: same launch names, same processes.
+  const table = /pub const APPS: &\[\(&str, &\[&str\]\)\] = &\[([\s\S]*?)\n\];/.exec(rust)[1]
+  const pcTable = [...table.matchAll(/\("([a-z]+)", &\[([^\]]*)\]\)/g)].map(m => [m[1], [...m[2].matchAll(/"([^"]+)"/g)].map(x => x[1])])
+  assert.deepEqual(pcTable, p.KNOWN_PC_APPS.map(a => [a.launch, a.processes]))
 })
 
 test('pc.control and pc.result frames', async () => {

@@ -92,14 +92,13 @@ export function registerPcTools(ctx: Context, pc: PcHands, ask: (toolName: strin
   ctx.tools.register(defineTool({
     name: 'pc_click',
     description: 'Click a button, menu or item by its name from pc_look, in the session\'s apps. Menus open, checkboxes toggle. '
-      + 'Save, Open, Delete, Send, OK, Close and similar, and anything in a dialog, ask the user first. Returns the new view.',
+      + 'Save, Open, Delete, Send, OK, Close, Paste and similar, and anything in a dialog, ask the user first. Returns the new view.',
     parameters: {
       name: { type: 'string', required: true, description: 'The element\'s name, e.g. "Edit" or "Time/Date".' },
       role: { type: 'string', description: 'Its role when the name is not unique: button, menuitem, textfield, checkbox...' },
-      double: { type: 'boolean', description: 'Double click.' },
     },
     output,
-    async execute(args, exec) { return await one(() => pc.click(args.name, args.role, args.double === true, ask('pc_click', exec), exec.signal)) },
+    async execute(args, exec) { return await one(() => pc.click(args.name, args.role, ask('pc_click', exec), exec.signal)) },
   }))
 
   ctx.tools.register(defineTool({

@@ -36,11 +36,16 @@ impl Ad {
     /// One call through the guard, as the app does it: refused, or run and trimmed.
     fn call(&mut self, g: &mut Guard, tool: &str, args: Value) -> Result<Value, String> {
         let args = g.check(tool, &args)?;
+        g.sent(tool);
         self.id += 1;
         let id = self.id;
         self.raw(&dan_desk::call_line(id, tool, &args));
         let (text, _) = self.answer(id);
-        let out = g.answer(tool, &args, &text);
+        #[cfg(windows)]
+        let trusted = dan_desk::win::trusted_pid;
+        #[cfg(not(windows))]
+        let trusted = |_: u64| true;
+        let out = g.answer(tool, &args, &text, &trusted);
         println!("{tool} {args} -> {}", out.chars().take(1500).collect::<String>());
         Ok(serde_json::from_str(&out).unwrap_or(json!({ "ok": false, "raw": out })))
     }
@@ -64,7 +69,9 @@ fn main() {
         ("desktop_clipboard_get", json!({})),
         ("desktop_press", json!({ "combo": "win+r" })),
         ("desktop_screenshot", json!({})),
+        ("desktop_close_app", json!({ "app": "notepad.exe" })),
         ("desktop_launch", json!({ "app": "cmd" })),
+        ("desktop_launch", json!({ "app": "mshta" })),
         ("desktop_launch", json!({ "app": "notepad", "args": ["C:\\x.txt"] })),
         ("desktop_snapshot", json!({ "app": "notepad.exe" })),
         ("desktop_click", json!({ "ref_id": "@made:e1" })),
@@ -74,37 +81,36 @@ fn main() {
         println!("refused {tool}: {}", r.unwrap_err());
     }
 
+    // Only allowed apps are listed: the runner's terminal and its system dialog are not.
     let before = ad.call(&mut g, "desktop_list_windows", json!({})).unwrap();
     let text = before.to_string().to_ascii_lowercase();
-    assert!(!text.contains("windowsterminal.exe") && !text.contains("explorer.exe"), "hidden apps must not be listed: {before}");
-    println!("hidden windows: {}", before["hidden"]);
+    assert!(!text.contains("windowsterminal") && !text.contains("systemproperties") && !text.contains("explorer"), "only allowed apps: {before}");
+    println!("other windows: {}", before["other"]);
 
     let launched = ad.call(&mut g, "desktop_launch", json!({ "app": "notepad" })).unwrap();
     assert_eq!(launched["ok"], true, "{launched}");
-    let window = launched["window"]["id"].as_str().expect("a window").to_string();
-    let snap = ad.call(&mut g, "desktop_snapshot", json!({ "window_id": window, "compact": true })).unwrap();
+    let list = ad.call(&mut g, "desktop_list_windows", json!({})).unwrap();
+    let w = list["windows"].as_array().unwrap().iter().find(|w| w["app"] == "notepad.exe").expect("Notepad listed (trusted path)").clone();
+    assert_eq!(w["focused"], false, "Notepad is in the background: typing into it is headless");
+    let window = w["id"].as_str().unwrap().to_string();
+    let snap = ad.call(&mut g, "desktop_snapshot", json!({ "window_id": window })).unwrap();
     assert_eq!(snap["ok"], true);
-    let editor = snap["elements"].as_array().unwrap().iter()
-        .find(|e| e["role"] == "textfield" && e["ref"].is_string()).expect("Notepad's text field").clone();
-    let typed = ad.call(&mut g, "desktop_type", json!({ "ref_id": editor["ref"], "text": "hello from Dan" })).unwrap();
+    let editor = |s: &Value| s["elements"].as_array().unwrap().iter().find(|e| e["role"] == "textfield" && e["ref"].is_string()).expect("Notepad's text field")["ref"].clone();
+    let first = editor(&snap);
+    let typed = ad.call(&mut g, "desktop_type", json!({ "ref_id": first, "text": "hello from Dan" })).unwrap();
     assert_eq!(typed["ok"], true, "{typed}");
-    let again = ad.call(&mut g, "desktop_snapshot", json!({ "window_id": window, "compact": true })).unwrap();
+    // Refs are used up by the action.
+    assert!(ad.call(&mut g, "desktop_type", json!({ "ref_id": first, "text": "!" })).is_err(), "an old ref must be refused");
+    let again = ad.call(&mut g, "desktop_snapshot", json!({ "window_id": window })).unwrap();
     let value = again["elements"].as_array().unwrap().iter().find(|e| e["role"] == "textfield").and_then(|e| e["value"].as_str()).unwrap_or("");
     assert!(value.contains("hello from Dan"), "the text did not read back: {value}");
-    let set = ad.call(&mut g, "desktop_set_value", json!({ "ref_id": again["elements"].as_array().unwrap().iter().find(|e| e["role"] == "textfield").unwrap()["ref"], "value": "replaced" })).unwrap();
+    let set = ad.call(&mut g, "desktop_set_value", json!({ "ref_id": editor(&again), "value": "replaced" })).unwrap();
     assert_eq!(set["ok"], true, "{set}");
-    // The old snapshot's ref after the screen changed: agent-desktop decides (stale or still fine); it must not crash.
-    let stale = ad.call(&mut g, "desktop_type", json!({ "ref_id": editor["ref"], "text": "!" }));
-    println!("old ref: {stale:?}");
-
-    // Closing with unsaved text: Notepad asks, and that prompt is a second Notepad window.
-    assert!(ad.call(&mut g, "desktop_close_app", json!({ "app": "notepad.exe", "force": true })).is_err());
-    let close = ad.call(&mut g, "desktop_close_app", json!({ "app": "notepad.exe" })).unwrap();
-    println!("close: {close}");
-    let after = ad.call(&mut g, "desktop_list_windows", json!({ "app": "notepad.exe" })).unwrap();
-    let n = after["windows"].as_array().map(Vec::len).unwrap_or(0);
-    println!("notepad windows after close: {n}");
-    assert!(n >= 1, "the save prompt should keep Notepad open");
+    let after = ad.call(&mut g, "desktop_snapshot", json!({ "window_id": window })).unwrap();
+    let value = after["elements"].as_array().unwrap().iter().find(|e| e["role"] == "textfield").and_then(|e| e["value"].as_str()).unwrap_or("");
+    assert_eq!(value, "replaced");
+    let still = ad.call(&mut g, "desktop_list_windows", json!({})).unwrap();
+    assert!(still["windows"].as_array().unwrap().iter().all(|w| w["focused"] == false), "Dan never took focus: {still}");
     let _ = child.kill();
     println!("PC control smoke passed");
 }
