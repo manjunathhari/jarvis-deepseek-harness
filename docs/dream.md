@@ -77,10 +77,19 @@ The top of every report says:
 - how many older conversations were deliberately not read;
 - the bound that cut the run, if any, and the stage it came before.
 
-Bounds: 1,000 knowledge memories · 1,000 conversations · 300 per knowledge room ·
+Bounds: 1,000 knowledge memories · 300 per knowledge room ·
 300 conversations read for promotion · 200 refile suggestions · 50 merges ·
 50 promotions · 8 digests · 500 archive proposals · 5 minutes. When a bound is
 hit the report names it (`bound`) and, if it stopped before digests, says so.
+
+Conversations are listed twice, each time filtered by MemPalace on `filed_at`
+before paging: once `since` the window start (for promotion) and once `before`
+the 90-day line (for archive). Until 14 Dec there was one listing of the whole
+archive capped at 1,000; MemPalace lists oldest first, so once Dan had more than
+1,000 chats the cap cut off the newest ones, the very chats the window is for,
+and the cursor then moved past them for good. When the promotion cap (300) cuts
+a window now, the cursor stops at the last chat read, so the rest are read the
+next night.
 
 ## Digests and identical runs
 
