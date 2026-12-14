@@ -320,6 +320,13 @@ export class ConversationStore {
     return Object.entries(this.index.links).filter(([, l]) => l.c === id && (includeDeleted || l.d === undefined)).map(([a]) => a)
   }
 
+  /** Every conversation's lines from `since` on (ms), oldest first: for counting (work-rates.ts). */
+  linesSince(since: number): ChatLine[] {
+    const out: ChatLine[] = []
+    for (const c of this.index.conversations) if (c.updated >= since) out.push(...this.linesOf(c.id).filter(l => l.at >= since))
+    return out.sort((a, b) => a.at - b.at)
+  }
+
   /** The lines of any conversation (the current one from memory). */
   linesOf(id: string): ChatLine[] {
     return id === this.index.current ? [...this.lines] : this.readLines(id)

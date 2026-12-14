@@ -42,6 +42,7 @@ import json
 import logging
 import os
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -64,6 +65,7 @@ MAX_QUEUE = 64                 # pieces waiting to be spoken
 MAX_MIC_FRAME = 16 * 1024
 MAX_ID = 128
 MAX_TEXT = 600
+TURN_RECORDS = 50              # how many turn records /turns keeps (numbers only, no words)
 
 
 def env(name: str, default: str) -> str:
@@ -79,6 +81,25 @@ class Service:
     hearing: HearingSettings = field(default_factory=HearingSettings)
     speech_pool: ThreadPoolExecutor = field(default_factory=lambda: ThreadPoolExecutor(1, "speech"))
     started: float = field(default_factory=time.monotonic)
+    turns: deque = field(default_factory=lambda: deque(maxlen=TURN_RECORDS))
+
+    def note_turn(self, event: dict[str, Any], end: dict[str, Any], device: str) -> None:
+        """Keep a record of how a turn ended, for Dan's voice_turns tool. Numbers only: never
+        the words that were heard."""
+        ms = event.get("ms", {})
+        self.turns.append({
+            "at": int(time.time() * 1000), "device": device,
+            "heard": event["type"] == "heard.final",
+            "words": len(event.get("text", "").split()),
+            "speechMs": ms.get("speech"), "quietMs": ms.get("quiet"),
+            "detector": end.get("detector"), "why": end.get("why"), "turn": end.get("turn"),
+        })
+
+    def turns_report(self) -> dict[str, Any]:
+        h = self.hearing
+        return {"detector": h.detector, "endOfTurnMs": h.end_of_turn_ms, "holdMs": h.hold_ms,
+                "turnThreshold": h.turn_threshold, "minPauseMs": h.sava_min_pause_ms,
+                "holdBelow": h.sava_hold_below, "turns": list(self.turns)}
 
     def health(self) -> dict[str, Any]:
         return {"ok": True, "voice": self.speaker.default_voice, "hearing": self.models is not None}
@@ -94,11 +115,13 @@ def make_process_request(service: Service):
     def process_request(_conn: ServerConnection, request: Request) -> Response | None:
         if request.path == "/health":
             return response(HTTPStatus.OK, service.health())
-        if request.path != "/v1":
+        if request.path not in ("/v1", "/turns"):
             return response(HTTPStatus.NOT_FOUND, {"error": "not found"})
         auth = request.headers.get("Authorization", "")
         if not hmac.compare_digest(auth.encode(), f"Bearer {service.token}".encode()):
             return response(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
+        if request.path == "/turns":   # Dan's voice_turns tool (the relay, on localhost)
+            return response(HTTPStatus.OK, service.turns_report())
         return None
 
     return process_request
@@ -142,6 +165,8 @@ class Session:
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(MAX_QUEUE)
         self.generation = 0
         self.send_lock = asyncio.Lock()
+        name = (ws.request.headers.get("X-Jarvis-Device", "") if ws.request else "")[:32]
+        self.device = name if name and all(c.isalnum() or c in "-_" for c in name) else "unknown"
 
     async def send(self, frame: dict[str, Any]) -> None:
         async with self.send_lock:
@@ -174,6 +199,8 @@ class Session:
         loop = asyncio.get_running_loop()
         events = await loop.run_in_executor(self.hear_pool, self.listener.feed, data)
         for event in events:
+            if event["type"] in ("heard.final", "heard.none"):
+                self.service.note_turn(event, self.listener.last_end, self.device)
             if event["type"] == "heard.final":
                 end = self.listener.last_end
                 log.info("heard: words=%d speech_ms=%d quiet_ms=%d flush_ms=%d floor_db=%.0f "

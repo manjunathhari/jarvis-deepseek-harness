@@ -44,6 +44,7 @@ import { qualityLoop, qualityLoopLine } from './quality-loop.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
+import { VOICE_TURNS_RULES, registerVoiceTurnsTool } from './voice-turns.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
 import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
@@ -63,6 +64,7 @@ import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, turnLegs, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
 import { danCompactionOn, mountDanCompaction } from './dan-compaction.js'
+import { registerWorkRatesTool } from './work-rates.js'
 import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
 import { steerQuietMs, steerText, steeringOn } from './steer.js'
@@ -815,6 +817,8 @@ export function apply(ctx: Context): void {
   }
   const fileSaver = registerFileTools(ctx, fileBridge, fileApprovals)
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
+  // How Dan's spoken turns ended (voice service /turns, numbers only): docs/turn-taking.md.
+  registerVoiceTurnsTool(ctx)
   registerMemoryInfoTool(ctx)
   registerNetworkInfoTool(ctx)
   registerDiskInfoTool(ctx)
@@ -1621,6 +1625,8 @@ export function apply(ctx: Context): void {
   // The Ledger: what Dan did, per tool call, with its card (docs/ledger.md).
   const ledgerOn = process.env.JARVIS_LEDGER !== '0'
   if (ledgerOn) registerLedgerTool(ctx, hours => activity.read(hours), () => notifyZone())
+  // How often Dan stops short, period against period: the real-use gate for the working rules (docs/work-rates.md).
+  registerWorkRatesTool(ctx, { events: hours => activity.read(hours), lines: since => conversations.linesSince(since), zone: () => notifyZone() })
   process.stdout.write(`jarvis-relay: ledger ${ledgerOn ? 'on' : 'off'}\n`)
   process.stdout.write(`jarvis-relay: performance ${performanceOn ? 'on' : 'off'}\n`)
   // Document library (docs/documents.md): Dan's index of files in his library and workspace. Off with JARVIS_DOCUMENTS=0.
@@ -2188,6 +2194,13 @@ export function apply(ctx: Context): void {
       name: 'deployment:device-info',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8,
       text: DEVICE_INFO_RULES,
+      interpolate: false,
+    })
+    // Hearing: Dan reads how his spoken turns ended and proposes (never makes) changes.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:turn-log',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.1,
+      text: VOICE_TURNS_RULES,
       interpolate: false,
     })
     // Server memory: one read-only line, its own section.
@@ -3655,6 +3668,8 @@ export function apply(ctx: Context): void {
     })
   }).catch((error: unknown) => {
     ctx.logger.error(`jarvis-relay: failed to start: ${errorText(error)}`)
+    // ctx.logger does not reach the container log; this line does.
+    process.stdout.write(`jarvis-relay: failed to start: ${errorText(error)}\n`)
   })
 
   ctx.effect(() => () => {

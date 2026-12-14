@@ -40,6 +40,29 @@ async def test_refuses_a_wrong_token(fake_engine):
     server.close()
 
 
+def get_json(url, token=None):
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url.replace("ws://", "http://"))
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+async def test_turn_records_need_the_token(fake_engine):
+    server, url = await start(fake_engine)
+    assert (await asyncio.to_thread(get_json, url + "/turns"))[0] == 401
+    assert (await asyncio.to_thread(get_json, url + "/turns", "nope"))[0] == 401
+    status, body = await asyncio.to_thread(get_json, url + "/turns", TOKEN)
+    assert status == 200
+    assert body["turns"] == [] and body["detector"] in ("sava", "classic")
+    server.close()
+
+
 async def test_speaks_pieces_in_order_and_hushes(fake_engine):
     server, url = await start(fake_engine)
     async with connect(url + "/v1", additional_headers={"Authorization": f"Bearer {TOKEN}"}) as ws:
@@ -77,7 +100,8 @@ async def test_hears_through_the_socket(fake_engine):
     speech = np.interp(np.arange(0, pcm24.size, 1.5), np.arange(pcm24.size), pcm24).astype("<i2")
     audio = np.concatenate([np.zeros(8000, "<i2"), speech, np.zeros(24000, "<i2")])
     server, url = await start(fake_engine, models)
-    async with connect(url + "/v1", additional_headers={"Authorization": f"Bearer {TOKEN}"}) as ws:
+    headers = {"Authorization": f"Bearer {TOKEN}", "X-Jarvis-Device": "mypc"}
+    async with connect(url + "/v1", additional_headers=headers) as ws:
         assert (await next_json(ws))["hearing"] is True
         await ws.send(json.dumps({"v": 1, "type": "listen", "on": True}))
         for i in range(0, audio.size, 640):
@@ -90,6 +114,12 @@ async def test_hears_through_the_socket(fake_engine):
                 assert "calendar tomorrow" in f["text"].lower()
                 break
         assert kinds[0] == "speech.start"
+    status, body = await asyncio.to_thread(get_json, url + "/turns", TOKEN)
+    assert status == 200
+    [rec] = body["turns"]
+    assert rec["device"] == "mypc" and rec["heard"] is True and rec["words"] >= 4
+    assert rec["why"] and rec["quietMs"] > 0
+    assert "text" not in rec   # numbers only, never the words
     server.close()
 
 
