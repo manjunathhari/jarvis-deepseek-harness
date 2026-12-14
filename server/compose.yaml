@@ -111,6 +111,10 @@ services:
       JARVIS_QUALITY_LOOP: ${JARVIS_QUALITY_LOOP:-1}
       # Dan's and the helpers' working rules (docs/how-to-work.md): ids that are on, 0 none, 1 all.
       JARVIS_HOWTOWORK: ${JARVIS_HOWTOWORK:-R1,R3,R13}
+      # Dan's own summariser + tool-result trimming (docs/context-budget.md); 0 turns it off.
+      JARVIS_DAN_COMPACTION: ${JARVIS_DAN_COMPACTION:-1}
+      # Fresh conversation past this many tokens (docs/context-budget.md); 0 turns the reset off.
+      JARVIS_CONTEXT_RESET_TOKENS: ${JARVIS_CONTEXT_RESET_TOKENS:-400000}
       # Date relation tags on the dates todo/reminder/mission_status/recall return (docs/date-tags.md); 0 turns them off.
       JARVIS_DATE_TAGS: ${JARVIS_DATE_TAGS:-1}
       # PubMed Ai, the user's evidence researcher (docs/evidence.md). Off until the token is set.

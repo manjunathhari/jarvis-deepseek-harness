@@ -2,7 +2,7 @@
  * Dan's context budget (docs/context-budget.md): keeps his one long conversation from
  * outgrowing the model.
  *
- * DSH's own compaction (dsh-compaction-basic, tuned in cordis.patch.yml) summarises old
+ * DSH's own compaction (dsh-compaction-basic, mounted for Dan in dan-compaction.ts) summarises old
  * history as the conversation grows. This is the relay's safety net for when that does not
  * happen or fails: before each turn the relay measures the conversation, and past a hard
  * limit (or after the model refuses a request as too long) Dan starts a fresh conversation,
@@ -36,16 +36,17 @@ export function overBudget(tokens: number | undefined, budget: ContextBudget): b
 
 /**
  * A turn that failed because the conversation no longer fits the model: DSH's code for a
- * provider-confirmed overflow, a model switch whose compaction failed, or the provider's
- * own wording when only the message survived.
+ * provider-confirmed overflow, or the provider's own wording when only the message survived.
+ * Not a model switch whose summary failed (MODEL_SWITCH_COMPACTION_FAILED): DSH keeps the
+ * previous model and the history is fine, so that is a failed turn, never a fresh conversation.
  */
 export function isContextOverflow(code: string | undefined, message: string | undefined): boolean {
-  if (code === 'CONTEXT_WINDOW_EXCEEDED' || code === 'MODEL_SWITCH_COMPACTION_FAILED') return true
+  if (code === 'MODEL_SWITCH_COMPACTION_FAILED') return false
+  if (code === 'CONTEXT_WINDOW_EXCEEDED') return true
   const m = message ?? ''
   return /\bmaximum context (?:length|window)\b/i.test(m)
     || /\bcontext[ _-]?(?:length|window)[ _-]?exceeded\b/i.test(m)
     || /\b(?:prompt|input|request) is too long\b/i.test(m)
-    || /\bcontext compaction failed\b/i.test(m)
 }
 
 export interface HandoverLine { who: 'me' | 'dan'; text: string; status?: string }

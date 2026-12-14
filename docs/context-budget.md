@@ -23,7 +23,9 @@ every later request would have failed too.
    DeepSeek route in the profile, the admin chat included.
 2. **Summarise early, trim long tool results first** (`server/relay/src/dan-compaction.ts`,
    policies for `deepseek-official/deepseek-flash` and `deepseek-v4-pro`): start at 25% of the
-   window (~262k tokens), keep the newest ~48k word for word, summary at most 32k tokens. At that
+   window (~262k tokens), keep the newest 5% of the message budget word for word (~50k on the
+   1M window; a ratio, so a smaller window scales down instead of failing), summary at most
+   8,192 tokens. At that
    point the tool-result pruner first cuts any tool result over 8,192 characters to its first
    4,096 and last 1,024 (no model call); if that brings the conversation back under, no summary
    runs. Other models keep DSH's defaults. `JARVIS_DAN_COMPACTION=0` turns both off.
@@ -32,20 +34,31 @@ every later request would have failed too.
    `compaction-basic` and `tool-result-pruner` rows off and mounts them only inside agent presets;
    Dan's session is made by the relay without a preset, so the `compaction-basic` row in the relay
    patch (PR 116) reached nobody, and Dan's conversation was held in check only by layer 3's
-   reset at 400k. The relay now mounts both itself, acting for Dan's agent only (admin-chat
-   agents keep their preset's own). The relay log says `dan compaction on` at start and
-   `dan compaction: checking Dan's conversation` on his first turn, then a line for each summary.
-   Each turn line in the activity log carries `ctxTokens`, the conversation's size when it began.
+   reset at 400k. The relay now mounts both in Dan's own agent setup, the way DSH's presets do:
+   on his agent's scoped context with the two services isolated, so the engine hears only his
+   agent (DSH routes agent events by scope) and each fresh conversation gets its own pair. If a
+   host-wide `compaction` service is live (a `compaction-basic` row added to the live profile),
+   the relay skips its own and logs `dan compaction SKIPPED` loudly, since two engines on one
+   conversation fail each other's summaries.
+
+   Relay log: `dan compaction on` at start, `dan compaction: checking Dan's conversation` on his
+   first step, then for each summary `summarising Dan's conversation`, `summary done in N s`
+   (`FAILED` when it failed; a warning past 60 s) and `folded ~N tokens`. The summary runs inside
+   the turn, so that turn's first word waits for it. Each turn line in the activity log carries
+   `ctxTokens` (size when it began) and, when a summary ran, `compactMs` (time spent on it), so a
+   slow turn from a summary is not mistaken for a slow model.
 3. **The relay's safety net** (`server/relay/src/context-budget.ts`, wired in `index.ts`):
    - Before each turn the relay measures Dan's conversation with DSH's token meter. At
      `JARVIS_CONTEXT_RESET_TOKENS` (default 400,000; `0` turns this check off) Dan starts a
      fresh conversation (`jarvis-main-N+1`) before the request is sent.
-   - If the model still refuses a request as too long (DSH's `CONTEXT_WINDOW_EXCEEDED` or
-     `MODEL_SWITCH_COMPACTION_FAILED`, or the provider's wording), Dan starts a fresh
+   - If the model still refuses a request as too long (DSH's `CONTEXT_WINDOW_EXCEEDED`, or the
+     provider's wording), Dan starts a fresh
      conversation at once. When no tool ran in that reply, the same request is asked again in
      the fresh conversation, so the user simply gets the answer. When a tool already ran, the
      request is not repeated (nothing happens twice): the reply ends with "My memory of our
      conversation was full, so I have started a fresh one. Please ask me that again."
+   - A model switch whose summary failed (`MODEL_SWITCH_COMPACTION_FAILED`) is not an overflow:
+     DSH keeps the previous model and the history, so the turn fails and the conversation stays.
 
 A fresh conversation opens with a short note after the device line: `[fresh conversation]`, why,
 and the last 12 lines of the chat (each cut to 600 characters, failed replies left out), so Dan
@@ -62,9 +75,11 @@ The relay logs each reset (`starting a fresh conversation (jarvis-main-N)`) and 
 |---|---|---|
 | `JARVIS_CONTEXT_RESET_TOKENS` | `400000` | Start a fresh conversation before a turn at this size. `0` = off (overflow recovery stays on). |
 | `llm-deepseek.maxTokens` (relay patch) | `32768` | Longest DeepSeek reply; the room reserved in the window. |
-| `JARVIS_DAN_COMPACTION` | on | `0` turns off the summary and trimming for Dan's conversation (dan-compaction.ts). |
-| summary policy (dan-compaction.ts) | 25% / 48k / 32k | When DeepSeek conversations are summarised, how much stays verbatim, summary size. |
+| `JARVIS_DAN_COMPACTION` | `1` | `0` turns off the summary and trimming for Dan's conversation (dan-compaction.ts). |
+| summary policy (dan-compaction.ts) | 25% / 5% / 8,192 | When DeepSeek conversations are summarised, how much stays verbatim, summary size. |
 | pruner (dan-compaction.ts) | 8,192 / 4,096 / 1,024 | Tool results over 8,192 characters keep their first 4,096 and last 1,024, at the summary point. |
 
 A `- id: llm-deepseek` row in the live profile's `cordis.patch.yml` (written by the admin screen)
-overrides the reply cap. Dan's summary and pruner settings are in code, not a patch row.
+overrides the reply cap. Dan's summary and pruner settings are in code, not a patch row. Both
+env settings are passed by `server/compose.yaml`; a value set in the Hostinger project
+environment reaches the container only through that row.
