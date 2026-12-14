@@ -270,7 +270,7 @@ const short = (s: string, n = 120) => { const t = s.replace(/\s+/g, ' ').trim();
 
 /** Tools that are about the loop or Dan's own logs: never the fix a correction points to. */
 const NOT_A_FIX = new Set([
-  'adversary_candidates', 'adversary_propose', 'adversary_report', 'run_eval', 'eval_cases', 'eval_export', 'dan_activity', 'dan_turns', 'errors_report', 'errors_summary', 'ledger_read',
+  'adversary_candidates', 'adversary_propose', 'adversary_report', 'run_eval', 'eval_cases', 'eval_export', 'dan_activity', 'dan_turns', 'errors_report', 'errors_summary', 'ledger_read', 'work_rates',
   // Display only: they "work" in a correction's turn without being what fixed the answer.
   'open_window', 'open_artifact', 'browse_show',
 ])
