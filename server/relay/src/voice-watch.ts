@@ -4,9 +4,10 @@
  *
  *   - voice.turns, a health check: the voice service up or down, the live detector and its
  *     settings, and the turns heard since it started.
- *   - voice.turn.cutoff, one info class in the error book: a turn that ended at low confidence
- *     (SAVA's P(turn) below the threshold), or the user speaking again within 1 s of a turn
- *     ending. One entry per turn at most. Numbers only: never text, audio or transcripts.
+ *   - voice.turn.cutoff, one info class in the error book (rule v2): a turn that ended at low
+ *     confidence (SAVA's P(turn) at or above 0.6 and below the threshold), or the user speaking
+ *     again within 1.5 s of a turn ending — never a turn the hold ran out on after a long
+ *     silence. One entry per turn at most. Numbers only: never text, audio or transcripts.
  *   - a daily aggregate for the night's report: turns heard, median P(turn), cut-offs, turns that
  *     fell back to classic, and the longest wait before Dan's turn began.
  *
@@ -20,8 +21,12 @@
 import { cleanRecords, type TurnRecord, type TurnsReport } from './voice-turns.ts'
 
 /** A new turn that began this soon after the last one ended (same device) counts as a cut-off. */
-export const SPOKE_AGAIN_MS = 1000
+export const SPOKE_AGAIN_MS = 1500
 export const CUTOFF_KIND = 'voice.turn.cutoff'
+/** A SAVA turn ended at this confidence or above is a plausible cut-off; below it the alarm is quiet. */
+export const CUTOFF_FLOOR = 0.6
+/** v1 = below the threshold / within 1 s; v2 adds the floor and the hold-ran-out exclusion. */
+export const CUTOFF_RULE_VERSION = '2'
 /** At most this many P(turn) values are kept for the day's median. */
 const MAX_DAY_VALUES = 5000
 const MAX_BOOKED = 400
@@ -110,6 +115,7 @@ function cutoffEntry(startedAt: number, r: Rec, reason: 'low-confidence' | 'spok
     reason, detector: r.detector ?? 'unknown', turn: r.turn, speechMs: r.speechMs, quietMs: r.quietMs, device: r.device,
     ...(threshold === undefined ? {} : { threshold }),
     ...(gapMs === undefined ? {} : { gapMs }),
+    ruleVersion: CUTOFF_RULE_VERSION,
   }
   return {
     id: `voice-${startedAt}-${r.seq}`,
@@ -194,12 +200,13 @@ export class VoiceWatch {
       if (r.quietMs !== null) this.day.longestWaitMs = Math.max(this.day.longestWaitMs, r.quietMs)
       // The user spoke again soon after the last turn ended: that one was cut short.
       const prev = this.lastHeard.get(r.device)
-      if (prev !== undefined && r.speechMs !== null) {
+      // A turn the hold ran out on after a long silence (SAVA `why: 'silence'`) is not a cut-off.
+      if (prev !== undefined && r.speechMs !== null && !(prev.detector === 'sava' && prev.why === 'silence')) {
         const began = r.at - r.speechMs - (r.quietMs ?? 0)
         const gap = Math.round(began - prev.at)
         if (gap < SPOKE_AGAIN_MS) book(prev, 'spoke-again', Math.max(0, gap))
       }
-      if (r.detector === 'sava' && r.turn !== null && threshold !== undefined && r.turn < threshold) book(r, 'low-confidence')
+      if (r.detector === 'sava' && r.why !== 'silence' && r.turn !== null && threshold !== undefined && r.turn >= CUTOFF_FLOOR && r.turn < threshold) book(r, 'low-confidence')
       this.lastHeard.set(r.device, r)
     }
     if (entries.length > 0) this.opts.book?.(entries)
