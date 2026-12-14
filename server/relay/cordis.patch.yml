@@ -20,23 +20,10 @@
   config:
     maxTokens: 32768
 
-# Summarise old history much earlier than DSH's default (80% of 1M, ~727k tokens with the
-# reserve): at ~262k tokens, keeping the newest ~48k word for word. A smaller summary request
-# is far more likely to succeed, and every turn stays cheaper and faster. The relay starts a
-# fresh conversation at 400k (JARVIS_CONTEXT_RESET_TOKENS) if this ever does not keep up.
-- id: compaction-basic
-  config:
-    modelPolicies:
-      - provider: deepseek-official
-        model: deepseek-flash
-        thresholdRatio: 0.25
-        retainTokens: 48000
-        maxTokens: 32768
-      - provider: deepseek-official
-        model: deepseek-v4-pro
-        thresholdRatio: 0.25
-        retainTokens: 48000
-        maxTokens: 32768
+# Summaries and tool-result trimming for Dan's conversation are mounted by the relay itself
+# (src/dan-compaction.ts): dsh-web-app turns the host compaction rows off and mounts them only
+# inside agent presets, which Dan's session does not use, so a `compaction-basic` row here never
+# reached him (found 13 Dec 2026).
 
 - insert:
     - id: jarvis-relay
