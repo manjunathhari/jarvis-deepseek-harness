@@ -36,7 +36,7 @@ async function stand(p, mode) {
       event: { listen: async (n, f) => { (listeners[n] ||= []).push(f); return () => {}; } },
       window: { getCurrentWindow: () => new Proxy({}, { get: () => async () => {} }) },
     };
-  }, { mode, content: 'Paste this into the admin chat:\n\nReview PR 181 (notes kept).' });
+  }, { mode, content: 'Paste this into the admin chat:\n\nReview PR 188 (notes kept).' });
 }
 
 for (const [file, viewport, label, mode] of [['phone.html', { width: 412, height: 892 }, 'phone', 'max'], ['orb.html', { width: 1280, height: 860 }, 'pc', 'max']]) {
@@ -78,7 +78,7 @@ for (const [file, viewport, label, mode] of [['phone.html', { width: 412, height
   if (shots) await p.screenshot({ path: `${shots}/pc-note-window.png` });
   await p.click('#copy');
   await p.waitForTimeout(100);
-  assert.deepEqual(await p.evaluate(() => window.__copied), ['Paste this into the admin chat:\n\nReview PR 181 (notes kept).']);
+  assert.deepEqual(await p.evaluate(() => window.__copied), ['Paste this into the admin chat:\n\nReview PR 188 (notes kept).']);
   assert.equal(await p.getAttribute('#copy', 'title'), 'Copied');
   if (shots) await p.screenshot({ path: `${shots}/pc-note-copied.png` });
   assert.deepEqual(errors, []);
