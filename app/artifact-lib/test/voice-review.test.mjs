@@ -53,6 +53,7 @@ async function openVoice({ waitSound = 'words', gate = false } = {}) {
   page.on('pageerror', e => errors.push(e.message))
   await page.addInitScript(({ waitSound, gate }) => {
     localStorage.setItem('jarvis.voice', 'on')
+    window.__danLinesAfterMs = 300   // Dan's sleep lines: made once the voice is idle (20 s in the app)
     if (waitSound) localStorage.setItem('dan.waitSound', waitSound)
     window.__calls = []
     let channel = null

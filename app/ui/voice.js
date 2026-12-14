@@ -130,7 +130,7 @@
         if (ptt.held) openGate(true);
         if (!f.hearing) showHeard('I can speak, but my hearing is off on the server.', 'error');
         prepareFillers();
-        prepareLines();
+        prepareLinesSoon();
         break;
       case 'speech.start':
         check.speech++;
@@ -382,8 +382,19 @@
     roomDone();
   }
   // Dan's two sleep lines, made once per run while the link is up and kept on the device.
-  function prepareLines() {
-    for (const kind of ['sleep', 'wake']) if (!lineBufs[kind]) control({ type: 'speak', id: `line-${kind}`, text: Sleep.LINES[kind] });
+  // Only when the voice service is idle (it makes one piece at a time): asked for at once they
+  // would queue ahead of the first reply and delay Dan's first word. Until they are made, a
+  // sleep asks for its line on the spot, and a wake with no network has no line.
+  const LINES_AFTER_MS = window.__danLinesAfterMs ?? 20_000;
+  let linesTimer = null;
+  function prepareLinesSoon() {
+    clearTimeout(linesTimer);
+    linesTimer = setTimeout(() => {
+      linesTimer = null;
+      if (!linked) return;
+      if ((turn && !turn.ended) || isSpeaking() || awaitingReply || pending.size) { prepareLinesSoon(); return; }
+      for (const kind of ['sleep', 'wake']) if (!lineBufs[kind]) control({ type: 'speak', id: `line-${kind}`, text: Sleep.LINES[kind] });
+    }, LINES_AFTER_MS);
   }
   function playLine(kind) {
     const buf = lineBufs[kind];

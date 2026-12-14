@@ -32,7 +32,9 @@ Dan still speaks replies while asleep (e.g. to a typed message): asleep means "n
 - Phone: the orb dims and slows (activity `asleep`), the mic button shows a moon, and the line
   under the orb says "Asleep since 19:20 (until 19:30). Tap the mic to wake me."
 - Dan's two lines, "Going to sleep. Tap the microphone to wake me." and "I'm listening.", are
-  made once per run while the link is up and kept on the device, so waking needs no network.
+  made once per run, when the voice service has been idle for 20 s (asked for at once they
+  queued ahead of the first reply and delayed Dan's first word), and kept on the device, so
+  waking needs no network. Before then a sleep asks for its line on the spot.
   When Dan's tool did it, his own one-line reply is the line and the device adds none.
 
 ## Server side
