@@ -26,7 +26,8 @@ Answers are short lines `name (Kind) path:start-end, call at N`: open just those
 When to use it:
 1. **Discussing**: after the notes' recipe names the files, ask `impact` on them to see
    what else the change reaches. Put what you find in the plan's Files and Risks.
-2. **Building**: your brief already holds the impact of the plan's files (the worker asked).
+2. **Building**: your brief already holds the impact of the plan's files and the map's view of
+   the code the plan copies (what it holds, who imports it, its tests); the worker asked.
    Before changing a function's signature or behaviour: `callers` and `tests`.
 3. **Before the receipt**: `changes`; cover what it calls untested or say why not.
 

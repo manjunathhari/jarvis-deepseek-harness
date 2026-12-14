@@ -39,7 +39,7 @@ import {
 } from './rules.js'
 import { cgroupUse } from './cgroup.js'
 import { warm, type WarmResult } from './warm.js'
-import { askMap, CodeMap, countCall, countsLine, defaultReader, emptyCounts, emptyMapStats, MAP_ASKS, MAP_BIN, MAP_DIR, mapEnv, mapRefusal, mapStatusLine, planFiles, REAL_BIN, type MapResult, type MapStats, type WorkCounts } from './codemap.js'
+import { askMap, CodeMap, countCall, countsLine, defaultReader, emptyCounts, emptyMapStats, MAP_ASKS, MAP_BIN, MAP_DIR, mapEnv, mapRefusal, mapStatusLine, planFiles, planModels, REAL_BIN, testsBeside, type MapResult, type MapStats, type WorkCounts } from './codemap.js'
 import { addCmd, addHelper, addRun, describeCall, emptyBoard, failureOf, helperAction, helperDone, helpersReceipt, renameHelper, tailLines, todosFrom, type Board } from './board.js'
 import { checksToRun, fixBrief, MAX_CHECKS, receiptSection, sameCheck, time as secs, verdict, type CheckRun } from './verify.js'
 
@@ -256,7 +256,7 @@ export function apply(ctx: Context): void {
     if (j.plugin) return '\n\nThere is no code map for this question: it would not cover .jeeves-plugin/. Read and grep the plugin.'
     const r = mapDone.get(j.id)
     if (r === undefined) return '\n\nThe code map is still being built (about half a minute): grep meanwhile, then ask it.'
-    if (r.ok && !codeMap.isBehind(repoOf(j.id))) return '\n\nThe code map is ready: ask code_map (impact, callers, tests, search...) before you read or grep to find your way.'
+    if (r.ok && !codeMap.isBehind(repoOf(j.id))) return '\n\nThe code map is ready: ask code_map (impact, callers, tests, search...) when you need to find where something lives or what a change touches.'
     return `\n\nThe code map could not be brought up to date${!r.ok && r.error ? ` (${r.error})` : ''}: it may miss recent changes, so trust the files over it.`
   }
   /** Waits (at most maxMs) for the job's first map build, so a brief can say the map is ready. */
@@ -288,7 +288,36 @@ export function apply(ctx: Context): void {
     stats.brief = r === undefined ? `no map answer (it took over ${Math.round(capMs / 1000)} s)` : r.ok ? `the map's impact of ${files.length} plan file${files.length === 1 ? '' : 's'} was included (${(r.ms / 1000).toFixed(1)} s)` : `no map answer (${r.text.slice(0, 80)})`
     if (!r?.ok) return ''
     const behind = codeMap.isBehind(repo) ? ' The map is behind the latest edit, so trust the files where they differ.' : ''
-    return `\n\nFrom the code map (the worker asked it: impact of the plan's files ${files.join(', ')}).${behind} Open just these lines; ask code_map for more (callers, tests, search):\n${r.text.slice(0, 4000)}`
+    const models = await modelView(j, repo, plan, files, Math.max(5_000, capMs - r.ms))
+    return `\n\nFrom the code map (the worker asked it: impact of the plan's files ${files.join(', ')}).${behind} Open just these lines; ask code_map for more (callers, tests, search):\n${r.text.slice(0, 4000)}${models}`
+  }
+  /**
+   * The code the plan copies, pushed into the brief too: what the model file holds, who imports it
+   * (where it is wired in) and the test beside it. Two receipts showed Alfred seldom asks the map
+   * himself, while the pushed answer was used every time, so the worker asks for him.
+   */
+  async function modelView(j: Job, repo: string, plan: string, changing: string[], capMs: number): Promise<string> {
+    let tracked: string[]
+    try { tracked = (await run('git', ['-C', repo, 'ls-files'], { maxBuffer: 16 << 20 })).stdout.split('\n').filter(Boolean) } catch { return '' }
+    const models = planModels(plan, tracked, changing)
+    if (models.length === 0) return ''
+    const t0 = Date.now()
+    const parts: string[] = []
+    for (const m of models) {
+      const left = capMs - (Date.now() - t0)
+      if (left < 2_000) break
+      const [file, imp] = await Promise.all([askMap(mapReader, repo, 'file', m, left), askMap(mapReader, repo, 'importers', m, left)])
+      const tests = testsBeside(m, tracked)
+      const lines = [`${m}${tests.length ? ` (tests beside it: ${tests.join(', ')})` : ''}`]
+      if (file.ok) lines.push(file.text.slice(0, 1500))
+      if (imp.ok) lines.push(`Imported by:\n${imp.text.slice(0, 800)}`)
+      parts.push(lines.join('\n'))
+    }
+    const ms = Date.now() - t0
+    audit(j.id, { event: 'map', what: 'plan-models', ok: parts.length > 0, ms, files: parts.length })
+    const stats = j.mapStats ??= emptyMapStats()
+    if (parts.length > 0) stats.brief = `${stats.brief ?? ''}; the code it copies (${models.slice(0, parts.length).join(', ')})`
+    return parts.length === 0 ? '' : `\n\nThe code the plan copies, from the map (the worker asked: what each file holds and who imports it):\n${parts.join('\n\n').slice(0, 4000)}`
   }
   function setupOf(j: Job): Promise<WarmResult | undefined> {
     let p = setups.get(j.id)
