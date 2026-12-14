@@ -10,7 +10,8 @@ const win = (id, process, title, area = 100) => ({ id, process, title, focused: 
 test('the app list: known names only, never a custom entry', () => {
   assert.deepEqual(apps.map(a => a.name), ['Notepad', 'Calculator', 'Paint'])
   assert.deepEqual(p.pcApps(' notepad , Outlook, Notepad ').map(a => a.name), ['Notepad'], 'unknown names and repeats are dropped')
-  assert.deepEqual(p.pcApps('WordPad').map(a => a.name), ['WordPad'])
+  assert.deepEqual(p.pcApps('WordPad').map(a => a.name), apps.map(a => a.name), 'WordPad is not on the PC\'s list (it lives outside Windows\' trusted folders)')
+  assert.deepEqual(p.pcApps('paint').map(a => a.name), ['Paint'])
   assert.deepEqual(p.pcApps('Sumatra=SumatraPDF:sumatrapdf.exe').map(a => a.name), apps.map(a => a.name), 'the PC only knows its own table')
   assert.deepEqual(p.pcApps('Shell=cmd:cmd.exe').map(a => a.name), apps.map(a => a.name), 'a shell never gets on the list')
   assert.equal(p.appOfProcess('NOTEPAD.EXE', apps)?.name, 'Notepad')
@@ -37,12 +38,13 @@ test('dialogs: a titled picker, or any window of an app that is not its largest'
   const d = p.dialogIds([win('w-1', 'notepad.exe', '*Untitled - Notepad', 400_000), win('w-3', 'notepad.exe', 'Notepad', 50_000), win('w-4', 'mspaint.exe', 'Save As', 9e9), win('w-5', 'calc.exe', 'Calculator', 1)])
   assert.deepEqual([...d].sort(), ['w-3', 'w-4'])
   // Other languages' pickers and prompts.
-  for (const t of ['Speichern unter', 'Öffnen', 'Enregistrer sous', 'Ouvrir', 'Guardar como', 'Salva con nome', 'Opslaan als', 'Drucken']) {
+  for (const t of ['Speichern unter', 'Öffnen', 'Enregistrer sous', 'Ouvrir', 'Guardar como', 'Salva con nome', 'Opslaan als', 'Drucken', 'Сохранить как', 'Zapisz jako', 'Farklı Kaydet', '另存为', '名前を付けて保存', '다른 이름으로 저장']) {
     assert.ok(p.dialogIds([win('w-9', 'notepad.exe', t, 9e9)]).has('w-9'), t)
   }
   assert.ok(!p.dialogIds([win('w-9', 'notepad.exe', 'Openings.txt - Notepad', 9e9)]).has('w-9'), 'a word boundary, not a prefix')
   // A picker drawn inside the main window: the snapshot's top element is a dialog.
   assert.equal(p.isDialogSnapshot(p.parseSnapshot({ elements: [{ d: 0, role: 'dialog', name: 'Ouvrir' }] })), true)
+  assert.equal(p.isDialogSnapshot(p.parseSnapshot({ elements: [...notepadElements('s1'), { d: 2, role: 'dialog', name: 'x' }] })), true, 'behind wrapper elements too')
   assert.equal(p.isDialogSnapshot(p.parseSnapshot({ elements: notepadElements('s1') })), false)
 })
 
@@ -77,6 +79,11 @@ test('cards inside a session: dialogs, password fields, risky names', () => {
   assert.match(p.actionCardReason('click', f('Close'), none), /can save/)
   assert.equal(p.actionCardReason('click', f('Format', 'menuitem'), none), undefined)
   for (const n of ['Paste', 'Paste Special', 'Clear', 'Select Folder']) assert.ok(p.actionCardReason('click', f(n, 'menuitem'), none), n)
+  // The same words on a German, French, Spanish, Russian, Chinese or Japanese Windows, with access-key marks.
+  for (const n of ['Einfügen', '&Speichern', 'Öffnen', 'Schließen', 'Nicht speichern', 'Coller', 'Enregistrer sous…', 'Fermer', 'Pegar', 'Guardar', 'Вставить', 'Сохранить', '粘贴(&P)', '保存(S)', '貼り付け', '是']) {
+    assert.ok(p.actionCardReason('click', f(n, 'menuitem'), none), n)
+  }
+  for (const n of ['Format', 'Bearbeiten', 'Ansicht', 'Édition', 'Zoom', 'Ln 1, Col 1', '是否']) assert.equal(p.actionCardReason('click', f(n, 'menuitem'), none), undefined, n)
   assert.match(p.actionCardReason('type', f('PIN', 'textfield', ['protected']), none), /password/)
   assert.match(p.actionCardReason('click', f('Cancel', 'button', [], 'w-3'), new Set(['w-3'])), /dialog/)
 })

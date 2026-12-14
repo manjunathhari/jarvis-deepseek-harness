@@ -55,7 +55,6 @@ export const KNOWN_PC_APPS: readonly PcApp[] = [
   { name: 'Notepad', launch: 'notepad', processes: ['notepad.exe'] },
   { name: 'Calculator', launch: 'calc', processes: ['calculatorapp.exe', 'calc.exe', 'win32calc.exe'] },
   { name: 'Paint', launch: 'mspaint', processes: ['mspaint.exe'] },
-  { name: 'WordPad', launch: 'write', processes: ['wordpad.exe'] },
 ]
 
 /** Apps Dan may use in phase 1. JARVIS_PC_APPS (known names only) replaces the list. */
@@ -81,11 +80,36 @@ export const PC_HIDDEN_PROCESSES = [
 const HIDDEN = new Set<string>(PC_HIDDEN_PROCESSES)
 
 /**
- * Window titles of dialogs where every action asks first (file pickers, confirmations), in English
- * and the common European languages. Titles are only one sign: a smaller second window of the app
- * and a snapshot whose top element is a dialog count too (dialogIds, isDialogSnapshot).
+ * Words are compared as Unicode tokens, not with `\b` (which is ASCII-only in JavaScript, so
+ * "Öffnen" or "Schließen" would never match). Scripts without spaces (Chinese, Japanese, Korean)
+ * are compared by containment for terms of two or more characters, and only whole for one.
  */
-const DIALOG_TITLES = new RegExp('^(' + [
+const tokens = (s: string): string[] => s.normalize('NFC').toLowerCase().replace(/[’`]/g, "'").split(/[^\p{L}\p{N}']+/u).filter(Boolean)
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+
+/** A compiled list of terms: does a text contain one (or, anchored, start with one)? */
+function terms(list: readonly string[]): (text: string, anchored?: boolean) => boolean {
+  const spaced = list.filter(t => !CJK.test(t)).map(tokens).filter(t => t.length > 0)
+  const cjk = list.filter(t => CJK.test(t)).map(t => t.normalize('NFC').replace(/\s+/g, ''))
+  return (text, anchored = false) => {
+    const words = tokens(text)
+    const hit = spaced.some(t => {
+      const last = anchored ? 0 : words.length - t.length
+      for (let i = 0; i <= last; i++) if (t.every((w, k) => words[i + k] === w)) return true
+      return false
+    })
+    if (hit) return true
+    const flat = text.normalize('NFC').replace(/\s+/g, '').replace(/[&_]/g, '')
+    return cjk.some(t => (t.length === 1 ? flat === t : anchored ? flat.startsWith(t) : flat.includes(t)))
+  }
+}
+
+/**
+ * Window titles of dialogs where every action asks first (file pickers, confirmations), in the
+ * Windows display languages Dan expects. Titles are only one sign: a smaller second window of the
+ * app and a snapshot with a dialog near its top count too (dialogIds, isDialogSnapshot).
+ */
+const DIALOG_TITLE = terms([
   'save', 'save as', 'open', 'browse', 'select', 'choose', 'print', 'page setup', 'replace', 'confirm', 'delete', 'warning',
   'security', 'user account control', 'properties', 'options', 'settings', 'export', 'import', 'upload', 'download', 'font',
   // German, French, Spanish, Italian, Dutch, Portuguese
@@ -95,10 +119,51 @@ const DIALOG_TITLES = new RegExp('^(' + [
   'salva', 'salva con nome', 'apri', 'stampa', 'sostituisci', 'elimina', 'sfoglia', 'carattere',
   'opslaan', 'opslaan als', 'openen', 'afdrukken', 'vervangen', 'verwijderen', 'bladeren', 'lettertype',
   'salvar', 'salvar como', 'substituir', 'excluir',
-].join('|') + ')(\\b|$)', 'iu')
+  // Russian, Polish, Turkish
+  'сохранить', 'сохранить как', 'сохранение', 'открыть', 'открытие', 'печать', 'заменить', 'шрифт', 'обзор',
+  'zapisz', 'zapisz jako', 'zapisywanie', 'otwórz', 'otwieranie', 'drukuj', 'drukowanie', 'zamień', 'czcionka',
+  'kaydet', 'farklı kaydet', 'aç', 'yazdır', 'değiştir', 'yazı tipi',
+  // Chinese (simplified, traditional), Japanese, Korean
+  '另存为', '打开', '保存', '打印', '替换', '字体', '浏览', '另存新檔', '開啟', '儲存', '列印', '取代',
+  '名前を付けて保存', '開く', '印刷', '置換', 'フォント', '参照',
+  '다른 이름으로 저장', '열기', '저장', '인쇄', '바꾸기', '글꼴',
+])
 
-/** Element names whose click always asks first. */
-const RISKY_NAME = /\b(paste|paste special|clear|select folder|send|buy|pay|purchase|order|checkout|delete|remove|erase|clear all|sign ?in|log ?in|sign ?out|log ?out|submit|install|uninstall|update|allow|confirm|accept|agree|ok|yes|save|save as|open|browse|upload|download|share|publish|post|print|format (?:disk|drive)|reset|empty|discard|don'?t save|replace|overwrite|run|exit|close|quit|move to|copy to|rename)\b/i
+/** Element names whose click always asks first: English, then the same words in the languages above. */
+const RISKY_EN = /\b(paste|paste special|clear|select folder|send|buy|pay|purchase|order|checkout|delete|remove|erase|clear all|sign ?in|log ?in|sign ?out|log ?out|submit|install|uninstall|update|allow|confirm|accept|agree|ok|yes|save|save as|open|browse|upload|download|share|publish|post|print|format (?:disk|drive)|reset|empty|discard|don'?t save|replace|overwrite|run|exit|close|quit|move to|copy to|rename)\b/i
+const RISKY_WORD = terms([
+  // German
+  'einfügen', 'inhalte einfügen', 'speichern', 'speichern unter', 'öffnen', 'löschen', 'entfernen', 'schließen', 'beenden', 'ja',
+  'drucken', 'ersetzen', 'senden', 'nicht speichern', 'leeren', 'installieren', 'anmelden', 'abmelden', 'bestätigen', 'akzeptieren',
+  'verwerfen', 'überschreiben', 'umbenennen', 'zulassen', 'hochladen', 'herunterladen', 'teilen', 'veröffentlichen', 'zurücksetzen', 'ausführen', 'durchsuchen',
+  // French
+  'coller', 'collage spécial', 'enregistrer', 'enregistrer sous', 'ouvrir', 'supprimer', 'effacer', 'fermer', 'quitter', 'oui',
+  'imprimer', 'remplacer', 'envoyer', 'ne pas enregistrer', 'installer', 'se connecter', 'connexion', 'déconnexion', 'confirmer', 'accepter',
+  'écraser', 'renommer', 'autoriser', 'télécharger', 'partager', 'publier', 'réinitialiser', 'exécuter', 'parcourir',
+  // Spanish
+  'pegar', 'pegado especial', 'guardar', 'guardar como', 'abrir', 'eliminar', 'borrar', 'cerrar', 'salir', 'sí', 'imprimir',
+  'reemplazar', 'enviar', 'no guardar', 'instalar', 'iniciar sesión', 'cerrar sesión', 'confirmar', 'aceptar', 'descartar',
+  'sobrescribir', 'cambiar nombre', 'permitir', 'subir', 'descargar', 'compartir', 'publicar', 'restablecer', 'ejecutar', 'examinar',
+  // Italian
+  'incolla', 'incolla speciale', 'salva', 'salva con nome', 'apri', 'elimina', 'cancella', 'chiudi', 'esci', 'sì', 'stampa',
+  'sostituisci', 'invia', 'non salvare', 'installa', 'accedi', 'conferma', 'accetta', 'scarta', 'sovrascrivi', 'rinomina',
+  'consenti', 'carica', 'scarica', 'condividi', 'pubblica', 'reimposta', 'esegui', 'sfoglia',
+  // Dutch
+  'plakken', 'plakken speciaal', 'opslaan', 'opslaan als', 'openen', 'verwijderen', 'wissen', 'sluiten', 'afsluiten', 'afdrukken',
+  'vervangen', 'verzenden', 'niet opslaan', 'installeren', 'aanmelden', 'afmelden', 'bevestigen', 'accepteren', 'overschrijven',
+  'naam wijzigen', 'toestaan', 'uploaden', 'downloaden', 'delen', 'publiceren', 'uitvoeren', 'bladeren',
+  // Portuguese
+  'colar', 'colar especial', 'salvar', 'salvar como', 'excluir', 'apagar', 'fechar', 'sair', 'sim', 'substituir', 'não salvar',
+  'entrar', 'aceitar', 'renomear', 'carregar', 'baixar', 'compartilhar', 'redefinir', 'executar', 'procurar',
+  // Russian, Polish, Turkish
+  'вставить', 'сохранить', 'сохранить как', 'открыть', 'удалить', 'закрыть', 'выход', 'да', 'печать', 'заменить', 'отправить', 'не сохранять', 'обзор',
+  'wklej', 'zapisz', 'zapisz jako', 'otwórz', 'usuń', 'zamknij', 'tak', 'drukuj', 'zamień', 'wyślij', 'nie zapisuj', 'przeglądaj',
+  'yapıştır', 'kaydet', 'farklı kaydet', 'aç', 'sil', 'kapat', 'evet', 'yazdır', 'değiştir', 'gönder', 'kaydetme', 'gözat',
+  // Chinese, Japanese, Korean
+  '粘贴', '貼上', '保存', '储存', '儲存', '打开', '開啟', '删除', '刪除', '关闭', '關閉', '是', '打印', '列印', '替换', '取代', '发送', '傳送', '不保存', '浏览',
+  '貼り付け', '開く', '削除', '閉じる', 'はい', '印刷', '置換', '送信', '保存しない', '参照',
+  '붙여넣기', '저장', '열기', '삭제', '닫기', '예', '인쇄', '바꾸기', '보내기', '저장 안 함', '찾아보기',
+])
 
 function hiddenProcess(p: string): boolean {
   const x = p.trim().toLowerCase()
@@ -134,6 +199,7 @@ export type PcReply = { ok: true; data: Record<string, unknown> } | { ok: false;
 const PLAIN_ERRORS: Record<string, string> = {
   REFUSED: 'the PC refused that step',
   NOT_THE_APP: 'the program that started is not the expected app, so Dan will not use it',
+  DIALOG: 'a dialog (Save As, Open, a "save changes?" prompt) is open in that window. The PC never lets Dan use dialogs; the user answers it',
   NO_SNAPSHOT: 'the window could not be read',
   ELEMENT_NOT_FOUND: 'that element is not there any more',
   STALE_REF: 'the window changed before the step ran',
@@ -205,9 +271,9 @@ export function parseSnapshot(data: Record<string, unknown>): PcSnapshot {
   return { snapshot: str(data.snapshot, 40), window: str(data.window, 40), process: str(data.app, 64), elements, complete: data.complete !== false, more }
 }
 
-/** A snapshot whose top element is a dialog (a picker or prompt drawn inside the main window, any language). */
+/** A snapshot with a dialog near its top (a picker or prompt drawn inside the main window, any language). */
 export function isDialogSnapshot(snap: PcSnapshot): boolean {
-  return snap.elements.slice(0, 3).some(e => /^(dialog|alert ?dialog)$/i.test(e.role))
+  return snap.elements.some(e => e.depth <= 2 && /^(dialog|alert ?dialog)$/i.test(e.role))
 }
 
 /**
@@ -220,15 +286,15 @@ export function dialogIds(windows: readonly PcWindow[]): Set<string> {
   for (const w of windows) byProcess.set(w.process, [...(byProcess.get(w.process) ?? []), w])
   for (const list of byProcess.values()) {
     const main = list.reduce((a, b) => (b.area > a.area ? b : a))
-    for (const w of list) if (w !== main || DIALOG_TITLES.test(w.title.trim())) out.add(w.id)
+    for (const w of list) if (w !== main || DIALOG_TITLE(w.title, true)) out.add(w.id)
   }
-  for (const w of windows) if (DIALOG_TITLES.test(w.title.trim())) out.add(w.id)
+  for (const w of windows) if (DIALOG_TITLE(w.title, true)) out.add(w.id)
   return out
 }
 
 /** True for a name whose click asks first. */
 export function isRiskyName(name: string): boolean {
-  return RISKY_NAME.test(name)
+  return RISKY_EN.test(name) || RISKY_WORD(name.replace(/[&_]/g, ''))
 }
 
 /** A password field, as UI Automation marks it. */

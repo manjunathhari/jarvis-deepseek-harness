@@ -26,14 +26,19 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::{errlog, log_line, send_frame};
 
+/// A step the PC gives up on if agent-desktop has not answered it by then (the relay gave up at 30 s).
+const STALE_STEP: std::time::Duration = std::time::Duration::from_secs(60);
+
 struct Running {
+    /// Which start this is: an old reader thread never touches a newer process.
+    generation: u64,
     child: Child,
     /// Kills agent-desktop if the app dies (Windows job object); dropped after the child.
     #[cfg(windows)]
     _job: Option<dan_desk::win::KillOnClose>,
     next_id: u64,
-    /// MCP id -> (the brain's requestId, tool, arguments).
-    pending: HashMap<u64, (String, String, Value)>,
+    /// MCP id -> (the brain's requestId, tool, arguments, when it was sent).
+    pending: HashMap<u64, (String, String, Value, std::time::Instant)>,
 }
 
 #[derive(Default)]
@@ -46,6 +51,8 @@ pub struct PcState {
     starting: Mutex<bool>,
     /// What the user wants now: a start that finishes after "off" stops at once.
     want_on: Mutex<bool>,
+    /// Counts starts (see [`Running::generation`]).
+    generation: Mutex<u64>,
 }
 
 fn state(app: &AppHandle) -> State<'_, PcState> {
@@ -103,14 +110,29 @@ pub fn toggle(app: &AppHandle) {
 /// Kill the process (if any), forget what it showed, and tell the brain. Safe to call at any
 /// time. True when it stopped something (so only one caller reports a crash).
 pub fn stop(app: &AppHandle, reason: &str) -> bool {
+    stop_if(app, reason, None)
+}
+
+/// [`stop`], but only the process of this start when `generation` is given (a reader thread
+/// stopping "its" process must never stop a newer one).
+fn stop_if(app: &AppHandle, reason: &str, generation: Option<u64>) -> bool {
     let st = state(app);
-    let taken = st.running.lock().unwrap().take();
+    let taken = {
+        let mut running = st.running.lock().unwrap();
+        if generation.is_some_and(|g| running.as_ref().is_some_and(|r| r.generation != g)) {
+            return false;
+        }
+        running.take()
+    };
+    if taken.is_none() && generation.is_some() {
+        return false;
+    }
     *st.stdin.lock().unwrap() = None;
     st.guard.lock().unwrap().reset();
     let Some(mut r) = taken else { return false };
     let _ = r.child.kill();
     let _ = r.child.wait();
-    for (_, (request_id, _, _)) in r.pending.drain() {
+    for (_, (request_id, _, _, _)) in r.pending.drain() {
         refuse(app, &request_id, &format!("PC control stopped: {reason}"));
     }
     send_frame(app, dan_desk::off_frame(reason));
@@ -151,9 +173,24 @@ pub fn on_call(app: &AppHandle, frame: &Value) {
             drop(running);
             return refuse(app, request_id, "PC control is off on the PC");
         };
+        // A step agent-desktop never answered does not hold a place for ever.
+        let now = std::time::Instant::now();
+        let stale: Vec<u64> = run.pending.iter().filter(|(_, p)| now.duration_since(p.3) > STALE_STEP).map(|(id, _)| *id).collect();
+        let mut gave_up = Vec::new();
+        for id in stale {
+            if let Some(p) = run.pending.remove(&id) {
+                gave_up.push(p.0);
+            }
+        }
         if run.pending.len() >= dan_desk::MAX_IN_FLIGHT {
             drop(running);
+            for r in gave_up {
+                refuse(app, &r, "agent-desktop did not answer that step in time");
+            }
             return refuse(app, request_id, "the PC is busy with earlier steps");
+        }
+        if !gave_up.is_empty() {
+            log_line(app, &format!("PC control: gave up on {} unanswered step(s)", gave_up.len()));
         }
         let checked = {
             let mut guard = st.guard.lock().unwrap();
@@ -174,7 +211,7 @@ pub fn on_call(app: &AppHandle, frame: &Value) {
         run.next_id += 1;
         let id = run.next_id;
         let line = dan_desk::call_line(id, tool, &args);
-        run.pending.insert(id, (request_id.to_string(), tool.to_string(), args));
+        run.pending.insert(id, (request_id.to_string(), tool.to_string(), args, now));
         (id, line)
     };
     let (id, line) = line;
@@ -278,16 +315,35 @@ fn start(app: &AppHandle) -> Result<(), String> {
         let _ = child.kill();
         return Err(format!("agent-desktop said it is {}, not {}", version.unwrap_or_else(|| "unknown".into()), dan_desk::VERSION));
     }
-    state(app).guard.lock().unwrap().reset();
-    *state(app).stdin.lock().unwrap() = Some(stdin);
-    *state(app).running.lock().unwrap() = Some(Running {
-        child,
-        #[cfg(windows)]
-        _job: job,
-        next_id: 0,
-        pending: HashMap::new(),
-    });
-    send_frame(app, dan_desk::on_frame());
+    let generation = {
+        let st = state(app);
+        let mut g = st.generation.lock().unwrap();
+        *g += 1;
+        let n = *g;
+        n
+    };
+    {
+        // One step: publish the process and tell the brain, under the lock stop() takes, so
+        // an "off" can only come after this "on" (and the last frame sent is always true).
+        let st = state(app);
+        let mut running = st.running.lock().unwrap();
+        if !*st.want_on.lock().unwrap() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(());
+        }
+        st.guard.lock().unwrap().reset();
+        *st.stdin.lock().unwrap() = Some(stdin);
+        *running = Some(Running {
+            generation,
+            child,
+            #[cfg(windows)]
+            _job: job,
+            next_id: 0,
+            pending: HashMap::new(),
+        });
+        send_frame(app, dan_desk::on_frame());
+    }
     log_line(app, &format!("PC control on: agent-desktop {} (headless, stdio)", dan_desk::VERSION));
     // The one monitor: answers, one line each, matched to the waiting request and trimmed by
     // the guard. When stdout closes the process has ended (or stop killed it).
@@ -297,20 +353,29 @@ fn start(app: &AppHandle) -> Result<(), String> {
             let Ok(line) = line else { break };
             let Some((id, text, is_error)) = dan_desk::read_answer(&line) else { continue };
             let st = state(&app2);
-            let waiting = st.running.lock().unwrap().as_mut().and_then(|r| r.pending.remove(&id));
-            let Some((request_id, tool, args)) = waiting else { continue };
-            if is_error {
-                refuse(&app2, &request_id, "agent-desktop could not run that step");
-                continue;
+            // Only this start's process: a line from an older one (still draining after an
+            // off and on) never answers, or teaches the guard about, a newer one.
+            let mut running = st.running.lock().unwrap();
+            let Some(run) = running.as_mut().filter(|r| r.generation == generation) else { break };
+            let Some((request_id, tool, args, _)) = run.pending.remove(&id) else { continue };
+            let out = if is_error {
+                None
+            } else {
+                #[cfg(windows)]
+                let trusted = dan_desk::win::trusted_pid;
+                #[cfg(not(windows))]
+                let trusted = |_: u64| false;
+                Some(st.guard.lock().unwrap().answer(&tool, &args, &text, &trusted))
+            };
+            drop(running);
+            match out {
+                None => refuse(&app2, &request_id, "agent-desktop could not run that step"),
+                Some(out) => {
+                    send_frame(&app2, json!({ "v": 1, "type": "pc.result", "requestId": request_id, "ok": true, "text": out }));
+                }
             }
-            #[cfg(windows)]
-            let trusted = dan_desk::win::trusted_pid;
-            #[cfg(not(windows))]
-            let trusted = |_: u64| false;
-            let out = st.guard.lock().unwrap().answer(&tool, &args, &text, &trusted);
-            send_frame(&app2, json!({ "v": 1, "type": "pc.result", "requestId": request_id, "ok": true, "text": out }));
         }
-        if stop(&app2, "agent-desktop stopped") {
+        if stop_if(&app2, "agent-desktop stopped", Some(generation)) {
             errlog::record(&app2, "error", "pc-control-exit", "agent-desktop stopped", None);
             tell(&app2, "PC control stopped: agent-desktop closed. Turn it on again from the orb's menu.");
         }

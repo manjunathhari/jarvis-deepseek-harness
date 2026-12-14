@@ -117,6 +117,8 @@ export class PcHands {
   private async call(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<PcReply> {
     const link = this.link
     if (link === undefined) return { ok: false, code: 'OFF', message: 'PC control is off' }
+    // A stopped reply sends nothing more to the PC.
+    if (signal?.aborted === true) return { ok: false, code: 'STOPPED', message: 'the reply was stopped, so nothing more was sent' }
     try {
       const r = await link.call(tool, args, signal)
       // A failure is a failure, whatever text came with it.
@@ -134,11 +136,15 @@ export class PcHands {
   }
 
   /** The PC's windows of the given apps (all allowed apps when none given). */
+  /** Dialogs of the allowed apps the PC left out of the last list (it never shows them). */
+  private dialogsOpen = 0
+
   private async windows(apps: readonly PcApp[], signal?: AbortSignal): Promise<{ all?: PcWindow[]; mine?: PcWindow[]; hidden?: number; fail?: PcAnswer }> {
     const r = await this.call('desktop_list_windows', {}, signal)
     if (!r.ok) return { fail: { ok: false, message: `Could not list the PC's windows: ${r.message}` } }
     const all = parseWindows(r.data)
     const hidden = typeof r.data.other === 'number' ? r.data.other : 0
+    this.dialogsOpen = typeof r.data.dialogs === 'number' && r.data.dialogs > 0 ? Math.floor(r.data.dialogs) : 0
     const mine = all.filter(w => appOfProcess(w.process, apps) !== undefined)
     return { all, mine, hidden }
   }
@@ -150,26 +156,32 @@ export class PcHands {
   }
 
   /** Snapshots of the windows of these apps: dialogs first, then the rest, at most MAX_WINDOWS. */
-  private async views(apps: readonly PcApp[], signal?: AbortSignal): Promise<{ views?: View[]; dialogs?: Set<string>; all?: PcWindow[]; hidden?: number; fail?: PcAnswer }> {
+  private async views(apps: readonly PcApp[], signal?: AbortSignal): Promise<{ views?: View[]; dialogs?: Set<string>; all?: PcWindow[]; hidden?: number; unread?: string[]; fail?: PcAnswer }> {
     const w = await this.windows(apps, signal)
     if (w.fail !== undefined) return { fail: w.fail }
     const dialogs = dialogIds(w.mine!)
     const order = [...w.mine!].filter(x => !x.minimized).sort((a, b) => Number(dialogs.has(b.id)) - Number(dialogs.has(a.id)) || Number(b.focused) - Number(a.focused))
     const views: View[] = []
+    const unread: string[] = []
     for (const window of order.slice(0, MAX_WINDOWS)) {
+      if (signal?.aborted === true) return { fail: { ok: false, message: 'Stopped. Nothing more was done on the PC.' } }
       const s = await this.snapshot(window, signal)
-      if (s.snap === undefined) continue
+      if (s.snap === undefined) { unread.push(s.fail ?? `could not read "${window.title}"`); continue }
       // A picker or prompt drawn inside the window counts as a dialog too, whatever its title.
       if (isDialogSnapshot(s.snap)) dialogs.add(window.id)
       views.push({ window, snap: s.snap })
     }
-    return { views, dialogs, all: w.all!, hidden: w.hidden! }
+    return { views, dialogs, all: w.all!, hidden: w.hidden!, unread }
   }
 
   private describe(views: View[], dialogs: Set<string>, all: PcWindow[], hidden: number, apps: readonly PcApp[], showValues = true): string {
     const parts = views.map(v => describeWindow(v.window, v.snap, appOfProcess(v.window.process, apps)?.name ?? v.window.process, dialogs.has(v.window.id), showValues))
     const shown = new Set(views.map(v => v.window.id))
-    parts.push(describeOthers(all.filter(w => !shown.has(w.id)), this.deps.apps, hidden))
+    // Titles only for the apps this view is about (the session's, or the one asked for).
+    parts.push(describeOthers(all.filter(w => !shown.has(w.id)), apps, hidden))
+    if (this.dialogsOpen > 0) {
+      parts.push(`${this.dialogsOpen === 1 ? 'A dialog is' : `${this.dialogsOpen} dialogs are`} open (Save As, Open or a prompt). Dan cannot see or use dialogs; ask the user to answer ${this.dialogsOpen === 1 ? 'it' : 'them'}.`)
+    }
     return parts.join('\n\n')
   }
 
@@ -211,6 +223,14 @@ export class PcHands {
     return { ok: true, message: `Session open: ${names.join(', ')} for ${mins} min. Use pc_open, then pc_click / pc_type / pc_scroll. Call pc_done when finished.` }
   }
 
+  /** Just before acting: the same session is still open, the PC still attached, the reply not stopped. */
+  private stillOn(s: Session, signal?: AbortSignal): PcAnswer | undefined {
+    if (signal?.aborted === true) return { ok: false, message: 'Stopped. Nothing was done.' }
+    if (this.link === undefined) return { ok: false, message: 'PC control went off. Nothing was done.' }
+    if (this.active() !== s) return { ok: false, message: 'The session ended. Nothing was done.' }
+    return undefined
+  }
+
   private needSession(): Session | PcAnswer {
     const off = this.off()
     if (off !== undefined) return off
@@ -230,6 +250,8 @@ export class PcHands {
     if (before.fail !== undefined) return before.fail
     let how = 'already open'
     if (before.mine!.length === 0) {
+      const gone = this.stillOn(s, signal)
+      if (gone !== undefined) return gone
       const r = await this.call('desktop_launch', { app: target.launch }, signal)
       how = 'launch'
       if (!r.ok) {
@@ -252,7 +274,10 @@ export class PcHands {
   private async target(s: Session, name: string, role: string | undefined, signal?: AbortSignal): Promise<{ found?: Found; dialogs?: Set<string>; fail?: PcAnswer }> {
     const v = await this.views(s.apps, signal)
     if (v.fail !== undefined) return { fail: v.fail }
-    if (v.views!.length === 0) return { fail: { ok: false, message: `None of ${s.apps.map(a => a.name).join(', ')} is open. Use pc_open first.` } }
+    if (v.views!.length === 0) {
+      const why = v.unread!.length > 0 ? `Not done: ${v.unread!.join('; ')}.` : `None of ${s.apps.map(a => a.name).join(', ')} is open. Use pc_open first.`
+      return { fail: { ok: false, message: why } }
+    }
     const r = findElement(v.views!, name, role)
     if (!r.ok) return { fail: { ok: false, message: `Not done: ${r.reason}.` } }
     return { found: r.found, dialogs: v.dialogs! }
@@ -300,6 +325,8 @@ export class PcHands {
       this.deps.audit({ ...base, outcome: 'moved' })
       return { ok: false, message: `${f.el.role} "${f.el.name}" is no longer the one thing by that name in ${f.window.title}. Nothing was clicked.` }
     }
+    const gone = this.stillOn(s, signal)
+    if (gone !== undefined) { this.deps.audit({ ...base, outcome: 'stopped' }); return gone }
     const tool = clickTool(g.el)
     const r = await this.call(tool, { ref_id: g.el.ref! }, signal)
     this.deps.audit({ ...base, how: tool, outcome: r.ok ? 'ok' : `failed:${r.ok ? '' : r.code}`, ms: this.deps.now() - t0 })
@@ -327,6 +354,8 @@ export class PcHands {
       this.deps.audit({ ...base, outcome: 'moved' })
       return { ok: false, message: `"${f.el.name}" is no longer the one field by that name in ${f.window.title}. Nothing was typed.` }
     }
+    const gone = this.stillOn(s, signal)
+    if (gone !== undefined) { this.deps.audit({ ...base, outcome: 'stopped' }); return gone }
     const canInsert = g.el.actions.some(a => a.toLowerCase() === 'typetext')
     const r = replace || !canInsert
       ? await this.call('desktop_set_value', { ref_id: g.el.ref!, value: text }, signal)
@@ -342,6 +371,8 @@ export class PcHands {
     const { found, fail } = await this.target(s, name, undefined, signal)
     if (fail !== undefined) return fail
     const f = found!
+    const gone = this.stillOn(s, signal)
+    if (gone !== undefined) return gone
     const r = await this.call('desktop_scroll', { ref_id: f.el.ref!, direction, amount: Math.min(20, Math.max(1, Math.round(amount))) }, signal)
     this.deps.audit({ tool: 'pc_scroll', window: f.window.title, element: f.el.name, direction, outcome: r.ok ? 'ok' : `failed:${r.ok ? '' : r.code}` })
     if (!r.ok) return { ok: false, message: `Could not scroll "${name}": ${r.message}` }

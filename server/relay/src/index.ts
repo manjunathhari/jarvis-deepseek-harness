@@ -1189,10 +1189,19 @@ export function apply(ctx: Context): void {
       w.resolve({ ok: false, error: `${why}; the last step may or may not have happened` })
     }
   }
+  /** When each recent pc.call was sent (the gate allows 120 a minute; the relay stops at 100 and says so). */
+  const pcSent: number[] = []
+  const PC_CALLS_PER_MINUTE = 100
   const pcLink: PcLink = {
     async call(tool, args, signal) {
+      if (signal?.aborted === true) return { ok: false, error: 'the reply was stopped, so nothing was sent to the PC' }
       const device = [...clients.values()].find(c => isOpen(c) && !c.phone && c.device === pcDevice)
       if (device === undefined) return { ok: false, error: 'the PC is offline' }
+      // Under the gate's own limit, so an over-busy step is told plainly that it was never sent.
+      const now = Date.now()
+      while (pcSent.length > 0 && now - pcSent[0]! > 60_000) pcSent.shift()
+      if (pcSent.length >= PC_CALLS_PER_MINUTE) return { ok: false, error: 'too many PC steps in one minute; this one was not sent. Wait a moment' }
+      pcSent.push(now)
       const requestId = randomUUID()
       const answer = new Promise<{ ok: boolean; text?: string; error?: string }>((resolve) => {
         const done = (a: { ok: boolean; text?: string; error?: string }) => { clearTimeout(timer); signal?.removeEventListener('abort', giveUp); resolve(a) }

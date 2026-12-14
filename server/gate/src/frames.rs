@@ -64,8 +64,9 @@ pub const PC_TOOLS: &[&str] = &[
     "desktop_list_windows", "desktop_snapshot", "desktop_launch", "desktop_click", "desktop_expand", "desktop_collapse",
     "desktop_toggle", "desktop_set_value", "desktop_type", "desktop_scroll",
 ];
-/// Most `pc.call`s the brain may send one PC in a minute (a loop is a bug, not work).
-pub const PC_CALLS_PER_MINUTE: usize = 60;
+/// Most `pc.call`s the brain may send one PC in a minute (a loop is a bug, not work). The relay
+/// stops at 100 and tells Dan the step was not sent; this is the wall behind it.
+pub const PC_CALLS_PER_MINUTE: usize = 120;
 /// Longest answer text from the PC (`pc.result`), inside the 64 KB frame.
 const MAX_PC_TEXT: usize = 60 * 1024;
 

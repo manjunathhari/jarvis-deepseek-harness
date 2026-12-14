@@ -8,7 +8,7 @@
 //! [`Guard::answer`] trims what goes back (`pc.result`).
 //!
 //! The wall, whatever the server asks (a compromised server included):
-//! - only the processes in [`APPS`] (Notepad, Calculator, Paint, WordPad), and only copies
+//! - only the processes in [`APPS`] (Notepad, Calculator, Paint), and only copies
 //!   that live under Windows or the Store's folder: every other window is dropped from every
 //!   list (only counted), so its title and contents never leave the PC;
 //! - only the launch names in [`APPS`], and the program that starts must be one of that
@@ -52,7 +52,6 @@ pub const APPS: &[(&str, &[&str])] = &[
     ("notepad", &["notepad.exe"]),
     ("calc", &["calculatorapp.exe", "calc.exe", "win32calc.exe"]),
     ("mspaint", &["mspaint.exe"]),
-    ("write", &["wordpad.exe"]),
 ];
 
 /// Processes Dan never sees or touches, even if one were added to [`APPS`] by mistake.
@@ -125,15 +124,21 @@ pub fn launch_processes(name: &str) -> Option<&'static [&'static str]> {
     APPS.iter().find(|(n, _)| *n == name).map(|(_, p)| *p)
 }
 
-/// Where a trusted copy of an allowed app lives: Windows itself, or a Store app.
+/// Where a trusted copy of an allowed app lives: directly in the Windows folder, directly in
+/// System32 or SysWOW64 (never a subfolder: some, like Windows\Temp or System32\Tasks, are
+/// writable by any user), or anywhere under the Store's own WindowsApps folder.
 /// A notepad.exe anywhere else (a planted copy found first on PATH or App Paths) is refused.
 pub fn trusted_image_path(path: &str, system_root: &str, program_files: &str) -> bool {
     let p = path.to_ascii_lowercase().replace('/', "\\");
-    let under = |root: &str| {
-        let r = root.trim_end_matches('\\').to_ascii_lowercase();
-        !r.is_empty() && p.starts_with(&format!("{r}\\")) && !p.contains("\\..\\")
-    };
-    under(system_root) || under(&format!("{}\\WindowsApps", program_files.trim_end_matches('\\')))
+    if p.contains("\\..\\") || p.contains("\\.\\") || p[2.min(p.len())..].contains(':') {
+        return false;
+    }
+    let root = |r: &str| r.trim_end_matches('\\').to_ascii_lowercase();
+    let directly_in = |dir: &str| !dir.is_empty() && p.strip_prefix(&format!("{dir}\\")).is_some_and(|rest| !rest.is_empty() && !rest.contains('\\'));
+    let sys = root(system_root);
+    let store = format!("{}\\windowsapps\\", root(program_files));
+    !sys.is_empty() && (directly_in(&sys) || directly_in(&format!("{sys}\\system32")) || directly_in(&format!("{sys}\\syswow64")))
+        || (!root(program_files).is_empty() && p.starts_with(&store))
 }
 
 /// `@<snapshot id>:e<N>` -> the snapshot id.
@@ -153,7 +158,7 @@ pub type TrustPid<'a> = &'a dyn Fn(u64) -> bool;
 /// (id -> process) and the exact refs it sent.
 #[derive(Default)]
 pub struct Guard {
-    windows: HashMap<String, String>,
+    windows: HashMap<String, (String, u64)>,
     refs: HashSet<String>,
 }
 
@@ -254,7 +259,9 @@ impl Guard {
     /// The call is going out: an action uses up every ref shown so far (the server reads the
     /// screen again before the next one, so nothing old can be replayed).
     pub fn sent(&mut self, tool: &str) {
-        if !matches!(tool, "desktop_list_windows" | "desktop_snapshot") {
+        // A new window list, or any action, uses up every ref shown so far: a ref is good only
+        // between the list and snapshot it came from and the next action.
+        if tool != "desktop_snapshot" {
             self.refs.clear();
         }
     }
@@ -278,6 +285,7 @@ impl Guard {
                 self.windows.clear();
                 let mut kept = Vec::new();
                 let mut other = 0;
+                let mut candidates = Vec::new();
                 for w in list {
                     let process = w.get("app_name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
                     let id = w.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -286,7 +294,19 @@ impl Guard {
                         other += 1;
                         continue;
                     }
-                    self.windows.insert(id.clone(), process.clone());
+                    candidates.push((w, process, id, pid.unwrap_or(0)));
+                }
+                // Only each app's main window: dialogs (Save As, Open, Print, "save changes?") are the
+                // way from these apps to the rest of the disk, so the PC never shows them. Per process:
+                // the largest window that is not minimized and not titled like a picker.
+                let mains = main_windows(&candidates.iter().map(|(w, _, id, pid)| (id.as_str(), *pid, w)).collect::<Vec<_>>());
+                let mut dialogs = 0;
+                for (w, process, id, pid) in candidates {
+                    if !mains.contains(&id) {
+                        dialogs += 1;
+                        continue;
+                    }
+                    self.windows.insert(id.clone(), (process.clone(), pid));
                     kept.push(json!({
                         "id": id, "app": process, "title": text_of(w.get("title"), 200),
                         "focused": w.get("is_focused").and_then(Value::as_bool).unwrap_or(false),
@@ -298,7 +318,7 @@ impl Guard {
                         break;
                     }
                 }
-                json!({ "ok": true, "windows": kept, "other": other }).to_string()
+                json!({ "ok": true, "windows": kept, "other": other, "dialogs": dialogs }).to_string()
             }
             "desktop_launch" => {
                 let data = env.get("data").cloned().unwrap_or(Value::Null);
@@ -313,10 +333,18 @@ impl Guard {
             "desktop_snapshot" => {
                 let data = env.get_mut("data").map(Value::take).unwrap_or(Value::Null);
                 let window = args.get("window_id").and_then(Value::as_str).unwrap_or("");
-                let process = self.windows.get(window).cloned().unwrap_or_default();
+                // The window's process is checked again now, not only when it was listed.
+                let process = match self.windows.get(window) {
+                    Some((process, pid)) if trusted(*pid) => process.clone(),
+                    _ => return error("NOT_THE_APP", "that window's program is not a trusted allowed app"),
+                };
                 let snap = data.get("snapshot_id").and_then(Value::as_str).unwrap_or("").to_string();
                 if snap.is_empty() || process.is_empty() {
                     return error("NO_SNAPSHOT", "the snapshot had no id");
+                }
+                // A picker or prompt drawn inside the main window: the same door, refused.
+                if data.get("tree").is_some_and(|t| has_dialog(t, 0)) {
+                    return error("DIALOG", "a dialog is open in that window; the user answers it");
                 }
                 let mut elements = Vec::new();
                 if let Some(tree) = data.get("tree") {
@@ -371,6 +399,68 @@ fn is_secret(node: &Value) -> bool {
 
 /// A snapshot tree as a flat list: depth, role, name, value, ref, actions, states.
 /// Unnamed elements with no ref are left out (their children stay). A password field's value never leaves the PC.
+/// Window titles of pickers and prompts, in the Windows display languages Dan expects.
+/// Compared lowercased, at the start of the title.
+const DIALOG_TITLES: &[&str] = &[
+    "save as", "save", "open", "print", "page setup", "font", "replace", "find", "browse", "select", "choose",
+    "speichern unter", "speichern", "öffnen", "drucken", "schriftart", "ersetzen", "suchen",
+    "enregistrer sous", "enregistrer", "ouvrir", "imprimer", "police", "remplacer", "rechercher",
+    "guardar como", "guardar", "abrir", "imprimir", "fuente", "reemplazar", "buscar",
+    "salva con nome", "salva", "apri", "stampa", "carattere", "sostituisci", "trova",
+    "opslaan als", "opslaan", "openen", "afdrukken", "lettertype", "vervangen", "zoeken",
+    "salvar como", "salvar", "substituir", "localizar",
+    "сохранить как", "сохранение", "открыть", "открытие", "печать", "шрифт", "заменить", "найти",
+    "zapisz jako", "zapisywanie", "otwórz", "otwieranie", "drukuj", "drukowanie", "czcionka", "zamień", "znajdź",
+    "farklı kaydet", "kaydet", "aç", "yazdır", "yazı tipi", "değiştir", "bul",
+    "另存为", "打开", "保存", "打印", "字体", "替换", "查找", "另存新檔", "開啟", "儲存", "列印", "取代", "尋找",
+    "名前を付けて保存", "開く", "印刷", "フォント", "置換", "検索",
+    "다른 이름으로 저장", "열기", "저장", "인쇄", "글꼴", "바꾸기", "찾기",
+];
+
+/// A title that starts with a picker word (as a whole word for letters with spaces).
+pub fn picker_title(title: &str) -> bool {
+    let t = title.trim().to_lowercase();
+    DIALOG_TITLES.iter().any(|d| {
+        t.strip_prefix(d).is_some_and(|rest| rest.is_empty() || !rest.chars().next().is_some_and(char::is_alphanumeric) || !d.is_ascii())
+    })
+}
+
+/// The main window of each process among `(id, pid, window)`: the largest one that is not
+/// minimized and not titled like a picker; if every window of a process is minimized, its largest.
+pub fn main_windows(list: &[(&str, u64, &Value)]) -> HashSet<String> {
+    let area = |w: &Value| w.pointer("/bounds/width").and_then(Value::as_f64).unwrap_or(0.0) * w.pointer("/bounds/height").and_then(Value::as_f64).unwrap_or(0.0);
+    let minimized = |w: &Value| w.get("minimized").and_then(Value::as_bool).unwrap_or(false);
+    let titled = |w: &Value| picker_title(w.get("title").and_then(Value::as_str).unwrap_or(""));
+    let mut best: HashMap<u64, (&str, bool, f64)> = HashMap::new();
+    for (id, pid, w) in list {
+        if titled(w) {
+            continue;
+        }
+        let shown = !minimized(w);
+        let a = area(w);
+        let better = match best.get(pid) {
+            None => true,
+            Some((_, s, b)) => (shown && !*s) || (shown == *s && a > *b),
+        };
+        if better {
+            best.insert(*pid, (*id, shown, a));
+        }
+    }
+    best.values().map(|(id, _, _)| id.to_string()).collect()
+}
+
+/// A dialog in a snapshot tree, near its top.
+fn has_dialog(node: &Value, depth: usize) -> bool {
+    if depth > 3 {
+        return false;
+    }
+    let role = node.get("role").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    if role == "dialog" || role == "alertdialog" || role == "alert dialog" {
+        return true;
+    }
+    node.get("children").and_then(Value::as_array).is_some_and(|c| c.iter().take(200).any(|n| has_dialog(n, depth + 1)))
+}
+
 fn flatten(node: &Value, depth: usize, out: &mut Vec<Value>) {
     if depth > 40 || out.len() >= 2_000 {
         return;
@@ -591,6 +681,12 @@ mod tests {
         assert!(!trusted_image_path("C:\\WindowsEvil\\notepad.exe", root, pf));
         assert!(!trusted_image_path("C:\\Windows\\..\\Users\\notepad.exe", root, pf));
         assert!(!trusted_image_path("C:\\Program Files\\Other\\mspaint.exe", root, pf));
+        // Writable subfolders of Windows are not Windows.
+        assert!(!trusted_image_path("C:\\Windows\\Temp\\notepad.exe", root, pf));
+        assert!(!trusted_image_path("C:\\Windows\\System32\\Tasks\\notepad.exe", root, pf));
+        assert!(!trusted_image_path("C:\\Windows\\System32\\spool\\drivers\\color\\mspaint.exe", root, pf));
+        assert!(!trusted_image_path("C:\\Windows\\System32\\notepad.exe:evil", root, pf));
+        assert!(trusted_image_path("C:\\Windows\\SysWOW64\\notepad.exe", root, pf));
     }
 
     #[test]
@@ -699,6 +795,47 @@ mod tests {
         assert!(g.check("desktop_click", &json!({ "ref_id": "@sB:e13" })).is_ok());
         g.sent("desktop_snapshot");
         assert!(g.check("desktop_click", &json!({ "ref_id": "@sB:e13" })).is_ok(), "reading does not use them up");
+        g.sent("desktop_list_windows");
+        assert!(g.check("desktop_click", &json!({ "ref_id": "@sB:e13" })).is_err(), "a new window list uses them up too");
+    }
+
+    #[test]
+    fn only_each_app_s_main_window_is_shown_never_a_dialog() {
+        let mut g = Guard::new();
+        let yes = |_: u64| true;
+        let list = json!({ "command": "list-windows", "ok": true, "data": [
+            { "app_name": "notepad.exe", "id": "w-1", "pid": 7, "title": "*notes.txt - Notepad", "bounds": { "width": 768.0, "height": 519.0 } },
+            { "app_name": "notepad.exe", "id": "w-2", "pid": 7, "title": "Notepad", "bounds": { "width": 366.0, "height": 141.0 } },
+            { "app_name": "notepad.exe", "id": "w-3", "pid": 7, "title": "Speichern unter", "bounds": { "width": 2000.0, "height": 1500.0 } },
+            { "app_name": "mspaint.exe", "id": "w-4", "pid": 8, "title": "x.png - Paint", "minimized": true, "bounds": { "width": 10.0, "height": 10.0 } },
+            { "app_name": "mspaint.exe", "id": "w-5", "pid": 8, "title": "Open", "bounds": { "width": 900.0, "height": 700.0 } },
+            { "app_name": "notepad.exe", "id": "w-6", "pid": 9, "title": "另存为", "bounds": { "width": 900.0, "height": 700.0 } },
+        ]}).to_string();
+        let out: Value = serde_json::from_str(&g.answer("desktop_list_windows", &json!({}), &list, &yes)).unwrap();
+        let ids: Vec<&str> = out["windows"].as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["w-1", "w-4"], "the small prompt, a bigger localized picker and an Open over a minimized window are left out");
+        assert_eq!(out["dialogs"], 4);
+        for id in ["w-2", "w-3", "w-5", "w-6"] {
+            assert!(g.check("desktop_snapshot", &json!({ "window_id": id })).is_err(), "{id}");
+        }
+        assert!(picker_title("Save As") && picker_title("Öffnen") && picker_title("名前を付けて保存") && !picker_title("Openings.txt - Notepad"));
+        // A picker drawn inside the main window: the snapshot is refused and no ref is kept.
+        let inside = json!({ "command": "snapshot", "ok": true, "data": { "snapshot_id": "sD", "tree": {
+            "role": "window", "name": "notes.txt - Notepad", "children": [
+                { "role": "dialog", "name": "Open", "children": [{ "role": "button", "name": "Open", "ref_id": "@sD:e4", "available_actions": ["Click"] }] }
+            ] } } }).to_string();
+        let out: Value = serde_json::from_str(&g.answer("desktop_snapshot", &json!({ "window_id": "w-1" }), &inside, &yes)).unwrap();
+        assert_eq!(out["error"]["code"], "DIALOG");
+        assert!(g.check("desktop_click", &json!({ "ref_id": "@sD:e4" })).is_err());
+    }
+
+    #[test]
+    fn a_snapshot_checks_the_window_s_program_again() {
+        let mut g = listed();
+        let no = |_: u64| false;
+        let out: Value = serde_json::from_str(&g.answer("desktop_snapshot", &json!({ "window_id": "w-2" }), &snapshot_answer("sZ"), &no)).unwrap();
+        assert_eq!(out["error"]["code"], "NOT_THE_APP", "the pid no longer runs a trusted copy");
+        assert!(g.check("desktop_click", &json!({ "ref_id": "@sZ:e13" })).is_err());
     }
 
     #[test]

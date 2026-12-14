@@ -223,3 +223,44 @@ test('a failed answer is a failure even with text attached', async () => {
   assert.equal(out.ok, false)
   assert.match(out.message, /refused on the PC/)
 })
+
+test('a stopped reply sends nothing more to the PC, and nothing is done after a card it outlived', async () => {
+  const r = rig()
+  await session(r)
+  const ac = new AbortController()
+  ac.abort()
+  const before = r.calls.length
+  const out = await r.hands.click('Edit', undefined, r.ask, ac.signal)
+  assert.equal(out.ok, false)
+  assert.equal(r.calls.length, before, 'not one pc.call after the stop')
+  // Stopped while the card is up: the click never happens.
+  const ac2 = new AbortController()
+  const stopAsk = async (reason) => { r.asked.push(reason); r.hands.endSession('reply stopped'); ac2.abort(); return 'allowed-once' }
+  await session(r)
+  const out2 = await r.hands.click('Close', undefined, stopAsk, ac2.signal)
+  assert.equal(out2.ok, false)
+  assert.ok(!r.calls.some(c => c.tool === 'desktop_click'))
+})
+
+test('a session for one app never names another app\'s windows', async () => {
+  const r = rig({ windows: [
+    { id: 'w-1', app: 'notepad.exe', title: 'Untitled - Notepad', width: 768, height: 519 },
+    { id: 'w-6', app: 'mspaint.exe', title: 'secret-plan.png - Paint', width: 900, height: 700 },
+  ] })
+  r.hands = new PcHands({ apps: pcApps('Notepad,Paint'), audit: l => r.audit.push(l), report() {}, now: () => r.clock.t })
+  r.hands.attach(r.pc.link, '1.4.1')
+  await session(r)
+  const out = await r.hands.look()
+  assert.doesNotMatch(out.message, /secret-plan/)
+  assert.doesNotMatch((await r.hands.look('Notepad')).message, /secret-plan/)
+})
+
+test('a dialog the PC kept back is named, so Dan asks the user to answer it', async () => {
+  const r = rig()
+  r.pc.state.dialogs = 1
+  await session(r)
+  assert.match((await r.hands.look()).message, /A dialog is open .* ask the user to answer it/)
+  const r2 = rig({ fail: { desktop_snapshot: { code: 'DIALOG' } } })
+  await session(r2)
+  assert.match((await r2.hands.click('Edit', undefined, r2.ask)).message, /never lets Dan use dialogs/)
+})

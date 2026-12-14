@@ -92,7 +92,8 @@ export function registerPcTools(ctx: Context, pc: PcHands, ask: (toolName: strin
   ctx.tools.register(defineTool({
     name: 'pc_click',
     description: 'Click a button, menu or item by its name from pc_look, in the session\'s apps. Menus open, checkboxes toggle. '
-      + 'Save, Open, Delete, Send, OK, Close, Paste and similar, and anything in a dialog, ask the user first. Returns the new view.',
+      + 'Save, Open, Delete, Send, OK, Close, Paste and similar ask the user first. Dialogs (Save As, Open, "save changes?") are never shown to Dan: '
+      + 'when one is open, ask the user to answer it. Returns the new view.',
     parameters: {
       name: { type: 'string', required: true, description: 'The element\'s name, e.g. "Edit" or "Time/Date".' },
       role: { type: 'string', description: 'Its role when the name is not unique: button, menuitem, textfield, checkbox...' },
@@ -104,7 +105,7 @@ export function registerPcTools(ctx: Context, pc: PcHands, ask: (toolName: strin
   ctx.tools.register(defineTool({
     name: 'pc_type',
     description: 'Type text into a field by its name from pc_look (at most 2,000 characters). '
-      + 'Password fields and dialogs ask the user first. Returns the new view.',
+      + 'Password fields ask the user first; dialogs are not available. Returns the new view.',
     parameters: {
       field: { type: 'string', required: true, description: 'The field\'s name, e.g. "Text Editor".' },
       text: { type: 'string', required: true },

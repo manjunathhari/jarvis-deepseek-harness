@@ -39,19 +39,24 @@ Dan (relay, pc-control.ts)  --pc.call-->  gate  --link-->  PC app (pc_control.rs
 - The process runs in a Windows job object that kills it when the app goes away, even
   if the app crashes. One reader thread watches it; when it exits, PC control goes off.
   A start that finishes after the user turned the switch off stops again at once.
-  At most 8 steps wait for an answer at a time.
+  At most 8 steps wait for an answer at a time, and one unanswered for 60 seconds is
+  given up. Each start has a number: a reader thread left over from an earlier start
+  never answers, teaches the guard about, or stops a newer process. The "on" frame is
+  sent under the same lock "off" takes, so the last frame the server gets is true.
 - **The wall** (`app/dan-desk` `Guard`, the same on every call whatever the server asks):
   - only 10 tools (`TOOLS`: list windows, snapshot, launch, click, expand, collapse,
     toggle, set value, type, scroll), each with only its listed arguments. So there is
     no `--headed` input, no `force`, no launch arguments, no closing apps, no clipboard
     tools, screenshots, key presses, notifications, sandboxes, sessions or traces;
-  - **only the four apps the PC knows** (`APPS`: Notepad, Calculator, Paint, WordPad, by
+  - **only the three apps the PC knows** (`APPS`: Notepad, Calculator, Paint, by
     process name). Every other window is dropped from the list (only counted), so no
     other app's window id or element ever reaches the server. The server's list can
     only narrow this one;
-  - a window is kept only if its process runs from Windows' own folders (`%SystemRoot%`
-    or `Program Files\WindowsApps`), checked by process id, so a renamed program
-    called `notepad.exe` in Downloads is not Notepad;
+  - a window is kept only if its process runs directly from the Windows folder, directly
+    from System32 or SysWOW64 (never a subfolder, since some such as Windows\Temp are
+    writable by any user), or from the Store's `Program Files\WindowsApps`, checked by
+    process id when listed and again at each snapshot, so a planted `notepad.exe` is
+    not Notepad. WordPad lives outside these folders, so it is not on the list;
   - launch takes only a name from `APPS`, and the program that starts must be that
     app (by process name and folder), otherwise the answer is `NOT_THE_APP`;
   - never the processes in `HIDDEN_PROCESSES` either, even if one were added to `APPS`:
@@ -59,8 +64,18 @@ Dan (relay, pc-control.ts)  --pc.call-->  gate  --link-->  PC app (pc_control.rs
     name), shells and terminals, script hosts (mshta, wscript, rundll32...), File
     Explorer, Settings, Task Manager, Registry, UAC, browsers, password managers and
     Tailscale;
+  - **only each app's main window, never a dialog** (Manj's choice, 14 Dec). Save As,
+    Open, Print and the "save changes?" prompt are the way from these apps to the rest
+    of the disk (read any file through Open, write a script into Startup through Save
+    As), so the PC never shows them, even to a compromised server. Per process the main
+    window is the largest one that is not minimized and not titled like a picker
+    (`DIALOG_TITLES` in the guard, in the same languages as the relay's lists); every
+    other window of the app is left out and only counted (`dialogs`). A snapshot with a
+    dialog near the top of its tree (a picker drawn inside the window) is refused
+    (`DIALOG`). Dan tells the user a dialog is open and asks them to answer it. Files
+    stay with the Dan folder tools;
   - a window id must be in the **latest** window list, and an element ref must be one
-    the guard actually sent (exact text, after any trimming). Any action uses all refs
+    the guard actually sent (exact text, after any trimming). A new window list or any action uses all refs
     up, so after a click or a typed line Dan must look again. On a link drop the guard
     forgets everything;
   - a snapshot needs a window id (no whole-desktop snapshots); depth is 1 to 14, scroll
@@ -72,8 +87,11 @@ Dan (relay, pc-control.ts)  --pc.call-->  gate  --link-->  PC app (pc_control.rs
     such as "use --headed"). Password fields never carry their value.
 - The gate also checks `pc.call` (tool on the same list, args an object), `pc.result`
   (`ok:false` needs an error and no text; `ok:true` no error; text under 60 KB) and
-  `pc.control` (version, or off with a reason), sends at most 60 `pc.call`s a minute to
+  `pc.control` (version, or off with a reason), sends at most 120 `pc.call`s a minute to
   a PC, and never sends `pc.call` to a phone or takes `pc.control`/`pc.result` from one.
+- The relay stops at 100 steps a minute and tells Dan the step was not sent. A stopped
+  reply (Esc, force stop) sends nothing more, and just before every click, typed line or
+  scroll the relay checks that the same session is still open and the PC still on.
 - The relay takes `pc.result` only from the PC it asked, and only one PC has control
   at a time (a second PC turning it on is ignored and logged; only the PC that has it
   can turn it off). Switching off or a dropped link answers every waiting step with
@@ -94,7 +112,7 @@ Dan (relay, pc-control.ts)  --pc.call-->  gate  --link-->  PC app (pc_control.rs
 
 Apps (phase 1): Notepad, Calculator, Paint, each by its process names (so a window
 cannot claim to be Notepad by its title). `JARVIS_PC_APPS` (comma separated known
-names: Notepad, Calculator, Paint, WordPad) narrows the list; any other app needs a
+names: Notepad, Calculator, Paint) narrows the list; any other app needs a
 change to the PC's table, a new app build and a review. `JARVIS_PC_CONTROL=off`
 removes the tools.
 
@@ -103,15 +121,19 @@ returns a fresh view after, so Dan needs fewer rounds. After a card the element 
 again by its **exact** name and role in the same window; if that is not exactly one
 element (the screen changed, "Save all" became "Save"), nothing is done.
 
+**Dialogs are not Dan's** (the wall above). The relay still treats anything that looks
+like a dialog as one, as a second line.
+
 **A fresh card every time, even inside a session:** a click on a name like Save,
 Don't Save, Open, Delete, Send, OK, Yes, Close, Sign in, Install, Print, Replace,
-Paste, Clear (the list is in `pc-policy.ts`); anything in a dialog (a Save As, Open or
-Print title in English or the common European languages, any window of the app that
+Paste, Clear, and the same words in German, French, Spanish, Italian, Dutch,
+Portuguese, Russian, Polish, Turkish, Chinese, Japanese and Korean (the lists are in
+`pc-policy.ts`, matched as Unicode words); anything in a dialog (a Save As, Open or
+Print title in those languages, any window of the app that
 is not its largest, such as Notepad's "save changes?" prompt, or a snapshot whose top
 element is a dialog); typing into a password field. Paste asks because the clipboard
 can hold anything the user copied; Dan has no clipboard tools. A typing card says how
-many characters go into which field, never the text itself. Save As and Open are the side door to the rest
-of the disk, which is why they always ask. Files stay with the Dan folder tools.
+many characters go into which field, never the text itself.
 
 **Cards go to the PC orb only** (like file cards): never mirrored to the phone, and a
 spoken yes counts only when said at the PC. With no PC connected the card is cancelled.
@@ -152,8 +174,8 @@ switch going off, or the PC's link dropping.
 1. Install the new Windows app, right-click the orb, tick "Let Dan use this PC".
 2. "Dan, open Notepad and write: Hello from Dan." Say yes to the session card.
 3. Dan opens Notepad and types the line while you keep using the mouse elsewhere.
-4. "Dan, close Notepad." He asks first (Close), then Notepad asks about saving and
-   Dan asks again before answering it.
+4. "Dan, close Notepad." He asks first (Close). Notepad then asks about saving: Dan
+   cannot see that prompt, says a dialog is open, and asks you to answer it.
 5. Ask him to type into Windows Terminal: refused (he cannot see it).
 6. Untick "Let Dan use this PC": `agent-desktop.exe` is gone from Task Manager.
 
