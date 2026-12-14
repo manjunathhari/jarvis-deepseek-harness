@@ -78,6 +78,7 @@ Every notification carries a key that repeats exactly:
 | jeeves | `jeeves:<date>` |
 | helper | `helper:<h1>` |
 | error | `error:<class key>` |
+| council | `council:<council name>:<report file>` ([council-watch.md](council-watch.md)) |
 
 A key told in the last seven days is never sent again, so a reconnect, a restart, a repeated
 event or a phone that drops mid-delivery cannot duplicate it. The keys and the waiting queue live

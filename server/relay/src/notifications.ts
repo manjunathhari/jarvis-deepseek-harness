@@ -20,7 +20,7 @@ import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { inQuiet, quietEnd } from './reminders.ts'
 
-export const NOTIFY_KINDS = ['approval', 'alfred', 'jeeves', 'helper', 'error'] as const
+export const NOTIFY_KINDS = ['approval', 'alfred', 'jeeves', 'helper', 'error', 'council'] as const
 export type NotifyKind = typeof NOTIFY_KINDS[number]
 
 /** At most ten short lines, as Android shows them in one expanded notification. */

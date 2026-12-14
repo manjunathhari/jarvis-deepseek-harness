@@ -25,6 +25,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { access, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { localDate, localParts, parseTime, validTimeZone, zonedTime, type Weekday } from './scheduler.ts'
+import { dateTagsOn, instantTag } from './date-relation.ts'
 import { cleanLine, validDate, type TodoFile } from './todo.ts'
 
 export const TAGS = ['home', 'work'] as const
@@ -431,7 +432,13 @@ export interface ReminderArgs {
   mode?: unknown
 }
 
-export interface RunOptions { now: number; zone: string; settings: ReminderSettingsStore }
+export interface RunOptions {
+  now: number
+  zone: string
+  settings: ReminderSettingsStore
+  /** Date relation tags on times (date-relation.ts); default JARVIS_DATE_TAGS (on). */
+  tags?: boolean
+}
 
 const fail = (message: string): ReminderAnswer => ({ ok: false, message })
 const isAnswer = (x: unknown): x is ReminderAnswer => typeof x === 'object' && x !== null && 'ok' in x && 'message' in x
@@ -459,15 +466,30 @@ function howOften(r: Reminder): string {
   }
 }
 
-function describe(r: Reminder, zone: string, now: number): string {
+/** One reminder's line after its number, as list shows it (date-test.ts replays it in both formats). */
+export function describeReminder(r: Reminder, zone: string, now: number, tags: boolean): string { return describe(r, zone, now, tags) }
+
+function describe(r: Reminder, zone: string, now: number, tags = false): string {
   const parts = [r.text]
   if (r.tag !== undefined) parts.push(`[${r.tag}]`)
-  if (r.done !== undefined) parts.push(`(done; was ${showTime(r.zone, r.next)})`)
+  if (tags) parts.push(whenText(r, zone, now))
+  else if (r.done !== undefined) parts.push(`(done; was ${showTime(r.zone, r.next)})`)
   else if (r.fired !== undefined) parts.push(`(fired ${showTime(zone, Date.parse(r.fired))}, not marked done)`)
   else parts.push(`; next ${showTime(r.zone, r.next)}, ${howOften(r)}${r.pending !== undefined ? ' (due now, waiting for a device)' : r.next < now ? ' (due now)' : ''}`)
   if (r.task !== undefined) parts.push(`; then: ${r.task}`)
   if (r.wake) parts.push('; wakes you')
   return parts.join(' ').replace(/ ;/g, ';')
+}
+
+/**
+ * The tagged time part of a reminder (date-relation.ts): a fired one-off not marked done is
+ * passed with its outcome not recorded; the next time of a waiting one is upcoming.
+ */
+export function whenText(r: Pick<Reminder, 'done' | 'fired' | 'next' | 'zone' | 'pending' | 'repeat' | 'time' | 'days'>, zone: string, now: number): string {
+  if (r.done !== undefined) return `(done; was ${instantTag(r.next, now, r.zone, { outcome: 'marked done' })})`
+  if (r.fired !== undefined) return `(fired ${instantTag(Date.parse(r.fired), now, zone, { passedNote: 'not marked done' })})`
+  const waiting = r.pending !== undefined ? 'due now, waiting for a device' : r.next < now ? 'due now, being told' : undefined
+  return `; next ${instantTag(r.next, now, r.zone, waiting === undefined ? {} : { outcome: waiting })}, ${howOften(r as Reminder)}`
 }
 
 function quietNote(settings: ReminderSettings, r: Reminder): string {
@@ -500,6 +522,7 @@ const NEEDS_USER = (what: string) => `Only the user decides that. If it was not 
 export async function runReminder(store: ReminderStore, args: ReminderArgs, opts: RunOptions): Promise<ReminderAnswer> {
   const zone = validTimeZone(opts.zone) ? opts.zone : DEFAULT_ZONE
   const now = opts.now
+  const tags = opts.tags ?? dateTagsOn()
   const settings = opts.settings.get()
   const action = args.action
   if (typeof action !== 'string' || !(ACTIONS as readonly string[]).includes(action)) return fail(`Unknown action. Use one of: ${ACTIONS.join(', ')}.`)
@@ -562,7 +585,7 @@ export async function runReminder(store: ReminderStore, args: ReminderArgs, opts
       if (shown.length === 0) return { ok: true, message: `No reminders${tag === undefined ? '' : ` tagged ${tag}`}. ${head}${todo > 0 ? ` ${todo} to-do alert(s) waiting for a device.` : ''}` }
       return {
         ok: true,
-        message: [`${shown.length} ${shown.length === 1 ? 'reminder' : 'reminders'} (${head})`, ...shown.map(r => `${r.id}. ${describe(r, zone, now)}`)].join('\n'),
+        message: [`${shown.length} ${shown.length === 1 ? 'reminder' : 'reminders'} (${head})`, ...shown.map(r => `${r.id}. ${describe(r, zone, now, tags)}`)].join('\n'),
       }
     }
 
@@ -641,7 +664,7 @@ export async function runReminder(store: ReminderStore, args: ReminderArgs, opts
         }
         return {
           data: { ...data, items: data.items.map(i => (i === r ? next : i)) },
-          message: `Updated reminder ${id}: ${describe(next, zone, now)}.${quietNote(settings, next)}`,
+          message: `Updated reminder ${id}: ${describe(next, zone, now, tags)}.${quietNote(settings, next)}`,
         }
       })
     }

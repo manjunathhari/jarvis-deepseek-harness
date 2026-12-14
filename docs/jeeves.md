@@ -47,7 +47,7 @@ note), and the next step (try now / Alfred job / just watch), with evidence.
 | "Meet Jeeves" (run it now) | `jeeves_meet` |
 | "Show Jeeves's brief" / "...from Tuesday" | `jeeves_brief` |
 | "Approve J-2" / "Reject J-3 because..." / "Park J-4" / "Approve R-1" (a reflection) | `jeeves_decide` |
-| "Ask Jeeves what's new in voice models" | `jeeves_ask` |
+| "Ask Jeeves what's new in voice models" | `jeeves_ask` (two-minute budget: tools stop at 85 s, and a stop gives a labelled PARTIAL ANSWER that is never stored) |
 | "Show Jeeves's scorecard" | `jeeves_scorecard` |
 | "Skip Jeeves on Friday" | `jeeves_skip` |
 | "Pause / resume / stop Jeeves", meeting time, budget, topics, scorecard day | `jeeves_settings` |

@@ -143,6 +143,11 @@ fn refusal(message: &str) -> Message {
 pub async fn pipe(pc: WebSocket, upstream_url: &str, upstream_token: &str, device: &str) -> anyhow::Result<()> {
     let mut request = upstream_url.into_client_request()?;
     request.headers_mut().insert("authorization", format!("Bearer {upstream_token}").parse()?);
+    // Which device this is (a token name such as "mypc" or "phone"), so the voice service's turn
+    // records say where each turn was heard. Only plain names are passed on.
+    if !device.is_empty() && device.len() <= 32 && device.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        request.headers_mut().insert("x-jarvis-device", device.parse()?);
+    }
     let (mut pc_tx, mut pc_rx) = pc.split();
     let upstream = match tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(request)).await {
         Ok(Ok((stream, _))) => stream,

@@ -31,6 +31,7 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { WORK_RULES, parseRuleSet, parseWithout, testRuleIds } from './how-to-work.ts'
 import { formatPaired, pairedResults, pairedSummary } from './eval-stats.ts'
+import { dateReport, newestDateRun, rates, runDateTest, saveDateRun } from './date-test.ts'
 
 export interface EvalCase {
   id: string
@@ -924,6 +925,8 @@ export interface EvalHost {
   model?(): string | undefined
   /** The working rules that are on live (JARVIS_HOWTOWORK); none when missing. */
   liveRules?(): string[]
+  /** The user's time zone, for the date tag test (run_eval dates). */
+  zone?(): string
 }
 
 const output = {
@@ -1031,13 +1034,35 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
       only: { type: 'string', description: 'Run the one case the user named: its exact id, or a start of it that fits only that case (e.g. "c06"). Never a case the user did not name.' },
       without: { type: 'string', description: 'Only when the user asks to test the working rules: rule ids to leave out of the test turns (e.g. "R3" or "R3, R5", or "all"); every other rule is on for the run, whatever is live. The run is kept apart and never becomes the baseline.' },
       rules: { type: 'string', description: 'Only when the user asks to test the working rules: the rules the test turns get, "all", "none" or ids (e.g. "R1, R3"), whatever is live. The run is kept apart and never becomes the baseline.' },
+      dates: { type: 'string', enum: ['on', 'off'], description: 'Only when the user asks for the date tag test: runs its 24 dated items (not the cases) with the tools\' date tags on, or off (the old format), and compares with the other arm\'s newest run. Kept apart from the cases\' runs.' },
       limit: { type: 'integer', description: 'Not supported: run_eval never picks cases by count. Leave it out; a call with it is refused and runs nothing.' },
     },
     output,
-    async execute(args: { only?: string; limit?: number; without?: string; rules?: string }, exec) {
+    async execute(args: { only?: string; limit?: number; without?: string; rules?: string; dates?: string }, exec) {
       if (!host.isDan(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
       const refused = limitRefusal(args)
       if (refused !== undefined) return { ok: false, message: refused }
+      if (args.dates !== undefined && args.dates.trim() !== '') {
+        const d = args.dates.trim().toLowerCase()
+        if (d !== 'on' && d !== 'off') return { ok: false, message: 'dates must be "on" or "off". Nothing was run.' }
+        if (running) return { ok: false, message: 'An eval run is already going.' }
+        running = true
+        try {
+          const run = await runDateTest({
+            tags: d === 'on', zone: host.zone?.() ?? process.env.JARVIS_TIMEZONE?.trim() ?? 'Asia/Kolkata',
+            runCase: host.runCase, rules: host.liveRules?.() ?? [], touch: () => host.touch?.(),
+            ...(host.model?.() === undefined ? {} : { model: host.model!()! }),
+          })
+          const other = newestDateRun(host.runsDir, d !== 'on')
+          const kept = saveDateRun(host.runsDir, run)
+          ctx.logger.info(`jarvis-relay: date tag test (${d}) ${rates(run).stale} stale, ${rates(run).assumed} assumed of ${rates(run).items} (${kept})`)
+          const dead = run.results.length > 0 && run.results.every(r => r.status !== 'completed')
+          const message = `${dateReport(run, other)}\nKept as ${kept}.`
+          return dead ? { ok: false, message: `No test turn completed: the model or its route is not working.\n${message}` } : { ok: true, message }
+        } finally {
+          running = false
+        }
+      }
       const left = parseWithout(args.without)
       if (left.unknown.length > 0) return { ok: false, message: `No working rule called ${left.unknown.join(', ')}; the rules are ${WORK_RULES.map(r => r.id).join(', ')}. Nothing was run.` }
       if (args.without !== undefined && args.without.trim() !== '' && left.ids.length === 0) return { ok: false, message: 'Name the rules to leave out (e.g. "R3"). Nothing was run.' }

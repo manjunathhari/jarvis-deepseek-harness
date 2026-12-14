@@ -45,6 +45,7 @@
 //   health                -> "run a health check" calls health_check; the reply repeats the checklist's summary line
 //   eval                  -> "run the eval case c06" calls run_eval only c06 (its test turn asks "what is the top story", which is refused)
 //                            "run the eval case c38" (its test turn reads the case's made-up page); "... without r13" leaves R13 out
+//                            "run the date tag test with tags on|off" calls run_eval dates on|off (24 test turns)
 //   how to work           -> "are your working rules on" says whether the prompt has the How to work section
 //   work map              -> "map: add the area X", "map: put NAME at TARGET in AREA", "map: where is X", "map: show X", "map: check" call map_*;
 //   work window           -> "work: open", "work: show the area X", "work: focus on X", "work: refresh", "work: close" call work_*;
@@ -116,6 +117,18 @@ async function streamText(res, text, delayMs = 20) {
   }
   chunk(res, {}, 'stop')
 }
+
+/** A few words, then a tool call, in one step (Dan answering a steered message and carrying on). */
+function streamTextThenTool(res, text, name, args) {
+  chunk(res, { role: 'assistant', content: text })
+  chunk(res, { content: null, tool_calls: [{ index: 0, id: `call_${Date.now()}_0`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
+  chunk(res, {}, 'tool_calls')
+}
+
+/** The marker steer.ts puts on a message said while Dan works. */
+const STEER_MARK = 'The user said this while you were working'
+const userText = m => typeof m.content === 'string' ? m.content
+  : Array.isArray(m.content) ? m.content.filter(p => p.type === 'text').map(p => p.text).join(' ') : ''
 
 /** Several tool calls in one step (Dan starting helpers side by side). */
 function streamToolCalls(res, calls) {
@@ -330,6 +343,22 @@ createServer((req, res) => {
     } else if (systemText(messages).includes('You are Alfred, a senior software developer')
       || messages.some(m => m.role === 'user' && String(m.content ?? '').includes('Helper task from Alfred:'))) {
       await alfredReply(res, messages, { streamText, streamToolCall, lastUserText })
+    } else if (/do the long job/i.test(userText(messages.findLast(m => m.role === 'user' && !userText(m).includes(STEER_MARK)) ?? {}))) {
+      // Steering (docs/steering.md): a slow first step, a message said meanwhile is answered
+      // first in the next step, then the job carries on to its own result.
+      if (last?.role === 'user' && userText(last).includes(STEER_MARK)) {
+        const said = userText(last).trim().split('\n').at(-1)
+        streamTextThenTool(res, `Quick answer: you said "${said}". `, 'todo', { action: 'list' })
+      } else if (last?.role === 'user') {
+        await sleep(2_500)
+        streamToolCall(res, 'todo', { action: 'list' })
+      } else {
+        const from = messages.findLastIndex(m => m.role === 'user' && /do the long job/i.test(userText(m)) && !userText(m).includes(STEER_MARK))
+        const steers = messages.slice(from).filter(m => m.role === 'user' && userText(m).includes(STEER_MARK)).length
+        // The rest of the job after a message joined takes a while too (so it can be stopped).
+        if (steers > 0) await sleep(2_500)
+        await streamText(res, `Long job done (${steers} message${steers === 1 ? '' : 's'} answered on the way).`)
+      }
     } else if (last?.role === 'tool') {
       const text = String(last.content ?? '')
       if (/(draw|redraw|break) with archify/.test(lastUserText(messages).toLowerCase()) && lastCall.startsWith('archify_')) {
@@ -339,6 +368,7 @@ createServer((req, res) => {
       else if (lastCall.startsWith('jeeves_')) await streamText(res, `Jeeves tool said: ${text}`)
       else if (lastCall === 'todo') await streamText(res, `Todo: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall === 'ledger_read') await streamText(res, `Ledger: ${text.replace(/\n/g, ' | ')}`)
+      else if (lastCall === 'work_rates') await streamText(res, `Rates: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('adversary_')) await streamText(res, `Adversary: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('apprentice_')) await streamText(res, `Apprentice: ${text.replace(/\n/g, ' | ')}`)
       else if (lastCall.startsWith('mission_')) await streamText(res, `Missions: ${text.replace(/\n/g, ' | ')}`)
@@ -398,6 +428,8 @@ createServer((req, res) => {
         ['run the eval case c38 without r13', 'run_eval', { only: 'c38', without: 'R13' }],
         ['run the eval case c45', 'run_eval', { only: 'c45' }],
         ['run the eval case c38', 'run_eval', { only: 'c38' }],
+        ['run the date tag test with tags on', 'run_eval', { dates: 'on' }],
+        ['run the date tag test with tags off', 'run_eval', { dates: 'off' }],
         ['what do i need for this dal recipe', 'lookout_read', { url: 'https://example.org/recipes/moong-dal-tadka' }],
         ['open the morning room', 'morning_open', {}],
         ['make suvarna my default indian channel', 'yt_channel', { action: 'default', slot: 'indian', channel: 'suvarna' }],
@@ -661,6 +693,8 @@ createServer((req, res) => {
         streamToolCall(res, 'apprentice_skills', { name: 'room-tile-size' })
       } else if (lower.includes('what did you do today')) {
         streamToolCall(res, 'ledger_read', { hours: 24, asked: true })
+      } else if (lower.includes('how often do you stop short')) {
+        streamToolCall(res, 'work_rates', { days: 1 })
       } else if (lower.includes('show me the page')) {
         streamToolCall(res, 'browse_show', {})
       } else if (lower.includes('list my dan folder')) {

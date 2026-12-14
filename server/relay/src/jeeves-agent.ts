@@ -33,6 +33,7 @@ import {
   type BriefDoc, type Decision, type Evidence, type Horizon, type Idea, type Reflection, type ScoreRow, type SettingsChange,
 } from './jeeves.js'
 import { Scheduler, WEEKDAYS, localDate, localParts, shiftTime } from './scheduler.js'
+import { ASK_BUDGET_MS, partialAnswer, withAskClock, type AskTrail } from './ask-budget.ts'
 
 export interface JeevesHost {
   ctx: Context
@@ -796,24 +797,35 @@ Then call submit_brief: FIX (at most ${MAX_FIXES} ideas with evidence, or nothin
 
   ctx.tools.register(defineTool({
     name: 'jeeves_ask',
-    description: 'Ask Jeeves something now ("ask Jeeves what\'s new in voice models"). He researches with read-only tools and answers within about two minutes.',
+    description: 'Ask Jeeves something now ("ask Jeeves what\'s new in voice models"). He researches with read-only tools within a two-minute budget. If he runs out, you get a PARTIAL answer (what he looked at, his notes so far, what is still open), labelled as such.',
     parameters: { question: { type: 'string', required: true } },
     output: ok,
     async execute(args, exec) {
       if (!host.isDan(exec.agent)) return onlyDan
       if (current !== undefined) return { ok: false, message: 'Jeeves is busy preparing the brief; ask again after the meeting.' }
-      const run = newRun(today(), 3, Math.min(0.5, settings.get().budgetUsd))
+      const run = newRun(today(), ASK_BUDGET_MS / 60_000, Math.min(0.5, settings.get().budgetUsd))
       current = run
-      const timer = setTimeout(() => stopRun(run, 'out of time'), 3 * 60_000)
+      // J-31: a stated budget. Near its end his tools tell him to answer; at its end the ask stops
+      // and Dan gets what was read, labelled partial.
+      const timer = setTimeout(() => stopRun(run, 'out of time'), ASK_BUDGET_MS)
       timer.unref()
+      const trail: AskTrail = { steps: [] }
       audit({ event: 'ask', question: args.question.slice(0, 300) })
       let jeeves: Awaited<ReturnType<typeof makeAgent>> | undefined
       try {
         const topics = TOPICS.filter(t => settings.get().topics[t]).map(t => TOPIC_LABELS[t])
-        jeeves = await makeAgent(run, 'jeeves', scanModel, jeevesPrompt(topics, readText(join(dir, 'sources.md')) ?? DEFAULT_SOURCES, 2), jeevesTools(run, 'ask'))
-        const r = await jeeves.say(`Dan asks: ${args.question.slice(0, 2000)}\nAnswer in at most 8 short lines, with sources (addresses) for anything from the web. If you find an idea worth the daily brief, say so; it is not added now.${run.injections.length ? '' : ''}`)
+        jeeves = await makeAgent(run, 'jeeves', scanModel, jeevesPrompt(topics, readText(join(dir, 'sources.md')) ?? DEFAULT_SOURCES, 2), jeevesTools(run, 'ask').map(t => withAskClock(t, run.started, trail)))
+        const r = await jeeves.say(`Dan asks: ${args.question.slice(0, 2000)}\nYou have two minutes for this: a few searches and reads, then answer. Answer in at most 8 short lines, with sources (addresses) for anything from the web. If you find an idea worth the daily brief, say so; it is not added now.${run.injections.length ? '' : ''}`)
         const inj = run.injections.length ? `\n(Suspected prompt injection ignored on: ${run.injections.map(i => i.source).join(', ')})` : ''
-        audit({ event: 'ask.answered', costUsd: Number(run.spentUsd.toFixed(4)) })
+        if (run.stopped === undefined) audit({ event: 'ask.answered', costUsd: Number(run.spentUsd.toFixed(4)) })
+        if (run.stopped !== undefined) {
+          // Out of time or out of money: either way, never stored; a partial answer lives only in this reply.
+          const partial = partialAnswer(args.question, trail, r.text, ASK_BUDGET_MS, run.stopped)
+          audit({ event: 'ask.partial', steps: trail.steps.length, costUsd: Number(run.spentUsd.toFixed(4)) })
+          return partial !== undefined
+            ? { ok: true, message: `${partial}${inj}` }
+            : { ok: false, message: `Jeeves had nothing yet when he stopped (${run.stopped}; no search or read had finished). Offer to ask him again with a narrower question.` }
+        }
         return r.text ? { ok: true, message: `Jeeves: ${r.text.slice(0, 3000)}${inj}` } : { ok: false, message: `Jeeves had no answer${run.stopped ? ` (${run.stopped})` : ''}.` }
       } catch (e) {
         return { ok: false, message: `Jeeves could not answer: ${errorText(e)}.` }

@@ -13,8 +13,35 @@ import { WRITER_RULES, howToWorkText, liveRuleIds } from './how-to-work.ts'
 export const HELPER_ROLES = ['researcher', 'writer', 'builder', 'files', 'scholar'] as const
 export type HelperRole = typeof HELPER_ROLES[number]
 
-export const HELPER_MODELS = ['haiku', 'sonnet', 'opus'] as const
+export const HELPER_MODELS = ['haiku', 'sonnet', 'opus', 'claude-haiku', 'claude-sonnet'] as const
 export type HelperModel = typeof HELPER_MODELS[number]
+
+/**
+ * Helper models that always run on Claude through the Anthropic route, whatever Dan's
+ * own brain is. haiku / sonnet / opus follow Dan's brain (on DeepSeek they run DeepSeek);
+ * these do not, so a job that must be Claude (the Outside Council's Claude seats,
+ * council/RUNBOOK.md 9b) really is. JARVIS_HELPER_MODEL_CLAUDE_HAIKU / _SONNET may name
+ * another Claude id; anything that is not a claude- id is ignored.
+ */
+export const CLAUDE_HELPER_MODELS: Partial<Record<HelperModel, string>> = {
+  'claude-haiku': 'claude-haiku-5-5',
+  'claude-sonnet': 'claude-sonnet-5-5',
+}
+
+/** The "anthropic/<id>" route for a claude-* helper model, or undefined for the others. */
+export function claudeHelperRoute(model: HelperModel, env: Record<string, string | undefined> = process.env): string | undefined {
+  const base = CLAUDE_HELPER_MODELS[model]
+  if (base === undefined) return undefined
+  const raw = env[`JARVIS_HELPER_MODEL_${model.replace('-', '_').toUpperCase()}`]?.trim().replace(/^anthropic\//, '')
+  const id = raw && /^claude-[a-z0-9.-]{1,60}$/.test(raw) ? raw : base
+  return `anthropic/${id}`
+}
+
+/** Why a helper of this model cannot start here (no Anthropic key for a claude-* one), or undefined. */
+export function helperModelProblem(model: HelperModel, env: Record<string, string | undefined> = process.env): string | undefined {
+  if (CLAUDE_HELPER_MODELS[model] === undefined) return undefined
+  return env.ANTHROPIC_API_KEY?.trim() ? undefined : `${model} needs an Anthropic key on the server, and there is none`
+}
 
 export type HelperState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
 
@@ -96,6 +123,8 @@ export interface Helper {
   readonly task: string
   readonly context: string
   readonly model: HelperModel
+  /** The model id it actually ran on (set when it starts), e.g. "anthropic/claude-haiku-5-5". */
+  modelId?: string
   readonly timeoutMs: number
   /** Tokens it may use before it is stopped. */
   readonly tokenBudget: number

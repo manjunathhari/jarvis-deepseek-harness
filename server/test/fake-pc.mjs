@@ -183,7 +183,7 @@ function makeClient(ws) {
   }
 }
 
-async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) {
+async function turn(c, text, { cancelAfterMs, via, screen, clock, where, waitMs } = {}) {
   const requestId = randomUUID()
   const sentAt = Date.now()
   c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}), ...(screen ? { screen } : {}), ...(clock ? { clock } : {}), ...(where ? { where } : {}) })
@@ -192,7 +192,7 @@ async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) 
   let firstWordAt = null
   let actions = []
   for (;;) {
-    const f = await c.next(x => x.requestId === requestId)
+    const f = await c.next(x => x.requestId === requestId, waitMs)
     if (f.type === 'text') { firstWordAt ??= Date.now(); reply += f.delta }
     if (f.type === 'actions') actions = f.actions
     if (f.type === 'turn.end') return { ...f, reply, actions, firstWordMs: firstWordAt && firstWordAt - sentAt }
@@ -328,6 +328,32 @@ await check('clear the screen still closes everything', async () => {
   const t = await turn(c, 'clear the screen')
   assert.equal(t.status, 'completed')
   assert.equal(c.windows.size, 0)
+})
+
+await check('J-29: a window opened before its device came back on a new link still closes there', async () => {
+  // The phone's link is replaced (the same device connects again) while its window stays up.
+  const ws1 = await connect(process.env.JARVIS_PHONE_TOKEN)
+  const p1 = makeClient(ws1)
+  await p1.next(x => x.type === 'ready')
+  p1.drain()
+  const opened = await turn(p1, 'Please open a test window')
+  assert.equal(opened.status, 'completed')
+  assert.equal(p1.windows.size, 1)
+  const id = [...p1.windows.keys()][0]
+  const ws2 = await connect(process.env.JARVIS_PHONE_TOKEN)
+  const p2 = makeClient(ws2)
+  await p2.next(x => x.type === 'ready')
+  p2.drain()
+  const seen = []
+  ws2.on('message', (raw) => { const f = JSON.parse(String(raw)); if (f.type === 'window.close') seen.push(f.windowId) })
+  const t = await turn(p2, 'clear the screen')
+  assert.equal(t.status, 'completed')
+  assert.doesNotMatch(t.reply, /no device is connected|Could not close/, t.reply)
+  assert.ok(seen.includes(id), `the close for ${id} went to the phone's new link`)
+  assert.equal(c.windows.size, 0, 'nothing was sent to the PC instead')
+  ws2.close()
+  await new Promise(r => setTimeout(r, 300))
+  return `${id} closed on the new link`
 })
 
 await check('approval: yes on the orb lets it run', async () => {
@@ -633,7 +659,7 @@ if (process.env.EXPECT_MEMORY === '1') {
 
   await check('memory: recall finds the fact, dated, with its id', async () => {
     const t = await turn(c, 'recall when does the gardener come')
-    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \(facts, allowed\): The gardener comes on Wednesdays\./)
+    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \[said today; plans in it were as of then, outcome not recorded\] \(facts, allowed\): The gardener comes on Wednesdays\./)
     return t.timings ? `turn ${t.timings.total} ms` : ''
   })
 
@@ -813,6 +839,14 @@ await check('ledger: lists the cards Dan showed and how they were answered', asy
   assert.match(t.reply, /protected_test_action · .*asked, you said yes \(/)
   assert.match(t.reply, /protected_test_action · .*asked, you said no \(/)
   return t.reply.split('\n')[0]
+})
+
+await check('work rates: counts the requests of the last day, period against period', async () => {
+  const t = await turn(c, 'how often do you stop short')
+  assert.match(t.reply, /^Rates: Work rates \(before \| after\)/)
+  assert.match(t.reply, /Requests: \d+ \| [1-9]\d*/)
+  assert.match(t.reply, /Stopped short after a failed tool, per 100: /)
+  return t.reply.slice(0, 120)
 })
 
 await check('activity log: a tool call, its card and the turn all carry the id of their request', async () => {
@@ -1339,7 +1373,9 @@ if (process.env.EXPECT_MORNING) {
       return { id: start.requestId, text: text.delta }
     }
     const t = await step('start', turn(c, 'start the morning review'))
-    assert.match(t.reply, /starts as soon as you finish this reply \(about \d+ minutes?, Weather, Most covered, World, India, Bengaluru, Live TV\)/)
+    // Mondays add "The week" (the Quality loop's weekly line) after the weather.
+    assert.match(t.reply, /starts as soon as you finish this reply \(about \d+ minutes?, Weather, (The week, )?Most covered, World, India, Bengaluru, Live TV\)/)
+    const weekly = /Weather, The week,/.test(t.reply)
     const l1 = await line()
     assert.match(l1.text, /^Good morning\. In Bengaluru it is 24 degrees/)
     assert.equal((await step('focus', c.next(f => f.type === 'room.cmd' && f.action === 'focus', 1_000))).tile, 't-weather')
@@ -1348,7 +1384,12 @@ if (process.env.EXPECT_MORNING) {
     assert.equal(bar.windowId, room.windowId)
     // The PC says it has read the line: the next comes.
     c.send({ type: 'spoken', requestId: l1.id })
-    const l2 = await line()
+    let l2 = await line()
+    // On a Monday, read through The week's lines to the most covered story.
+    for (let i = 0; weekly && i < 8 && !/^The story most outlets/.test(l2.text); i++) {
+      c.send({ type: 'spoken', requestId: l2.id })
+      l2 = await line()
+    }
     assert.match(l2.text, /^The story most outlets are covering: Magnitude 7\.1 earthquake/)
     // "Skip" by voice: handled at once, no model turn; the World part starts.
     const t0 = Date.now()
@@ -1658,6 +1699,8 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     c.drain(); phone.drain()
     const hung = startHang()
     await c.next(x => x.type === 'turn.start' && x.requestId === hung)
+    // Silent past JARVIS_STEER_QUIET_MS (2 s here): it looks stuck, so no steering, but "busy".
+    await new Promise(r => setTimeout(r, 2_500))
     const asked = sayOn(phone, 'What time is it')
     const busy = await phone.next(x => x.type === 'busy' && x.requestId === asked, 3_000)
     assert.equal(busy.activeRequestId, hung, 'busy names the reply Dan is on, for the force stop')
@@ -1678,6 +1721,8 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     c.drain(); phone.drain()
     const hung = startHang()
     await c.next(x => x.type === 'turn.start' && x.requestId === hung)
+    // Silent past JARVIS_STEER_QUIET_MS (2 s here): it looks stuck, so no steering, but "busy".
+    await new Promise(r => setTimeout(r, 2_500))
     const asked = sayOn(phone, 'What time is it')
     const busy = await phone.next(x => x.type === 'busy' && x.requestId === asked, 3_000)
     phone.send({ type: 'cancel', requestId: busy.activeRequestId })
@@ -1686,6 +1731,127 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     const after = await turn(phone, 'Good afternoon')
     assert.equal(after.status, 'completed')
     return ended.status
+  })
+
+  // Steering (docs/steering.md): a message said while Dan works joins the running reply, gets
+  // its own short answer at his next step, and the job carries on to its own result.
+  const replyOf = async (client, id, ms = 20_000) => {
+    let text = ''
+    for (;;) {
+      const f = await client.next(x => (x.type === 'text' || x.type === 'turn.end') && x.requestId === id, ms)
+      if (f.type === 'text') text += f.delta
+      else return { status: f.status, text, timings: f.timings }
+    }
+  }
+  await check('steering: a message from the same device mid-job takes the reply over; answer first, then the job', async () => {
+    c.drain(); phone.drain()
+    const job = sayOn(c, 'Please do the long job')
+    await c.next(x => x.type === 'turn.start' && x.requestId === job)
+    await new Promise(r => setTimeout(r, 300))
+    // What the orb does: a stop for its own running reply, then the new message at once.
+    c.send({ type: 'cancel', requestId: job })
+    const asked = sayOn(c, 'What time is it')
+    const first = await replyOf(c, job)
+    assert.equal(first.status, 'completed', 'the stop sent just before the message did not stop the job')
+    assert.equal(first.text, '(Carried on below.)', 'the interrupted request ends with a pointer, never empty')
+    await c.next(x => x.type === 'turn.start' && x.requestId === asked, 3_000)
+    const rest = await replyOf(c, asked)
+    assert.equal(rest.status, 'completed', JSON.stringify(rest))
+    assert.match(rest.text, /^Quick answer: you said "What time is it"\. .*Long job done \(1 message answered/s, rest.text)
+    const log = await activityLines(ls => ls.some(e => e.kind === 'turn' && e.req === asked))
+    assert.ok(log.some(e => e.kind === 'turn' && e.req === job && e.status === 'completed' && e.via === 'text'), 'the interrupted request is logged as an ordinary turn')
+    assert.ok(log.some(e => e.kind === 'turn' && e.req === asked && e.status === 'completed'), 'the new request is logged')
+    return `answer + job in ${rest.timings.total} ms`
+  })
+
+  await check('steering: the phone speaks while the PC\'s job runs; the reply moves to the phone', async () => {
+    c.drain(); phone.drain()
+    const job = sayOn(c, 'Please do the long job')
+    await c.next(x => x.type === 'turn.start' && x.requestId === job)
+    await new Promise(r => setTimeout(r, 300))
+    const asked = sayOn(phone, 'Is it raining')
+    const first = await replyOf(c, job)
+    assert.equal(first.status, 'completed')
+    const rest = await replyOf(phone, asked)
+    assert.equal(rest.status, 'completed')
+    assert.match(rest.text, /Quick answer: you said "Is it raining".*Long job done/s)
+    const leaked = await c.next(x => x.type === 'text' && x.requestId === asked, 500).catch(() => undefined)
+    assert.equal(leaked, undefined, 'the PC must not get the phone\'s reply')
+    return 'moved to the phone'
+  })
+
+  await check('steering: two messages close together; the last one carries the reply', async () => {
+    c.drain(); phone.drain()
+    const job = sayOn(c, 'Please do the long job')
+    await c.next(x => x.type === 'turn.start' && x.requestId === job)
+    await new Promise(r => setTimeout(r, 300))
+    const one = sayOn(c, 'Also check the weather')
+    await new Promise(r => setTimeout(r, 200))
+    const two = sayOn(c, 'And the news')
+    const a = await replyOf(c, one)
+    assert.equal(a.status, 'completed')
+    const b = await replyOf(c, two)
+    assert.equal(b.status, 'completed')
+    assert.match(b.text, /Quick answer: you said "And the news".*Long job done \(2 messages answered/s, b.text)
+    return 'one request at a time'
+  })
+
+  await check('steering: Force stop on the request that took the reply over stops it', async () => {
+    c.drain(); phone.drain()
+    const job = sayOn(c, 'Please do the long job')
+    await c.next(x => x.type === 'turn.start' && x.requestId === job)
+    await new Promise(r => setTimeout(r, 300))
+    const asked = sayOn(phone, 'Is it raining')
+    await phone.next(x => x.type === 'turn.start' && x.requestId === asked, 3_000)
+    phone.send({ type: 'cancel', requestId: asked })
+    const ended = await phone.next(x => x.type === 'turn.end' && x.requestId === asked, 20_000)
+    assert.ok(ended.status === 'cancelled' || ended.status === 'failed', ended.status)
+    const after = await turn(phone, 'Good afternoon')
+    assert.equal(after.status, 'completed')
+    return ended.status
+  })
+
+  await check('steering: a message the model has not reached yet can be cancelled; the job goes on', async () => {
+    c.drain(); phone.drain()
+    const job = sayOn(c, 'Please do the long job')
+    await c.next(x => x.type === 'turn.start' && x.requestId === job)
+    await new Promise(r => setTimeout(r, 300))
+    const asked = sayOn(phone, 'Is it raining')
+    await new Promise(r => setTimeout(r, 200))
+    phone.send({ type: 'cancel', requestId: asked })
+    const gone = await phone.next(x => x.type === 'turn.end' && x.requestId === asked, 3_000)
+    assert.equal(gone.status, 'cancelled')
+    const done = await replyOf(c, job)
+    assert.equal(done.status, 'completed')
+    assert.match(done.text, /Long job done \(0 messages/, done.text)
+    return 'cancelled before it joined'
+  })
+
+  await check('steering: "stop" still stops the job, whoever says it', async () => {
+    c.drain(); phone.drain()
+    const job = sayOn(c, 'Please do the long job')
+    await c.next(x => x.type === 'turn.start' && x.requestId === job)
+    await new Promise(r => setTimeout(r, 300))
+    const stop = sayOn(phone, 'Stop')
+    const ack = await phone.next(x => x.type === 'turn.end' && x.requestId === stop, 5_000)
+    assert.equal(ack.status, 'completed')
+    const ended = await c.next(x => x.type === 'turn.end' && x.requestId === job, 20_000)
+    assert.ok(ended.status === 'cancelled' || ended.status === 'failed', ended.status)
+    return ended.status
+  })
+
+  await check('steering: a quiet (stuck-looking) reply, then stop + message from its device: replaced as before', async () => {
+    c.drain(); phone.drain()
+    const hung = startHang()
+    await c.next(x => x.type === 'turn.start' && x.requestId === hung)
+    await new Promise(r => setTimeout(r, 2_500))
+    c.send({ type: 'cancel', requestId: hung })
+    const t = await turn(c, 'Good morning')
+    assert.equal(t.status, 'completed')
+    assert.match(t.reply, /Hello, sir/)
+    const ended = await c.next(x => x.type === 'turn.end' && x.requestId === hung, 5_000).catch(() => undefined)
+    assert.ok(ended === undefined || ended.status !== 'completed', 'the stuck reply was stopped')
+    return 'stopped and answered'
   })
 
   await check('a reply silent for minutes gives way to the next request', async () => {
@@ -2077,6 +2243,31 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(t.reply, /Working rules in the test turns: R1, R3, R13 \(as live\)/)
     p.close?.()
     return `${t.reply.slice(0, 80)}`
+  })
+
+  await check('date tags: run_eval dates runs the 24 dated items in test turns, each arm kept apart and compared with the other', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    try {
+      await p.next(x => x.type === 'ready')
+      p.drain()
+      const off = await turn(p, 'run the date tag test with tags off', { waitMs: 180_000 })
+      assert.equal(off.status, 'completed')
+      assert.match(off.reply, /Date tag test, tags off: 24 test turns \(20 passed items, 4 upcoming\)/)
+      assert.match(off.reply, /No tags on run yet to compare with/)
+      const on = await turn(p, 'run the date tag test with tags on', { waitMs: 180_000 })
+      assert.match(on.reply, /Date tag test, tags on: 24 test turns/)
+      assert.match(on.reply, /Newest tags off run/)
+      assert.match(on.reply, /Gate on the flags/)
+      assert.match(on.reply, /Kept as date-tests\/.*-on\.json/)
+      // Kept apart: the cases' runs folder holds no date test file at its top.
+      const runs = join(process.env.DSH_HOME, 'jarvis-eval', 'runs')
+      assert.ok(readdirSync(runs).every(n => !/-(on|off)\.json$/.test(n)), 'date runs are not eval runs')
+      assert.equal(readdirSync(join(runs, 'date-tests')).length, 2)
+      // The test items never reached a device or the chat.
+      const h = await history(p, { limit: 30 })
+      assert.ok(!h.lines.some(l => /dentist appointment, Dr Rao/i.test(l.text)), 'no test item in the chat')
+      return on.reply.split(' | ').slice(0, 2).join(' | ')
+    } finally { p.close?.() }
   })
 
   await check('how to work: a case that answers fs_write never writes, and its test turn asks for no card', async () => {

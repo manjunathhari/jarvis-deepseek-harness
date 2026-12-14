@@ -11,7 +11,7 @@ import { parseClientFrame } from '../src/protocol.ts'
 
 const T0 = Date.parse('2026-12-10T08:35:00Z')
 const KINDS_SENT = ['note', 'web', 'artifact', 'morning', 'work']
-const NOTIFY = ['approval', 'alfred', 'jeeves', 'helper', 'error']
+const NOTIFY = ['approval', 'alfred', 'jeeves', 'helper', 'error', 'council']
 
 const base = (surfaces, extra = {}) => ({
   routes: surfaces.routes(), relayBuild: '0.1.0-cabc', clients: surfaces.clients(), refusals: surfaces.refusals(),

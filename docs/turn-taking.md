@@ -30,8 +30,71 @@ service logs only counts and timings (now also `quiet_ms` and the room's `floor_
   The tone is Manj's own sound (app/ui/sounds/wait-tone.ogg, loops from 6 s; volume in
   Settings > While Dan thinks, default 60%), with the made-up chord as a fallback.
 
+## SAVA: the model that hears the end of a sentence (13 Dec 2026)
+
+Since PR (this one), the end of a turn is decided by SAVA (Inworld, Apache-2.0 code and
+weights, `jarvis_voice/turns.py`): one 25.5M-parameter model that gives, every 40 ms, the
+chance that a frame is speech and the chance that the speaker's turn has ended. It hears the
+shape of a sentence, not just the silence after it.
+
+- **Opening a turn**: unchanged, exactly as classic (Silero, 300 ms, the loudness bar). SAVA
+  hears quiet speech as speech at any level, so on its own it let a quiet television open
+  turns in the tests; Silero's level sensitivity is part of why rule 4 works.
+- **Ending a turn**, from SAVA's end-of-turn chance during the pause:
+  - at least `JARVIS_TURN_THRESHOLD` (0.9): ends after `JARVIS_SAVA_MIN_PAUSE_MS` (200), or
+    after `JARVIS_END_OF_TURN_MS` (800) on a dangling word (rule 3);
+  - below `JARVIS_SAVA_HOLD_BELOW` (0.1), "the sentence goes on": held up to `JARVIS_HOLD_MS` (1600);
+  - in between: the classic timing (800, or 1600 on a dangling word).
+  So SAVA can only make a finished sentence end sooner, or hold a pause it is sure of; when
+  it is unsure, Dan waits exactly as long as before.
+- **Fallback**: `JARVIS_TURN_DETECTOR=classic` brings back exactly the rules above (Silero
+  and a fixed silence). The service also falls back to classic by itself, with an error line
+  in the log, if SAVA's weights or PyTorch cannot be loaded.
+- **Cost** (job j22, on the server): 13.7-15.9 ms per 40 ms frame on ONE torch thread, about
+  a third of a core per open microphone, ~460 MB. Torch is pinned to one thread: three
+  threads under the container's CPU limit spiked to 164 ms a frame. CPU-only torch wheel.
+- **Before and after**: `server/voice/bench_turns.py` runs both detectors on the same Kokoro
+  recordings (finished requests, pauses inside a sentence, fan/typing/coughs, a television);
+  CI prints the table in the voice-test job's summary.
+- The log's `heard:` line now ends with `detector=sava why=turn|silence|long turn=0.97`, so
+  how each turn ended can be read without keeping any audio.
+
 ## Tuning on the server (voice container environment)
 
 `JARVIS_END_OF_TURN_MS` (800, 300-2000), `JARVIS_HOLD_MS` (1600, up to 4000),
 `JARVIS_SPEECH_MARGIN_DB` (6, 0 turns the loudness bar off). The voice log's ready line shows
 all three; each `heard:` line shows `quiet_ms` and `floor_db`.
+
+## Dan reads his own turn log (`voice_turns`)
+
+The voice service keeps the last 50 turn records in memory (lost on restart). Each is
+numbers only, never the words: when it ended, which device (the gate passes the token
+name as `X-Jarvis-Device`), whether anything was heard, word count, speech and quiet
+times, detector, why it ended (`turn`, `pause`, `silence`, `long`) and SAVA's P(turn).
+The relay reads them from `GET http://127.0.0.1:8792/turns` (same Bearer token as `/v1`).
+
+Dan's `voice_turns` tool summarises them: counts and median quiet per reason, devices,
+and possible cut-offs (a new turn that began within 1.5 s of the previous one ending,
+on the same device). His rule: say what the records show and propose one change
+(threshold, minimum pause, hold-below, or classic). He cannot change the settings:
+they need Manj's yes and a voice restart.
+
+## Watching the voice path (measurement only, 14 Dec 2026)
+
+`server/relay/src/voice-watch.ts` reads the same 50-turn ring every 15 s
+(`JARVIS_VOICE_WATCH_MS`, 0 = off). It changes nothing about the detector.
+
+- **Health check `voice.turns`** (scope `voice`, in `health_check` and the board's health and
+  trace): `up; detector sava; threshold 0.90, min pause 200 ms, hold below 0.10; N turns heard
+  since HH:MM`, or `down: not reachable (ECONNREFUSED)` (fail) when the service is stopped.
+- **Error class `voice.turn.cutoff`** (info, source `voice`): at most one entry per turn, when
+  a SAVA turn ended with P(turn) below the threshold (`reason: low-confidence`), or the user
+  began speaking again within 1 s of it ending, on the same device (`reason: spoke-again`,
+  `gapMs`). The detail has detector, turn, speechMs, quietMs and device only. Entry ids are
+  `voice-<voice start>-<seq>`, so a repeat is ignored. The first read after a relay start only
+  sets the cursor.
+- **Nightly line** in Dream's 03:00 report: turns heard, median P(turn), cut-off events, turns
+  that fell back to classic (SAVA mode ended by the 800 ms rule, or SAVA failed on that
+  microphone), and the longest wait (quiet after the user stopped, until the turn ended). The
+  day's counts are kept in memory only; after a relay restart the line says since when.
+- Sightglass capability `voice.turns` ("turn detection"), evidenced by the `voice_turns` tool.

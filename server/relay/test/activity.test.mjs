@@ -74,3 +74,21 @@ test('the request id is kept on every kind of line, and lines without one stay a
   const rerun = events.filter(e => e.event.rerunOf === req).map(e => `${e.event.kind}:${e.event.req}`)
   assert.deepEqual(rerun, ['tool:rerun-b', 'turn:rerun-b'])
 })
+
+test('turn lines carry the working rules on at the time; other lines do not', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'act-'))
+  const now = Date.parse('2026-12-13T10:00:00Z')
+  let on = ['R1', 'R3', 'R13']
+  const log = new ActivityLog(dir, () => now, () => {}, 60, () => on)
+  log.record({ kind: 'turn', device: 'pc-1', via: 'text', firstTextMs: 900, totalMs: 2000, status: 'completed' })
+  on = []
+  log.record({ kind: 'turn', device: 'pc-1', via: 'text', firstTextMs: 900, totalMs: 2000, status: 'completed' })
+  log.record({ kind: 'tool', name: 'fs_list', ok: true, ms: 30 })
+  const events = log.read(24).map(e => e.event)
+  assert.deepEqual(events[0].rules, ['R1', 'R3', 'R13'])
+  assert.deepEqual(events[1].rules, [], 'rules off is stamped as an empty list')
+  assert.equal(events[2].rules, undefined)
+  const plain = new ActivityLog(mkdtempSync(join(tmpdir(), 'act-')), () => now)
+  plain.record({ kind: 'turn', device: 'pc-1', via: 'text', firstTextMs: 900, totalMs: 2000, status: 'completed' })
+  assert.equal(plain.read(24)[0].event.rules, undefined, 'no stamp without a rules source')
+})

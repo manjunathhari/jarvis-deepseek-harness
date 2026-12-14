@@ -9,10 +9,10 @@
 
 import { FrameGate } from './frame-gate.js'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { installModelSelection, type AgentHandle } from '@deepseek-ai/dsh-agent'
@@ -34,7 +34,7 @@ import { PC_ONLY_KINDS, WINDOW_KINDS, parseClientFrame, type ClientFrame, type C
 import { deviceLine, placesStatus, type Where } from './place.js'
 
 /** chatText: what the chat shows as the user's words, when the request itself is a note for Dan. */
-interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string; rerunOf?: string }
+interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string; rerunOf?: string; chatAdded?: boolean }
 import { registerWindowTools, type DeskAnswer, type DeviceTarget, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
@@ -44,29 +44,36 @@ import { qualityLoop, qualityLoopLine } from './quality-loop.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
+import { VOICE_TURNS_RULES, VOICE_TURNS_URL, fetchTurns, registerVoiceTurnsTool } from './voice-turns.js'
+import { VoiceWatch, probeOf } from './voice-watch.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
 import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
 import { SERVER_BOARD_RULES, registerServerBoard } from './server-board.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
-import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, openFrame, refuse, registerArtifactTools, showArtifact, updateFrame } from './artifacts.js'
+import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, noteOpen, openFrame, refuse, registerArtifactTools, showArtifact, updateFrame } from './artifacts.js'
 import { ConversationStore } from './conversations.js'
 import { ARCHIFY_RULES, findArchify, registerArchifyTools } from './archify.js'
 import { SERVIER_RULES, registerServierTools } from './servier.js'
 import { SCHOLAR_SKILLS, findArs, scholarTools } from './scholar.js'
 import { actorStore, startHelpers } from './helper-agents.js'
-import { HELPER_RULES, type Helper } from './helpers.js'
+import { HELPER_RULES, claudeHelperRoute, type Helper, type HelperModel } from './helpers.js'
 import { ALFRED_RULES, ENDED } from './alfred.js'
 import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, turnLegs, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
+import { danCompactionOn, mountDanCompaction } from './dan-compaction.js'
+import { registerWorkRatesTool } from './work-rates.js'
 import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
+import { steerQuietMs, steerText, steeringOn } from './steer.js'
 import { cardsFor, expiredLine, parkedLine, parkedNote, readNamedReply, rerunText, waitingLine, whichLine } from './card-voice.js'
 
 import { WindowAcks } from './window-acks.js'
+import { ALREADY_OPEN, confirmOpen, routeWindow } from './window-route.ts'
+import { asWindows } from './format.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
 import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
 import { cookiesInfo, programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
@@ -74,6 +81,7 @@ import { CookieCheck } from './cookie-check.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
 import { REMINDER_DEFAULTS, REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, dueLine, registerReminderTool, type Due } from './reminders.js'
 import { NOTIFY_KINDS, NotificationCenter, type NotifyRecord } from './notifications.js'
+import { CouncilWatch, councilDirs, councilNotice, dashboardPaths, findDashboard } from './council-watch.js'
 import { WORK_RULES, registerWorkTools, type RoutineRow } from './work.js'
 import { localDate, localParts } from './scheduler.js'
 import type { TaskStatus } from './scheduler.js'
@@ -172,11 +180,16 @@ const PC_TIMEOUT = 'the PC did not answer in time'
 /** How long a stop waits for a new message from the same device while a card is up. */
 const CANCEL_GRACE_MS = 1_500
 
+/** The words a reply that a new message took over ends with, when it had said nothing yet. */
+const CONTINUED = '(Carried on below.)'
+
 interface ActiveTurn {
   requestId: string
   /** user: the device asked; helper: Dan speaks up because a helper finished. */
   /** 'card': Dan carrying out a card the user said yes to after it was kept for later. */
   origin: 'user' | 'helper' | 'card'
+  /** Tokens Dan's conversation held when the turn began (activity `ctxTokens`), when measured. */
+  ctxTokens?: number
   /** For a 'card' turn: the request that raised the kept card (activity log `rerunOf`). */
   rerunOf?: string
   /** The device that asked: the reply, approvals and windows go to it. */
@@ -209,7 +222,26 @@ interface ActiveTurn {
   parked?: boolean
   /** What Dan did in this reply besides artefacts, for its chips (actions.ts). */
   actions?: ActionChip[]
+  /**
+   * Messages said while this reply ran and steered into it (steer.ts). Each one takes the reply
+   * over: the request id, device, words and first-word clock become the new message's.
+   */
+  steered?: number
+  /** How the request that owns the reply now was made (a steered message's own). */
+  via?: Via
+  /** DSH is at the turn's stop boundary: a message now waits for the next turn, not steered. */
+  closing?: boolean
+  /**
+   * Messages steered in that the model has not seen yet: the reply stays the interrupted
+   * request's until DSH logs each one's user/message (the next step boundary), then hands over.
+   */
+  pendingSteers?: PendingSteer[]
 }
+
+/** What runTurn and its turn share: the settle promise, the turn once taken, the start slot. */
+interface TurnBox { settled?: Promise<void>; turn?: ActiveTurn; free?: () => void }
+
+interface PendingSteer { messageId: string; client: Client; requestId: string; said: string; via: Via; context: TurnContext; cancelled?: boolean }
 
 interface PendingApproval {
   approvalId: string
@@ -260,7 +292,7 @@ function errorText(error: unknown): string {
 const HONESTY_RULES = 'Be straight about what you know and what you did. '
   + 'Call the tool that knows before you claim anything about the user\'s past, their files or a measurement (recall, history_search, documents_find, performance; to confirm a file or page is there, verify), and if it comes back empty, say plainly that you have nothing on it. '
   + 'If a tool does not exist or did not run, say so in one line and offer what you can do instead; never imply it happened. '
-  + 'Say you moved, opened, played, saved, sent or changed something only when the tool that does it ran in this turn and said it worked; a call that was refused, failed or did not run (whatever the tool), or one you only meant to make, is not that, so say it has not happened. '
+  + 'Say you moved, opened, played, saved, sent or changed something only when the tool that does it ran in this turn and said it worked; a call that was refused, failed or did not run (whatever the tool), or one you only meant to make, is not that, so say it has not happened. The one exception is a window, artifact or page result that says it is "not confirmed on screen yet": that may have worked, so look with list_windows first, as the house rules say, and report what you see. '
   + 'For the most-covered story say "most covered" and give the number of outlets. '
   + 'A missing result is an answer: say it.'
 
@@ -513,17 +545,49 @@ export function apply(ctx: Context): void {
 
   // ── window bridge used by the window tools ──────────────────────────────
   const windowAcks = new WindowAcks()
-  const openWindows = new Map<string, { kind: string; title: string; owner?: WebSocket }>()
+  // owner: the link the window's device was on; device/phone: the device itself (J-29), so a
+  // command still finds the window after that device comes back on a new link.
+  const openWindows = new Map<string, { kind: string; title: string; owner?: WebSocket; device?: string; phone?: boolean }>()
+  /** Opens that timed out and were not confirmed: a late ack still records the window (J-30). */
+  const lateOpens = new Map<string, { kind: string; title: string; device: string; until: number }>()
+  const ownedBy = (c: Client | undefined): { owner?: WebSocket; device?: string; phone?: boolean } =>
+    c === undefined ? {} : { owner: c.ws, device: c.device, phone: c.phone }
+  /** J-30: does this device's own window list show the window? undefined when it cannot say. */
+  const listShows = async (target: Client, windowId: string, timeoutMs: number): Promise<boolean | undefined> => {
+    if (target.phone || !isOpen(target)) return undefined
+    const requestId = randomUUID()
+    const answer = new Promise<DeskAnswer | undefined>((resolve) => {
+      deskWaiters.set(requestId, resolve)
+      setTimeout(() => { if (deskWaiters.delete(requestId)) resolve(undefined) }, timeoutMs).unref()
+    })
+    if (!sendTo(target, { v: 1, type: 'desk.command', requestId, op: 'list', args: {} })) { deskWaiters.delete(requestId); return undefined }
+    const a = await answer
+    if (a === undefined || !a.ok) return undefined
+    return asWindows(a.data).some(w => w.windowId === windowId)
+  }
   const deskWaiters = new Map<string, (answer: DeskAnswer) => void>()
   const bridge: WindowBridge = {
     connected: () => deskTarget() !== undefined,
-    openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, kind: w.kind, title: w.title })),
+    openWindows: () => [...openWindows].map(([windowId, w]) => ({ windowId, kind: w.kind, title: w.title, ...(w.phone ? { phone: true } : {}) })),
+    pcConnected: () => [...clients.values()].some(c => isOpen(c) && !c.phone),
+    whereNew: (to) => { const asked = fromTarget(to); return (isOpen(asked) ? asked : deskTarget())?.device },
     async command(frame, timeoutMs = 5_000, to) {
       const windowId = frame.windowId
       // A window lives on the device that opened it; later commands for it go there too.
-      const owner = openWindows.get(windowId)?.owner
+      const known = openWindows.get(windowId)
       const asked = fromTarget(to)
-      const target = owner !== undefined ? clients.get(owner) : isOpen(asked) ? asked : deskTarget()
+      // J-29: a known window goes to its own device's live link (whatever link that is now), or
+      // nowhere with the reason: never to the other device by guessing.
+      const route = routeWindow(known, windowId, clientOf, () => isOpen(asked) ? asked : deskTarget())
+      if ('error' in route) {
+        surfaces.window({ kind: known?.kind ?? 'unknown', windowId, device: known?.device ?? 'unknown', event: 'refused', detail: route.error })
+        // A close for a window whose device is gone drops it from the record, so "clear the
+        // screen" converges instead of failing on the same ghost every time.
+        if (frame.type === 'window.close') { openWindows.delete(windowId); return { ok: false, error: `${route.error}; I have dropped it from my list` } }
+        return { ok: false, error: route.error }
+      }
+      const target = route.target
+      if (known !== undefined && target !== undefined) known.owner = target.ws
       // Only an app that lists its window kinds is refused one it lacks; a silent (older) app is still asked.
       const app = appOf(target)
       const old = frame.type === 'window.open' && app?.hello !== undefined && !(app.phone && (PC_ONLY_KINDS as readonly string[]).includes(frame.kind)) ? tooOld(app, frame.kind) : undefined
@@ -536,8 +600,37 @@ export function apply(ctx: Context): void {
         ack.drop()
         return { ok: false, error: 'no device is connected' }
       }
-      const result = timedOut(await ack.done, target, timeoutMs)
-      if (result.ok && frame.type === 'window.open') openWindows.set(windowId, { kind: frame.kind, title: frame.title, owner: target?.ws })
+      let result: { ok: boolean; error?: string; unconfirmed?: boolean; already?: boolean; looked?: boolean; device?: string } = await ack.done
+      // J-30: an open that timed out has often landed: look once, then try once with the same id.
+      // The same device's live link now (it may have come back on a new one meanwhile), and the
+      // extra steps bounded by the caller's own timeout: at most 65% more on top of it.
+      const live = target === undefined ? undefined : clientOf(target.device)
+      if (!result.ok && result.error === PC_TIMEOUT && frame.type === 'window.open' && live !== undefined) {
+        const probeMs = Math.min(2_500, Math.round(timeoutMs * 0.25))
+        const retryMs = Math.min(4_000, Math.round(timeoutMs * 0.4))
+        const looked = !live.phone
+        const sure = await confirmOpen({
+          ...(looked ? { probe: () => listShows(live, windowId, probeMs) } : {}),
+          retry: async () => {
+            const again = windowAcks.wait(windowId, retryMs)
+            if (!sendTo(live, frame)) { again.drop(); return { ok: false, error: 'no device is connected' } }
+            return again.done
+          },
+        })
+        if (sure.ok) {
+          ctx.logger.info(`jarvis-relay: ${windowId} on ${live.device} confirmed after a timeout (${sure.how})`)
+          result = { ok: true, ...(sure.how === 'retry' ? {} : { already: true }) }
+        } else {
+          lateOpens.set(windowId, { kind: frame.kind, title: frame.title, device: live.device, until: Date.now() + 120_000 })
+          result = { ...timedOut({ ok: false, error: PC_TIMEOUT }, live, timeoutMs), unconfirmed: true, looked, device: live.device }
+        }
+      } else if (!result.ok && result.error === ALREADY_OPEN && frame.type === 'window.open') {
+        // The same id again (a reused window id): it is up, which is what was asked.
+        result = { ok: true, already: true }
+      } else {
+        result = timedOut(result, target, timeoutMs)
+      }
+      if (result.ok && frame.type === 'window.open') { lateOpens.delete(windowId); openWindows.set(windowId, { kind: frame.kind, title: frame.title, ...ownedBy(live ?? target) }) }
       // Sightglass's "trace" reads what happened to each window (surfaces.ts).
       if (frame.type === 'window.open') surfaces.window({ kind: frame.kind, windowId, device: target?.device ?? 'unknown', event: result.ok ? 'opened' : 'refused', ...(result.ok || result.error === undefined ? {} : { detail: result.error }) })
       if (result.ok && frame.type === 'window.close') {
@@ -552,7 +645,10 @@ export function apply(ctx: Context): void {
       return result
     },
     async desk(op, args, timeoutMs = 5_000) {
-      const target = deskTarget()
+      // A list only reads: asked from the phone, it is the PC's list (M4, review of PR 169).
+      const pc = [...clients.values()].find(c => isOpen(c) && !c.phone)
+      const target = op === 'list' && deskTarget()?.phone ? pc : deskTarget()
+      if (op === 'list' && target === undefined) return { ok: false, error: 'the PC is offline' }
       if (target?.phone) return { ok: false, onPhone: true, error: 'the user is on the phone, where windows are full-screen cards and cannot be moved or arranged' }
       // A list is its own check: it is not checked twice.
       const quiet = op === 'list' ? undefined : await pcAnswers(target)
@@ -572,7 +668,9 @@ export function apply(ctx: Context): void {
       return timedOut(await answer, target, timeoutMs)
     },
     remember(windowId, kind, title) {
-      if (!openWindows.has(windowId)) openWindows.set(windowId, { kind, title })
+      // The list comes from the PC (desk lists only the PC), so the window is the PC's.
+      const pc = [...clients.values()].find(c => isOpen(c) && !c.phone)
+      if (!openWindows.has(windowId)) openWindows.set(windowId, { kind, title, ...(pc === undefined ? {} : ownedBy(pc)) })
     },
   }
   registerWindowTools(ctx, bridge)
@@ -720,6 +818,29 @@ export function apply(ctx: Context): void {
   }
   const fileSaver = registerFileTools(ctx, fileBridge, fileApprovals)
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
+  // How Dan's spoken turns ended (voice service /turns, numbers only): docs/turn-taking.md.
+  registerVoiceTurnsTool(ctx)
+  // The voice path, watched (voice-watch.ts): measurement only. Reads the same 50-turn ring,
+  // files voice.turn.cutoff entries and counts the day for the dream report. JARVIS_VOICE_WATCH_MS=0 off.
+  const voiceToken = process.env.JARVIS_UPSTREAM_TOKEN ?? ''
+  const voiceZone = process.env.JARVIS_TIMEZONE?.trim() || 'Asia/Kolkata'
+  const voiceWatch = new VoiceWatch({
+    now: Date.now,
+    book: entries => { try { errorBook?.add(entries) } catch (error) { ctx.logger.warn(`jarvis-relay: voice watch: ${errorText(error)}`) } },
+  })
+  const voiceWatchMs = Number(process.env.JARVIS_VOICE_WATCH_MS ?? 15_000)
+  if (voiceToken !== '' && Number.isFinite(voiceWatchMs) && voiceWatchMs > 0) {
+    let watching = false
+    setInterval(() => {
+      if (watching) return
+      watching = true
+      fetchTurns(VOICE_TURNS_URL(), voiceToken)
+        .then(raw => { voiceWatch.take(raw) })
+        .catch(() => { /* down: the health check says so when asked */ })
+        .finally(() => { watching = false })
+    }, Math.max(2_000, voiceWatchMs)).unref()
+    process.stdout.write(`jarvis-relay: voice watch on (every ${Math.round(Math.max(2_000, voiceWatchMs) / 1000)} s; cut-offs to the error book, day line in the dream report)\n`)
+  }
   registerMemoryInfoTool(ctx)
   registerNetworkInfoTool(ctx)
   registerDiskInfoTool(ctx)
@@ -745,7 +866,9 @@ export function apply(ctx: Context): void {
   }
   setInterval(() => { void syncRound() }, 30_000).unref()
   const memorySettings = readMemorySettings()
-  const memory = registerMemoryTools(ctx, memorySettings)
+  const memory = registerMemoryTools(ctx, memorySettings, {
+    nightly: { line: (now, zone) => voiceWatch.dayLine(now, zone), taken: now => { voiceWatch.dayLine(now, voiceZone, true) } },
+  })
 
   // ── brain settings: model per input (voice / typed) and the persona ──────
   const fallback = ctx.agentDefaultModel.currentSelection()
@@ -850,7 +973,10 @@ export function apply(ctx: Context): void {
   }))
 
   // ── helpers: background agents Dan starts (docs/helpers.md) ─────────────
-  const helperModel = (name: 'haiku' | 'sonnet' | 'opus'): string => {
+  const helperModel = (name: HelperModel): string => {
+    // claude-haiku / claude-sonnet: always the Anthropic route, whatever Dan's brain is.
+    const claude = claudeHelperRoute(name)
+    if (claude !== undefined) return claude
     const env = process.env[`JARVIS_HELPER_MODEL_${name.toUpperCase()}`]?.trim()
     if (env) return env
     // On a non-Claude brain (DeepSeek, Gemini...) helpers use that same brain:
@@ -967,6 +1093,7 @@ export function apply(ctx: Context): void {
   const activity = new ActivityLog(
     process.env.JARVIS_ACTIVITY_DIR ?? join(settings.dshHome, 'jarvis-activity'), Date.now,
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
+    60, () => liveRuleIds().ids,
   )
   // Short redacted excerpts of the user's requests and Dan's replies, for Jeeves's reflection (14 days).
   const turnLog = new TurnLog(
@@ -1078,6 +1205,56 @@ export function apply(ctx: Context): void {
     },
     changed: () => sendJeeves(),
   })
+  // Council reports (docs/council-watch.md): the two councils run in the admin chat, so their
+  // briefs never reach Dan's conversation. Each new one buzzes the phone once and goes in the tray.
+  if (process.env.JARVIS_COUNCIL_WATCH !== '0') {
+    const councilWatch = new CouncilWatch(councilDirs(settings.dshHome), join(settings.dshHome, 'jarvis-council-watch', 'seen.json'))
+    const councilTick = (): void => {
+      let found
+      try { found = councilWatch.scan() } catch (error) { ctx.logger.warn(`jarvis-relay: council watch: ${errorText(error)}`); return }
+      for (const r of found) {
+        artifacts.create('markdown', r.heading.slice(0, 120), r.text, undefined, undefined, undefined, conversations.currentId, '')
+        const n = councilNotice(r)
+        notifications.post({ kind: 'council', key: n.key, title: n.title, lines: n.lines })
+        ctx.logger.info(`jarvis-relay: council report ${r.council} ${r.file}`)
+      }
+      if (found.length > 0) flushNotifications()
+    }
+    councilTick()
+    const councilTimer = setInterval(councilTick, 5 * 60_000)
+    councilTimer.unref()
+  }
+  // The council dashboard: one page the admin chat keeps beside the councils. Dan opens it on
+  // request; the same tray artefact gets a new version whenever the file has changed.
+  const dashboardState = join(settings.dshHome, 'jarvis-council-watch', 'dashboard.json')
+  ctx.tools.register(defineTool({
+    name: 'council_dashboard',
+    description: 'Open the council dashboard: both councils (DeepSeek and Claude), their schedules, and the ranked recommendations from their weekly briefs. '
+      + 'Use it when the user asks for the council dashboard, the council board, or what the councils recommend.',
+    parameters: {},
+    output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true } } }, render: (_args, value) => [{ type: 'text', text: value.message }] },
+    async execute() {
+      const d = findDashboard(dashboardPaths(settings.dshHome))
+      if (d === undefined) return { ok: false, message: 'There is no council dashboard yet: the admin chat has not written dashboard.html in either council folder.' }
+      const why = refuse(d.text, MAX_FILE_ARTIFACT_CHARS)
+      if (why) return { ok: false, message: why }
+      let id: string | undefined
+      try { id = (JSON.parse(readFileSync(dashboardState, 'utf8')) as { artifactId?: string }).artifactId } catch { /* first time */ }
+      const before = id === undefined ? undefined : artifacts.get(id)
+      let r
+      if (before && before.type === 'html') {
+        r = before.versions.at(-1)?.content === d.text ? before : artifacts.update(before.artifactId, d.text, d.title)!
+      } else {
+        r = artifacts.create('html', d.title, d.text, undefined, undefined, undefined, conversations.currentId, '')
+        try { mkdirSync(dirname(dashboardState), { recursive: true }); writeFileSync(dashboardState, JSON.stringify({ artifactId: r.artifactId })) } catch (error) { ctx.logger.warn(`jarvis-relay: council dashboard state: ${errorText(error)}`) }
+      }
+      const shown = await showArtifact(bridge, artifacts, r)
+      const when = new Date(d.mtimeMs).toISOString().slice(0, 16).replace('T', ' ')
+      return shown.ok
+        ? { ok: true, message: `Showing the council dashboard (${r.artifactId}, file updated ${when} UTC). It is a snapshot the admin chat writes; it changes only when the councils' run rewrites it.` }
+        : { ok: false, message: `The dashboard is in the tray as ${r.artifactId}, but it could not be shown: ${shown.error}` }
+    },
+  }))
   const sendJeeves = (to?: Client) => {
     if (jeeves === undefined) return
     const frame: ServerFrame = { v: 1, type: 'jeeves', ...jeeves.frame() }
@@ -1347,6 +1524,7 @@ export function apply(ctx: Context): void {
       },
       ...(errorBook === undefined ? {} : { errors: { recent: (hours: number) => errorBook!.recent(hours) } }),
       turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
+      voice: { probe: async signal => probeOf(await fetchTurns(VOICE_TURNS_URL(), voiceToken, signal)), timeZone: voiceZone },
     }
   }
   registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })
@@ -1473,6 +1651,8 @@ export function apply(ctx: Context): void {
   // The Ledger: what Dan did, per tool call, with its card (docs/ledger.md).
   const ledgerOn = process.env.JARVIS_LEDGER !== '0'
   if (ledgerOn) registerLedgerTool(ctx, hours => activity.read(hours), () => notifyZone())
+  // How often Dan stops short, period against period: the real-use gate for the working rules (docs/work-rates.md).
+  registerWorkRatesTool(ctx, { events: hours => activity.read(hours), lines: since => conversations.linesSince(since), zone: () => notifyZone() })
   process.stdout.write(`jarvis-relay: ledger ${ledgerOn ? 'on' : 'off'}\n`)
   process.stdout.write(`jarvis-relay: performance ${performanceOn ? 'on' : 'off'}\n`)
   // Document library (docs/documents.md): Dan's index of files in his library and workspace. Off with JARVIS_DOCUMENTS=0.
@@ -1576,7 +1756,7 @@ export function apply(ctx: Context): void {
         ctx.logger.warn(`jarvis-relay: reminder note on ${target.device} not shown: ${shown.error ?? 'no answer'}`)
         return false
       }
-      openWindows.set(windowId, { kind: 'note', title, owner: target.ws })
+      openWindows.set(windowId, { kind: 'note', title, ...ownedBy(target) })
       if (target.phone) {
         sendTo(target, { v: 1, type: 'reminder', items: due.slice(0, 10).map(d => ({ id: d.id, kind: d.kind, time: d.time, text: d.text.slice(0, 300), ...(d.late === undefined ? {} : { late: d.late }) })) })
       }
@@ -1765,6 +1945,11 @@ export function apply(ctx: Context): void {
     rotating = (old?.dispose() ?? Promise.resolve()).catch(() => undefined).finally(() => { rotating = undefined })
   }
   const ownsAgent = (agent: unknown) => handle !== undefined && agent === handle.agent
+  // Summaries and tool-result trimming for Dan's conversation (dan-compaction.ts): DSH mounts
+  // them only inside presets, and Dan's session has none.
+  const danCompaction = danCompactionOn()
+  if (danCompaction) mountDanCompaction(ctx, ownsAgent, line => process.stdout.write(`jarvis-relay: ${line}\n`))
+  process.stdout.write(`jarvis-relay: dan compaction ${danCompaction ? 'on (summary at 25%, tool results trimmed past 8192 chars)' : 'off'}\n`)
 
   // Dan's context budget (context-budget.ts, docs/context-budget.md): the safety net under
   // DSH's own compaction, so one long conversation can never lock Dan out of the model.
@@ -1812,27 +1997,23 @@ export function apply(ctx: Context): void {
     const r = artifacts.get(artifactId)
     if (!r) return undefined
     const open = r.windowId !== undefined ? openWindows.get(r.windowId) : undefined
-    if (r.windowId !== undefined && open !== undefined && open.owner === client.ws) {
+    if (r.windowId !== undefined && open !== undefined && open.device === client.device) {
       const res = await bridge.command(updateFrame(r, r.windowId), 8_000)
       if (res.ok) return r.windowId
     }
-    const windowId = `w-${randomUUID().slice(0, 8)}`
-    // The same quiet-device check as the window tools (J-14), then the full 10 s for the open.
-    const quiet = await pcAnswers(client)
-    if (quiet !== undefined) {
-      surfaces.window({ kind: 'artifact', windowId, device: client.device, event: 'refused', detail: quiet })
-      return undefined
-    }
-    const ack = windowAcks.wait(windowId, 10_000)
-    const frame = openFrame(r, windowId)
-    if (!sendTo(client, frame)) { ack.drop(); return undefined }
-    const result = timedOut(await ack.done, client, 10_000)
-    if (result.ok) {
-      openWindows.set(windowId, { kind: 'artifact', title: r.title, owner: client.ws })
-      artifacts.setWindow(r.artifactId, windowId)
-    }
-    surfaces.window({ kind: 'artifact', windowId, device: client.device, event: result.ok ? 'opened' : 'refused', ...(result.ok || result.error === undefined ? {} : { detail: result.error }) })
-    return result.ok ? windowId : undefined
+    // Through the bridge, with its quiet-device check, J-30's look-and-retry and window reuse; a
+    // window of this artefact open on the other device is left there and a new one opens here.
+    const elsewhere = open !== undefined && open.device !== client.device
+    const shown = elsewhere
+      ? await (async () => {
+        const windowId = `w-${randomUUID().slice(0, 8)}`
+        const res = await bridge.command(openFrame(r, windowId), 10_000, asTarget(client))
+        noteOpen(windowId, res)
+        if (res.ok) artifacts.setWindow(r.artifactId, windowId)
+        return res.ok ? { ok: true, windowId } : { ok: false }
+      })()
+      : await showArtifact(bridge, artifacts, r, false, asTarget(client))
+    return shown.ok ? shown.windowId : undefined
   }
 
   // ── the quick-access rail (docs/quick-rail.md) ───────────────────────────
@@ -2041,6 +2222,13 @@ export function apply(ctx: Context): void {
       text: DEVICE_INFO_RULES,
       interpolate: false,
     })
+    // Hearing: Dan reads how his spoken turns ended and proposes (never makes) changes.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:turn-log',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.1,
+      text: VOICE_TURNS_RULES,
+      interpolate: false,
+    })
     // Server memory: one read-only line, its own section.
     agentCtx.systemPrompt.section({
       name: 'deployment:memory-info',
@@ -2242,9 +2430,32 @@ export function apply(ctx: Context): void {
     sendTo(turn.client, { v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
   }, { global: true })
 
+  // The turn is closing (steer.ts): a message from now on waits for its own turn.
+  ctx.on('agent/turn-stopping', ({ agent }) => {
+    if (turn !== undefined && ownsAgent(agent)) turn.closing = true
+  })
+
   ctx.on('session/event', (session: { id: unknown }, event: SessionEvent) => {
     if (turn === undefined || String(session.id) !== sessionName) return
     turn.lastActivity = Date.now()
+    // DSH found more to do at its stop boundary and runs another step: not closing after all.
+    if (event.type === 'step/start') turn.closing = false
+    // A steered message joined the model's step (steer.ts): from here the reply is its own.
+    if (event.type === 'user/message' && turn.pendingSteers !== undefined) {
+      const id = String((event.data as { id?: unknown }).id)
+      const at = turn.pendingSteers.findIndex(p => p.messageId === id)
+      if (at >= 0) {
+        const [p] = turn.pendingSteers.splice(at, 1)
+        // The device's link now (it may have reconnected while the message waited).
+        handOver(turn, clientOf(p!.client.device) ?? p!.client, p!.requestId, p!.said, p!.via, p!.context)
+        // Cancelled after DSH had already taken it into this step: the reply is now its own, so
+        // stopping it is stopping that message (outside the session listener).
+        if (p!.cancelled === true) {
+          const owner = turn
+          setTimeout(() => { if (turn === owner && owner.requestId === p!.requestId) void stopTurn(`${p!.client.device} cancelled a message Dan had already taken`) }, 0)
+        }
+      }
+    }
     if (event.type !== 'turn/end') return
     const reason = (event as SessionEvent<'turn/end'>).data.reason
     turn.endReason = reason?.kind
@@ -2451,11 +2662,20 @@ export function apply(ctx: Context): void {
   }, { prepend: true })
 
   let turnDone: Promise<void> | undefined
+  /** Requests cancelled before their turn began (a held message the queue had already taken). */
+  const cancelledEarly = new Set<string>()
+  /** One start at a time (runTurnInner). */
+  let startGate: Promise<void> = Promise.resolve()
+  /** Requests whose turn is queued or getting ready (in runTurnInner, before taking `turn`). */
+  const starting = new Set<string>()
   let userWaiting = false
   function runTurn(client: Client, requestId: string, text: string, via: Via, context: TurnContext = {}, origin: 'user' | 'helper' | 'card' = 'user'): Promise<void> {
-    const done = runTurnInner(client, requestId, text, via, context, origin)
+    // turnDone is the turn that runs now: set when this one takes `turn` (runTurnInner), so a
+    // start that waits behind another never stands in for it (stopTurn waits on the right one).
+    const box: TurnBox = {}
+    const done = runTurnInner(client, requestId, text, via, context, origin, box)
     const settled = done.catch(() => undefined)
-    turnDone = settled
+    box.settled = settled
     void settled.finally(() => { if (turnDone === settled) turnDone = undefined })
     return done
   }
@@ -2493,6 +2713,7 @@ export function apply(ctx: Context): void {
       touch: () => { if (turn !== undefined) turn.lastActivity = Date.now() },
       model: () => brain.modelFor('text'),
       liveRules: () => liveRuleIds().ids,
+      zone: morningZone,
     })
   }
 
@@ -2556,6 +2777,7 @@ export function apply(ctx: Context): void {
       dir: missionsDir,
       isDan: agent => ownsAgent(agent),
       today: () => localDate(morningZone(), Date.now()),
+      zone: morningZone,
       ...(verifyOn ? { verdicts: async () => (await readVerdicts(process.env.JARVIS_VERIFY_DIR ?? join(settings.dshHome, 'verify'), { limit: 50, days: 1, failuresOnly: false })).rows } : {}),
       userWords: () => turn?.words,
     })
@@ -2565,6 +2787,9 @@ export function apply(ctx: Context): void {
 
   // A reply that never ends must not block Dan for good (see turn-guard.ts).
   const guard = guardSettings()
+  /** Messages said while Dan works go into the running reply (steer.ts); JARVIS_STEER=0 refuses them as before. */
+  const steering = steeringOn()
+  const steerQuiet = steerQuietMs()
   const life = (t: ActiveTurn) => ({ lastActivity: t.lastActivity, waitingOnUser: approval !== undefined })
   async function stopTurn(why: string): Promise<void> {
     const t = turn
@@ -2577,11 +2802,18 @@ export function apply(ctx: Context): void {
       done.then(() => true),
       new Promise<boolean>(resolve => { setTimeout(() => resolve(false), guard.graceMs).unref() }),
     ])
-    if (ended || turn !== t) return
+    if (turn !== t) return
+    if (ended) {
+      // Its promise settled but it never let go of `turn` (runTurnInner clears it too): free it.
+      if (t.pendingSteers !== undefined) settlePending(t, 'failed')
+      turn = undefined
+      return
+    }
     // It did not stop when asked: give up on it, so every device can talk to Dan again.
     // The session itself is kept (disposing it would delete the conversation); if the agent
     // stays stuck, the next request says so plainly instead of waiting in silence.
     ctx.logger.warn(`jarvis-relay: turn ${t.requestId} did not stop within ${guard.graceMs} ms; dropped`)
+    settlePending(t, 'failed')
     turn = undefined
     turnDone = undefined
     const now = Date.now()
@@ -2593,12 +2825,169 @@ export function apply(ctx: Context): void {
     chat.add({ id: `${t.requestId}:dan`, who: 'dan', text: t.reply, device: t.client.device, status: 'failed' })
     activity.record({ kind: 'turn', device: t.client.device, via: 'text', status: 'failed', totalMs: now - t.received, firstTextMs: t.firstText === null ? null : t.firstText - t.received, legs: turnLegs(t.received, t.legs), ...failureOf(t, 'TURN_STUCK', `stuck and stopped (${why})`), req: t.requestId, ...(t.rerunOf === undefined ? {} : { rerunOf: t.rerunOf }) })
   }
+  /**
+   * A message said while Dan works takes the running reply over (steer.ts): the request it
+   * interrupted ends here with what it has, and everything from now on (the short answer, the
+   * rest of the job, cards, helper lines, a reconnect) belongs to the new request, so there is
+   * only ever one request running.
+   */
+  function handOver(t: ActiveTurn, client: Client, requestId: string, said: string, via: Via, context: TurnContext): void {
+    const now = Date.now()
+    // The interrupted request, as it stands: ended below, after the switch (which must not be skipped).
+    const old = { requestId: t.requestId, client: clientOf(t.client.device) ?? t.client, via: t.via ?? 'text' as Via, received: t.received, firstText: t.firstText, legs: turnLegs(t.received, t.legs), reply: t.reply, words: t.words, actions: t.actions, tools: t.tools, usedTodo: t.usedTodo, origin: t.origin }
+    t.requestId = requestId
+    t.client = client
+    t.via = via
+    t.received = now
+    t.firstText = null
+    t.legs = { steps: 0, frames: t.legs.frames }
+    t.reply = ''
+    t.words = said
+    t.lastActivity = now
+    t.steered = (t.steered ?? 0) + 1
+    t.actions = undefined
+    t.usedTodo = undefined
+    t.tools = undefined
+    // A steer that DSH ran in a turn of its own: that turn is the one that matters now.
+    t.endReason = undefined
+    t.endError = undefined
+    t.endCode = undefined
+    t.closing = false
+    try {
+      // The interrupted request always says so: its words stop here and go on under the new one.
+      const mark = old.reply.trim() === '' ? CONTINUED : `\n\n${CONTINUED}`
+      const reply = old.reply + mark
+      sendTo(old.client, { v: 1, type: 'text', requestId: old.requestId, delta: mark })
+      sendTo(old.client, {
+        v: 1, type: 'turn.end', requestId: old.requestId, status: 'completed',
+        timings: { received: old.received, firstText: old.firstText === null ? null : old.firstText - old.received, total: now - old.received },
+      })
+      chat.add({
+        id: `${old.requestId}:dan`, who: 'dan', text: reply, device: old.client.device,
+        ...(old.origin === 'helper' ? { origin: 'helper' as const } : {}), ...(old.actions === undefined ? {} : { actions: old.actions }),
+      })
+      activity.record({
+        kind: 'turn', device: old.client.device, via: old.via, status: 'completed', totalMs: now - old.received,
+        firstTextMs: old.firstText === null ? null : old.firstText - old.received, legs: old.legs, req: old.requestId,
+        ...(old.tools === undefined ? {} : { tools: old.tools }),
+      })
+      if (old.words !== undefined) {
+        turnLog.record({ device: old.client.device, via: old.via, status: 'completed', said: old.words, reply })
+        if (old.reply.trim() !== '' && old.usedTodo !== true) memory.fileExchange(old.words, reply, old.via)
+      }
+    } catch (error) {
+      ctx.logger.warn(`jarvis-relay: ending ${old.requestId} at the handover failed: ${errorText(error)}`)
+    }
+    ctx.logger.info(`jarvis-relay: turn ${old.requestId} (${old.client.device}) handed over to ${requestId} (${client.device}), which joined at the step boundary: "${said.replace(/\s+/g, ' ').slice(0, 60)}"`)
+    sendTo(client, { v: 1, type: 'turn.start', requestId })
+  }
+
+  /**
+   * The reply ended with steered messages the model never saw (it stopped, or DSH dropped them):
+   * asked on their own once it is out, or ended with its status when it was stopped.
+   */
+  function settlePending(t: ActiveTurn, status: TurnStatus): void {
+    const left = t.pendingSteers ?? []
+    t.pendingSteers = undefined
+    for (const p of left) {
+      let removed = false
+      try { removed = handle?.agent.inbox.remove(p.messageId as never) ?? false } catch { /* gone with the turn */ }
+      // Only a message still in DSH's inbox is surely unseen; anything else may have been read.
+      if (status === 'completed' && removed && p.cancelled !== true) {
+        held.push({
+          device: p.client.device, requestId: p.requestId,
+          run: () => {
+            const now = clientOf(p.client.device) ?? p.client
+            return runTurn(now, p.requestId, p.said, p.via, { ...p.context, chatAdded: true }).catch((error) => {
+              sendTo(now, { v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId: p.requestId })
+            })
+          },
+        })
+        void drainHeld()
+        continue
+      }
+      const c = clientOf(p.client.device) ?? p.client
+      sendTo(c, { v: 1, type: 'turn.start', requestId: p.requestId })
+      const off = status === 'cancelled' || p.cancelled === true
+      chat.add({ id: `${p.requestId}:dan`, who: 'dan', text: off ? '' : 'Dan\'s reply ended before he got to this.', device: p.client.device, status: off ? 'cancelled' : 'failed' })
+      activity.record({ kind: 'turn', device: p.client.device, via: p.via, status: off ? 'cancelled' : 'failed', totalMs: 0, firstTextMs: null, req: p.requestId, ...(off ? {} : { code: 'TURN_FAILED', error: 'the reply it was steered into ended first' }) })
+      turnLog.record({ device: p.client.device, via: p.via, status: off ? 'cancelled' : 'failed', said: p.said, reply: '' })
+      sendTo(c, { v: 1, type: 'turn.end', requestId: p.requestId, status: off ? 'cancelled' : 'failed', ...(off ? {} : { error: { code: 'TURN_FAILED', message: 'Dan\'s reply ended before he got to this. Please say it again.' } }), timings: { received: Date.now(), firstText: null, total: 0 } })
+    }
+  }
+
+  /** Into the running reply at the model's next step; 'hold' when the turn is closing. */
+  function steerInto(t: ActiveTurn, client: Client, requestId: string, said: string, via: Via, context: TurnContext): 'steered' | 'hold' | 'refused' {
+    const agent = handle?.agent
+    if (agent === undefined || t.stopping === true) return 'refused'
+    // Closing, or a helper's card open (its asker is the reply's device): asked on its own after.
+    if (t.closing === true || t.endReason !== undefined || approval !== undefined) return 'hold'
+    // Silent for a while (a stalled stream, a tool that hangs): it may never reach its next step.
+    if (Date.now() - t.lastActivity > steerQuiet) return 'refused'
+    const message = createUserMessage({ content: [{ type: 'text', text: steerText(deviceLine(client.phone, context.screen, context.clock, context.where), said) }], source: { kind: 'user' } })
+    try {
+      agent.steer(message)
+    } catch (error) {
+      ctx.logger.warn(`jarvis-relay: could not steer ${requestId} into turn ${t.requestId}: ${errorText(error)}`)
+      return 'refused'
+    }
+    ;(t.pendingSteers ??= []).push({ messageId: String(message.id), client, requestId, said, via, context })
+    t.lastActivity = Date.now()
+    // The user's words are in the chat from when they were said, whatever happens to the message.
+    conversations.beginRequest(requestId)
+    chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? said, device: client.device })
+    lastUserTurn = Date.now(); lastUserDevice = client.device
+    ctx.logger.info(`jarvis-relay: ${client.device} spoke while turn ${t.requestId} runs; steered in as ${requestId}, joins at the next step`)
+    return 'steered'
+  }
+
   setInterval(() => {
     if (turn !== undefined && overLimit(life(turn), guard)) void stopTurn(`no sign of life for ${Math.round(guard.limitMs / 60_000)} min`)
   }, Math.min(30_000, guard.limitMs)).unref()
 
-  async function runTurnInner(client: Client, requestId: string, text: string, via: Via, context: TurnContext, origin: 'user' | 'helper' | 'card'): Promise<void> {
+  /**
+   * One start at a time, from the very top (rotation, opening the session, a fresh conversation,
+   * the model choice) until the turn is taken; and a turn that ends however it ends gives its
+   * slot back (a throw anywhere after taking it can't leave `turn` set for good).
+   */
+  async function runTurnInner(client: Client, requestId: string, text: string, via: Via, context: TurnContext, origin: 'user' | 'helper' | 'card', box: TurnBox = {}): Promise<void> {
     conversations.beginRequest(requestId)
+    const prev = startGate
+    let release!: () => void
+    startGate = new Promise<void>(r => { release = r })
+    let released = false
+    box.free = () => { if (!released) { released = true; release() } }
+    starting.add(requestId)
+    try {
+      await prev
+      // A turn still running (a start that raced it): wait for it, before any pre-turn work. A
+      // start cancelled meanwhile leaves at once, so it never holds the gate.
+      while (turn !== undefined && !cancelledEarly.has(requestId)) await new Promise(r => setTimeout(r, 50))
+      if (skipCancelled(client, requestId, text, context, origin)) return
+      await runTurnBody(client, requestId, text, via, context, origin, box)
+    } finally {
+      starting.delete(requestId)
+      box.free()
+      if (box.turn !== undefined && turn === box.turn) {
+        ctx.logger.warn(`jarvis-relay: turn ${box.turn.requestId} ended without clearing itself; cleared`)
+        if (box.turn.pendingSteers !== undefined) settlePending(box.turn, 'failed')
+        turn = undefined
+      }
+    }
+  }
+
+  /** A start cancelled before it took the turn (the app was told then): it never runs. */
+  function skipCancelled(client: Client, requestId: string, text: string, context: TurnContext, origin: 'user' | 'helper' | 'card'): boolean {
+    if (!cancelledEarly.delete(requestId)) return false
+    if (context.chatAdded !== true && origin === 'user') {
+      chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? text, device: client.device })
+      lastUserTurn = Date.now(); lastUserDevice = client.device
+    }
+    ctx.logger.info(`jarvis-relay: ${requestId} (${client.device}) was cancelled before it started`)
+    return true
+  }
+
+  async function runTurnBody(client: Client, requestId: string, text: string, via: Via, context: TurnContext, origin: 'user' | 'helper' | 'card', box: TurnBox): Promise<void> {
     rotateIfNeeded()
     if (context.clock !== undefined) jeeves?.settings.sawZone(context.clock.tz)
     if (rotating !== undefined) await rotating
@@ -2623,18 +3012,25 @@ export function apply(ctx: Context): void {
       handover = await freshConversation(sw.why, `the user ${sw.why === 'new' ? 'started a new conversation' : `reopened "${sw.title}"`}`, sw.note)
       agent = handle!.agent
     }
-    const size = conversationTokens(agent)
+    let size = conversationTokens(agent)
     if (overBudget(size, budget)) {
       handover = await freshConversation('size', `conversation ${sessionName} is ~${size} tokens (limit ${budget.resetTokens})`)
       agent = handle!.agent
+      size = conversationTokens(agent)
     }
     // The model the user picked for this kind of request, applied from this step on.
     const chosen = brain.modelFor(via)
     const route = routeOf(chosen, fallback.provider)
     agent.model.select(route)
     model = `${route.provider}/${route.model}`
-    turn = { requestId, origin, client, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
+    // Cancelled during the pre-turn work above: still never runs.
+    if (skipCancelled(client, requestId, text, context, origin)) return
+    starting.delete(requestId)
+    if (box.settled !== undefined) turnDone = box.settled
+    turn = { requestId, origin, client, via, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }), ...(size === undefined ? {} : { ctxTokens: size }) }
     const active = turn
+    box.turn = active
+    box.free?.()
     ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}, ${origin}, ${via}) started${size === undefined ? '' : ` (~${size} tokens before)`}: "${text.replace(/\s+/g, ' ').slice(0, 60)}"`)
     // The user asked something else mid-review: the review waits until they say carry on.
     if (origin === 'user') { lastUserTurn = Date.now(); lastUserDevice = client.device; review.interrupt() }
@@ -2647,7 +3043,7 @@ export function apply(ctx: Context): void {
       active.reply += line
       sendTo(client, { v: 1, type: 'text', requestId, delta: line })
     }
-    if (origin === 'user') chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? text, device: client.device })
+    if (origin === 'user' && context.chatAdded !== true) chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? text, device: client.device })
     try {
       // Dan sees which device each request comes from, so he can fit replies and windows to it,
       // and hears about helpers that finished since his last turn.
@@ -2668,7 +3064,8 @@ export function apply(ctx: Context): void {
       if (active.endReason === 'error' && isContextOverflow(active.endCode, active.endError?.message) && turn === active && active.stopping !== true) {
         const note = await freshConversation('overflow', `turn ${requestId} failed: the conversation no longer fits the model (${active.endError?.message ?? active.endCode})`)
         agent = handle!.agent
-        if ((active.tools ?? 0) === 0) {
+        // A message steered in is not in the fresh conversation: asking again would lose it.
+        if ((active.tools ?? 0) === 0 && active.steered === undefined) {
           active.endReason = undefined
           active.endError = undefined
           active.endCode = undefined
@@ -2685,10 +3082,11 @@ export function apply(ctx: Context): void {
     const ended = statusOf(active.endReason)
     // A reply whose card was kept for later was stopped on purpose: it ended normally.
     const status = active.parked === true && ended === 'cancelled' ? 'completed' : ended
+    settlePending(active, status)
     const now = Date.now()
     // active.client, not client: the device may have come back on a new link mid-reply.
     sendTo(active.client, {
-      v: 1, type: 'turn.end', requestId, status,
+      v: 1, type: 'turn.end', requestId: active.requestId, status,
       ...(status === 'failed'
         ? { error: active.endError ?? { code: 'TURN_FAILED', message: `turn ended: ${active.endReason ?? 'unknown'}` } }
         : {}),
@@ -2698,21 +3096,22 @@ export function apply(ctx: Context): void {
         total: now - active.received,
       },
     })
-    ctx.logger.info(`jarvis-relay: turn ${requestId} (${client.device}) ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms legs=${legsText(turnLegs(active.received, active.legs))}`)
+    ctx.logger.info(`jarvis-relay: turn ${active.requestId} (${active.client.device}) ${status} first-text=${active.firstText === null ? '-' : active.firstText - active.received}ms total=${now - active.received}ms legs=${legsText(turnLegs(active.received, active.legs))}`)
     activity.record({
-      kind: 'turn', device: client.device, via, status, totalMs: now - active.received,
+      kind: 'turn', device: active.client.device, via: active.via ?? via, status, totalMs: now - active.received,
       firstTextMs: active.firstText === null ? null : active.firstText - active.received, legs: turnLegs(active.received, active.legs), ...(origin === 'user' ? {} : { origin }),
-      ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`, text) : {}),
-      req: requestId,
+      ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`, active.words ?? text) : {}),
+      req: active.requestId,
       ...(active.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
+      ...(active.ctxTokens === undefined ? {} : { ctxTokens: active.ctxTokens }),
     })
     // The correction's own request: the turns before it in the log are what it corrects.
-    if (origin === 'user' && isCorrection(text)) activity.record({ kind: 'correction', text, device: client.device, req: requestId })
-    if (origin === 'user') turnLog.record({ device: client.device, via, status, said: text, reply: active.reply })
+    if (origin === 'user' && isCorrection(active.words ?? text)) activity.record({ kind: 'correction', text: active.words ?? text, device: active.client.device, req: active.requestId })
+    if (origin === 'user') turnLog.record({ device: active.client.device, via: active.via ?? via, status, said: active.words ?? text, reply: active.reply })
     // The reply as the device showed it (after the turn.end, off the live path).
     if (active.reply.trim() !== '' || status !== 'completed') {
       chat.add({
-        id: `${requestId}:dan`, who: 'dan', text: active.reply, device: active.client.device,
+        id: `${active.requestId}:dan`, who: 'dan', text: active.reply, device: active.client.device,
         ...(status === 'completed' ? {} : { status }), ...(origin === 'user' ? {} : { origin: 'helper' as const }),
         ...(active.actions === undefined ? {} : { actions: active.actions }),
       })
@@ -2721,7 +3120,7 @@ export function apply(ctx: Context): void {
     // A review Dan started in this reply begins now that the reply is out.
     review.turnEnded()
     // After the reply is out: file the exchange in long-term memory, in the background.
-    if (status === 'completed' && origin === 'user' && active.usedTodo !== true) memory.fileExchange(text, active.reply, via)
+    if (status === 'completed' && origin === 'user' && active.usedTodo !== true) memory.fileExchange(active.words ?? text, active.reply, active.via ?? via)
     rotateIfNeeded()
   }
 
@@ -2792,6 +3191,8 @@ export function apply(ctx: Context): void {
         // The reply being written (if any) follows the device to this link below, so the
         // old link's end is not a reply cut off.
         other.ownEnd = 'replaced'
+        // Its windows stay on its screen: they follow it to the new link (J-29).
+        for (const w of openWindows.values()) if (w.owner === other.ws) w.owner = ws
         clients.delete(other.ws)
         other.ws.close(4000, 'replaced by a newer connection')
       }
@@ -2881,9 +3282,13 @@ export function apply(ctx: Context): void {
           /** What is asked: the message, or what follows a yes or a no to a card. */
           let asked = frame.text
           let chatText: string | undefined
-          const start = () => runTurn(client, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where, ...(chatText === undefined ? {} : { chatText }) }).catch((error) => {
-            send({ v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
-          })
+          // The device's link when the turn starts: a held message may wait across a reconnect.
+          const start = () => {
+            const now = clientOf(client.device) ?? client
+            return runTurn(now, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where, ...(chatText === undefined ? {} : { chatText }) }).catch((error) => {
+              sendTo(now, { v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
+            })
+          }
           const quick = (line: string) => {
             send({ v: 1, type: 'turn.start', requestId })
             send({ v: 1, type: 'text', requestId, delta: line })
@@ -2918,6 +3323,8 @@ export function apply(ctx: Context): void {
           // and a card still waiting on the running reply is kept for later.
           const grace = cancelGrace.get(client.device)
           if (grace !== undefined) { clearTimeout(grace); cancelGrace.delete(client.device) }
+          /** This device sent a stop just before this message (the apps do, before every message). */
+          const stopPending = grace !== undefined
           const live = approval !== undefined && !(approval.frame.type === 'approval.request' && approval.frame.helperId !== undefined) ? approval : undefined
           const cards = [
             ...parked.map(p => ({ id: p.approvalId, reason: p.reason, fileCard: p.fileAction !== undefined, device: p.device, kept: p as ParkedCard | undefined })),
@@ -2988,6 +3395,33 @@ export function apply(ctx: Context): void {
                 .then(() => { userWaiting = false; return start() })
               return
             }
+            // Dan is working: the message goes into the running reply (steer.ts), answered at his
+            // next step, unless the reply is only a helper's announcement or is being stopped.
+            if (t !== undefined && !userWaiting && steering && t.origin !== 'helper') {
+              const how = steerInto(t, client, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where, ...(chatText === undefined ? {} : { chatText }) })
+              if (how === 'steered') return
+              if (how === 'hold') {
+                // The reply is closing: this is asked on its own the moment it ends. Its words are
+                // in the chat now, whatever happens to it.
+                conversations.beginRequest(requestId)
+                chat.add({ id: `${requestId}:me`, who: 'me', text: chatText ?? asked, device: client.device })
+                lastUserTurn = Date.now(); lastUserDevice = client.device
+                chatText = undefined
+                const said = asked
+                held.push({ device: client.device, requestId, run: () => { const now = clientOf(client.device) ?? client; return runTurn(now, requestId, said, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where, chatAdded: true }).catch((error) => { sendTo(now, { v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId }) }) } })
+                void drainHeld()
+                return
+              }
+              if (stopPending) {
+                // Not steered (the reply looks stuck): the stop the app sent stands, as before
+                // steering, and this is asked once the reply has stopped.
+                userWaiting = true
+                void stopTurn(`${client.device} moved on`)
+                  .then(() => turnDone ?? Promise.resolve())
+                  .then(() => { userWaiting = false; return start() })
+                return
+              }
+            }
             send({ v: 1, type: 'busy', requestId, ...(t === undefined ? {} : { activeRequestId: t.requestId }) })
             return
           }
@@ -3027,8 +3461,36 @@ export function apply(ctx: Context): void {
         case 'cancel': {
           // Any device may stop the running reply, whoever asked it (the force stop on the orb
           // and the phone): asked to stop, and dropped if it will not.
-          if (turn?.requestId !== frame.requestId) return
-          if (approval !== undefined || turn.hadCard === true) {
+          // A message still waiting (steered in but not yet seen, or held for its own turn): dropped.
+          const pend = turn?.pendingSteers?.findIndex(p => p.requestId === frame.requestId) ?? -1
+          const heldAt = held.findIndex(h => h.requestId === frame.requestId)
+          if (pend >= 0 || heldAt >= 0) {
+            if (pend >= 0) {
+              const p = turn!.pendingSteers![pend]!
+              let removed = false
+              try { removed = handle?.agent.inbox.remove(p.messageId as never) ?? false } catch { /* already claimed */ }
+              if (!removed) {
+                // DSH has already taken it into the step in progress: it still hands over when the
+                // model sees it, and that reply is then stopped (it would answer the cancelled message).
+                p.cancelled = true
+                return
+              }
+              turn!.pendingSteers!.splice(pend, 1)
+            } else held.splice(heldAt, 1)
+            send({ v: 1, type: 'turn.end', requestId: frame.requestId, status: 'cancelled', timings: { received: Date.now(), firstText: null, total: 0 } })
+            return
+          }
+          if (turn?.requestId !== frame.requestId) {
+            // Perhaps a held message the queue has taken but whose turn has not begun yet.
+            if (starting.has(frame.requestId) || turn !== undefined || userWaiting || draining) {
+              // Kept until its queued run reaches the check (however long the turn ahead takes).
+              cancelledEarly.add(frame.requestId)
+              if (cancelledEarly.size > 200) cancelledEarly.delete(cancelledEarly.values().next().value!)
+              send({ v: 1, type: 'turn.end', requestId: frame.requestId, status: 'cancelled', timings: { received: Date.now(), firstText: null, total: 0 } })
+            }
+            return
+          }
+          if (approval !== undefined || turn.hadCard === true || (steering && turn.origin !== 'helper')) {
             // A card is waiting (or was just answered). The apps send this stop just before every
             // new message: if a message follows at once, the stop was only that and the card stays
             // (docs/approval-cards.md). A real Force stop still stops, a moment later.
@@ -3063,7 +3525,16 @@ export function apply(ctx: Context): void {
           return
         case 'window.ack': {
           if (!frame.ok && frame.error !== undefined) surfaces.refused(client.device, frame.error)
-          windowAcks.answer(frame.windowId, { ok: frame.ok, ...(frame.error === undefined ? {} : { error: frame.error }) })
+          const waited = windowAcks.answer(frame.windowId, { ok: frame.ok, ...(frame.error === undefined ? {} : { error: frame.error }) })
+          // J-30: a late ack for an open that timed out: the window is up, so it is known now.
+          const late = waited ? undefined : lateOpens.get(frame.windowId)
+          if (late !== undefined) {
+            lateOpens.delete(frame.windowId)
+            if (frame.ok && late.device === client.device && late.until > Date.now()) {
+              openWindows.set(frame.windowId, { kind: late.kind, title: late.title, ...ownedBy(client) })
+              surfaces.window({ kind: late.kind, windowId: frame.windowId, device: client.device, event: 'opened', detail: 'late answer' })
+            }
+          }
           return
         }
         case 'spoken':
@@ -3225,6 +3696,8 @@ export function apply(ctx: Context): void {
     })
   }).catch((error: unknown) => {
     ctx.logger.error(`jarvis-relay: failed to start: ${errorText(error)}`)
+    // ctx.logger does not reach the container log; this line does.
+    process.stdout.write(`jarvis-relay: failed to start: ${errorText(error)}\n`)
   })
 
   ctx.effect(() => () => {
