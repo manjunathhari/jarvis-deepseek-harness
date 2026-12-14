@@ -47,6 +47,7 @@ import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsT
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
 import { VOICE_TURNS_RULES, VOICE_TURNS_URL, fetchTurns, registerVoiceTurnsTool } from './voice-turns.js'
 import { VoiceWatch, probeOf } from './voice-watch.js'
+import { ListenBook, VOICE_LISTEN_RULES, registerVoiceListenTool, type ListenReport } from './voice-listen.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
 import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
@@ -835,6 +836,30 @@ export function apply(ctx: Context): void {
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
   // How Dan's spoken turns ended (voice service /turns, numbers only): docs/turn-taking.md.
   registerVoiceTurnsTool(ctx)
+  // Sleep and wake (voice-listen.ts, docs/voice-sleep.md): the app holds the state; the relay
+  // keeps each device's last word for health and asks a device to sleep or wake for Dan.
+  const listenBook = new ListenBook(process.env.JARVIS_TIMEZONE?.trim() || 'Asia/Kolkata')
+  const listenWaiters = new Map<string, { ws: WebSocket; resolve: (r: ListenReport | undefined) => void }>()
+  registerVoiceListenTool(ctx, {
+    book: listenBook,
+    target: (device) => {
+      const asker = turn?.client
+      const c = device === 'phone' ? phoneClient()
+        : device === 'pc' ? pcClient()
+        : isOpen(asker) ? asker : phoneClient() ?? pcClient()
+      if (!isOpen(c)) return undefined
+      return {
+        name: c.device,
+        phone: c.phone,
+        ask: (action, minutes) => new Promise<ListenReport | undefined>((resolve) => {
+          const requestId = `vl-${randomUUID()}`
+          const timer = setTimeout(() => { listenWaiters.delete(requestId); resolve(undefined) }, 4_000)
+          listenWaiters.set(requestId, { ws: c.ws, resolve: (r) => { clearTimeout(timer); listenWaiters.delete(requestId); resolve(r) } })
+          if (!sendTo(c, { v: 1, type: 'voice.listen', requestId, action, ...(minutes === undefined ? {} : { minutes }) })) listenWaiters.get(requestId)?.resolve(undefined)
+        }),
+      }
+    },
+  })
   // The voice path, watched (voice-watch.ts): measurement only. Reads the same 50-turn ring,
   // files voice.turn.cutoff entries and counts the day for the dream report. JARVIS_VOICE_WATCH_MS=0 off.
   const voiceToken = process.env.JARVIS_UPSTREAM_TOKEN ?? ''
@@ -1540,7 +1565,7 @@ export function apply(ctx: Context): void {
       },
       ...(errorBook === undefined ? {} : { errors: { recent: (hours: number) => errorBook!.recent(hours) } }),
       turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
-      voice: { probe: async signal => probeOf(await fetchTurns(VOICE_TURNS_URL(), voiceToken, signal)), timeZone: voiceZone },
+      voice: { probe: async signal => probeOf(await fetchTurns(VOICE_TURNS_URL(), voiceToken, signal)), timeZone: voiceZone, listening: () => listenBook.line() },
     }
   }
   registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })
@@ -2318,6 +2343,13 @@ export function apply(ctx: Context): void {
       name: 'deployment:turn-log',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.1,
       text: VOICE_TURNS_RULES,
+      interpolate: false,
+    })
+    // Sleep and wake: the device holds it; Dan asks it to (voice-listen.ts).
+    agentCtx.systemPrompt.section({
+      name: 'deployment:voice-sleep',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.15,
+      text: VOICE_LISTEN_RULES,
       interpolate: false,
     })
     // Server memory: one read-only line, its own section.
@@ -3706,6 +3738,15 @@ export function apply(ctx: Context): void {
           void reminderClock.check()
           return
         }
+        case 'voice.state': {
+          // An answer to voice_listen goes to its waiter (only from the device asked); every report is kept for health.
+          const { v: _v, type: _t, ...report } = frame
+          const waiter = report.requestId === undefined ? undefined : listenWaiters.get(report.requestId)
+          if (waiter !== undefined && waiter.ws === ws) { waiter.resolve(report); return }
+          listenBook.take(client.device, client.phone, report, Date.now())
+          ctx.logger.info(`jarvis-relay: ${listenBook.describe(listenBook.get(client.device)!)}`)
+          return
+        }
         case 'notify.ack':
           // The phone app has the notification: it leaves the queue (docs/notifications.md).
           if (client.phone) notifications.ack(frame.id)
@@ -3776,6 +3817,7 @@ export function apply(ctx: Context): void {
       }
       if (clients.get(ws) === client) {
         clients.delete(ws)
+        listenBook.offline(client.device)
         // A dropped link keeps its open approval card until it expires: the device may be back
         // in a moment (the phone's link drops often) and is shown the card again.
         for (const [windowId, w] of openWindows) {

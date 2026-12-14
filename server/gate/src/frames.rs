@@ -54,6 +54,7 @@ pub enum ClientFrame {
     ErrorsReport,
     NotifyAck,
     ClientHello,
+    VoiceState,
 }
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
@@ -424,6 +425,11 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             only_keys(obj, &["v", "type", "id"])?;
             id(obj, "id")?;
             Ok(ClientFrame::NotifyAck)
+        }
+        // The device's listening, asleep or awake (docs/voice-sleep.md), or its answer to voice.listen.
+        "voice.state" => {
+            check_voice_state(obj)?;
+            Ok(ClientFrame::VoiceState)
         }
         "desk.result" | "fs.result" => {
             only_keys(obj, &["v", "type", "requestId", "ok", "error", "data"])?;
@@ -812,8 +818,56 @@ const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
-    "rail", "rail.opened", "actions",
+    "rail", "rail.opened", "actions", "voice.listen",
 ];
+
+/// Who changed a device's listening (`voice.state` by).
+const LISTEN_BY: &[&str] = &["phrase", "button", "dan", "timer", "start", "voice-off"];
+/// The longest timed sleep, in minutes (12 hours).
+const MAX_SLEEP_MINUTES: u64 = 720;
+
+/// A listen request id: the relay's "vl-" plus a uuid, or the device's own short id.
+fn listen_id(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+fn check_voice_state(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "asleep", "voice", "since", "until", "by", "requestId"])?;
+    if !obj.get("asleep").is_some_and(Value::is_boolean) {
+        return Err("voice.state asleep must be true or false".into());
+    }
+    if !obj.get("voice").and_then(Value::as_str).is_some_and(|v| v == "on" || v == "off") {
+        return Err("voice.state voice must be on or off".into());
+    }
+    for key in ["since", "until"] {
+        if obj.get(key).is_some_and(|t| t.as_u64().is_none()) {
+            return Err(format!("voice.state {key} must be a time in ms"));
+        }
+    }
+    if obj.get("by").is_some_and(|b| !b.as_str().is_some_and(|b| LISTEN_BY.contains(&b))) {
+        return Err("voice.state by is not a known cause".into());
+    }
+    if obj.get("requestId").is_some_and(|r| !listen_id(r)) {
+        return Err("voice.state requestId is not an id".into());
+    }
+    Ok(())
+}
+
+fn check_voice_listen(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "requestId", "action", "minutes"])?;
+    if !obj.get("requestId").is_some_and(listen_id) {
+        return Err("voice.listen requestId is not an id".into());
+    }
+    if !obj.get("action").and_then(Value::as_str).is_some_and(|a| a == "sleep" || a == "wake") {
+        return Err("voice.listen action must be sleep or wake".into());
+    }
+    if let Some(m) = obj.get("minutes") {
+        if obj.get("action").and_then(Value::as_str) != Some("sleep") || !m.as_u64().is_some_and(|m| (1..=MAX_SLEEP_MINUTES).contains(&m)) {
+            return Err(format!("voice.listen minutes must be 1 to {MAX_SLEEP_MINUTES}, with sleep only"));
+        }
+    }
+    Ok(())
+}
 
 const RAIL_OPEN_PANELS: &[&str] = &["morning", "jeeves"];
 const MAX_RAIL_CLASSES: usize = 99;
@@ -1102,6 +1156,10 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         "rail.opened" => {
             check_rail_opened(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        "voice.listen" => {
+            check_voice_listen(obj)?;
             Ok(ServerFrame::Other)
         }
         // The brain kept these errors: the device may forget them.
@@ -1705,6 +1763,26 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"board"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"errors"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"morning","url":"https://x"}"#).is_err());
+    }
+
+    #[test]
+    fn voice_sleep_frames() {
+        assert_eq!(check_client(r#"{"v":1,"type":"voice.state","asleep":true,"voice":"on","since":1765700000000,"until":1765700600000,"by":"phrase"}"#), Ok(ClientFrame::VoiceState));
+        assert_eq!(check_client(r#"{"v":1,"type":"voice.state","asleep":false,"voice":"on","by":"start"}"#), Ok(ClientFrame::VoiceState));
+        assert_eq!(check_client(r#"{"v":1,"type":"voice.state","asleep":false,"voice":"off","requestId":"vl-1b2c3d4e-0000-4000-8000-000000000000"}"#), Ok(ClientFrame::VoiceState));
+        assert!(check_client(r#"{"v":1,"type":"voice.state","asleep":"yes","voice":"on"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"voice.state","asleep":true}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"voice.state","asleep":true,"voice":"on","by":"tv"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"voice.state","asleep":true,"voice":"on","since":-1}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"voice.state","asleep":true,"voice":"on","audio":"x"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"voice.state","asleep":true,"voice":"on","requestId":"a/b"}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"sleep","minutes":10}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"wake"}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"wake","minutes":5}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"sleep","minutes":0}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"sleep","minutes":721}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"record"}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"voice.listen","action":"sleep"}"#).is_err());
         let ok = r#"{"v":1,"type":"rail","board":"https://b.tail1.ts.net/jarvis-sightglass/","errors":"https://b.tail1.ts.net/jarvis-errors/panel","errorClasses":["a1b2c3d4e5f6"],"jeeves":{"undecided":2,"brief":true}}"#;
         assert_eq!(check_server(ok), Ok(ServerFrame::Other));
         assert_eq!(check_server(r#"{"v":1,"type":"rail","errorClasses":[]}"#), Ok(ServerFrame::Other));

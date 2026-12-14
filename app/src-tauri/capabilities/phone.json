@@ -42,6 +42,7 @@
     "allow-voice-stop",
     "allow-voice-audio",
     "allow-voice-control",
+    "allow-voice-state",
     "geolocation:allow-check-permissions",
     "geolocation:allow-request-permissions",
     "geolocation:allow-get-current-position",

@@ -184,7 +184,11 @@ export interface HealthDeps {
   /** The user's turns (not helper announcements) of the last 24 hours. */
   turns?: () => Array<{ firstTextMs: number | null; status: string }>
   /** The voice service's /turns report (voice-watch.ts): up or down, detector, settings, turns heard. */
-  voice?: { probe(signal: AbortSignal): Promise<VoiceProbe>; timeZone?: string }
+  voice?: {
+    probe(signal: AbortSignal): Promise<VoiceProbe>; timeZone?: string
+    /** Each device's listening (voice-listen.ts), e.g. "phone: asleep since 19:20, until woken"; undefined before any device said. */
+    listening?(): string | undefined
+  }
 }
 
 const ago = (ms: number): string => {
@@ -466,6 +470,12 @@ export function buildChecks(deps: HealthDeps): HealthCheck[] {
     let p: VoiceProbe
     try { p = await deps.voice.probe(ctx.signal) } catch (error) { p = { up: false, error: errorText(error) } }
     return p.up ? ok(probeLine(p, deps.voice.timeZone)) : fail(probeLine(p, deps.voice.timeZone))
+  })
+  // Sleep and wake (voice-listen.ts): asleep is a state, not a fault, so it is said plainly and never fails.
+  add('voice.listening', 'Voice listening (asleep or awake)', async () => {
+    const line = deps.voice?.listening?.()
+    if (line === undefined) return skipped(deps.voice?.listening === undefined ? 'not available' : 'no device has reported since the relay started')
+    return ok(line)
   })
 
   return checks

@@ -25,7 +25,7 @@ let pendingApproval = null;
 /** A card came up during the running reply: a new message never stops that reply (docs/approval-cards.md). */
 let turnHasCard = false;
 let linkStatus = 'connecting';
-let voiceState = null;          // set by voice.js: listening / speaking / null
+let voiceState = null;          // set by voice.js: listening / speaking / asleep / null
 let textStreaming = false;
 let userName = localStorage.getItem('dan.userName') || 'Manj';
 
@@ -45,7 +45,8 @@ function refreshActivity() {
   else if (voiceState === 'listening') activity = 'listening';
   else if (voiceState === 'speaking') activity = 'speaking';
   else if (currentRequest) activity = textStreaming ? 'speaking' : 'thinking';
-  app.classList.remove('idle', 'listening', 'thinking', 'speaking', 'offline', 'asking');
+  else if (voiceState === 'asleep') activity = 'asleep';   // sleep and wake (docs/voice-sleep.md)
+  app.classList.remove('idle', 'listening', 'thinking', 'speaking', 'offline', 'asking', 'asleep');
   app.classList.add(activity);
   window.jarvisVisuals?.setActivity(activity);
   window.danAwake?.report();   // the phone's "Dan is here" service follows (awake.js)
@@ -1187,7 +1188,7 @@ window.addEventListener('popstate', () => {
 const frameListeners = new Set();
 listen('jarvis-frame', ({ payload }) => { for (const fn of frameListeners) { try { fn(payload); } catch (e) { console.error(e); } } });
 window.jarvisOrb = Object.freeze({
-  setVoiceState(state) { voiceState = state === 'listening' || state === 'speaking' ? state : null; refreshActivity(); },
+  setVoiceState(state) { voiceState = state === 'listening' || state === 'speaking' || state === 'asleep' ? state : null; refreshActivity(); },
   say: (text, opts) => send(text, opts),
   onFrame(fn) { frameListeners.add(fn); return () => frameListeners.delete(fn); },
   stop,

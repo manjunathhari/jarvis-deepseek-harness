@@ -124,7 +124,8 @@ test('probe and health line: up with the live settings, down says why', () => {
 test('voice.turns is in the health list: ok when up, fail (not silent) when the service is stopped', async () => {
   assert.ok(SCOPES.includes('voice'))
   const up = await runChecks(buildChecks({ voice: { probe: async () => probeOf(report([], { heardSinceStart: 3 })), timeZone: 'UTC' } }), { scope: 'voice' })
-  assert.deepEqual(up.map(c => [c.id, c.status]), [['voice.turns', 'ok']])
+  // voice.listening (sleep and wake, voice-listen.ts) sits beside it: skipped until a device says.
+  assert.deepEqual(up.map(c => [c.id, c.status]), [['voice.turns', 'ok'], ['voice.listening', 'skipped']])
   assert.match(up[0].detail, /detector sava; threshold 0\.90/)
   const down = await runChecks(buildChecks({ voice: { probe: async () => { throw new Error('not reachable (ECONNREFUSED)') } } }), { scope: 'voice' })
   assert.equal(down[0].status, 'fail')
