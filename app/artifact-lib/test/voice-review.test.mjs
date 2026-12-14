@@ -118,7 +118,7 @@ test('a review line is reported once its sound has played, and only then', async
   assert.deepEqual(await spoken(), [], 'not before the sound has played')
   await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'review_spoken'), null, { timeout: 5000 })
   assert.deepEqual(await spoken(), ['room-1'])
-  const speaks = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !c.args.frame.id.startsWith('filler')).length)
+  const speaks = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !/^(filler|line)-/.test(c.args.frame.id)).length)
   assert.ok(speaks >= 1)
   // An ordinary reply is never reported.
   await line('r-7', 'Good morning, sir.', null)
@@ -170,7 +170,7 @@ test('Stop speaking from the notification ends this reply\'s voice; the rest is 
     window.__frame({ v: 1, type: 'text', requestId: 'r-1', delta: 'The first sentence is here. ' })
   })
   await page.waitForFunction(() => window.jarvisVoice.speaking(), null, { timeout: 3000 })
-  const before = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !c.args.frame.id.startsWith('filler')).length)
+  const before = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !/^(filler|line)-/.test(c.args.frame.id)).length)
   await page.evaluate(() => window.jarvisVoice.stopTurn())
   assert.equal(await page.evaluate(() => window.jarvisVoice.speaking()), false)
   await page.evaluate(() => {
@@ -178,7 +178,7 @@ test('Stop speaking from the notification ends this reply\'s voice; the rest is 
     window.__frame({ v: 1, type: 'turn.end', requestId: 'r-1', status: 'completed' })
   })
   await page.waitForTimeout(300)
-  const after = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !c.args.frame.id.startsWith('filler')).length)
+  const after = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !/^(filler|line)-/.test(c.args.frame.id)).length)
   assert.equal(after, before, 'nothing more sent to be spoken')
   assert.ok(await page.evaluate(() => window.__calls.some(c => c.cmd === 'voice_control' && c.args.frame.type === 'hush')))
   assert.deepEqual(await page.evaluate(() => window.__said), [], 'an ordinary reply asks nothing of the brain')
