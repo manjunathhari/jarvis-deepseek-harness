@@ -191,6 +191,9 @@ pub fn on_call(app: &AppHandle, frame: &Value) {
         }
         if !gave_up.is_empty() {
             log_line(app, &format!("PC control: gave up on {} unanswered step(s)", gave_up.len()));
+            for r in &gave_up {
+                refuse(app, r, "agent-desktop did not answer that step in time");
+            }
         }
         let checked = {
             let mut guard = st.guard.lock().unwrap();

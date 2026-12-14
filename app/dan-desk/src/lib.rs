@@ -25,6 +25,7 @@
 //! session may use, cards, the session clock and the audit log.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -130,7 +131,12 @@ pub fn launch_processes(name: &str) -> Option<&'static [&'static str]> {
 /// A notepad.exe anywhere else (a planted copy found first on PATH or App Paths) is refused.
 pub fn trusted_image_path(path: &str, system_root: &str, program_files: &str) -> bool {
     let p = path.to_ascii_lowercase().replace('/', "\\");
-    if p.contains("\\..\\") || p.contains("\\.\\") || p[2.min(p.len())..].contains(':') {
+    // Only a plain drive path (C:\...): never \\?\, a share, or a stream (file:name).
+    let b = p.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+        return false;
+    }
+    if p.contains("\\..\\") || p.contains("\\.\\") || p[2..].contains(':') {
         return false;
     }
     let root = |r: &str| r.trim_end_matches('\\').to_ascii_lowercase();
@@ -162,16 +168,25 @@ pub type TrustPid<'a> = &'a dyn Fn(u64) -> bool;
 /// it a wall (the tests cover both).
 pub const BLOCK_DIALOGS: bool = false;
 
+/// How long a window list, or the refs of a snapshot, may be used. A window id names a window
+/// only while that window lives; the server lists and looks again before every step, so an old
+/// id (whose window may have closed, and whose number agent-desktop might give to another
+/// window) is never sent on.
+pub const FRESH_FOR: Duration = Duration::from_secs(20);
+
 pub struct Guard {
     windows: HashMap<String, (String, u64)>,
     refs: HashSet<String>,
+    /// When the window list and the refs were made.
+    listed_at: Option<Instant>,
+    looked_at: Option<Instant>,
     /// Set from [`BLOCK_DIALOGS`] (tests set it directly).
     block_dialogs: bool,
 }
 
 impl Default for Guard {
     fn default() -> Self {
-        Self { windows: HashMap::new(), refs: HashSet::new(), block_dialogs: BLOCK_DIALOGS }
+        Self { windows: HashMap::new(), refs: HashSet::new(), listed_at: None, looked_at: None, block_dialogs: BLOCK_DIALOGS }
     }
 }
 
@@ -183,6 +198,14 @@ impl Guard {
     /// A guard that hides dialogs whatever [`BLOCK_DIALOGS`] says.
     pub fn blocking_dialogs() -> Self {
         Self { block_dialogs: true, ..Self::default() }
+    }
+
+    /// Makes what was shown older (tests only).
+    #[cfg(test)]
+    fn age(&mut self, by: Duration) {
+        let back = |t: Option<Instant>| t.and_then(|t| t.checked_sub(by));
+        self.listed_at = back(self.listed_at);
+        self.looked_at = back(self.looked_at);
     }
 
     /// Forget everything shown (switched off, the link dropped, or a new agent-desktop process).
@@ -212,6 +235,9 @@ impl Guard {
             if !self.windows.contains_key(w) {
                 return Err("that window was not in the latest window list from this PC".into());
             }
+            if !self.listed_at.is_some_and(|t| t.elapsed() <= FRESH_FOR) {
+                return Err("the window list is old; list the windows again".into());
+            }
             out.insert("window_id".into(), json!(w));
         }
         if let Some(r) = obj.get("ref_id") {
@@ -219,6 +245,9 @@ impl Guard {
             ref_snapshot(r).ok_or("ref_id must look like @<snapshot>:e<N>")?;
             if !self.refs.contains(r) {
                 return Err("that element was not in the latest view from this PC".into());
+            }
+            if !self.looked_at.is_some_and(|t| t.elapsed() <= FRESH_FOR) {
+                return Err("that view is old; look at the window again".into());
             }
             out.insert("ref_id".into(), json!(r));
         }
@@ -301,6 +330,7 @@ impl Guard {
             "desktop_list_windows" => {
                 let list = env.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
                 self.windows.clear();
+                self.listed_at = Some(Instant::now());
                 let mut kept = Vec::new();
                 let mut other = 0;
                 let mut candidates = Vec::new();
@@ -319,10 +349,11 @@ impl Guard {
                 // the largest window that is not minimized and not titled like a picker.
                 let block = self.block_dialogs;
                 let mains = main_windows(&candidates.iter().map(|(w, _, id, pid)| (id.as_str(), *pid, w)).collect::<Vec<_>>());
-                let mut dialogs = 0;
+                // Hidden dialogs are counted per app, so the server only speaks of the apps it asked about.
+                let mut dialogs: HashMap<String, u64> = HashMap::new();
                 for (w, process, id, pid) in candidates {
                     if block && !mains.contains(&id) {
-                        dialogs += 1;
+                        *dialogs.entry(process).or_default() += 1;
                         continue;
                     }
                     self.windows.insert(id.clone(), (process.clone(), pid));
@@ -380,6 +411,7 @@ impl Guard {
                     })
                     .to_string();
                     if Value::String(out.clone()).to_string().len() <= MAX_ANSWER || shown == 0 {
+                        self.looked_at = Some(Instant::now());
                         for e in &elements[..shown] {
                             if let Some(r) = e.get("ref").and_then(Value::as_str) {
                                 self.refs.insert(r.to_string());
@@ -421,31 +453,47 @@ fn is_secret(node: &Value) -> bool {
 /// Window titles of pickers and prompts, in the Windows display languages Dan expects.
 /// Compared lowercased, at the start of the title.
 const DIALOG_TITLES: &[&str] = &[
-    "save as", "save", "open", "print", "page setup", "font", "replace", "find", "browse", "select", "choose",
-    "speichern unter", "speichern", "öffnen", "drucken", "schriftart", "ersetzen", "suchen",
-    "enregistrer sous", "enregistrer", "ouvrir", "imprimer", "police", "remplacer", "rechercher",
-    "guardar como", "guardar", "abrir", "imprimir", "fuente", "reemplazar", "buscar",
-    "salva con nome", "salva", "apri", "stampa", "carattere", "sostituisci", "trova",
-    "opslaan als", "opslaan", "openen", "afdrukken", "lettertype", "vervangen", "zoeken",
-    "salvar como", "salvar", "substituir", "localizar",
-    "сохранить как", "сохранение", "открыть", "открытие", "печать", "шрифт", "заменить", "найти",
-    "zapisz jako", "zapisywanie", "otwórz", "otwieranie", "drukuj", "drukowanie", "czcionka", "zamień", "znajdź",
-    "farklı kaydet", "kaydet", "aç", "yazdır", "yazı tipi", "değiştir", "bul",
-    "另存为", "打开", "保存", "打印", "字体", "替换", "查找", "另存新檔", "開啟", "儲存", "列印", "取代", "尋找",
-    "名前を付けて保存", "開く", "印刷", "フォント", "置換", "検索",
-    "다른 이름으로 저장", "열기", "저장", "인쇄", "글꼴", "바꾸기", "찾기",
+    // English
+    "save", "save as", "open", "browse", "select", "choose", "print", "page setup", "replace", "find", "font", "confirm", "delete", "warning", "security", "user account control", "properties", "options", "settings", "export", "import", "upload", "download",
+    // German
+    "speichern", "speichern unter", "öffnen", "drucken", "ersetzen", "suchen", "löschen", "durchsuchen", "schriftart",
+    // French
+    "enregistrer", "enregistrer sous", "ouvrir", "imprimer", "remplacer", "rechercher", "supprimer", "parcourir", "police",
+    // Spanish
+    "guardar", "guardar como", "abrir", "imprimir", "reemplazar", "buscar", "eliminar", "examinar", "fuente",
+    // Italian
+    "salva", "salva con nome", "apri", "stampa", "sostituisci", "trova", "elimina", "sfoglia", "carattere",
+    // Dutch
+    "opslaan", "opslaan als", "openen", "afdrukken", "vervangen", "zoeken", "verwijderen", "bladeren", "lettertype",
+    // Portuguese
+    "salvar", "salvar como", "substituir", "localizar", "excluir", "fonte",
+    // Russian
+    "сохранить", "сохранить как", "сохранение", "открыть", "открытие", "печать", "заменить", "найти", "шрифт", "обзор",
+    // Polish
+    "zapisz", "zapisz jako", "zapisywanie", "otwórz", "otwieranie", "drukuj", "drukowanie", "zamień", "znajdź", "czcionka",
+    // Turkish
+    "kaydet", "farklı kaydet", "aç", "yazdır", "değiştir", "bul", "yazı tipi",
+    // Chinese
+    "另存为", "打开", "保存", "打印", "替换", "查找", "字体", "浏览", "另存新檔", "開啟", "儲存", "列印", "取代", "尋找",
+    // Japanese
+    "名前を付けて保存", "開く", "印刷", "置換", "検索", "フォント", "参照",
+    // Korean
+    "다른 이름으로 저장", "열기", "저장", "인쇄", "바꾸기", "찾기", "글꼴",
 ];
 
-/// A title that starts with a picker word (as a whole word for letters with spaces).
+/// A title that is a picker word, or starts with one followed by a space. A main window's
+/// title ("Open.txt - Notepad", "Save - Notepad") names its document and app, so it is not one.
 pub fn picker_title(title: &str) -> bool {
     let t = title.trim().to_lowercase();
-    DIALOG_TITLES.iter().any(|d| {
-        t.strip_prefix(d).is_some_and(|rest| rest.is_empty() || !rest.chars().next().is_some_and(char::is_alphanumeric) || !d.is_ascii())
-    })
+    if [" - ", " \u{2013} ", " \u{2014} "].iter().any(|d| t.contains(d)) {
+        return false;
+    }
+    DIALOG_TITLES.iter().any(|d| t.strip_prefix(d).is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)))
 }
 
-/// The main window of each process among `(id, pid, window)`: the largest one that is not
-/// minimized and not titled like a picker; if every window of a process is minimized, its largest.
+/// The main window of each process among `(id, pid, window)`: the largest one not titled like a
+/// picker. If any of them is minimized, the main is the largest minimized one (a prompt can stay
+/// up while its main window is minimized, and is never promoted over it); otherwise the largest shown.
 pub fn main_windows(list: &[(&str, u64, &Value)]) -> HashSet<String> {
     let area = |w: &Value| w.pointer("/bounds/width").and_then(Value::as_f64).unwrap_or(0.0) * w.pointer("/bounds/height").and_then(Value::as_f64).unwrap_or(0.0);
     let minimized = |w: &Value| w.get("minimized").and_then(Value::as_bool).unwrap_or(false);
@@ -459,7 +507,7 @@ pub fn main_windows(list: &[(&str, u64, &Value)]) -> HashSet<String> {
         let a = area(w);
         let better = match best.get(pid) {
             None => true,
-            Some((_, s, b)) => (shown && !*s) || (shown == *s && a > *b),
+            Some((_, s, b)) => (!shown && *s) || (shown == *s && a > *b),
         };
         if better {
             best.insert(*pid, (*id, shown, a));
@@ -706,6 +754,10 @@ mod tests {
         assert!(!trusted_image_path("C:\\Windows\\System32\\spool\\drivers\\color\\mspaint.exe", root, pf));
         assert!(!trusted_image_path("C:\\Windows\\System32\\notepad.exe:evil", root, pf));
         assert!(trusted_image_path("C:\\Windows\\SysWOW64\\notepad.exe", root, pf));
+        // Only plain drive paths, and no panic on any text.
+        for odd in ["", "C", "é:\\Windows\\notepad.exe", "\u{e9}\u{e9}\\x", "\\\\?\\C:\\Windows\\notepad.exe", "\\\\server\\Windows\\notepad.exe"] {
+            assert!(!trusted_image_path(odd, root, pf), "{odd}");
+        }
     }
 
     #[test]
@@ -852,11 +904,14 @@ mod tests {
         let out: Value = serde_json::from_str(&g.answer("desktop_list_windows", &json!({}), &list, &yes)).unwrap();
         let ids: Vec<&str> = out["windows"].as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["w-1", "w-4"], "the small prompt, a bigger localized picker and an Open over a minimized window are left out");
-        assert_eq!(out["dialogs"], 4);
+        assert_eq!(out["dialogs"], json!({ "notepad.exe": 3, "mspaint.exe": 1 }), "counted per app");
         for id in ["w-2", "w-3", "w-5", "w-6"] {
             assert!(g.check("desktop_snapshot", &json!({ "window_id": id })).is_err(), "{id}");
         }
         assert!(picker_title("Save As") && picker_title("Öffnen") && picker_title("名前を付けて保存") && !picker_title("Openings.txt - Notepad"));
+        for main in ["Open.txt - Notepad", "Save - Notepad", "Find - Notepad", "Font", "Font.txt"] {
+            assert_eq!(picker_title(main), main == "Font", "{main}");
+        }
         // A picker drawn inside the main window: the snapshot is refused and no ref is kept.
         let inside = json!({ "command": "snapshot", "ok": true, "data": { "snapshot_id": "sD", "tree": {
             "role": "window", "name": "notes.txt - Notepad", "children": [
@@ -865,6 +920,27 @@ mod tests {
         let out: Value = serde_json::from_str(&g.answer("desktop_snapshot", &json!({ "window_id": "w-1" }), &inside, &yes)).unwrap();
         assert_eq!(out["error"]["code"], "DIALOG");
         assert!(g.check("desktop_click", &json!({ "ref_id": "@sD:e4" })).is_err());
+    }
+
+    #[test]
+    fn a_prompt_is_never_promoted_over_a_minimized_main() {
+        let a = json!({ "title": "notes.txt - Notepad", "minimized": true, "bounds": { "width": 160.0, "height": 28.0 } });
+        let b = json!({ "title": "Notepad", "bounds": { "width": 366.0, "height": 141.0 } });
+        let mains = main_windows(&[("w-1", 7, &a), ("w-2", 7, &b)]);
+        assert!(mains.contains("w-1") && !mains.contains("w-2"));
+        let c = json!({ "title": "notes.txt - Notepad", "bounds": { "width": 768.0, "height": 519.0 } });
+        assert!(main_windows(&[("w-3", 8, &c), ("w-2", 8, &b)]).contains("w-3"), "both shown: the largest");
+    }
+
+    #[test]
+    fn old_window_lists_and_views_are_not_used() {
+        let mut g = listed();
+        assert!(g.check("desktop_snapshot", &json!({ "window_id": "w-2" })).is_ok());
+        shown(&mut g, "s1");
+        assert!(g.check("desktop_click", &json!({ "ref_id": "@s1:e13" })).is_ok());
+        g.age(FRESH_FOR + Duration::from_secs(1));
+        assert!(g.check("desktop_snapshot", &json!({ "window_id": "w-2" })).is_err(), "list again first");
+        assert!(g.check("desktop_click", &json!({ "ref_id": "@s1:e13" })).is_err(), "look again first");
     }
 
     #[test]

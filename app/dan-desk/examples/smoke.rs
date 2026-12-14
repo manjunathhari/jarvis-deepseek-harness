@@ -4,7 +4,7 @@
 //! Checks: the binary hashes to the pin; it starts over stdio and says it is the pinned
 //! version; the guard refuses what it must; a window list drops hidden apps; Notepad opens,
 //! takes text by ref headless, and the text reads back; a close with unsaved text leaves a
-//! dialog window the relay can see.
+//! dialog window the relay can see; a closed window's id never names a new window.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -111,6 +111,25 @@ fn main() {
     assert_eq!(value, "replaced");
     let still = ad.call(&mut g, "desktop_list_windows", json!({})).unwrap();
     assert!(still["windows"].as_array().unwrap().iter().all(|w| w["focused"] == false), "Dan never took focus: {still}");
+
+    // Window ids: once a window closes, its id must not name another window (the guard's id
+    // and pid checks rely on it). Close Notepad, open a new one, and try the old id directly.
+    let _ = Command::new("taskkill").args(["/F", "/IM", "notepad.exe"]).status();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let relaunched = ad.call(&mut g, "desktop_launch", json!({ "app": "notepad" })).unwrap();
+    assert_eq!(relaunched["ok"], true, "{relaunched}");
+    let list = ad.call(&mut g, "desktop_list_windows", json!({})).unwrap();
+    let new_ids: Vec<String> = list["windows"].as_array().unwrap().iter().filter(|w| w["app"] == "notepad.exe").filter_map(|w| w["id"].as_str().map(String::from)).collect();
+    println!("old Notepad window id {window}, new ones {new_ids:?}");
+    assert!(!new_ids.contains(&window), "agent-desktop gave a closed window's id to a new window");
+    ad.id += 1;
+    let probe = ad.id;
+    ad.raw(&dan_desk::call_line(probe, "desktop_snapshot", &json!({ "window_id": window, "compact": true, "max_depth": 2 })));
+    let (old, _) = ad.answer(probe);
+    println!("snapshot of the closed window's id -> {}", old.chars().take(300).collect::<String>());
+    let worked = serde_json::from_str::<Value>(&old).ok().is_some_and(|v| v.get("ok") == Some(&Value::Bool(true)));
+    assert!(!worked, "a closed window's id still gave a snapshot");
+    let _ = Command::new("taskkill").args(["/F", "/IM", "notepad.exe"]).status();
     let _ = child.kill();
     println!("PC control smoke passed");
 }

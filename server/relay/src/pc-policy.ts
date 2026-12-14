@@ -99,7 +99,8 @@ function terms(list: readonly string[]): (text: string, anchored?: boolean) => b
       return false
     })
     if (hit) return true
-    const flat = text.normalize('NFC').replace(/\s+/g, '').replace(/[&_]/g, '')
+    // "是(Y)", "예(&Y)", "保存（S）": the access-key suffix is not part of the word.
+    const flat = text.normalize('NFC').replace(/\s+/g, '').replace(/[(（]&?[A-Za-z0-9][)）]/g, '').replace(/[&_]/g, '')
     return cjk.some(t => (t.length === 1 ? flat === t : anchored ? flat.startsWith(t) : flat.includes(t)))
   }
 }
@@ -108,26 +109,49 @@ function terms(list: readonly string[]): (text: string, anchored?: boolean) => b
  * Window titles of dialogs where every action asks first (file pickers, confirmations), in the
  * Windows display languages Dan expects. Titles are only one sign: a smaller second window of the
  * app and a snapshot with a dialog near its top count too (dialogIds, isDialogSnapshot).
+ * The same list as the PC's DIALOG_TITLES (app/dan-desk); a test keeps them equal.
  */
-const DIALOG_TITLE = terms([
-  'save', 'save as', 'open', 'browse', 'select', 'choose', 'print', 'page setup', 'replace', 'confirm', 'delete', 'warning',
-  'security', 'user account control', 'properties', 'options', 'settings', 'export', 'import', 'upload', 'download', 'font',
-  // German, French, Spanish, Italian, Dutch, Portuguese
-  'speichern', 'speichern unter', 'öffnen', 'drucken', 'ersetzen', 'löschen', 'durchsuchen', 'schriftart',
-  'enregistrer', 'enregistrer sous', 'ouvrir', 'imprimer', 'remplacer', 'supprimer', 'parcourir', 'police',
-  'guardar', 'guardar como', 'abrir', 'imprimir', 'reemplazar', 'eliminar', 'examinar', 'fuente',
-  'salva', 'salva con nome', 'apri', 'stampa', 'sostituisci', 'elimina', 'sfoglia', 'carattere',
-  'opslaan', 'opslaan als', 'openen', 'afdrukken', 'vervangen', 'verwijderen', 'bladeren', 'lettertype',
-  'salvar', 'salvar como', 'substituir', 'excluir',
-  // Russian, Polish, Turkish
-  'сохранить', 'сохранить как', 'сохранение', 'открыть', 'открытие', 'печать', 'заменить', 'шрифт', 'обзор',
-  'zapisz', 'zapisz jako', 'zapisywanie', 'otwórz', 'otwieranie', 'drukuj', 'drukowanie', 'zamień', 'czcionka',
-  'kaydet', 'farklı kaydet', 'aç', 'yazdır', 'değiştir', 'yazı tipi',
-  // Chinese (simplified, traditional), Japanese, Korean
-  '另存为', '打开', '保存', '打印', '替换', '字体', '浏览', '另存新檔', '開啟', '儲存', '列印', '取代',
-  '名前を付けて保存', '開く', '印刷', '置換', 'フォント', '参照',
-  '다른 이름으로 저장', '열기', '저장', '인쇄', '바꾸기', '글꼴',
-])
+export const DIALOG_TITLE_TERMS: readonly string[] = [
+  // English
+  'save', 'save as', 'open', 'browse', 'select', 'choose', 'print', 'page setup', 'replace', 'find', 'font', 'confirm', 'delete', 'warning', 'security', 'user account control', 'properties', 'options', 'settings', 'export', 'import', 'upload', 'download',
+  // German
+  'speichern', 'speichern unter', 'öffnen', 'drucken', 'ersetzen', 'suchen', 'löschen', 'durchsuchen', 'schriftart',
+  // French
+  'enregistrer', 'enregistrer sous', 'ouvrir', 'imprimer', 'remplacer', 'rechercher', 'supprimer', 'parcourir', 'police',
+  // Spanish
+  'guardar', 'guardar como', 'abrir', 'imprimir', 'reemplazar', 'buscar', 'eliminar', 'examinar', 'fuente',
+  // Italian
+  'salva', 'salva con nome', 'apri', 'stampa', 'sostituisci', 'trova', 'elimina', 'sfoglia', 'carattere',
+  // Dutch
+  'opslaan', 'opslaan als', 'openen', 'afdrukken', 'vervangen', 'zoeken', 'verwijderen', 'bladeren', 'lettertype',
+  // Portuguese
+  'salvar', 'salvar como', 'substituir', 'localizar', 'excluir', 'fonte',
+  // Russian
+  'сохранить', 'сохранить как', 'сохранение', 'открыть', 'открытие', 'печать', 'заменить', 'найти', 'шрифт', 'обзор',
+  // Polish
+  'zapisz', 'zapisz jako', 'zapisywanie', 'otwórz', 'otwieranie', 'drukuj', 'drukowanie', 'zamień', 'znajdź', 'czcionka',
+  // Turkish
+  'kaydet', 'farklı kaydet', 'aç', 'yazdır', 'değiştir', 'bul', 'yazı tipi',
+  // Chinese
+  '另存为', '打开', '保存', '打印', '替换', '查找', '字体', '浏览', '另存新檔', '開啟', '儲存', '列印', '取代', '尋找',
+  // Japanese
+  '名前を付けて保存', '開く', '印刷', '置換', '検索', 'フォント', '参照',
+  // Korean
+  '다른 이름으로 저장', '열기', '저장', '인쇄', '바꾸기', '찾기', '글꼴',
+]
+const DIALOG_TERMS_FLAT = DIALOG_TITLE_TERMS.map(d => d.normalize('NFC').toLowerCase())
+
+
+/**
+ * Is this a dialog's title? It is one of the terms, or starts with one followed by a space.
+ * A main window's title ("Open.txt - Notepad", "Save - Notepad") names a document and its
+ * app, so it is never one.
+ */
+export function isDialogTitle(title: string): boolean {
+  const t = title.normalize('NFC').toLowerCase().replace(/[’`]/g, "'").replace(/[&_]/g, '').replace(/\s+/g, ' ').trim()
+  if (/ [-–—] /.test(t)) return false
+  return DIALOG_TERMS_FLAT.some(d => t.startsWith(d) && (t.length === d.length || t[d.length] === ' '))
+}
 
 /** Element names whose click always asks first: English, then the same words in the languages above. */
 const RISKY_EN = /\b(paste|paste special|clear|select folder|send|buy|pay|purchase|order|checkout|delete|remove|erase|clear all|sign ?in|log ?in|sign ?out|log ?out|submit|install|uninstall|update|allow|confirm|accept|agree|ok|yes|save|save as|open|browse|upload|download|share|publish|post|print|format (?:disk|drive)|reset|empty|discard|don'?t save|replace|overwrite|run|exit|close|quit|move to|copy to|rename)\b/i
@@ -160,9 +184,9 @@ const RISKY_WORD = terms([
   'wklej', 'zapisz', 'zapisz jako', 'otwórz', 'usuń', 'zamknij', 'tak', 'drukuj', 'zamień', 'wyślij', 'nie zapisuj', 'przeglądaj',
   'yapıştır', 'kaydet', 'farklı kaydet', 'aç', 'sil', 'kapat', 'evet', 'yazdır', 'değiştir', 'gönder', 'kaydetme', 'gözat',
   // Chinese, Japanese, Korean
-  '粘贴', '貼上', '保存', '储存', '儲存', '打开', '開啟', '删除', '刪除', '关闭', '關閉', '是', '打印', '列印', '替换', '取代', '发送', '傳送', '不保存', '浏览',
+  '粘贴', '貼上', '保存', '储存', '儲存', '打开', '開啟', '删除', '刪除', '关闭', '關閉', '是', '确定', '確定', '打印', '列印', '替换', '取代', '发送', '傳送', '不保存', '浏览',
   '貼り付け', '開く', '削除', '閉じる', 'はい', '印刷', '置換', '送信', '保存しない', '参照',
-  '붙여넣기', '저장', '열기', '삭제', '닫기', '예', '인쇄', '바꾸기', '보내기', '저장 안 함', '찾아보기',
+  '붙여넣기', '저장', '열기', '삭제', '닫기', '예', '확인', '인쇄', '바꾸기', '보내기', '저장 안 함', '찾아보기',
 ])
 
 function hiddenProcess(p: string): boolean {
@@ -286,9 +310,9 @@ export function dialogIds(windows: readonly PcWindow[]): Set<string> {
   for (const w of windows) byProcess.set(w.process, [...(byProcess.get(w.process) ?? []), w])
   for (const list of byProcess.values()) {
     const main = list.reduce((a, b) => (b.area > a.area ? b : a))
-    for (const w of list) if (w !== main || DIALOG_TITLE(w.title, true)) out.add(w.id)
+    for (const w of list) if (w !== main || isDialogTitle(w.title)) out.add(w.id)
   }
-  for (const w of windows) if (DIALOG_TITLE(w.title, true)) out.add(w.id)
+  for (const w of windows) if (isDialogTitle(w.title)) out.add(w.id)
   return out
 }
 

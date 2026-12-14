@@ -242,6 +242,19 @@ test('a stopped reply sends nothing more to the PC, and nothing is done after a 
   assert.ok(!r.calls.some(c => c.tool === 'desktop_click'))
 })
 
+test('a reply stopped while the session card is up opens no session', async () => {
+  const r = rig()
+  const ac = new AbortController()
+  const stopAsk = async (reason) => { r.asked.push(reason); ac.abort(); return 'allowed-once' }
+  const out = await r.hands.start(['Notepad'], 'write a note', 5, stopAsk, ac.signal)
+  assert.equal(out.ok, false)
+  assert.equal(r.hands.sessionApps, undefined, 'no session')
+  // Switched off while the card is up: none either.
+  const offAsk = async () => { r.hands.detach('off'); return 'allowed-once' }
+  assert.equal((await r.hands.start(['Notepad'], 'write a note', 5, offAsk)).ok, false)
+  assert.equal(r.hands.sessionApps, undefined)
+})
+
 test('a session for one app never names another app\'s windows', async () => {
   const r = rig({ windows: [
     { id: 'w-1', app: 'notepad.exe', title: 'Untitled - Notepad', width: 768, height: 519 },
@@ -257,9 +270,12 @@ test('a session for one app never names another app\'s windows', async () => {
 
 test('a dialog the PC kept back is named, so Dan asks the user to answer it', async () => {
   const r = rig()
-  r.pc.state.dialogs = 1
+  r.pc.state.dialogs = { 'notepad.exe': 1 }
   await session(r)
   assert.match((await r.hands.look()).message, /A dialog is open .* ask the user to answer it/)
+  // Counted per app: a dialog in Paint is not this Notepad task's.
+  r.pc.state.dialogs = { 'mspaint.exe': 2 }
+  assert.doesNotMatch((await r.hands.look()).message, /dialog/i)
   const r2 = rig({ fail: { desktop_snapshot: { code: 'DIALOG' } } })
   await session(r2)
   assert.match((await r2.hands.click('Edit', undefined, r2.ask)).message, /never lets Dan use dialogs/)

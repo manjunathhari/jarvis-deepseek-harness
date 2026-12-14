@@ -136,15 +136,21 @@ export class PcHands {
   }
 
   /** The PC's windows of the given apps (all allowed apps when none given). */
-  /** Dialogs of the allowed apps the PC left out of the last list (it never shows them). */
-  private dialogsOpen = 0
+  /** Dialogs the PC left out of the last list (only when it blocks them), per process. */
+  private dialogsOpen = new Map<string, number>()
 
   private async windows(apps: readonly PcApp[], signal?: AbortSignal): Promise<{ all?: PcWindow[]; mine?: PcWindow[]; hidden?: number; fail?: PcAnswer }> {
     const r = await this.call('desktop_list_windows', {}, signal)
     if (!r.ok) return { fail: { ok: false, message: `Could not list the PC's windows: ${r.message}` } }
     const all = parseWindows(r.data)
     const hidden = typeof r.data.other === 'number' ? r.data.other : 0
-    this.dialogsOpen = typeof r.data.dialogs === 'number' && r.data.dialogs > 0 ? Math.floor(r.data.dialogs) : 0
+    this.dialogsOpen = new Map()
+    const d = r.data.dialogs
+    if (d !== null && typeof d === 'object' && !Array.isArray(d)) {
+      for (const [process, n] of Object.entries(d as Record<string, unknown>)) {
+        if (typeof n === 'number' && n > 0) this.dialogsOpen.set(process.toLowerCase(), Math.floor(n))
+      }
+    }
     const mine = all.filter(w => appOfProcess(w.process, apps) !== undefined)
     return { all, mine, hidden }
   }
@@ -179,8 +185,11 @@ export class PcHands {
     const shown = new Set(views.map(v => v.window.id))
     // Titles only for the apps this view is about (the session's, or the one asked for).
     parts.push(describeOthers(all.filter(w => !shown.has(w.id)), apps, hidden))
-    if (this.dialogsOpen > 0) {
-      parts.push(`${this.dialogsOpen === 1 ? 'A dialog is' : `${this.dialogsOpen} dialogs are`} open (Save As, Open or a prompt). Dan cannot see or use dialogs; ask the user to answer ${this.dialogsOpen === 1 ? 'it' : 'them'}.`)
+    // Only the apps this view is about: a dialog in another app is not this task's.
+    let open = 0
+    for (const [process, n] of this.dialogsOpen) if (appOfProcess(process, apps) !== undefined) open += n
+    if (open > 0) {
+      parts.push(`${open === 1 ? 'A dialog is' : `${open} dialogs are`} open (Save As, Open or a prompt). Dan cannot see or use dialogs; ask the user to answer ${open === 1 ? 'it' : 'them'}.`)
     }
     return parts.join('\n\n')
   }
@@ -219,6 +228,10 @@ export class PcHands {
     const outcome = await ask(`Dan wants to use ${names.join(', ')} on this PC for ${mins} minute${mins === 1 ? '' : 's'}: ${purpose}.`, signal)
     this.deps.audit({ tool: 'session', apps: names, why: purpose, minutes: mins, outcome })
     if (outcome !== 'allowed-once') return { ok: false, message: `Not approved (${outcome}). Nothing was done.` }
+    // Stopped, switched off or unplugged while the card was up: no session is opened.
+    if (signal?.aborted === true) return { ok: false, message: 'Stopped. No session was opened.' }
+    const gone = this.off()
+    if (gone !== undefined) return gone
     this.session = { apps: list, why: purpose, until: this.deps.now() + ms }
     return { ok: true, message: `Session open: ${names.join(', ')} for ${mins} min. Use pc_open, then pc_click / pc_type / pc_scroll. Call pc_done when finished.` }
   }

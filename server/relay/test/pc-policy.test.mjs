@@ -42,6 +42,12 @@ test('dialogs: a titled picker, or any window of an app that is not its largest'
     assert.ok(p.dialogIds([win('w-9', 'notepad.exe', t, 9e9)]).has('w-9'), t)
   }
   assert.ok(!p.dialogIds([win('w-9', 'notepad.exe', 'Openings.txt - Notepad', 9e9)]).has('w-9'), 'a word boundary, not a prefix')
+  // A document named like a picker is still a main window.
+  for (const t of ['Open.txt - Notepad', 'Save - Notepad', '*Find - Notepad', 'Font.txt', 'Open.png – Paint']) {
+    assert.equal(p.isDialogTitle(t), false, t)
+    assert.ok(!p.dialogIds([win('w-9', 'notepad.exe', t, 9e9)]).has('w-9'), t)
+  }
+  for (const t of ['Open', 'Save As', 'Find', 'Font', 'Suchen', 'Rechercher', 'Buscar', 'Fonte', '查找', '検索', '찾기']) assert.ok(p.isDialogTitle(t), t)
   // A picker drawn inside the main window: the snapshot's top element is a dialog.
   assert.equal(p.isDialogSnapshot(p.parseSnapshot({ elements: [{ d: 0, role: 'dialog', name: 'Ouvrir' }] })), true)
   assert.equal(p.isDialogSnapshot(p.parseSnapshot({ elements: [...notepadElements('s1'), { d: 2, role: 'dialog', name: 'x' }] })), true, 'behind wrapper elements too')
@@ -80,7 +86,7 @@ test('cards inside a session: dialogs, password fields, risky names', () => {
   assert.equal(p.actionCardReason('click', f('Format', 'menuitem'), none), undefined)
   for (const n of ['Paste', 'Paste Special', 'Clear', 'Select Folder']) assert.ok(p.actionCardReason('click', f(n, 'menuitem'), none), n)
   // The same words on a German, French, Spanish, Russian, Chinese or Japanese Windows, with access-key marks.
-  for (const n of ['Einfügen', '&Speichern', 'Öffnen', 'Schließen', 'Nicht speichern', 'Coller', 'Enregistrer sous…', 'Fermer', 'Pegar', 'Guardar', 'Вставить', 'Сохранить', '粘贴(&P)', '保存(S)', '貼り付け', '是']) {
+  for (const n of ['Einfügen', '&Speichern', 'Öffnen', 'Schließen', 'Nicht speichern', 'Coller', 'Enregistrer sous…', 'Fermer', 'Pegar', 'Guardar', 'Вставить', 'Сохранить', '粘贴(&P)', '保存(S)', '貼り付け', '是', '是(Y)', '예(Y)', '예(&Y)', '确定（O）']) {
     assert.ok(p.actionCardReason('click', f(n, 'menuitem'), none), n)
   }
   for (const n of ['Format', 'Bearbeiten', 'Ansicht', 'Édition', 'Zoom', 'Ln 1, Col 1', '是否']) assert.equal(p.actionCardReason('click', f(n, 'menuitem'), none), undefined, n)
@@ -119,6 +125,9 @@ test('the hidden list matches the PC\'s (app/dan-desk)', async () => {
   const table = /pub const APPS: &\[\(&str, &\[&str\]\)\] = &\[([\s\S]*?)\n\];/.exec(rust)[1]
   const pcTable = [...table.matchAll(/\("([a-z]+)", &\[([^\]]*)\]\)/g)].map(m => [m[1], [...m[2].matchAll(/"([^"]+)"/g)].map(x => x[1])])
   assert.deepEqual(pcTable, p.KNOWN_PC_APPS.map(a => [a.launch, a.processes]))
+  // Both walls read dialog titles from the same list.
+  const titles = /const DIALOG_TITLES: &\[&str\] = &\[([\s\S]*?)\n\];/.exec(rust)[1]
+  assert.deepEqual([...titles.matchAll(/"([^"]+)"/g)].map(m => m[1]), [...p.DIALOG_TITLE_TERMS])
 })
 
 test('pc.control and pc.result frames', async () => {

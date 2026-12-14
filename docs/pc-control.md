@@ -69,12 +69,17 @@ Dan (relay, pc-control.ts)  --pc.call-->  gate  --link-->  PC app (pc_control.rs
     relay's cards only (below), which is server policy: a compromised server could skip
     the card and use Notepad's Open or Save As to read or write the user's files. The
     PC-side block is built and tested but off: `BLOCK_DIALOGS` in the guard. On, it shows
-    only each app's main window (the largest one, not minimized and not titled like a
-    picker, `DIALOG_TITLES` in 13 languages), counts the rest as `dialogs`, and refuses a
+    only each app's main window (the largest one not titled like a picker; when one of
+    the app's windows is minimized, the largest minimized one, so a prompt is never
+    promoted over a minimized main), counts the rest as `dialogs` per app (Dan only
+    hears about the apps he is working in), and refuses a
     snapshot with a dialog near the top of its tree (`DIALOG`); Dan then asks the user
     to answer dialogs;
   - a window id must be in the **latest** window list, and an element ref must be one
-    the guard actually sent (exact text, after any trimming). A new window list or any action uses all refs
+    the guard actually sent (exact text, after any trimming). Both are good for 20 s
+    (`FRESH_FOR`): a window id names a window only while it lives, so an old one is never
+    sent on (the Windows smoke also checks that agent-desktop never gives a closed
+    window's id to a new window). A new window list or any action uses all refs
     up, so after a click or a typed line Dan must look again. On a link drop the guard
     forgets everything;
   - a snapshot needs a window id (no whole-desktop snapshots); depth is 1 to 14, scroll
@@ -124,8 +129,9 @@ element (the screen changed, "Save all" became "Save"), nothing is done.
 Don't Save, Open, Delete, Send, OK, Yes, Close, Sign in, Install, Print, Replace,
 Paste, Clear, and the same words in German, French, Spanish, Italian, Dutch,
 Portuguese, Russian, Polish, Turkish, Chinese, Japanese and Korean (the lists are in
-`pc-policy.ts`, matched as Unicode words); anything in a dialog (a Save As, Open or
-Print title in those languages, any window of the app that
+`pc-policy.ts`, matched as Unicode words); anything in a dialog (a Save As, Open, Print, Find or
+Font title in those languages, the same `DIALOG_TITLES` list on the PC and the server,
+checked by a test; a title like "Open.txt - Notepad" names a document, so it is not one; any window of the app that
 is not its largest, such as Notepad's "save changes?" prompt, or a snapshot whose top
 element is a dialog); typing into a password field. Paste asks because the clipboard
 can hold anything the user copied; Dan has no clipboard tools. A typing card says how

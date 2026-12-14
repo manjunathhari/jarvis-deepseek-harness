@@ -29,7 +29,7 @@ export function fakePc({ windows, elements = {}, fail = {} } = {}) {
       const ok = data => ({ ok: true, text: JSON.stringify({ ok: true, ...data }) })
       switch (tool) {
         case 'desktop_list_windows':
-          return ok({ windows: state.windows, other: state.other, dialogs: state.dialogs ?? 0 })
+          return ok({ windows: state.windows, other: state.other, dialogs: state.dialogs ?? {} })
         case 'desktop_snapshot': {
           const w = state.windows.find(x => x.id === args.window_id)
           if (w === undefined) return { ok: false, error: 'refused on the PC: that window was not in a window list from this PC' }
