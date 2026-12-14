@@ -1051,7 +1051,8 @@ export function apply(ctx: Context): void {
       const title = event.what === 'question' ? 'Alfred needs you'
         : event.what === 'plan' ? "Alfred's plan is ready"
           : event.what === 'failed' ? "Alfred's job stopped"
-            : "Alfred's pull request is ready"
+            : event.what === 'done' ? "Alfred's result is ready"
+              : "Alfred's pull request is ready"
       notifications.post({ kind: 'alfred', key: `alfred:${event.id}:${event.what}:${event.ref}`, title, lines: [event.line] })
       flushNotifications()
     },

@@ -1,7 +1,7 @@
 // Unit tests for Alfred's rules: plans, receipts, branches and the tool guard.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { describeError, planModel, changesCode, failedRun, checkPlan, isTestRun, classifyShell, shellParts, planCostLine, planTestCommands, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
+import { describeError, planModel, changesCode, failedRun, checkPlan, isTestRun, classifyShell, shellParts, planCostLine, planTestCommands, isWholeCommand, planChangesNothing, missingSections, refusal, section, sha256, touchesSecret, validBranch, RECEIPT_SECTIONS } from '../src/rules.ts'
 
 const plan = `# Dark mode for the sketch pad
 
@@ -250,7 +250,7 @@ test('the prompt asks for pipefail, helpers for reading, deciding within the pla
   assert.match(ALFRED_PROMPT, /Whenever you need to find where something lives/)
   assert.match(ALFRED_PROMPT, /ask code_map impact on those files before opening them/)
   assert.match(ALFRED_PROMPT, /it updates when you ask it, after a quiet minute, and before the receipt/)
-  assert.ok(ALFRED_PROMPT.length < 9400, `prompt is ${ALFRED_PROMPT.length} characters`)
+  assert.ok(ALFRED_PROMPT.length < 9700, `prompt is ${ALFRED_PROMPT.length} characters`)
 })
 
 test('stale jobs: only a discussion idle past the limit; never a plan waiting for the user, a build, a PR or a question', async () => {
@@ -308,4 +308,44 @@ test('where the tokens went: the plan phase and the build are measured apart, ne
     planCostLine(undefined, { tokens: 100, usd: 1 }, { tokens: 10, usd: 0.1 }),
     'Where the tokens went — build: 0 tokens, $0.00.',
   )
+})
+
+test('plan checks: only whole commands in ## Tests prose are run (j22: "All set:" was run as a command)', () => {
+  const j22 = plan.replace('## Tests\n`npm test`\n', [
+    '## Tests',
+    '- `/tmp/sava-venv/bin/sava-doctor --full` exits 0 and prints `All set:` on its last line.',
+    '- `/tmp/sava-venv/bin/python /tmp/sava-measure/measure.py` reports `median ms/frame` and `exit 0`.',
+    '- `CI=1 npm test` and `set -o pipefail; cargo test | tail -5` both pass; expected `PASS`.',
+    '- The note is in `/tmp/sava-measure/REPORT.md`; the output shows `2 turns`.',
+    '',
+  ].join('\n'))
+  assert.deepEqual(planTestCommands(j22), [
+    '/tmp/sava-venv/bin/sava-doctor --full',
+    '/tmp/sava-venv/bin/python /tmp/sava-measure/measure.py',
+    'CI=1 npm test',
+    'set -o pipefail; cargo test | tail -5',
+  ])
+  assert.equal(isWholeCommand('All set:'), false)
+  assert.equal(isWholeCommand('Error: boom'), false)
+  assert.equal(isWholeCommand('exit 0'), false)
+  assert.equal(isWholeCommand('grep -n "x" docs/a.md', 'expect '), false)
+  assert.equal(isWholeCommand('npm test'), true)
+  assert.equal(isWholeCommand('./server/test/run-alfred-e2e.sh'), true)
+  assert.equal(isWholeCommand('cd server/relay && npm test'), true)
+  // Fenced blocks stay commands, line by line.
+  const fenced = plan.replace('## Tests\n`npm test`\n', '## Tests\n```\nnpm test\n$ cargo test -p dan-files\n```\nBoth print `ok`.\n')
+  assert.deepEqual(planTestCommands(fenced), ['npm test', 'cargo test -p dan-files'])
+})
+
+test('a plan that changes nothing in the repository can end with its receipt alone', () => {
+  const files = (text) => plan.replace('## Files to change\n- app/ui/sketch.js\n', `## Files to change\n${text}\n`)
+  assert.equal(planChangesNothing(plan), false)
+  assert.equal(planChangesNothing(files('None in the repository. Scratch work in /tmp/sava-measure (measure.py, REPORT.md).')), true)
+  assert.equal(planChangesNothing(files('- None (measurement only)')), true)
+  assert.equal(planChangesNothing(files('No files: this job only measures.')), true)
+  assert.equal(planChangesNothing(files('**No changes** to Dan\'s repository.')), true)
+  assert.equal(planChangesNothing(files('Nothing is committed; scratch files live in /tmp.')), true)
+  assert.equal(planChangesNothing(files('None, except docs/alfred-notes.md (one line).')), false)
+  assert.equal(planChangesNothing(files('- docs/alfred-notes.md\n- none of the server code')), false)
+  assert.equal(planChangesNothing(files('Nonexistent.ts gets created')), false)
 })
