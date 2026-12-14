@@ -30,6 +30,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { WORK_RULES, parseRuleSet, parseWithout, testRuleIds } from './how-to-work.ts'
+import { formatPaired, pairedResults, pairedSummary } from './eval-stats.ts'
 import { dateReport, newestDateRun, rates, runDateTest, saveDateRun } from './date-test.ts'
 
 export interface EvalCase {
@@ -825,6 +826,11 @@ export function reportText(run: EvalRun, before: EvalRun | undefined, broken: st
   if (failed.length > 0) parts.push(failed.map(r => `- ${r.id}: ${r.why.join('; ') || 'failed'}`).join('\n'))
   const changes = compared(run, before)
   if (changes.length > 0) parts.push(changes.join('\n'))
+  // OC-2026-W50-2: a bare before/after count is not an improvement. Pair the cases both runs
+  // completed and say what this design can and cannot resolve.
+  const pairs = before === undefined ? [] : pairedResults(run, before)
+  if (pairs.length >= 5) parts.push(formatPaired(pairedSummary(pairs)))
+  else if (pairs.length > 0) parts.push(`Paired with the last run: only ${pairs.length} comparable case${pairs.length === 1 ? '' : 's'}, too few for an interval; treat the difference as noise.`)
   const rounds = roundsReport(run, before)
   if (rounds !== undefined) parts.push(rounds)
   const human = run.results.filter(r => r.pass === 'human')
