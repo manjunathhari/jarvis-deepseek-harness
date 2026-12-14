@@ -482,6 +482,37 @@ export function planFiles(plan: string, exists: (rel: string) => boolean): strin
   return [...found].slice(0, 20)
 }
 
+/**
+ * The code the plan copies ("mirrors memory-info.ts", "same pattern as memory_info"): files the
+ * plan names outside its ## Files to change, or a tool name whose file is <name-with-dashes>.ts.
+ * Resolved against the checkout's tracked files (a bare name must match one file only); test files
+ * and the files to change are left out. Pushed into the build brief so Alfred sees where the
+ * model lives and how it is wired before his first step, without having to ask.
+ */
+export function planModels(plan: string, tracked: readonly string[], changing: readonly string[], max = 2): string[] {
+  const rest = plan.replace(/^##\s*Files to change\s*$[\s\S]*?(?=^##\s|(?![\s\S]))/im, '')
+  const skip = new Set(changing)
+  const isTest = (p: string) => /(^|\/)test(s)?\/|\.test\.|\.spec\./.test(p)
+  const resolve = (name: string): string | undefined => {
+    const n = name.replace(/^\.\//, '')
+    if (tracked.includes(n)) return n
+    if (n.includes('/')) return undefined
+    const hits = tracked.filter(t => t === n || t.endsWith(`/${n}`))
+    return hits.length === 1 ? hits[0] : undefined
+  }
+  const out: string[] = []
+  const add = (p: string | undefined) => { if (p !== undefined && !skip.has(p) && !isTest(p) && !out.includes(p)) out.push(p) }
+  for (const w of rest.match(/[A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@-]+)*\.(?:ts|tsx|mts|js|mjs|rs|py)\b/g) ?? []) add(resolve(w))
+  for (const w of rest.match(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g) ?? []) add(resolve(`${w.replace(/_/g, '-')}.ts`))
+  return out.slice(0, max)
+}
+
+/** The test file beside a model ("x.ts" -> "test/x.test.mjs" and the like), if the checkout has one. */
+export function testsBeside(model: string, tracked: readonly string[]): string[] {
+  const base = model.split('/').pop()!.replace(/\.[^.]+$/, '')
+  return tracked.filter(t => new RegExp(`(^|/)${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(test|spec)\\.`).test(t)).slice(0, 3)
+}
+
 /** How the map itself fared in one job: its first build and the updates after edits. */
 export interface MapStats { build?: MapResult; updates: number; failed: number; lastError?: string; brief?: string }
 

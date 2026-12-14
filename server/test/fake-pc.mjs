@@ -267,14 +267,16 @@ await check('a second window carries its text style', async () => {
   assert.equal(c.windows.size, 2)
   const second = [...c.windows.values()][1]
   assert.deepEqual(second.style, { fontSize: 13, monospace: true })
-  // Its action chip came through the gate, live (docs/conversations.md "Action chips").
-  assert.deepEqual(t.actions, [{ kind: 'note', label: 'note: Second window' }])
-  // ...and kept with the reply in the chat history.
+  // A note is kept (relay notes.ts): no label chip any more; the tray lists it under this
+  // request, so the reply's chip comes from the tray and opens it on either device.
+  assert.deepEqual(t.actions, [], 'a note has no action chip')
   c.drain()
-  c.send({ type: 'history.get', limit: 300 })
-  const h = await c.next(f => f.type === 'history', 5_000)
-  assert.deepEqual(h.lines.find(l => l.id === `${t.requestId}:dan`)?.actions, [{ kind: 'note', label: 'note: Second window' }])
-  return 'chip "note: Second window", live and in history'
+  c.send({ type: 'tray.do', action: 'get' })
+  const tray = await c.next(f => f.type === 'tray' && f.artifacts.some(a => a.requestId === t.requestId), 5_000)
+  const note = tray.artifacts.find(a => a.requestId === t.requestId)
+  assert.deepEqual([note.title, note.type, note.kind], ['Second window', 'note', 'note'])
+  assert.match(note.artifactId, /^note-/)
+  return `kept as ${note.artifactId}, in the tray under its request`
 })
 
 await check('move the window to the top-right corner (flush)', async () => {
@@ -1881,6 +1883,39 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(t.status, 'completed')
     assert.equal(phone.windows.size, 1)
     assert.equal(c.windows.size, before)
+  })
+
+  // Dan's notes are kept (relay notes.ts): one made on the phone is in the tray, and the PC opens it.
+  await check('a note made on the phone opens on the PC from the tray', async () => {
+    c.drain()
+    c.send({ type: 'tray.do', action: 'get' })
+    const t = await c.next(f => f.type === 'tray' && f.artifacts.some(a => a.kind === 'note' && a.title === 'Test window'), 5_000)
+    const note = t.artifacts.findLast(a => a.kind === 'note' && a.title === 'Test window')
+    assert.match(note.artifactId, /^note-[a-z0-9]+$/)
+    assert.equal(note.type, 'note')
+    assert.ok(note.requestId, 'filed under the phone\'s request, so its reply gets a chip')
+    const before = c.windows.size
+    c.drain()
+    c.send({ type: 'tray.do', action: 'show', artifactId: note.artifactId })
+    const opened = await c.next(f => f.type === 'window.open' && f.kind === 'note', 10_000)
+    assert.equal(opened.title, 'Test window')
+    assert.match(opened.content, /Hello from the brain on the server/)
+    await new Promise(r => setTimeout(r, 200))
+    assert.equal(c.windows.size, before + 1, 'a note window on the PC')
+    // Shown again on the PC: the copy already there is closed and a fresh one opens at the front.
+    c.drain()
+    c.send({ type: 'tray.do', action: 'show', artifactId: note.artifactId })
+    const closed = await c.next(f => f.type === 'window.close' && f.windowId === opened.windowId, 10_000)
+    assert.ok(closed)
+    const again = await c.next(f => f.type === 'window.open' && f.kind === 'note', 10_000)
+    assert.notEqual(again.windowId, opened.windowId)
+    await new Promise(r => setTimeout(r, 200))
+    assert.equal(c.windows.size, before + 1, 'still one note window on the PC')
+    // A note id that does not exist is refused in words.
+    c.drain()
+    c.send({ type: 'tray.do', action: 'show', artifactId: 'note-000000000000' })
+    const no = await c.next(f => f.type === 'error' && f.code === 'TRAY', 5_000)
+    assert.match(no.message, /could not be opened/)
   })
 
   await check('arranging windows from the phone never reaches the PC', async () => {

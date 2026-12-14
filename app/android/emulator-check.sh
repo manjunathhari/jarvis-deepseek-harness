@@ -74,7 +74,22 @@ if [ "$attempt" = 1 ] && [ "$offalive" = no ] && [ "$page" = yes ] && gms_kill; 
 fi
 break
 done
-adb logcat -d -v brief | grep -E "AndroidRuntime|FATAL|panicked|Tauri|Wry|RustStdoutStderr|chromium|Console|dan:|dan-awake|UnsatisfiedLink|ActivityManager.*$pkg" | tail -200 | tee emulator-out/logcat.txt
-echo "RESULT: running=$alive page=$page service=$service screen-off: running=$offalive heartbeat=$heartbeat wakelock=$lock released=$released"
+# --- "Wake up Dan" listener (DanWake.kt, docs/voice-sleep.md) ----------------------------------
+# Through the debug build's web view (devtools socket): start the listener as the page does,
+# let it run on the emulator's microphone, read its stats, stop it. Proves the model loads
+# from the app's assets and the native library runs. No devtools socket: a warning, not a fail.
+wake=unknown
+if adb shell pidof "$pkg" >/dev/null 2>&1; then
+  sock=$(adb shell cat /proc/net/unix 2>/dev/null | grep -o 'webview_devtools_remote[_0-9]*' | head -1)
+  if [ -n "$sock" ]; then
+    adb forward tcp:9222 "localabstract:$sock" >/dev/null
+    if node app/android/wake/cdp-check.mjs http://127.0.0.1:9222 | tee emulator-out/wake.txt; then wake=ok; else wake=failed; fi
+    adb forward --remove tcp:9222 >/dev/null 2>&1 || true
+  fi
+fi
+echo "wake phrase listener: $wake"
+[ "$wake" = unknown ] && echo "::warning::could not reach the web view to check the wake phrase listener"
+adb logcat -d -v brief | grep -E "AndroidRuntime|FATAL|panicked|Tauri|Wry|RustStdoutStderr|chromium|Console|dan:|dan-awake|UnsatisfiedLink|dan-wake|ActivityManager.*$pkg" | tail -200 | tee emulator-out/logcat.txt
+echo "RESULT: running=$alive page=$page service=$service screen-off: running=$offalive heartbeat=$heartbeat wakelock=$lock released=$released wake=$wake"
 [ "$released" = yes ] || echo "::warning::the wake lock was not seen released after the screen came back on (see emulator-out/awake.txt)"
-[ "$alive" = yes ] && [ "$page" = yes ] && [ "$service" = yes ] && [ "$offalive" = yes ] && [ "$heartbeat" = yes ] && [ "$lock" = yes ]
+[ "$alive" = yes ] && [ "$page" = yes ] && [ "$service" = yes ] && [ "$offalive" = yes ] && [ "$heartbeat" = yes ] && [ "$lock" = yes ] && [ "$wake" != failed ]

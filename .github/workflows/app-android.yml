@@ -36,6 +36,31 @@ jobs:
       - name: Unit tests of DanAwake (service rules, idle rest, audio focus)
         run: gradle -p app/android/awake-test test --no-daemon
 
+  # "Wake up Dan" (docs/voice-sleep.md): the phone's keyword spotter, same model, keywords and
+  # sherpa-onnx version as the app, on speech made by Kokoro. Must hear the phrase (>= 80 %) and
+  # never wake on other sentences or room noise; the table goes in the run summary.
+  wake-phrase:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Wake phrase check (Kokoro voices, other sentences, room noise)
+        run: |
+          pip install sherpa-onnx==2.0.4 kokoro-onnx==0.6.1 numpy==2.5.5
+          python3 app/android/wake/fetch.py model "$RUNNER_TEMP/wake"
+          k="$RUNNER_TEMP/kokoro"; mkdir -p "$k"
+          base=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0
+          curl -fsSL -o "$k/kokoro-v1.0.onnx" "$base/kokoro-v1.0.onnx"
+          curl -fsSL -o "$k/voices-v1.0.bin" "$base/voices-v1.0.bin"
+          echo "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5  $k/kokoro-v1.0.onnx" | sha256sum -c
+          echo "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d  $k/voices-v1.0.bin" | sha256sum -c
+          code=0; python3 app/android/wake/check_wake.py "$RUNNER_TEMP/wake" "$k" "$RUNNER_TEMP/wake.md" || code=$?
+          cat "$RUNNER_TEMP/wake.md" >> "$GITHUB_STEP_SUMMARY" || true
+          exit $code
+
   apk:
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -86,6 +111,8 @@ jobs:
         run: npx tauri android init --ci
       - name: Add the microphone, Dan's service and the web view hooks (app/android/patch.py)
         run: python3 app/android/patch.py app/src-tauri/gen/android
+      - name: Add the "wake up Dan" keyword spotter (pinned model + sherpa-onnx, app/android/wake/fetch.py)
+        run: python3 app/android/wake/fetch.py android app/src-tauri/gen/android ${{ matrix.abi }}
       - name: Use Dan's own signing key, so updates install over the old app
         # Without it every run signs with a fresh throwaway debug key, and Android refuses to
         # install the new app over the old one ("conflicts with an existing package").
@@ -122,6 +149,8 @@ jobs:
           "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs "$apk" 2>/dev/null | grep -i 'SHA-256' | head -1 || true
           unzip -l "$apk" | grep -E '\.so$|AndroidManifest|phone\.html' || true
           unzip -l "$apk" | grep -q "lib/${{ matrix.abi }}/libjarvis_lib.so" || { echo "missing libjarvis_lib.so"; exit 1; }
+          unzip -l "$apk" | grep -q "lib/${{ matrix.abi }}/libsherpa-onnx-jni.so" || { echo "missing libsherpa-onnx-jni.so"; exit 1; }
+          unzip -l "$apk" | grep -q "assets/kws/encoder.onnx" || { echo "missing the wake phrase model"; exit 1; }
       - name: Let the emulator use hardware acceleration
         if: matrix.rust == 'x86_64'
         run: |

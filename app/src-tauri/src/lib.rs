@@ -374,9 +374,13 @@ fn conversation_id_ok(s: &str) -> bool {
         && b[11..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
+/// What the tray lists: an artefact (`art-…`) or one of Dan's kept notes (`note-…`).
 fn artifact_id_ok(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() > 4 && b.len() <= 44 && s.starts_with("art-") && b[4..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    let id_ok = |prefix: &str| {
+        let b = s.as_bytes();
+        b.len() > prefix.len() && b.len() <= prefix.len() + 40 && s.starts_with(prefix) && b[prefix.len()..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    };
+    id_ok("art-") || id_ok("note-")
 }
 
 /// The artefact tray (docs/conversations.md): what the user tapped, sent as one `tray.do` frame.
@@ -589,7 +593,7 @@ fn voice_state(app: AppHandle, asleep: bool, voice: String, since: Option<u64>, 
     Ok(())
 }
 
-const LISTEN_BY: &[&str] = &["phrase", "button", "dan", "timer", "start", "voice-off"];
+const LISTEN_BY: &[&str] = &["phrase", "wake-phrase", "button", "dan", "timer", "start", "voice-off"];
 
 fn voice_state_frame(asleep: bool, voice: &str, since: Option<u64>, until: Option<u64>, by: Option<&str>, request_id: Option<&str>) -> Result<Value, String> {
     if voice != "on" && voice != "off" { return Err("voice must be on or off".into()) }

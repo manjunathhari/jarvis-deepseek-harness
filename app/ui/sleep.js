@@ -74,10 +74,11 @@
   }
 
   // The line under the orb while asleep, e.g. "Asleep since 19:20 (until 19:30). Tap the mic to wake me."
-  function asleepText(state, fmt) {
+  function asleepText(state, fmt, { phrase = false } = {}) {
     if (!state) return '';
     const until = state.until ? ` until ${fmt(state.until)}` : '';
-    return `Asleep since ${fmt(state.since)}${until}. Tap the mic to wake me.`;
+    const how = phrase ? 'Say "wake up Dan" or tap the mic.' : 'Tap the mic to wake me.';
+    return `Asleep since ${fmt(state.since)}${until}. ${how}`;
   }
 
   // Minutes from Dan's voice.listen frame, checked again here.

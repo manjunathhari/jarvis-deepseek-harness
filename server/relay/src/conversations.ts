@@ -77,7 +77,7 @@ export interface ArtifactSummary {
   versions: number[]
 }
 
-export type TrayKind = 'app' | 'document' | 'picture' | 'diagram' | 'code'
+export type TrayKind = 'app' | 'document' | 'picture' | 'diagram' | 'code' | 'note'
 
 export interface TrayArtifact {
   artifactId: string
@@ -117,6 +117,8 @@ export function kindOf(type: string, source?: string): TrayKind {
     case 'svg': return 'picture'
     case 'mermaid': return 'diagram'
     case 'code': return 'code'
+    // Dan's notes (notes.ts) are listed beside the artefacts and open in a note window.
+    case 'note': return 'note'
     default: return 'app'
   }
 }

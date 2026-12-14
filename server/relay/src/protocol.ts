@@ -516,7 +516,8 @@ export function parseClientFrame(raw: string): ClientFrame {
       const action = f.action as TrayAction
       const conv = f.conversationId, art = f.artifactId, title = f.title
       if (conv !== undefined && (typeof conv !== 'string' || !/^c-\d{8}-[a-z0-9]{1,16}$/.test(conv))) bad()
-      if (art !== undefined && (typeof art !== 'string' || !/^art-[a-z0-9]{1,40}$/.test(art))) bad()
+      // An artefact, or one of Dan's kept notes (notes.ts): both are listed in the tray.
+      if (art !== undefined && (typeof art !== 'string' || !/^(art|note)-[a-z0-9]{1,40}$/.test(art))) bad()
       if (title !== undefined && (typeof title !== 'string' || title.length > 200)) bad()
       if ((action === 'open' || action === 'rename') && conv === undefined) bad()
       if (action === 'rename' && title === undefined) bad()

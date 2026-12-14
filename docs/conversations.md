@@ -86,7 +86,6 @@ the artefact chips: a quieter, dashed chip that is not a button (relay `src/acti
 |---|---|---|
 | 🌐 web | `browse_open`, `lookout_read`, `lookout_capture` | opened / read / captured bbc.co.uk (the host only) |
 | 🔎 search | `lookout_search`, `web_search`, `lookout_news` | searched “…”, headlines |
-| 📝 note | `open_window` | note: its title |
 | 💾 file | `fs_write`, `fs_append`, `fs_copy`, `fs_move`, `fs_mkdir`, `fs_delete`, `evidence_save_pdf` | saved report.pdf (the file name only) |
 | 📚 document | `documents_save` | filed its title |
 | ☀️ room, 🧭 work, ▶️ video | `morning_open`, `work_open`, `yt_play` | opened Morning Room, playing DW |
@@ -100,6 +99,24 @@ the artefact chips: a quieter, dashed chip that is not a button (relay `src/acti
   added, and keeps them on Dan's chat line (`actions` in `history`), so a reopened app shows
   them again. The gate allows only the kinds above and short plain labels.
 - Replies from before this was added have none.
+
+### Notes in the tray
+
+Dan's notes (`open_window` kind `note`) are kept too (relay `src/notes.ts`), so a note made on
+the phone can be opened on the PC and the other way round. Before, a note lived only in the
+window on the device that showed it, and its chip was a label.
+
+- Each note is saved when Dan opens it, whether or not the device confirmed it, in
+  `$DSH_HOME/jarvis-notes/note-<12 hex>.json` (`JARVIS_NOTES_DIR` moves it): title, text, text
+  style, times, and the windows that show it. `update_window` on any of those windows changes
+  the kept note. The newest 500 are kept.
+- It is filed under the running request like Dan's own artefacts, so the tray lists it (kind
+  `note`, 📝) and his reply gets a chip for it. Tapping the chip or the row sends
+  `tray.do show` with the note's id; the relay opens a note window at the front on the device
+  that tapped (a copy already open there is closed first). One open on the other device stays.
+- Delete and Restore work as for artefacts. `list_artifacts` does not list notes.
+- The gate accepts `note-` ids in `tray` and `tray.do`, always as type and kind `note`.
+- The PC note window has a Copy all button in its header (the phone's card already had one).
 
 ## Rules
 
@@ -149,6 +166,8 @@ artefacts are drawn in a few milliseconds on both pages (`app/ui-check/tray.mjs`
 - `server/relay/test/conversations.test.mjs`: the store, the first-start grouping, delete,
   rename, restart, speed.
 - `server/gate` `tray_frames`: what the gate lets through.
+- `server/relay/test/notes.test.mjs`: the note store, restart, pruning, the tray listing.
+- `app/ui-check/notes.mjs`: the note chip on phone and PC asks for `show`; the PC note window copies.
 - `app/ui-check/tray.mjs`: both pages in Chromium (drawer, nesting, delete/restore, rename,
   new, reopen, 20 artefacts, edge swipe, light theme).
-- `server/test/fake-pc.mjs` "tray": end to end through DSH, the relay and the gate.
+- `server/test/fake-pc.mjs` "a note made on the phone opens on the PC from the tray", and "tray": end to end through DSH, the relay and the gate.

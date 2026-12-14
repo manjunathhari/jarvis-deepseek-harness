@@ -71,7 +71,11 @@ test('tray.do: only the listed actions, ids and fields', () => {
     { v: 1, type: 'tray.do', action: 'open', conversationId: 'c-20261211-ab12cd34' })
   assert.deepEqual(parseClientFrame('{"v":1,"type":"tray.do","action":"delete","artifactId":"art-0123456789ab"}'),
     { v: 1, type: 'tray.do', action: 'delete', artifactId: 'art-0123456789ab' })
+  // Dan's kept notes are in the tray too (notes.ts).
+  assert.deepEqual(parseClientFrame('{"v":1,"type":"tray.do","action":"show","artifactId":"note-0123456789ab"}'),
+    { v: 1, type: 'tray.do', action: 'show', artifactId: 'note-0123456789ab' })
   for (const bad of [
+    '{"v":1,"type":"tray.do","action":"show","artifactId":"notes-0123"}',
     '{"v":1,"type":"tray.do","action":"purge"}',
     '{"v":1,"type":"tray.do","action":"open"}',
     '{"v":1,"type":"tray.do","action":"rename","conversationId":"c-20261211-ab"}',
