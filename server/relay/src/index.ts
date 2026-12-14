@@ -38,7 +38,7 @@ interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?
 import { registerWindowTools, type DeskAnswer, type DeviceTarget, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
-import { PERFORMANCE_RULES, registerPerformanceTool } from './performance.js'
+import { PERFORMANCE_RULES, registerPerformanceTool, type ConversationNow } from './performance.js'
 import { VERIFY_RULES, prepareRoots, readVerdicts, registerVerifyTools } from './verify.js'
 import { qualityLoop, qualityLoopLine } from './quality-loop.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
@@ -64,7 +64,7 @@ import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, turnLegs, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
-import { danCompactionOn, mountDanCompaction } from './dan-compaction.js'
+import { danCompactionOn, danSummaryRatio, mountDanCompaction } from './dan-compaction.js'
 import { registerWorkRatesTool } from './work-rates.js'
 import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
@@ -1649,7 +1649,7 @@ export function apply(ctx: Context): void {
   })()
   // Performance numbers from the activity log (docs/performance.md). Off with JARVIS_PERFORMANCE=0.
   const performanceOn = process.env.JARVIS_PERFORMANCE !== '0'
-  if (performanceOn) registerPerformanceTool(ctx, hours => activity.read(hours))
+  if (performanceOn) registerPerformanceTool(ctx, hours => activity.read(hours), Date.now, { conversation: () => conversationNow(), zone: () => notifyZone() })
   // The Ledger: what Dan did, per tool call, with its card (docs/ledger.md).
   const ledgerOn = process.env.JARVIS_LEDGER !== '0'
   if (ledgerOn) registerLedgerTool(ctx, hours => activity.read(hours), () => notifyZone())
@@ -1952,6 +1952,8 @@ export function apply(ctx: Context): void {
   const danCompaction = danCompactionOn()
   process.stdout.write(`jarvis-relay: dan compaction ${danCompaction ? 'on (summary at 25%, keeps the newest 5%, tool results trimmed past 8192 chars)' : 'off'}\n`)
   let compactionChecked = false
+  /** The last summary of Dan's conversation since the relay started (performance about: conversation). */
+  let lastSummary: { at: number; ms: number; ok: boolean; tokens?: number } | undefined
   /** Mount Dan's summariser on his agent's own context, unless a host-wide one already hears every agent. */
   function mountDanSummariser(agentCtx: Context): void {
     if (!danCompaction) return
@@ -1972,11 +1974,15 @@ export function apply(ctx: Context): void {
         process.stdout.write(`jarvis-relay: dan compaction: summarising Dan's conversation${turn?.ctxTokens === undefined ? '' : ` (~${turn.ctxTokens} tokens at turn start)`}\n`)
       },
       summarised: (ms, ok) => {
+        lastSummary = { at: Date.now(), ms, ok }
         if (turn !== undefined) turn.compactMs = (turn.compactMs ?? 0) + ms
         process.stdout.write(`jarvis-relay: dan compaction: summary ${ok ? 'done' : 'FAILED'} in ${(ms / 1000).toFixed(1)} s\n`)
         if (ms > 60_000) ctx.logger.warn(`jarvis-relay: dan compaction: summary took ${Math.round(ms / 1000)} s (the turn waited)`)
       },
-      compacted: (trigger, tokens) => process.stdout.write(`jarvis-relay: dan compaction: folded ~${tokens} tokens (${trigger})\n`),
+      compacted: (trigger, tokens) => {
+        if (lastSummary !== undefined) lastSummary.tokens = tokens
+        process.stdout.write(`jarvis-relay: dan compaction: folded ~${tokens} tokens (${trigger})\n`)
+      },
     })
   }
 
@@ -1985,6 +1991,29 @@ export function apply(ctx: Context): void {
   const budget = contextBudget(process.env)
   let pendingHandover = ''
   /** Tokens Dan's conversation would send now, by DSH's token meter; undefined when unknown. */
+  /** Dan's conversation now, for performance about: conversation. */
+  async function conversationNow(): Promise<ConversationNow> {
+    const agent = handle?.agent
+    const tokens = agent === undefined ? undefined : conversationTokens(agent)
+    let summaryAt: number | undefined
+    try {
+      const selection = ctx.agentDefaultModel.currentSelection()
+      const llm = ctx.get('llm') as { resolveModelInfo?: (p: string, m: string) => Promise<{ context?: { contextWindow: number } }> } | undefined
+      const info = await llm?.resolveModelInfo?.(selection.provider, selection.model)
+      const window = info?.context?.contextWindow
+      if (window !== undefined) summaryAt = Math.floor(window * danSummaryRatio(selection.provider, selection.model))
+    } catch (error) {
+      ctx.logger.warn(`jarvis-relay: could not read the model's window: ${errorText(error)}`)
+    }
+    return {
+      session: sessionName,
+      ...(tokens === undefined ? {} : { tokens }),
+      ...(summaryAt === undefined || !danCompaction ? {} : { summaryAt }),
+      resetAt: budget.resetTokens,
+      summariserOn: danCompaction,
+      ...(lastSummary === undefined ? {} : { lastSummary }),
+    }
+  }
   function conversationTokens(agent: AgentHandle['agent']): number | undefined {
     try {
       const meter = ctx.get('tokenMeter') as { measure?: (session: unknown) => { totalTokens: number } } | undefined

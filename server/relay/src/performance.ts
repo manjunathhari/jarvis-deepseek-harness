@@ -117,16 +117,82 @@ export function report(now: Period, before: Period, days: number, by?: 'device' 
   return lines.join('\n')
 }
 
-export const PERFORMANCE_RULES = 'When the user asks whether you got slower or worse, call performance for numbers rather than guessing.'
+/** Dan's conversation right now, as the relay knows it (index.ts). */
+export interface ConversationNow {
+  /** The conversation's name (jarvis-main-N). */
+  session: string
+  /** Its size in tokens now, by DSH's token meter; undefined when not measured. */
+  tokens?: number
+  /** Where the summariser starts (25% of the model's window), when known. */
+  summaryAt?: number
+  /** Where the relay starts a fresh conversation instead (JARVIS_CONTEXT_RESET_TOKENS; 0 = off). */
+  resetAt?: number
+  /** Whether Dan's summariser is on (JARVIS_DAN_COMPACTION). */
+  summariserOn: boolean
+  /** The last summary since the relay started: when, how long, whether it worked, how much it folded. */
+  lastSummary?: { at: number; ms: number; ok: boolean; tokens?: number }
+}
 
-export function registerPerformanceTool(ctx: Context, read: (hours: number) => LoggedEvent[], now: () => number = Date.now): void {
+const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+
+/**
+ * "How big is my conversation, and when was it last summarised?": the live size from the relay,
+ * the last summary it saw, and from the activity log the turns' sizes and any turn that waited on
+ * a summary (compactMs), so the answer survives a restart.
+ */
+export function conversationReport(live: ConversationNow | undefined, events: readonly ActivityEvent[], zone: string): string {
+  const when = (t: number) => new Date(t).toLocaleString('en-GB', { timeZone: zone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  const lines: string[] = []
+  if (live !== undefined) {
+    const size = live.tokens === undefined ? 'size not measured' : `~${k(live.tokens)} tokens now`
+    const marks = [
+      live.summariserOn ? (live.summaryAt === undefined ? 'summariser on' : `summary at ~${k(live.summaryAt)}`) : 'summariser OFF',
+      live.resetAt === undefined || live.resetAt <= 0 ? 'fresh-conversation reset off' : `fresh conversation at ${k(live.resetAt)}`,
+    ]
+    lines.push(`Conversation ${live.session}: ${size} (${marks.join(', ')}).`)
+    const s = live.lastSummary
+    lines.push(s === undefined
+      ? 'No summary since the relay started.'
+      : `Last summary since the relay started: ${when(s.at)}, ${s.ok ? 'done' : 'FAILED'} in ${(s.ms / 1000).toFixed(1)} s${s.tokens === undefined ? '' : `, folded ~${k(s.tokens)} tokens`}.`)
+  }
+  const turns = events.filter((e): e is Turn => e.kind === 'turn')
+  const sized = turns.filter(t => typeof t.ctxTokens === 'number')
+  if (sized.length > 0) {
+    const last = sized.slice(-5).map(t => `${when(t.t)} ~${k(t.ctxTokens!)}`)
+    lines.push(`Size at the start of the last ${last.length} turn${last.length === 1 ? '' : 's'} (activity log): ${last.join(', ')}.`)
+  }
+  const waited = turns.filter(t => typeof t.compactMs === 'number' && t.compactMs > 0)
+  if (waited.length > 0) {
+    const w = waited.at(-1)!
+    lines.push(`Turns that waited on a summary in this period: ${waited.length}; the last at ${when(w.t)} (${(w.compactMs! / 1000).toFixed(1)} s${typeof w.ctxTokens === 'number' ? `, from ~${k(w.ctxTokens)} tokens` : ''}).`)
+  } else if (sized.length > 0) {
+    lines.push('No turn in this period waited on a summary.')
+  }
+  if (lines.length === 0) lines.push('No conversation size on record yet.')
+  lines.push(`Times in ${zone}.`)
+  return lines.join('\n')
+}
+
+export const PERFORMANCE_RULES = 'When the user asks whether you got slower or worse, call performance for numbers rather than guessing. '
+  + 'When asked how big your conversation is, or when it was last summarised, call performance with about: "conversation".'
+
+export interface PerformanceExtras {
+  /** Dan's conversation now (size, summariser, last summary). */
+  conversation?: () => ConversationNow | undefined | Promise<ConversationNow | undefined>
+  /** The user's time zone for times. */
+  zone?: () => string
+}
+
+export function registerPerformanceTool(ctx: Context, read: (hours: number) => LoggedEvent[], now: () => number = Date.now, extras: PerformanceExtras = {}): void {
   ctx.tools.register(defineTool({
     name: 'performance',
     description: 'How you are doing, in numbers: turns, time to first word (p50/p95), whole-turn time, tool calls and failures, by device, '
-      + 'compared with the period before. Reads your own activity log (no message text). Use it when the user asks whether you got slower or worse.',
+      + 'compared with the period before. Reads your own activity log (no message text). Use it when the user asks whether you got slower or worse. '
+      + 'With about: "conversation" it says instead how big your conversation is now, where it gets summarised, when it was last summarised and how long that took.',
     parameters: {
       days: { type: 'integer', description: 'How many days back (default 7, at most 30; the log keeps 60).' },
       by: { type: 'string', enum: ['device', 'tool'], description: 'Show more of one breakdown (default a little of both).' },
+      about: { type: 'string', enum: ['conversation'], description: 'conversation: your conversation\'s size and its summaries, instead of the speed numbers.' },
     },
     output: {
       schema: {
@@ -144,6 +210,12 @@ export function registerPerformanceTool(ctx: Context, read: (hours: number) => L
         events = read(2 * days * 24).map(e => e.event)
       } catch (error) {
         return { ok: false, message: `Could not read the activity log: ${error instanceof Error ? error.message : String(error)}` }
+      }
+      if (args.about === 'conversation') {
+        const zone = extras.zone?.() ?? 'UTC'
+        let live: ConversationNow | undefined
+        try { live = await extras.conversation?.() } catch { live = undefined }
+        return { ok: true, message: conversationReport(live, events.filter(e => e.t >= from), zone) }
       }
       const current = summarise(events, from, t + 1)
       const previous = summarise(events, from - days * DAY, from)

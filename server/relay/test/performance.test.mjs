@@ -65,3 +65,39 @@ test('a tool line without a time does not spoil the numbers, and the reply says 
   assert.match(report(p, p, 7), /your own requests only/)
   assert.doesNotMatch(report(p, p, 7), /NaN/)
 })
+
+test('about conversation: live size, summary point, last summary, sizes and waits from the log', async () => {
+  const tools = new Map()
+  const ctx = { tools: { register: t => tools.set(t.name, t) } }
+  const events = [
+    turn(NOW - 3_600_000, 900, { ctxTokens: 240_000 }),
+    turn(NOW - 1_800_000, 900, { ctxTokens: 262_500, compactMs: 41_000 }),
+    turn(NOW - 600_000, 900, { ctxTokens: 61_000 }),
+    turn(NOW - 300_000, 900, { origin: 'helper', ctxTokens: 63_000 }),
+  ]
+  const live = { session: 'jarvis-main-11', tokens: 64_200, summaryAt: 262_144, resetAt: 400_000, summariserOn: true, lastSummary: { at: NOW - 1_790_000, ms: 41_000, ok: true, tokens: 205_000 } }
+  registerPerformanceTool(ctx, () => events.map((event, i) => ({ ref: `log:x#${i}`, event })), () => NOW, { conversation: async () => live, zone: () => 'Asia/Kolkata' })
+  const r = await tools.get('performance').execute({ about: 'conversation', days: 1 }, {})
+  assert.equal(r.ok, true)
+  assert.match(r.message, /Conversation jarvis-main-11: ~64k tokens now \(summary at ~262k, fresh conversation at 400k\)/)
+  assert.match(r.message, /Last summary since the relay started: 8 Dec, 17:00, done in 41\.0 s, folded ~205k tokens/)
+  // Dan's conversation carries helper turns too, so they count here.
+  assert.match(r.message, /last 4 turns .*~240k.*~263k.*~61k.*~63k/)
+  assert.match(r.message, /waited on a summary in this period: 1; the last at 8 Dec, 17:00 \(41\.0 s, from ~263k tokens\)/)
+  assert.match(r.message, /Times in Asia\/Kolkata/)
+  assert.doesNotMatch(r.message, /First word/)
+})
+
+test('about conversation: summariser off, nothing measured, nothing on record', async () => {
+  const tools = new Map()
+  const ctx = { tools: { register: t => tools.set(t.name, t) } }
+  registerPerformanceTool(ctx, () => [], () => NOW, { conversation: () => ({ session: 'jarvis-main-2', summariserOn: false, resetAt: 0 }) })
+  const r = await tools.get('performance').execute({ about: 'conversation' }, {})
+  assert.match(r.message, /Conversation jarvis-main-2: size not measured \(summariser OFF, fresh-conversation reset off\)/)
+  assert.match(r.message, /No summary since the relay started/)
+  assert.match(r.message, /Times in UTC/)
+  // No relay hook at all (tests, or the brain not started): still an answer.
+  const bare = new Map()
+  registerPerformanceTool({ tools: { register: t => bare.set(t.name, t) } }, () => [], () => NOW)
+  assert.match((await bare.get('performance').execute({ about: 'conversation' }, {})).message, /No conversation size on record yet/)
+})
