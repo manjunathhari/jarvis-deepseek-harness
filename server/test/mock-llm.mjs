@@ -664,6 +664,8 @@ createServer((req, res) => {
         streamToolCall(res, 'verify_log', { days: 1 })
       } else if (lower.includes('am i slower than last week')) {
         streamToolCall(res, 'performance', { days: 7 })
+      } else if (lower.includes('how big is your conversation')) {
+        streamToolCall(res, 'performance', { about: 'conversation', days: 1 })
       } else if (lower.includes('what did i get wrong this week')) {
         streamToolCall(res, 'adversary_candidates', { days: 7 })
       } else if (lower.includes('add candidate p1 to the eval')) {
