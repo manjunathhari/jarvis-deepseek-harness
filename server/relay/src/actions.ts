@@ -64,7 +64,8 @@ const quoted = (s: string | undefined): string | undefined => (s === undefined ?
 export function actionOf(name: string, args: unknown): ActionChip | undefined {
   const a: Args = typeof args === 'object' && args !== null ? args as Args : {}
   switch (name) {
-    case 'open_window': return chip('note', 'note:', str(a.title) ?? 'opened')
+    // A note is kept (notes.ts) and listed in the tray: its chip comes from there and opens it.
+    case 'open_window': return undefined
     case 'browse_open': { const h = hostOf(a.url); return h === undefined ? undefined : chip('web', 'opened', h) }
     case 'lookout_read': { const h = hostOf(a.url); return h === undefined ? undefined : chip('web', 'read', h) }
     case 'lookout_capture': { const h = hostOf(a.url); return h === undefined ? undefined : chip('web', 'captured', h) }

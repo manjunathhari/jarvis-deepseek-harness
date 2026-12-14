@@ -52,6 +52,7 @@ import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
 import { SERVER_BOARD_RULES, registerServerBoard } from './server-board.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
+import { isNoteId, NoteStore } from './notes.js'
 import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, noteOpen, openFrame, refuse, registerArtifactTools, showArtifact, updateFrame } from './artifacts.js'
 import { ConversationStore } from './conversations.js'
 import { ARCHIFY_RULES, findArchify, registerArchifyTools } from './archify.js'
@@ -675,7 +676,15 @@ export function apply(ctx: Context): void {
       if (!openWindows.has(windowId)) openWindows.set(windowId, { kind, title, ...(pc === undefined ? {} : ownedBy(pc)) })
     },
   }
-  registerWindowTools(ctx, bridge)
+  // Dan's notes, kept so either device can open them again (notes.ts, docs/conversations.md).
+  const notes = new NoteStore(
+    process.env.JARVIS_NOTES_DIR ?? join(settings.dshHome, 'jarvis-notes'),
+    message => ctx.logger.warn(`jarvis-relay: ${message}`),
+  )
+  registerWindowTools(ctx, bridge, {
+    opened: (windowId, title, content, style) => { notes.create(windowId, title, content, style) },
+    updated: (windowId, change) => { notes.update(windowId, change) },
+  })
   registerBrowseTools(ctx, bridge, readBrowseSettings())
   // Dan's artifacts (apps, charts, documents, diagrams, code) with their versions.
   const artifacts = new ArtifactStore(
@@ -706,7 +715,7 @@ export function apply(ctx: Context): void {
     }
   }
   let trayTimer: NodeJS.Timeout | undefined
-  const trayFrame = (): ServerFrame => ({ v: 1, type: 'tray', ...conversations.tray(id => artifacts.summary(id)) })
+  const trayFrame = (): ServerFrame => ({ v: 1, type: 'tray', ...conversations.tray(id => isNoteId(id) ? notes.summary(id) : artifacts.summary(id)) })
   /** Every device's tray again, soon (a burst of changes sends one frame). */
   const trayChanged = (): void => {
     if (trayTimer) return
@@ -718,6 +727,9 @@ export function apply(ctx: Context): void {
     conversations.addArtifact(r.artifactId, parentId, requestId !== undefined ? requestId : conversationId === undefined ? turn?.requestId : undefined, conversationId)
     trayChanged()
   }
+  // A note goes under the running request, like Dan's own artefacts: its reply gets a chip for it.
+  notes.onCreate = n => { conversations.addArtifact(n.noteId, undefined, turn?.requestId); trayChanged() }
+  notes.onUpdate = n => { conversations.updatedBy(n.noteId, turn?.requestId); trayChanged() }
   artifacts.onUpdate = (r, requestId) => { if (conversations.updatedBy(r.artifactId, requestId === undefined ? turn?.requestId : requestId ?? undefined)) trayChanged() }
   registerArtifactTools(ctx, bridge, artifacts, settings.workspace, {
     current: () => ({ title: conversations.current().title, ids: conversations.artifactsOf(), deleted: conversations.artifactsOf(undefined, true).filter(id => conversations.link(id)?.d !== undefined) }),
@@ -2023,6 +2035,7 @@ export function apply(ctx: Context): void {
   let pendingSwitch: { why: 'new' | 'reopen'; title: string; note: string } | undefined
   /** Open an artefact on the device that tapped it, at its latest version (earlier ones go along). */
   async function showOnDevice(client: Client, artifactId: string): Promise<string | undefined> {
+    if (isNoteId(artifactId)) return showNoteOnDevice(client, artifactId)
     const r = artifacts.get(artifactId)
     if (!r) return undefined
     const open = r.windowId !== undefined ? openWindows.get(r.windowId) : undefined
@@ -2043,6 +2056,25 @@ export function apply(ctx: Context): void {
       })()
       : await showArtifact(bridge, artifacts, r, false, asTarget(client))
     return shown.ok ? shown.windowId : undefined
+  }
+
+  /**
+   * A kept note, on the device that tapped it, in a new note window at the front. A window of it
+   * already open there is closed first (an update would not bring it forward, and two copies on
+   * one screen help nobody). One open on the other device stays there.
+   */
+  async function showNoteOnDevice(client: Client, noteId: string): Promise<string | undefined> {
+    const n = notes.get(noteId)
+    if (!n) return undefined
+    const style = n.style !== undefined && Object.keys(n.style).length > 0 ? { style: n.style } : {}
+    for (const w of n.windows) {
+      if (openWindows.get(w)?.device === client.device) await bridge.command({ v: 1, type: 'window.close', windowId: w }, 5_000)
+    }
+    const windowId = `w-${randomUUID().slice(0, 8)}`
+    const res = await bridge.command({ v: 1, type: 'window.open', windowId, kind: 'note', title: n.title, content: n.content, ...style }, 10_000, asTarget(client))
+    if (!res.ok && !res.unconfirmed) return undefined
+    notes.addWindow(noteId, windowId)
+    return windowId
   }
 
   // ── the quick-access rail (docs/quick-rail.md) ───────────────────────────
