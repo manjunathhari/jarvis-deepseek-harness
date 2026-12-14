@@ -22,7 +22,10 @@ test('over budget only when measured and at or past the limit', () => {
 
 test('overflow: DSH codes and the provider wording from 10 Dec', () => {
   assert.equal(isContextOverflow('CONTEXT_WINDOW_EXCEEDED', undefined), true)
-  assert.equal(isContextOverflow('MODEL_SWITCH_COMPACTION_FAILED', undefined), true)
+  // A failed model-switch summary keeps the old model and the history: never a fresh conversation.
+  assert.equal(isContextOverflow('MODEL_SWITCH_COMPACTION_FAILED', undefined), false)
+  assert.equal(isContextOverflow('MODEL_SWITCH_COMPACTION_FAILED', 'Cannot switch to deepseek-official/deepseek-v4-pro: context compaction failed: boom. The previous request model is preserved; retry or select a model with a larger context window.'), false)
+  assert.equal(isContextOverflow(undefined, 'Cannot switch to x/y: context compaction failed: boom.'), false)
   assert.equal(isContextOverflow(undefined, "This model's maximum context length is 1048576 tokens. However, you requested 1049393 tokens (793393 in the messages, 256000 in the completion)."), true)
   assert.equal(isContextOverflow(undefined, 'context_length_exceeded'), true)
   assert.equal(isContextOverflow(undefined, 'prompt is too long: 210000 tokens > 200000 maximum'), true)

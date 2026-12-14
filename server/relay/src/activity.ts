@@ -5,6 +5,7 @@
  *   tool        a tool Dan called: name, ok, milliseconds, the error's first line
  *   turn        a request: device, voice or typed, time to first word, total, status, and the
  *               conversation's size in tokens when it began (ctxTokens)
+ *               and the time spent summarising it during the turn (compactMs)
  *   correction  the user correcting Dan ("no, I meant..."), redacted, at most 200 characters
  *   approval    a yes/no card for one of Dan's tool calls: the tool, the outcome, which device
  *               answered (the Ledger, docs/ledger.md)
@@ -32,7 +33,7 @@ import { join } from 'node:path'
 export type ActivityEvent =
   | { t: number; kind: 'tool'; name: string; ok: boolean; ms: number; error?: string; by?: string; call?: string; target?: string; aborted?: boolean; req?: string; rerunOf?: string }
   | { t: number; kind: 'approval'; tool: string; outcome: ApprovalOutcome; call?: string; on?: string; by?: string; req?: string }
-  | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; legs?: TurnLegs; totalMs: number; status: string; origin?: string; code?: string; error?: string; model?: string; tools?: number; req?: string; rerunOf?: string; ctxTokens?: number; rules?: string[] }
+  | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; legs?: TurnLegs; totalMs: number; status: string; origin?: string; code?: string; error?: string; model?: string; tools?: number; req?: string; rerunOf?: string; ctxTokens?: number; compactMs?: number; rules?: string[] }
   | { t: number; kind: 'correction'; text: string; device: string; req?: string }
 
 /**
