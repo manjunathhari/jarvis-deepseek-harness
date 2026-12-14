@@ -4,10 +4,13 @@ From the Outside Council's brief of 13 Dec 2026 ("count the rounds"): Dan's p95 
 while the model's first token came at about 1.2 s, so nearly all the wait was tool round-trips,
 and nothing limited how many ran before Dan said a word.
 
-A **tool round** is one model step that calls tools (several calls in one step are one round; a
-retried attempt of a step is not another). A round is **before the first word** when Dan had said
-nothing yet in that request when its first call started streaming. A step that speaks and then
-calls a tool is a round after the first word.
+A **tool round** is one model step that calls tools and commits (several calls in one step are
+one round; a failed or abandoned attempt that a retry replaces is not a round, so the live count
+matches the eval's, which reads each step's final message). A call starts at its `tool-call`
+block start, or its first argument piece for an adapter that sends no block start. A round is
+**before the first word** when Dan had said no words yet in that request (blanks do not count)
+when its first call started. A step that speaks and then calls a tool is a round after the first
+word.
 
 ## Where the count shows
 
@@ -35,6 +38,13 @@ a real result and not a holding line, and then carry on with any tools he still 
 turn. Nothing is refused, stopped or cut short; the note is a `jarvis-speak-cap` notice message,
 not the user's words. The relay logs `speak cap: …` each time it fires, and `speak cap off` /
 `speak cap after N silent tool rounds` at start.
+
+The cap counts per request, like the turn line: a steered message that takes the turn over
+(docs/steering.md) starts afresh. The note stays in the conversation (the DSH transcript shows it
+as an inject row, and the model sees it in later turns), so it is worded as a one-off timing note.
+It cannot fire when the Nth silent tool step itself ends the turn (no next step to note). Changing
+the live cap starts a fresh eval baseline, as a change of the working rules does, so no case is
+called regressed for the cap's sake.
 
 Why off by default: on 6 Dec Manj turned down "speak before tools" as filler. The note asks for a
 finding, not "one moment", but whether it reads as filler is his call, on numbers.

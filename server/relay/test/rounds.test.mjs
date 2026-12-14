@@ -3,23 +3,49 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { FrameGate } from '../src/frame-gate.ts'
 import { roundStats, roundsLine, turnLegs } from '../src/activity.ts'
-import { roundsOf, roundsReport, runRounds, isAblation } from '../src/eval.ts'
-import { SpeakCap, speakAfterFrom } from '../src/speak-cap.ts'
+import { roundsOf, roundsReport, runRounds, isAblation, sameCap, baseline } from '../src/eval.ts'
+import { SpeakCap, isToolCallStart, speakAfterFrom } from '../src/speak-cap.ts'
 
 test('frame gate: a step that calls tools is a round; before the first word only while silent', () => {
   const g = new FrameGate()
   g.start(1, 'a1', 5, 1)
   g.toolCall('a1', false)
   g.toolCall('a1', false) // a second call in the same step: one round
+  assert.equal(g.rounds, 0, 'not a round until the attempt commits')
+  g.end('a1', true)
   g.start(1, 'a2', 5, 2)
   g.toolCall('a2', false)
+  g.end('a2', true)
   g.start(1, 'a3', 5, 3)
   g.toolCall('a3', true) // spoke in this step first
+  g.end('a3', true)
   assert.equal(g.rounds, 3)
   assert.equal(g.preRounds, 2)
-  g.start(1, 'a3b', 5, 3) // retry of step 3
-  g.toolCall('a3b', true)
-  assert.equal(g.rounds, 3)
+})
+
+test('frame gate: an abandoned or failed attempt is no round; its committed retry is', () => {
+  const g = new FrameGate()
+  g.start(1, 'a1', 5, 1)
+  g.toolCall('a1', false)
+  g.end('a1', false) // abandoned / assistant/attempt
+  g.start(1, 'a1b', 5, 1) // the retry answers in words only
+  g.end('a1b', true)
+  assert.equal(g.rounds, 0)
+  g.start(1, 'a2', 5, 2)
+  g.toolCall('a2', false)
+  g.end('a2', false)
+  g.start(1, 'a2b', 5, 2)
+  g.toolCall('a2b', false)
+  g.end('a2b', true)
+  assert.equal(g.rounds, 1)
+  assert.equal(g.preRounds, 1)
+})
+
+test('a tool call starts at its block start or, failing that, its first argument piece', () => {
+  assert.equal(isToolCallStart({ type: 'block-start', blockType: 'tool-call' }), true)
+  assert.equal(isToolCallStart({ type: 'tool-call-delta' }), true)
+  assert.equal(isToolCallStart({ type: 'block-start', blockType: 'text' }), false)
+  assert.equal(isToolCallStart({ type: 'text-delta' }), false)
 })
 
 test('frame gate: a stray attempt adds no round; a rebound drops the old turn\'s rounds; reset on handover', () => {
@@ -27,9 +53,10 @@ test('frame gate: a stray attempt adds no round; a rebound drops the old turn\'s
   g.start(1, 'old', 7, 1)
   g.toolCall('old', false)
   assert.equal(g.start(1, 'new', 8, 1), 'rebound')
-  g.toolCall('old', false)
+  g.end('old', true)
   assert.equal(g.rounds, 0)
   g.toolCall('new', false)
+  g.end('new', true)
   assert.equal(g.rounds, 1)
   g.resetRounds()
   assert.equal(g.rounds, 0)
@@ -38,7 +65,7 @@ test('frame gate: a stray attempt adds no round; a rebound drops the old turn\'s
 
 test('turnLegs carries rounds when the frames are given', () => {
   const g = new FrameGate()
-  g.start(1, 'a', 1, 1); g.toolCall('a', false)
+  g.start(1, 'a', 1, 1); g.toolCall('a', false); g.end('a', true)
   assert.deepEqual(turnLegs(100, { firstStart: 150, steps: 2, frames: g }), { ask: 50, token: null, textStep: null, steps: 2, rounds: 1, preRounds: 1 })
   assert.equal(turnLegs(100, { steps: 0 }).rounds, undefined)
 })
@@ -79,6 +106,13 @@ test('runRounds and roundsReport: totals, the 2+ cases, the last run, and a cap 
   assert.equal(runRounds({ ...now, results: [{ ...r('c01', 0, 0), rounds: undefined, preRounds: undefined }] }), undefined)
   assert.equal(isAblation({ ...now, capChose: true }), true)
   assert.equal(isAblation(now), false)
+  // A change of the live cap starts a fresh baseline.
+  assert.equal(sameCap(was, 0), true, 'a run from before the cap had none')
+  assert.equal(sameCap(was, 1), false)
+  assert.equal(sameCap(now, undefined), true)
+  const failedNow = { ...was, at: 3, results: [{ ...r('c02', 0, 0), pass: false }], speakAfter: 1 }
+  assert.equal(baseline([was, failedNow], undefined, 0).get('c02'), true)
+  assert.equal(baseline([was, failedNow], undefined, 1).get('c02'), false)
 })
 
 test('speak cap: off by default; JARVIS_SPEAK_AFTER_ROUNDS takes 1..10', () => {
@@ -96,13 +130,15 @@ test('speak cap: after one silent round the next step gets the note, once a turn
   c.start('a1', 3, 1)
   assert.equal(c.nudge(3), false, 'no round yet')
   c.toolCall('a1')
+  assert.equal(c.nudge(3), false, 'not until the attempt commits')
+  c.end('a1', true)
   assert.equal(c.nudge(3), true)
   c.start('a2', 3, 2)
-  c.toolCall('a2')
+  c.toolCall('a2'); c.end('a2', true)
   assert.equal(c.nudge(3), false, 'only once a turn')
   // A new turn starts afresh.
   c.start('b1', 4, 3)
-  c.toolCall('b1')
+  c.toolCall('b1'); c.end('b1', true)
   assert.equal(c.nudge(3), false, 'an old turn number')
   assert.equal(c.nudge(4), true)
 })
@@ -110,19 +146,33 @@ test('speak cap: after one silent round the next step gets the note, once a turn
 test('speak cap: no note once Dan has spoken, nor before enough rounds, nor when off', () => {
   const c = new SpeakCap(2)
   c.start('a1', 1, 1)
-  c.toolCall('a1')
+  c.toolCall('a1'); c.end('a1', true)
   assert.equal(c.nudge(1), false, 'one round of two')
   c.start('a2', 1, 2)
   c.text('a2', 'Here is what I have so far.')
-  c.toolCall('a2')
+  c.toolCall('a2'); c.end('a2', true)
   assert.equal(c.nudge(1), false, 'he spoke')
   const blank = new SpeakCap(1)
-  blank.start('x', 1, 1); blank.text('x', '  \n'); blank.toolCall('x')
+  blank.start('x', 1, 1); blank.text('x', '  \n'); blank.toolCall('x'); blank.end('x', true)
   assert.equal(blank.nudge(1), true, 'blank text is not speaking')
   const off = new SpeakCap(0)
-  off.start('y', 1, 1); off.toolCall('y')
+  off.start('y', 1, 1); off.toolCall('y'); off.end('y', true)
   assert.equal(off.nudge(1), false)
   const stray = new SpeakCap(1)
   stray.toolCall('unknown')
   assert.equal(stray.nudge(-1), false)
+})
+
+test('speak cap: an abandoned attempt is no round; a handover to a new request starts afresh', () => {
+  const c = new SpeakCap(1)
+  c.start('a1', 2, 1)
+  c.toolCall('a1'); c.end('a1', false)
+  assert.equal(c.nudge(2), false, 'the failed attempt does not count')
+  c.start('a1b', 2, 1)
+  c.toolCall('a1b'); c.end('a1b', true)
+  c.newRequest()
+  assert.equal(c.nudge(2), false, 'the old request\'s round is not the new one\'s')
+  c.start('a2', 2, 2)
+  c.toolCall('a2'); c.end('a2', true)
+  assert.equal(c.nudge(2), true)
 })

@@ -613,9 +613,9 @@ export function summarise(results: EvalResult[], ms: number, model?: string, at 
  * compared with. A case missing from the newest run (a one-case run), or one whose turn failed or
  * timed out there (a model outage), keeps its earlier result.
  */
-export function baseline(runs: EvalRun[], rules?: readonly string[]): Map<string, boolean | 'human'> {
+export function baseline(runs: EvalRun[], rules?: readonly string[], cap?: number): Map<string, boolean | 'human'> {
   const out = new Map<string, boolean | 'human'>()
-  for (const run of [...runs].filter(r => !isAblation(r) && sameRules(r, rules)).sort((a, b) => b.at - a.at)) {
+  for (const run of [...runs].filter(r => !isAblation(r) && sameRules(r, rules) && sameCap(r, cap)).sort((a, b) => b.at - a.at)) {
     for (const r of run.results) {
       const id = currentId(r.id)
       if (r.status === 'completed' && !out.has(id)) out.set(id, r.pass)
@@ -674,6 +674,15 @@ export function roundsReport(run: EvalRun, before: EvalRun | undefined): string 
  * their rules matches only "any", so a change of the live rules starts a fresh baseline instead of
  * comparing turns that read different prompts.
  */
+/**
+ * Whether a run's test turns had this pre-speech cap (undefined = any run). Runs from before the
+ * cap was recorded had none (0). A change of the live cap starts a fresh baseline, as a change of
+ * the live rules does, so a case is never called regressed for the cap's sake.
+ */
+export function sameCap(run: EvalRun, cap: number | undefined): boolean {
+  return cap === undefined || (run.speakAfter ?? 0) === cap
+}
+
 export function sameRules(run: EvalRun, rules: readonly string[] | undefined): boolean {
   if (rules === undefined) return true
   return Array.isArray(run.rules) && run.rules.join(',') === [...rules].join(',')
@@ -722,13 +731,13 @@ export class EvalStore {
   }
 
   /** The newest full run kept (a run with rules left out never counts; with `rules`, only runs that had them), if any. */
-  last(rules?: readonly string[]): EvalRun | undefined {
+  last(rules?: readonly string[], cap?: number): EvalRun | undefined {
     let names: string[]
     try { names = readdirSync(this.dir).filter(n => n.endsWith('.json') && !n.startsWith('.')).sort() } catch { return undefined }
     for (let i = names.length - 1; i >= 0; i -= 1) {
       try {
         const run = JSON.parse(readFileSync(join(this.dir, names[i]!), 'utf8')) as EvalRun
-        if (!isAblation(run) && sameRules(run, rules)) return run
+        if (!isAblation(run) && sameRules(run, rules) && sameCap(run, cap)) return run
       } catch { /* try the one before */ }
     }
     return undefined
@@ -1075,7 +1084,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
         if (opts.touch !== false) host.touch?.()
       }
       // Compared only with runs whose test turns had the live rules (a change of rules starts afresh).
-      const before = store.last(live)
+      const before = store.last(live, liveCap)
       const past = listRuns(host.runsDir).slice(0, 30).flatMap(n => { const r = readRun(host.runsDir, n); return r === undefined ? [] : [r] })
       const run = summarise(results, Date.now() - started, host.model?.(), Date.now(), without, { ids: ruleIds, chose }, { after: speakAfter, chose: capChose })
       const kept = store.save(run)
@@ -1093,7 +1102,7 @@ export function registerEvalTools(ctx: Context, host: EvalHost): EvalHandle {
         ? `Test run of the pre-speech cap: the test turns had ${speakAfter === 0 ? 'no cap' : `the cap after ${speakAfter} silent tool round${speakAfter === 1 ? '' : 's'}`}; live: ${liveCap === 0 ? 'off' : `after ${liveCap}`}. Not a baseline.\n`
         : ''
       const tail = chose ? '' : `\nWorking rules in the test turns: ${named(ruleIds)} (as live).`
-      return { run, before, regressed: chose || capChose ? [] : regressedIds(run, baseline(past, live)), notRun: notRun(run), dead, message: `${capLead}${lead}${reportText(run, before, broken, duplicates)}${tail}\nKept as ${kept}.` }
+      return { run, before, regressed: chose || capChose ? [] : regressedIds(run, baseline(past, live, liveCap)), notRun: notRun(run), dead, message: `${capLead}${lead}${reportText(run, before, broken, duplicates)}${tail}\nKept as ${kept}.` }
     } finally {
       running = false
     }

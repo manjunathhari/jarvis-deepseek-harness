@@ -8,7 +8,7 @@
  */
 
 import { FrameGate } from './frame-gate.js'
-import { SPEAK_NOTE, installSpeakCap, speakAfterFrom } from './speak-cap.js'
+import { SPEAK_NOTE, installSpeakCap, isToolCallStart, speakAfterFrom } from './speak-cap.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
@@ -199,6 +199,8 @@ interface ActiveTurn {
   client: Client
   received: number
   firstText: number | null
+  /** Dan has said words in this request (not just blanks): a tool round after this is not silent. */
+  heard?: boolean
   /** When the model was first asked, its first token, and the step that began the first word (server clock). */
   legs: { firstStart?: number; firstChunk?: number; stepStart?: number; textStart?: number; steps: number; frames: FrameGate }
   /** Dan's reply as streamed, for filing in long-term memory after the turn. */
@@ -2138,7 +2140,9 @@ export function apply(ctx: Context): void {
     // The pre-speech cap (speak-cap.ts): off unless JARVIS_SPEAK_AFTER_ROUNDS is set; an eval run can choose its own.
     installSpeakCap(agentCtx, opts.speakAfter ?? SPEAK_AFTER_ROUNDS,
       () => createUserMessage({ content: [{ type: 'text', text: SPEAK_NOTE }], source: { kind: 'jarvis-speak-cap', form: 'notice', summary: 'speak first: a tool round ran in silence' } }),
-      m => ctx.logger.info(`jarvis-relay: ${m}`))
+      m => ctx.logger.info(`jarvis-relay: ${m}`),
+      // Dan's live agent: a new request taking the turn over (steering) restarts the count.
+      () => turn?.requestId)
     // The user's persona (Settings) for this session only, read fresh on every step,
     // followed by the fixed house rules that keep windows and model switching working.
     agentCtx.systemPrompt.section({
@@ -2472,7 +2476,11 @@ export function apply(ctx: Context): void {
     // A tool round (Outside Council 13 Dec): a step that calls tools; before the first word, the
     // user is waiting in silence for it. Counted when the call starts streaming, so a step that
     // speaks first and then calls a tool is a round after the first word.
-    if (frame.type === 'chunk' && frame.chunk.type === 'tool-call-delta') frames.toolCall(frame.attemptId, turn.firstText !== null)
+    // The block start is the reliable signal (an adapter may send no argument piece for a call
+    // without arguments); the first argument piece is the fallback. Only words count as speaking.
+    if (frame.type === 'chunk' && isToolCallStart(frame.chunk)) frames.toolCall(frame.attemptId, turn.heard === true)
+    if (frame.type === 'end') frames.end(frame.attemptId, frame.outcome.kind === 'committed' && frame.outcome.eventType === 'assistant/message')
+    if (frame.type === 'chunk' && frame.chunk.type === 'text-delta' && frame.chunk.text.trim() !== '') turn.heard = true
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
     if (turn.firstText === null) { turn.firstText = at; turn.legs.textStart = turn.legs.stepStart }
     if (turn.reply.length < 20_000) turn.reply += frame.chunk.text
@@ -2891,6 +2899,7 @@ export function apply(ctx: Context): void {
     t.via = via
     t.received = now
     t.firstText = null
+    t.heard = false
     t.legs = { steps: 0, frames: t.legs.frames }
     t.legs.frames.resetRounds()
     t.reply = ''

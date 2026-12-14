@@ -25,12 +25,22 @@ export function speakAfterFrom(raw: string | undefined): number {
   return Number.isInteger(n) && n > 0 && n <= 10 ? n : 0
 }
 
-/** One agent's turn, as the stream shows it. */
+/** A chunk that starts a tool call: its block start, or (an adapter without one) its first argument piece. */
+export function isToolCallStart(chunk: { type?: string; blockType?: string }): boolean {
+  return (chunk.type === 'block-start' && chunk.blockType === 'tool-call') || chunk.type === 'tool-call-delta'
+}
+
+/**
+ * One agent's turn, as the stream shows it. Counted the way the relay counts the turn line's
+ * rounds (frame-gate.ts): a round is a step whose committed attempt called tools; an abandoned
+ * or failed attempt that a retry replaces is not one.
+ */
 export class SpeakCap {
   private turn = -1
   private spoke = false
   private nudged = false
   private readonly attempts = new Map<unknown, number>()
+  private readonly pending = new Map<unknown, number>()
   private readonly silentRounds = new Set<number>()
   readonly after: number
   constructor(after: number) { this.after = after }
@@ -43,6 +53,7 @@ export class SpeakCap {
       this.spoke = false
       this.nudged = false
       this.attempts.clear()
+      this.pending.clear()
       this.silentRounds.clear()
     }
     this.attempts.set(attemptId, step)
@@ -53,10 +64,28 @@ export class SpeakCap {
     if (this.attempts.has(attemptId) && text.trim() !== '') this.spoke = true
   }
 
-  /** A tool call began streaming in an attempt: its step is a round, silent if nothing was said yet. */
+  /** A tool call began in an attempt: a silent round once the attempt commits, if nothing was said before it. */
   toolCall(attemptId: unknown): void {
     const step = this.attempts.get(attemptId)
-    if (step !== undefined && !this.spoke) this.silentRounds.add(step)
+    if (step !== undefined && !this.spoke && !this.pending.has(attemptId)) this.pending.set(attemptId, step)
+  }
+
+  /** An attempt ended; `committed` when it settled its step as the step's message. */
+  end(attemptId: unknown, committed: boolean): void {
+    const step = this.pending.get(attemptId)
+    this.pending.delete(attemptId)
+    if (step !== undefined && committed) this.silentRounds.add(step)
+  }
+
+  /**
+   * A new user request took the running turn over (steering, docs/steering.md): the cap is per
+   * request, as the turn line's rounds are, so what the old request did no longer counts.
+   */
+  newRequest(): void {
+    this.spoke = false
+    this.nudged = false
+    this.pending.clear()
+    this.silentRounds.clear()
   }
 
   /** Whether the step about to start in `turn` gets the note (true at most once a turn). */
@@ -68,26 +97,34 @@ export class SpeakCap {
   }
 }
 
-type Frame = { type: string; attemptId?: unknown; turn?: number; step?: number; chunk?: { type?: string; text?: string } }
+type Frame = {
+  type: string; attemptId?: unknown; turn?: number; step?: number
+  chunk?: { type?: string; text?: string; blockType?: string }
+  outcome?: { kind?: string; eventType?: string }
+}
 
 /**
  * Install the cap on one agent's own scope (its setup). `note` makes the message added to the
  * step (createUserMessage with a notice source, passed in so this file stays importable in tests).
  */
-export function installSpeakCap(agentCtx: Context, after: number, note: () => unknown, log?: (m: string) => void): void {
+export function installSpeakCap(agentCtx: Context, after: number, note: () => unknown, log?: (m: string) => void, request?: () => string | undefined): void {
   if (after <= 0) return
-  const caps = new WeakMap<object, SpeakCap>()
+  const caps = new WeakMap<object, { cap: SpeakCap; request: string | undefined }>()
+  // `request`: the relay's request now running; when it changes mid-turn (a handover), start afresh.
   const capOf = (agent: object) => {
+    const now = request?.()
     let c = caps.get(agent)
-    if (c === undefined) { c = new SpeakCap(after); caps.set(agent, c) }
-    return c
+    if (c === undefined) { c = { cap: new SpeakCap(after), request: now }; caps.set(agent, c) }
+    else if (c.request !== now) { c.cap.newRequest(); c.request = now }
+    return c.cap
   }
   const on = agentCtx.on.bind(agentCtx) as unknown as (name: string, fn: (...args: any[]) => unknown) => void
   on('agent/assistant-stream', ({ agent, frame }: { agent: object; frame: Frame }) => {
     const c = capOf(agent)
     if (frame.type === 'start' && typeof frame.turn === 'number' && typeof frame.step === 'number') c.start(frame.attemptId, frame.turn, frame.step)
     else if (frame.type === 'chunk' && frame.chunk?.type === 'text-delta') c.text(frame.attemptId, frame.chunk.text ?? '')
-    else if (frame.type === 'chunk' && frame.chunk?.type === 'tool-call-delta') c.toolCall(frame.attemptId)
+    else if (frame.type === 'chunk' && frame.chunk !== undefined && isToolCallStart(frame.chunk)) c.toolCall(frame.attemptId)
+    else if (frame.type === 'end') c.end(frame.attemptId, frame.outcome?.kind === 'committed' && frame.outcome?.eventType === 'assistant/message')
   })
   on('agent/pre-step', async ({ agent, turn, signal }: { agent: object; turn: number; signal: AbortSignal }, next: () => Promise<{ kind: string; messages?: unknown[] }>) => {
     const decision = await next()

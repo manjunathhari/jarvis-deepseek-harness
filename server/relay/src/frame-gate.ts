@@ -17,6 +17,8 @@ export class FrameGate {
   /** Steps that called tools (a tool round), and those of them before Dan had said a word. */
   private readonly toolSteps = new Set<string>()
   private readonly silentToolSteps = new Set<string>()
+  /** Attempts that began a tool call, until they end: only a committed step's call is a round. */
+  private readonly pendingCalls = new Map<unknown, { key: string; silent: boolean }>()
 
   /**
    * A start frame: 'ignored' for an older turn, 'rebound' when it replaces a turn seen first
@@ -44,16 +46,26 @@ export class FrameGate {
   }
 
   /**
-   * A tool call began streaming in this attempt: its step is a tool round. `spoke`: Dan had
-   * already said something in this request (a step that speaks and then calls tools is a round
-   * after the first word, not before it). An attempt this request does not own is ignored.
+   * A tool call began in this attempt (its block started, or its first argument piece came).
+   * `spoke`: Dan had already said words in this request, so a step that speaks and then calls
+   * tools is a round after the first word. Held until the attempt ends: only an attempt that
+   * commits its step (assistant/message) makes a round, so a failed or abandoned attempt that a
+   * retry replaces does not. An attempt this request does not own is ignored.
    */
   toolCall(attemptId: unknown, spoke: boolean): void {
-    if (!this.owns(attemptId)) return
+    if (!this.owns(attemptId) || this.pendingCalls.has(attemptId)) return
     const a = this.attempts.get(attemptId)!
-    const key = `${a.agent}:${a.turn}:${a.step}`
-    this.toolSteps.add(key)
-    if (!spoke) this.silentToolSteps.add(key)
+    this.pendingCalls.set(attemptId, { key: `${a.agent}:${a.turn}:${a.step}`, silent: !spoke })
+  }
+
+  /** An attempt ended: `committed` when it settled its step as the step's message. */
+  end(attemptId: unknown, committed: boolean): void {
+    const p = this.pendingCalls.get(attemptId)
+    if (p === undefined) return
+    this.pendingCalls.delete(attemptId)
+    if (!committed || !this.owns(attemptId)) return
+    this.toolSteps.add(p.key)
+    if (p.silent) this.silentToolSteps.add(p.key)
   }
 
   /** Tool rounds in this request: model steps that called tools (a retried attempt is not another round). */
@@ -63,7 +75,7 @@ export class FrameGate {
   get preRounds(): number { return this.silentToolSteps.size }
 
   /** A new request took this one over (steering): the rounds so far were the old request's. */
-  resetRounds(): void { this.toolSteps.clear(); this.silentToolSteps.clear() }
+  resetRounds(): void { this.toolSteps.clear(); this.silentToolSteps.clear(); this.pendingCalls.clear() }
 
   /** How many distinct model steps this request has started. */
   get stepCount(): number { return this.steps.size }
