@@ -47,12 +47,14 @@ const PAGE = `<!doctype html><html><body data-sleep="on">
 <script src="filler.js"></script><script src="wait-tone.js"></script><script src="sleep.js"></script><script src="voice.js"></script></body></html>`
 
 // waitSound: what plays while Dan thinks ('words' for the filler tests, null for the default).
-async function openVoice({ waitSound = 'words', gate = false } = {}) {
+async function openVoice({ waitSound = 'words', gate = false, ear = false } = {}) {
   const page = await browser.newPage()
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
-  await page.addInitScript(({ waitSound, gate }) => {
+  await page.addInitScript(({ waitSound, gate, ear }) => {
     localStorage.setItem('jarvis.voice', 'on')
+    // The phone app's wake phrase listener (DanWake.kt through DanAndroid): record each start/stop.
+    if (ear) { window.__ear = []; window.DanAndroid = { wakeListen: (on) => { window.__ear.push(on); return true }, wakeStats: () => '{}' } }
     window.__danLinesAfterMs = 300   // Dan's sleep lines: made once the voice is idle (20 s in the app)
     if (waitSound) localStorage.setItem('dan.waitSound', waitSound)
     window.__calls = []
@@ -100,7 +102,7 @@ async function openVoice({ waitSound = 'words', gate = false } = {}) {
     window.__fillersPlayed = 0
     const start = AudioBufferSourceNode.prototype.start
     AudioBufferSourceNode.prototype.start = function (...a) { if (this.danTone) { window.__toneSrc = this; return start.apply(this, a) } if (this.filler) { window.__fillersPlayed++; (window.__fillerOrder ||= []).push(this.which) } window.__last = this; return start.apply(this, a) }
-  }, { waitSound, gate })
+  }, { waitSound, gate, ear })
   await page.goto(`${origin}/voice-test.html`)
   await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'voice_start'), null, { timeout: 5000 }).catch((e) => { throw new Error(`no voice link: ${errors.join('; ')}`) })
   const spoken = () => page.evaluate(() => window.__calls.filter(c => c.cmd === 'review_spoken').map(c => c.args.requestId))
@@ -448,6 +450,54 @@ test('"go to sleep": no sound is sent, the server stops listening, health is tol
   await page.evaluate(() => window.__heard('what is the weather'))
   assert.deepEqual(await page.evaluate(() => window.__said), ['what is the weather'])
   assert.deepEqual(await lineSpeaks(page), ['line-sleep', 'line-wake'], 'both lines came from the kept copies')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('"wake up Dan": the phone listens for it only while asleep, after the mic has closed, and wakes him', async () => {
+  const { page, errors } = await openVoice({ ear: true })
+  await page.waitForFunction(() => window.__calls.filter(c => c.cmd === 'voice_audio').length > 3, null, { timeout: 5000 })
+  assert.deepEqual(await page.evaluate(() => window.__ear), [], 'not listening for the phrase while awake')
+  await page.evaluate(() => window.__heard('go to sleep'))
+  assert.deepEqual(await page.evaluate(() => window.__ear), [], 'not before the page has let go of the microphone')
+  await page.waitForFunction(() => window.__ear.length === 1, null, { timeout: 1500 })
+  assert.deepEqual(await page.evaluate(() => window.__ear), [true])
+  assert.match(await page.evaluate(() => document.querySelector('#heard').textContent), /Say "wake up Dan" or tap the mic/)
+  // The phone heard the phrase (awake.js passes DanService's "wake-phrase" on as this).
+  const sent = await audioSent(page)
+  await page.evaluate(() => window.jarvisVoice.wake('wake-phrase'))
+  await page.waitForFunction(() => window.jarvisVoice.asleep() === null, null, { timeout: 1000 })
+  assert.deepEqual(await page.evaluate(() => window.__ear), [true, false], 'the listener stops before the page opens its own microphone')
+  assert.equal((await states(page)).at(-1).by, 'wake-phrase')
+  await page.waitForFunction((n) => window.__calls.filter(c => c.cmd === 'voice_audio').length > n + 2, sent, { timeout: 3000 })
+  // Settings off: the next sleep does not start it, and the asleep line says tap only.
+  await page.evaluate(() => localStorage.setItem('dan.wakePhrase', 'off'))
+  await page.evaluate(() => window.__heard('mute'))
+  await page.waitForTimeout(600)
+  assert.deepEqual(await page.evaluate(() => window.__ear), [true, false])
+  assert.match(await page.evaluate(() => document.querySelector('#heard').textContent), /Tap the mic to wake me/)
+  // Back on while asleep: it starts now; voice switched off stops it.
+  await page.evaluate(() => { localStorage.removeItem('dan.wakePhrase'); window.jarvisVoice.phraseSettingChanged() })
+  assert.deepEqual(await page.evaluate(() => window.__ear), [true, false, true])
+  await page.evaluate(() => window.jarvisVoice.setEnabled(false))
+  assert.deepEqual(await page.evaluate(() => window.__ear), [true, false, true, false])
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('resting stops the wake phrase listener, and waking from rest while still asleep starts it again', async () => {
+  const { page, errors } = await openVoice({ ear: true })
+  await page.waitForFunction(() => window.__calls.filter(c => c.cmd === 'voice_audio').length > 3, null, { timeout: 5000 })
+  await page.evaluate(() => window.__heard('stop listening'))
+  await page.waitForFunction(() => window.__ear.length === 1, null, { timeout: 1500 })
+  await page.evaluate(() => window.jarvisVoice.rest(true))
+  assert.deepEqual(await page.evaluate(() => window.__ear), [true, false])
+  const sent = await audioSent(page)
+  await page.evaluate(() => window.jarvisVoice.rest(false))
+  assert.deepEqual(await page.evaluate(() => window.__ear), [true, false, true])
+  await page.waitForTimeout(500)
+  assert.equal(await audioSent(page), sent, 'still asleep: the page keeps its microphone closed')
+  assert.ok(await page.evaluate(() => window.jarvisVoice.asleep() !== null))
   assert.deepEqual(errors, [])
   await page.close()
 })

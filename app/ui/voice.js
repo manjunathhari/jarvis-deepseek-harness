@@ -638,7 +638,7 @@
       report();
     } else {
       hush();
-      if (asleep) { clearTimeout(asleep.timer); asleep = null; awakeSince = Date.now(); }
+      if (asleep) { clearTimeout(asleep.timer); asleep = null; ear(false); awakeSince = Date.now(); }
       clearTimeout(retryTimer); retryTimer = null;
       control({ type: 'listen', on: false });
       invoke('voice_stop').catch(() => {});
@@ -774,8 +774,8 @@
     if (resting === on) return;
     resting = on;
     if (!enabled) return;
-    if (on) { control({ type: 'listen', on: false }); stopMic(); }
-    else if (asleep) { /* still asleep: the mic stays closed until he is woken */ }
+    if (on) { control({ type: 'listen', on: false }); stopMic(); ear(false); }
+    else if (asleep) { ear(true); /* still asleep: the page's mic stays closed until he is woken */ }
     else if (await startMic()) { control({ type: 'listen', on: true }); }
   }
 
@@ -784,7 +784,22 @@
   const SLEEP_HERE = !!document.querySelector('main.app.phone') || document.body.dataset.sleep === 'on';
   let lastBy = 'start';
   const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  function showSleep() { if (asleep) showHeard(Sleep.asleepText(asleep, clock), 'asleep'); }
+  function showSleep() { if (asleep) showHeard(Sleep.asleepText(asleep, clock, { phrase: earOn }), 'asleep'); }
+  // "Wake up Dan" while asleep: a small keyword spotter on the phone itself (DanWake.kt), only
+  // while asleep, the screen idle time not yet over (resting stops it) and Settings has it on.
+  // The page's own microphone is closed first; the spotter's audio never leaves the phone.
+  let earOn = false;
+  function phraseAllowed() {
+    return SLEEP_HERE && typeof window.DanAndroid?.wakeListen === 'function' && localStorage.getItem('dan.wakePhrase') !== 'off';
+  }
+  function ear(on) {
+    const want = on && phraseAllowed() && !!asleep && enabled && !resting;
+    if (!want && !earOn) return;
+    let ok = false;
+    try { ok = window.DanAndroid?.wakeListen?.(want) === true; } catch { ok = false; }
+    earOn = want && ok;
+    showSleep();
+  }
   // Tell the server (for health). Needs no answer: when the link is down it is said again on reconnect.
   function report(by, requestId) {
     if (by) lastBy = by;
@@ -812,6 +827,8 @@
     if (say) { hush(); playLine('sleep'); }
     setButtons();
     refreshState();
+    // After the page's microphone has let go, so the two never hold it at once.
+    setTimeout(() => ear(true), 300);
     showSleep();
     report(by, requestId);
     return true;
@@ -820,6 +837,7 @@
     if (!asleep) { report(by, requestId); return true; }
     clearTimeout(asleep.timer);
     asleep = null;
+    ear(false);   // before the page opens its own microphone
     awakeSince = Date.now();
     setButtons();
     showHeard('');
@@ -855,7 +873,9 @@
     enabled: () => enabled, setEnabled, stopTurn, native: nativeAction, rest, reconnect,
     asleep: () => (asleep ? { since: asleep.since, until: asleep.until ?? null } : null),
     sleep: (minutes) => goToSleep({ minutes, by: 'phrase', say: true }),
-    wake: () => wakeUp({ by: 'button', say: true }),
+    wake: (by) => wakeUp({ by: by === 'wake-phrase' ? 'wake-phrase' : 'button', say: true }),
+    listeningForPhrase: () => earOn,
+    phraseSettingChanged: () => ear(true),
   };
 
   heardEl = $('heard');

@@ -11,6 +11,7 @@
 //   dan.keepRunning   'on' (default) / 'off': with 'off' there is no service and no notification
 //   dan.idleMin       minutes with nothing happening before Dan rests (default 30)
 //   dan.speakUpdates  'on' (default) / 'off': read helper/Alfred updates aloud with the screen off
+//   dan.wakePhrase    'on' (default) / 'off': listen for "wake up Dan" while asleep (voice.js, DanWake.kt)
 (() => {
   const native = window.DanAndroid;
   if (!native?.report) return;   // not the Android app
@@ -61,6 +62,7 @@
       case 'rest': voice?.rest?.(true); break;
       case 'wake': voice?.rest?.(false); kick(); break;
       case 'network': kick(); break;
+      case 'wake-phrase': voice?.wake?.('wake-phrase'); break;
       default:
         // "network:wifi" and so on (newer service): reconnect, and tell the app which network
         // it is now on, for the error book (net.switch) and the reason of a later drop.
@@ -87,6 +89,27 @@
     $('speak-updates').checked = localStorage.getItem('dan.speakUpdates') !== 'off';
     $('awake-more').hidden = !keep();
     showBattery();
+    showWakePhrase();
+  }
+  // What the wake phrase listener has cost on this phone so far (DanWake.kt measures its own thread).
+  function showWakePhrase() {
+    const box = $('wake-phrase');
+    if (!box) return;
+    const has = typeof native.wakeListen === 'function';
+    box.disabled = !has;
+    box.checked = has && localStorage.getItem('dan.wakePhrase') !== 'off';
+    let line = has ? '' : 'This version of the app has no wake phrase listener.';
+    try {
+      const st = has ? JSON.parse(native.wakeStats()) : null;
+      if (st) {
+        const parts = [];
+        if (st.on) parts.push('Listening now.');
+        if (st.audioMin > 0 && st.cpuPct != null) parts.push(`So far: ${st.audioMin} min listened, ${st.cpuPct}% of one core while listening, heard ${st.heard} time${st.heard === 1 ? '' : 's'}.`);
+        if (st.error) parts.push(`Last problem: ${st.error}.`);
+        line = parts.join(' ');
+      }
+    } catch { /* older app */ }
+    $('wake-phrase-cost').textContent = line;
   }
   $('awake-settings').hidden = false;
   $('keep-running').addEventListener('change', () => {
@@ -96,6 +119,12 @@
     if (keep()) askOnce(true);
   });
   $('idle-min').addEventListener('change', () => { localStorage.setItem('dan.idleMin', $('idle-min').value); report(); });
+  $('wake-phrase')?.addEventListener('change', () => {
+    localStorage.setItem('dan.wakePhrase', $('wake-phrase').checked ? 'on' : 'off');
+    // Already asleep: start or stop listening now.
+    window.jarvisVoice?.phraseSettingChanged?.();
+    showWakePhrase();
+  });
   $('speak-updates').addEventListener('change', () => localStorage.setItem('dan.speakUpdates', $('speak-updates').checked ? 'on' : 'off'));
   $('battery-allow').addEventListener('click', () => native.askBatteryExemption());
   $('battery-phone').addEventListener('click', () => native.openAppSettings());
