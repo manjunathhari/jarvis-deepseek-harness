@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { FrameGate } from '../src/frame-gate.ts'
 import { roundStats, roundsLine, turnLegs } from '../src/activity.ts'
 import { roundsOf, roundsReport, runRounds, isAblation, sameCap, baseline } from '../src/eval.ts'
-import { SpeakCap, isToolCallStart, speakAfterFrom } from '../src/speak-cap.ts'
+import { SpeakCap, installSpeakCap, isToolCallStart, speakAfterFrom } from '../src/speak-cap.ts'
 
 test('frame gate: a step that calls tools is a round; before the first word only while silent', () => {
   const g = new FrameGate()
@@ -175,4 +175,53 @@ test('speak cap: an abandoned attempt is no round; a handover to a new request s
   c.start('a2', 2, 2)
   c.toolCall('a2'); c.end('a2', true)
   assert.equal(c.nudge(2), true)
+})
+
+test('speak cap: a late frame of an old request\'s attempt does not speak or call for the new one', () => {
+  const c = new SpeakCap(1)
+  c.start('old', 2, 1)
+  c.newRequest()
+  c.text('old', 'late words')
+  c.toolCall('old'); c.end('old', true)
+  c.start('new', 2, 2)
+  c.toolCall('new'); c.end('new', true)
+  assert.equal(c.nudge(2), true, 'the old attempt neither spoke nor made a round for the new request')
+})
+
+test('speak cap installed: a steered step is decided on the new request, and the note comes once', async () => {
+  const handlers = {}
+  const ctx = { on(name, fn) { handlers[name] = fn } }
+  const agent = {}
+  let live = 'A'
+  const steers = new Map([['m-steer', 'B']])
+  const request = messages => (messages ?? []).map(m => steers.get(m.id)).find(x => x !== undefined) ?? live
+  installSpeakCap(ctx, 1, () => ({ id: 'note' }), undefined, request)
+  const frame = f => handlers['agent/assistant-stream']({ agent, frame: f })
+  const preStep = async (turn, messages) => handlers['agent/pre-step']({ agent, turn, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages }))
+  // Request A: one silent round.
+  frame({ type: 'start', attemptId: 'a1', turn: 4, step: 1 })
+  frame({ type: 'chunk', attemptId: 'a1', chunk: { type: 'block-start', blockType: 'tool-call' } })
+  frame({ type: 'end', attemptId: 'a1', outcome: { kind: 'committed', eventType: 'assistant/message' } })
+  // The next step carries a steered message (B): no note from A's round.
+  const steered = await preStep(4, [{ id: 'm-steer' }])
+  assert.deepEqual(steered.messages.map(m => m.id), ['m-steer'])
+  live = 'B' // the relay hands over on user/message
+  frame({ type: 'start', attemptId: 'b1', turn: 4, step: 2 })
+  frame({ type: 'chunk', attemptId: 'b1', chunk: { type: 'block-start', blockType: 'tool-call' } })
+  frame({ type: 'end', attemptId: 'b1', outcome: { kind: 'committed', eventType: 'assistant/message' } })
+  const noted = await preStep(4, [])
+  assert.deepEqual(noted.messages.map(m => m.id), ['note'], 'B\'s own silent round brings the note')
+  frame({ type: 'start', attemptId: 'b2', turn: 4, step: 3 })
+  frame({ type: 'chunk', attemptId: 'b2', chunk: { type: 'tool-call-delta' } })
+  frame({ type: 'end', attemptId: 'b2', outcome: { kind: 'committed', eventType: 'assistant/message' } })
+  assert.deepEqual((await preStep(4, [])).messages, [], 'once per request')
+})
+
+test('frame gate: a stale attempt\'s held call is cleared when the turn moves on', () => {
+  const g = new FrameGate()
+  g.start(1, 'old', 7, 1)
+  g.toolCall('old', false)
+  g.start(1, 'new', 8, 1)
+  g.end('old', true)
+  assert.equal(g.rounds, 0)
 })

@@ -2136,13 +2136,25 @@ export function apply(ctx: Context): void {
   }
 
   // Dan's prompt sections: his session, and the eval's test sessions (eval.ts), get the same ones.
-  function danPrompt(agentCtx: Context, opts: { rules?: readonly string[]; speakAfter?: number } = {}): void {
+  /**
+   * The relay request a step of Dan's live agent belongs to, for the speak cap: a steered message
+   * entering the step is its own request already (the relay hands the turn over to it only on the
+   * user/message event, after the pre-step); otherwise the request now running.
+   */
+  function capRequest(messages?: readonly unknown[]): string | undefined {
+    const ids = (messages ?? []).map(m => String((m as { id?: unknown } | null)?.id))
+    const steered = ids.length === 0 ? undefined : turn?.pendingSteers?.find(p => ids.includes(p.messageId))
+    return steered?.requestId ?? turn?.requestId
+  }
+
+  function danPrompt(agentCtx: Context, opts: { rules?: readonly string[]; speakAfter?: number; live?: boolean } = {}): void {
     // The pre-speech cap (speak-cap.ts): off unless JARVIS_SPEAK_AFTER_ROUNDS is set; an eval run can choose its own.
     installSpeakCap(agentCtx, opts.speakAfter ?? SPEAK_AFTER_ROUNDS,
       () => createUserMessage({ content: [{ type: 'text', text: SPEAK_NOTE }], source: { kind: 'jarvis-speak-cap', form: 'notice', summary: 'speak first: a tool round ran in silence' } }),
       m => ctx.logger.info(`jarvis-relay: ${m}`),
-      // Dan's live agent: a new request taking the turn over (steering) restarts the count.
-      () => turn?.requestId)
+      // Dan's live agent only: a new request taking the turn over (steering) restarts the count.
+      // An eval test agent is one request of its own, whatever the live turn does meanwhile.
+      opts.live === true ? capRequest : undefined)
     // The user's persona (Settings) for this session only, read fresh on every step,
     // followed by the fixed house rules that keep windows and model switching working.
     agentCtx.systemPrompt.section({
@@ -2425,7 +2437,7 @@ export function apply(ctx: Context): void {
     model = `${selection.provider}/${selection.model}`
     const setup = (agentCtx: Context) => {
       installModelSelection(agentCtx)
-      danPrompt(agentCtx)
+      danPrompt(agentCtx, { live: true })
       mountDanSummariser(agentCtx)
     }
     let agent: AgentHandle
@@ -2471,6 +2483,8 @@ export function apply(ctx: Context): void {
       }
       return
     }
+    // Every end settles its attempt's held tool call (a stale one is dropped, never a round).
+    if (frame.type === 'end') frames.end(frame.attemptId, frame.outcome.kind === 'committed' && frame.outcome.eventType === 'assistant/message')
     if (!frames.owns(frame.attemptId)) return
     if (frame.type === 'chunk' && turn.firstText === null) turn.legs.firstChunk ??= at
     // A tool round (Outside Council 13 Dec): a step that calls tools; before the first word, the
@@ -2479,7 +2493,6 @@ export function apply(ctx: Context): void {
     // The block start is the reliable signal (an adapter may send no argument piece for a call
     // without arguments); the first argument piece is the fallback. Only words count as speaking.
     if (frame.type === 'chunk' && isToolCallStart(frame.chunk)) frames.toolCall(frame.attemptId, turn.heard === true)
-    if (frame.type === 'end') frames.end(frame.attemptId, frame.outcome.kind === 'committed' && frame.outcome.eventType === 'assistant/message')
     if (frame.type === 'chunk' && frame.chunk.type === 'text-delta' && frame.chunk.text.trim() !== '') turn.heard = true
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
     if (turn.firstText === null) { turn.firstText = at; turn.legs.textStart = turn.legs.stepStart }

@@ -40,7 +40,9 @@ not the user's words. The relay logs `speak cap: …` each time it fires, and `s
 `speak cap after N silent tool rounds` at start.
 
 The cap counts per request, like the turn line: a steered message that takes the turn over
-(docs/steering.md) starts afresh. The note stays in the conversation (the DSH transcript shows it
+(docs/steering.md) starts afresh, from the step the steered message enters (the cap reads the
+messages entering a step, so the note for that step is decided on the new request's rounds, not
+the old one's). Eval test agents are one request each, whatever the live turn does. The note stays in the conversation (the DSH transcript shows it
 as an inject row, and the model sees it in later turns), so it is worded as a one-off timing note.
 It cannot fire when the Nth silent tool step itself ends the turn (no next step to note). Changing
 the live cap starts a fresh eval baseline, as a change of the working rules does, so no case is

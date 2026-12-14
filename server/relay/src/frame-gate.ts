@@ -32,6 +32,7 @@ export class FrameGate {
       for (const set of [this.steps, this.toolSteps, this.silentToolSteps]) {
         for (const k of set) if (k.startsWith(`${agent}:${now}:`)) set.delete(k)
       }
+      for (const [id, p] of this.pendingCalls) if (p.key.startsWith(`${agent}:${now}:`)) this.pendingCalls.delete(id)
     }
     if (now === undefined || turn > now) this.turns.set(agent, turn)
     this.attempts.set(attemptId, { agent, turn, step })

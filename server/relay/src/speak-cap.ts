@@ -84,6 +84,8 @@ export class SpeakCap {
   newRequest(): void {
     this.spoke = false
     this.nudged = false
+    // An old attempt's late frame must not speak or call for the new request.
+    this.attempts.clear()
     this.pending.clear()
     this.silentRounds.clear()
   }
@@ -107,12 +109,16 @@ type Frame = {
  * Install the cap on one agent's own scope (its setup). `note` makes the message added to the
  * step (createUserMessage with a notice source, passed in so this file stays importable in tests).
  */
-export function installSpeakCap(agentCtx: Context, after: number, note: () => unknown, log?: (m: string) => void, request?: () => string | undefined): void {
+export function installSpeakCap(agentCtx: Context, after: number, note: () => unknown, log?: (m: string) => void,
+  request?: (messages?: readonly unknown[]) => string | undefined): void {
   if (after <= 0) return
   const caps = new WeakMap<object, { cap: SpeakCap; request: string | undefined }>()
-  // `request`: the relay's request now running; when it changes mid-turn (a handover), start afresh.
-  const capOf = (agent: object) => {
-    const now = request?.()
+  // `request`: the relay's request a step belongs to; when it changes mid-turn (a handover),
+  // start afresh. At a pre-step it is given the messages entering the step: a steered message
+  // among them is its new request already, before the relay's own handover (which runs on the
+  // user/message event, after the pre-step), so the note is decided on the new request's rounds.
+  const capOf = (agent: object, messages?: readonly unknown[]) => {
+    const now = request?.(messages)
     let c = caps.get(agent)
     if (c === undefined) { c = { cap: new SpeakCap(after), request: now }; caps.set(agent, c) }
     else if (c.request !== now) { c.cap.newRequest(); c.request = now }
@@ -129,7 +135,7 @@ export function installSpeakCap(agentCtx: Context, after: number, note: () => un
   on('agent/pre-step', async ({ agent, turn, signal }: { agent: object; turn: number; signal: AbortSignal }, next: () => Promise<{ kind: string; messages?: unknown[] }>) => {
     const decision = await next()
     if (decision.kind !== 'enter' || signal.aborted || decision.messages === undefined) return decision
-    if (!capOf(agent).nudge(turn)) return decision
+    if (!capOf(agent, decision.messages).nudge(turn)) return decision
     log?.(`speak cap: ${after} silent tool round${after === 1 ? '' : 's'} in turn ${turn}, asking Dan to speak first`)
     return { ...decision, messages: [...decision.messages, note()] }
   })
