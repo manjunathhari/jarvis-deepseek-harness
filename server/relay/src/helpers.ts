@@ -122,6 +122,13 @@ export interface Helper {
   readonly role: HelperRole
   readonly task: string
   readonly context: string
+  /**
+   * The part of an over-long task that did not fit in the task field (J-33): it rides in
+   * the context's room and reaches the helper as the rest of its task. Empty when none.
+   */
+  readonly taskRest: string
+  /** Set when the task was split: characters kept as the task, and moved into context. */
+  readonly spill?: { kept: number; moved: number }
   readonly model: HelperModel
   /** The model id it actually ran on (set when it starts), e.g. "anthropic/claude-haiku-5-5". */
   modelId?: string
@@ -166,10 +173,37 @@ export interface HelperRow {
   elapsedS: number
 }
 
-const MAX_TASK = 4_000
-const MAX_CONTEXT = 20_000
+export const MAX_TASK = 4_000
+export const MAX_CONTEXT = 20_000
 export const MAX_SUMMARY = 500
 const MAX_PAYLOAD = 60_000
+
+/**
+ * Split an over-long task (J-33): keep the head, up to `max` characters, and return the
+ * rest. The cut falls on a paragraph, line, sentence or word break in the second half of
+ * the head when there is one, so no instruction is cut mid-word.
+ */
+export function splitTask(task: string, max = MAX_TASK): { head: string; rest: string } {
+  if (task.length <= max) return { head: task, rest: '' }
+  const window = task.slice(0, max + 1)
+  const floor = Math.floor(max / 2)
+  let cut = -1
+  for (const re of [/\n\s*\n/g, /\n/g, /[.!?;:](?=\s)/g, /\s/g]) {
+    let last = -1
+    for (const m of window.matchAll(re)) {
+      const end = m.index + (re.source.startsWith('[') ? 1 : 0)
+      if (end >= floor && end <= max) last = end
+    }
+    if (last > 0) { cut = last; break }
+  }
+  if (cut < 0) cut = max
+  return { head: task.slice(0, cut).trimEnd(), rest: task.slice(cut).trim() }
+}
+
+/** The note Dan reads back when a task was split, so the split is never silent. */
+export function spillNote(spill: { kept: number; moved: number }): string {
+  return `The task was longer than ${MAX_TASK.toLocaleString('en')} characters, so I kept the first ${spill.kept.toLocaleString('en')} characters as the task and the rest (${spill.moved.toLocaleString('en')} characters) is in context.`
+}
 
 /** Short task text for a badge: one line, at most 40 characters. */
 export function shortTask(task: string, max = 40): string {
@@ -239,13 +273,20 @@ export class HelperManager {
   spawn(req: SpawnRequest, owner: unknown = undefined): Helper {
     const task = req.task.trim()
     if (task === '') throw new HelperError('the task is empty')
-    if (task.length > MAX_TASK) throw new HelperError(`the task is longer than ${MAX_TASK} characters; put details in context`)
     if (!(HELPER_ROLES as readonly string[]).includes(req.role)) throw new HelperError(`role must be one of ${HELPER_ROLES.join(', ')}`)
     if (req.model !== undefined && !(HELPER_MODELS as readonly string[]).includes(req.model)) {
       throw new HelperError(`model must be one of ${HELPER_MODELS.join(', ')}`)
     }
     const context = (req.context ?? '').trim()
+    // J-33: an over-long task is not refused; its head stays the task and the rest moves into
+    // the context's room (MAX_CONTEXT is shared by the moved text and the context itself).
+    const { head, rest: taskRest } = splitTask(task)
     if (context.length > MAX_CONTEXT) throw new HelperError(`the context is longer than ${MAX_CONTEXT} characters`)
+    if (taskRest.length + context.length > MAX_CONTEXT) {
+      throw new HelperError(`the task is ${task.length.toLocaleString('en')} characters and the context ${context.length.toLocaleString('en')}: `
+        + `together they can be at most ${(MAX_TASK + MAX_CONTEXT).toLocaleString('en')} characters; shorten them or split the work into two helpers`)
+    }
+    const spill = taskRest === '' ? undefined : { kept: head.length, moved: taskRest.length }
     if (this.queued().length >= this.limits.maxQueued && this.running().length >= this.limits.maxRunning) {
       throw new HelperError(`${this.limits.maxRunning} helpers are running and ${this.queued().length} are waiting; cancel one or wait`)
     }
@@ -258,7 +299,7 @@ export class HelperManager {
     }
     const tokenBudget = scholar ? this.limits.scholarTokenBudget : this.limits.tokenBudget
     const helper: Helper = {
-      id: `h${++this.seq}`, role: req.role, task, context, model: req.model ?? ROLE_DEFAULT_MODEL[req.role], timeoutMs, tokenBudget, owner,
+      id: `h${++this.seq}`, role: req.role, task: head, context, taskRest, ...(spill === undefined ? {} : { spill }), model: req.model ?? ROLE_DEFAULT_MODEL[req.role], timeoutMs, tokenBudget, owner,
       state: 'queued', note: 'waiting for a free slot', createdAt: this.now(), tokens: 0,
       artifacts: new Set(), files: new Set(), sources: new Set(), delivered: false,
     }
