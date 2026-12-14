@@ -50,6 +50,7 @@ import { VoiceWatch, probeOf } from './voice-watch.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
 import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
+import { PROCESS_INFO_RULES, registerProcessInfoTool } from './process-info.js'
 import { SERVER_BOARD_RULES, registerServerBoard } from './server-board.js'
 import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
@@ -859,6 +860,7 @@ export function apply(ctx: Context): void {
   registerMemoryInfoTool(ctx)
   registerNetworkInfoTool(ctx)
   registerDiskInfoTool(ctx)
+  registerProcessInfoTool(ctx)
 
   // ── sync between the two folders: only while both devices are connected; each device
   // runs sync steps only with its own Settings switch on (sync.ts, dan-files sync.rs).
@@ -2339,6 +2341,13 @@ export function apply(ctx: Context): void {
       name: 'deployment:disk-info',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9.5,
       text: DISK_INFO_RULES,
+      interpolate: false,
+    })
+    // Server processes: memory and CPU leaders, its own section.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:process-info',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 9.6,
+      text: PROCESS_INFO_RULES,
       interpolate: false,
     })
     // The Server board: the four server tools on one board.
