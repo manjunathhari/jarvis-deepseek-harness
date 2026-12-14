@@ -34,7 +34,7 @@ before(async () => {
 })
 after(async () => { await browser?.close(); server?.close() })
 
-const PAGE = `<!doctype html><html><body>
+const PAGE = `<!doctype html><html><body data-sleep="on">
 <div id="orb"></div><div id="heard"></div><button id="mic" class="mic"></button><form id="chat-box"><textarea id="chat-input"></textarea></form>
 <select id="wait-sound"><option value="tone">t</option><option value="words">w</option><option value="off">o</option></select><select id="filler-after"></select><select id="wait-volume"></select>
 <script>
@@ -44,7 +44,7 @@ const PAGE = `<!doctype html><html><body>
   window.jarvisOrb = { setVoiceState() {}, say: (t) => window.__said.push(t), onFrame: (fn) => listeners.add(fn), stop() {}, mode: () => 'normal' };
   window.__frame = (f) => { for (const fn of listeners) fn(f); };
 </script>
-<script src="filler.js"></script><script src="wait-tone.js"></script><script src="voice.js"></script></body></html>`
+<script src="filler.js"></script><script src="wait-tone.js"></script><script src="sleep.js"></script><script src="voice.js"></script></body></html>`
 
 // waitSound: what plays while Dan thinks ('words' for the filler tests, null for the default).
 async function openVoice({ waitSound = 'words', gate = false } = {}) {
@@ -400,5 +400,140 @@ test('an older server (no gate in ready) is never sent the open flag', async () 
   await hold(page, 500)
   await letGo(page)
   assert.ok((await listens(page)).every(f => !('open' in f)))
+  await page.close()
+})
+
+// ── sleep and wake (app/ui/sleep.js words, held by voice.js; docs/voice-sleep.md) ──────────
+
+const audioSent = (page) => page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_audio').length)
+const states = (page) => page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_state').map(c => c.args))
+const listenFrames = (page) => page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'listen').map(c => c.args.frame.on))
+const lineSpeaks = (page) => page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && c.args.frame.id.startsWith('line-')).map(c => c.args.frame.id))
+
+test('"go to sleep": no sound is sent, the server stops listening, health is told; the mic button wakes him', async () => {
+  const { page, errors } = await openVoice()
+  await page.waitForFunction(() => window.__calls.filter(c => c.cmd === 'voice_audio').length > 5, null, { timeout: 5000 })
+  // The two lines are made once, while the link is up, so waking needs no network.
+  await page.waitForFunction(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && /^line-(sleep|wake)$/.test(c.args.frame.id)).length === 2, null, { timeout: 3000 })
+  const t0 = Date.now()
+  await page.evaluate(() => window.__heard('Go to sleep, Dan.'))
+  assert.ok(await page.evaluate(() => window.jarvisVoice.asleep() !== null), 'asleep at once')
+  assert.ok(Date.now() - t0 < 1000)
+  assert.equal((await listenFrames(page)).at(-1), false, 'the server is told to stop listening')
+  const st = (await states(page)).at(-1)
+  assert.equal(st.asleep, true); assert.equal(st.voice, 'on'); assert.equal(st.by, 'phrase'); assert.equal(st.until, null)
+  assert.deepEqual(await page.evaluate(() => window.__said), [], 'the brain is not asked')
+  assert.ok(await page.evaluate(() => document.querySelector('#mic').classList.contains('asleep')), 'the mic shows he is asleep')
+  assert.match(await page.evaluate(() => document.querySelector('#heard').textContent), /^Asleep since \d\d:\d\d\. Tap the mic/)
+  // Nothing at all leaves the device while asleep.
+  await page.waitForTimeout(200)
+  const sent = await audioSent(page)
+  await page.waitForTimeout(1200)
+  assert.equal(await audioSent(page), sent, 'no audio frames while asleep')
+  // A stray heard.final (a turn already open as he fell asleep) is dropped, not sent to Dan.
+  await page.evaluate(() => window.__heard('what is the weather'))
+  assert.deepEqual(await page.evaluate(() => window.__said), [])
+  // The mic button wakes him within a second, and the next sentence is heard normally.
+  const t1 = Date.now()
+  await page.click('#mic')
+  await page.waitForFunction(() => window.jarvisVoice.asleep() === null, null, { timeout: 1000 })
+  // The mic is open and the server listening again, all within a second of the tap.
+  await page.waitForFunction(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'listen').at(-1)?.args.frame.on === true, null, { timeout: 1000 })
+  assert.ok(Date.now() - t1 < 1000)
+  assert.equal(await page.evaluate(() => window.jarvisVoice.enabled()), true, 'a tap while asleep wakes him; it does not switch voice off')
+  const woke = (await states(page)).at(-1)
+  assert.equal(woke.asleep, false); assert.equal(woke.by, 'button')
+  await page.waitForFunction((n) => window.__calls.filter(c => c.cmd === 'voice_audio').length > n + 3, sent, { timeout: 3000 })
+  await page.evaluate(() => window.__heard('what is the weather'))
+  assert.deepEqual(await page.evaluate(() => window.__said), ['what is the weather'])
+  assert.deepEqual(await lineSpeaks(page), ['line-sleep', 'line-wake'], 'both lines came from the kept copies')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('the mic button wakes him with the link down (no network), from the kept line', async () => {
+  const { page, errors } = await openVoice()
+  await page.waitForFunction(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && /^line-/.test(c.args.frame.id)).length === 2, null, { timeout: 3000 })
+  await page.waitForTimeout(200)
+  await page.evaluate(() => window.__heard('mute'))
+  assert.ok(await page.evaluate(() => window.jarvisVoice.asleep() !== null))
+  // The network goes: the voice link closes, and any call to the server would fail.
+  await page.evaluate(() => {
+    window.__server({ type: 'closed' })
+    const inv = window.__TAURI__.core.invoke
+    window.__TAURI__.core.invoke = async (cmd, args) => { if (cmd === 'voice_start') throw new Error('offline'); return inv(cmd, args) }
+  })
+  const plays = await page.evaluate(() => (window.__plays = 0, window.__lastStart = AudioBufferSourceNode.prototype.start, AudioBufferSourceNode.prototype.start = function (...a) { window.__plays++; return window.__lastStart.apply(this, a) }, 0))
+  const t = Date.now()
+  await page.click('#mic')
+  await page.waitForFunction(() => window.jarvisVoice.asleep() === null, null, { timeout: 1000 })
+  assert.ok(Date.now() - t < 1000)
+  assert.ok(await page.evaluate(() => window.__plays) > plays, 'Dan says his wake line from the copy on the device')
+  assert.equal(await page.evaluate(() => document.querySelector('#mic').classList.contains('asleep')), false)
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('"sleep for ten minutes" ends by itself, with no turn in between', async () => {
+  const { page, errors } = await openVoice()
+  await page.evaluate(() => window.__heard('sleep for ten minutes'))
+  const st = (await states(page)).at(-1)
+  assert.equal(st.asleep, true)
+  assert.equal(st.until - st.since, 10 * 60_000)
+  assert.match(await page.evaluate(() => document.querySelector('#heard').textContent), /until \d\d:\d\d/)
+  // Ten minutes on (the timer may have slept with the screen: coming back checks it too).
+  await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 10 * 60_000 + 1000; document.dispatchEvent(new Event('visibilitychange')) })
+  await page.waitForFunction(() => window.jarvisVoice.asleep() === null, null, { timeout: 1000 })
+  assert.equal((await states(page)).at(-1).by, 'timer')
+  assert.deepEqual(await page.evaluate(() => window.__said), [])
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('Dan\'s voice_listen: sleep and wake answered with the same id, and no line of the device\'s own', async () => {
+  const { page, errors } = await openVoice()
+  await page.waitForFunction(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && /^line-/.test(c.args.frame.id)).length === 2, null, { timeout: 3000 })
+  await page.evaluate(() => window.__frame({ v: 1, type: 'voice.listen', requestId: 'vl-1', action: 'sleep', minutes: 5 }))
+  let st = (await states(page)).at(-1)
+  assert.equal(st.requestId, 'vl-1'); assert.equal(st.asleep, true); assert.equal(st.by, 'dan'); assert.equal(st.until - st.since, 5 * 60_000)
+  await page.evaluate(() => window.__frame({ v: 1, type: 'voice.listen', requestId: 'vl-2', action: 'wake' }))
+  st = (await states(page)).at(-1)
+  assert.equal(st.requestId, 'vl-2'); assert.equal(st.asleep, false)
+  assert.equal(await page.evaluate(() => window.jarvisVoice.asleep()), null)
+  assert.equal(await page.evaluate(() => window.jarvisVoice.speaking()), false, 'Dan\'s own reply is the line: the device adds none')
+  // Minutes out of range are ignored: a plain sleep.
+  await page.evaluate(() => window.__frame({ v: 1, type: 'voice.listen', requestId: 'vl-3', action: 'sleep', minutes: 100000 }))
+  assert.equal((await states(page)).at(-1).until, null)
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('a sentence that only mentions sleep goes to Dan as usual; a restart comes back awake', async () => {
+  const { page, errors } = await openVoice()
+  await page.evaluate(() => window.__heard("I couldn't sleep last night"))
+  assert.deepEqual(await page.evaluate(() => window.__said), ["I couldn't sleep last night"])
+  assert.equal(await page.evaluate(() => window.jarvisVoice.asleep()), null)
+  await page.evaluate(() => window.__heard('sleep'))
+  assert.ok(await page.evaluate(() => window.jarvisVoice.asleep() !== null))
+  await page.reload()
+  await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'voice_start'), null, { timeout: 5000 })
+  assert.equal(await page.evaluate(() => window.jarvisVoice.asleep()), null, 'never saved: a new run is awake')
+  assert.equal((await listenFrames(page)).at(-1), true)
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('switching voice off while asleep ends the sleep; resting never reopens the mic of a sleeping Dan', async () => {
+  const { page, errors } = await openVoice()
+  await page.evaluate(() => window.__heard('stop listening'))
+  await page.evaluate(() => window.jarvisVoice.rest(true))
+  await page.evaluate(() => window.jarvisVoice.rest(false))
+  assert.equal((await listenFrames(page)).at(-1), false, 'still not listening after the screen came back')
+  assert.ok(await page.evaluate(() => window.jarvisVoice.asleep() !== null))
+  await page.evaluate(() => window.jarvisVoice.setEnabled(false))
+  assert.equal(await page.evaluate(() => window.jarvisVoice.asleep()), null)
+  const st = (await states(page)).at(-1)
+  assert.equal(st.voice, 'off'); assert.equal(st.asleep, false)
+  assert.deepEqual(errors, [])
   await page.close()
 })

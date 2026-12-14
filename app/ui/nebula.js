@@ -13,6 +13,7 @@
   // How open the nebula is (k), how fast the gas flows and the beat period, per activity.
   const LOOK = {
     idle:      { k: 0.35, flow: 1,   period: 3.2 },
+    asleep:    { k: 0.12, flow: 0.3, period: 6.5 },   // sleep and wake: barely glowing, slow
     listening: { k: 0.72, flow: 1,   period: 1.4 },
     thinking:  { k: 0.9,  flow: 2.2, period: 1.1 },
     speaking:  { k: 0.8,  flow: 1,   period: 2.0 },
