@@ -346,7 +346,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             if obj.get("conversationId").is_some_and(|c| !c.as_str().is_some_and(conversation_id_ok)) {
                 return Err("conversationId is not a conversation id".into());
             }
-            if obj.get("artifactId").is_some_and(|a| !a.as_str().is_some_and(artifact_id_ok)) {
+            if obj.get("artifactId").is_some_and(|a| !a.as_str().is_some_and(tray_item_id_ok)) {
                 return Err("artifactId is not an artefact id".into());
             }
             if obj.get("title").is_some_and(|t| !t.as_str().is_some_and(|t| t.chars().count() <= 200)) {
@@ -940,6 +940,17 @@ fn artifact_id_ok(s: &str) -> bool {
     b.len() > 4 && b.len() <= 44 && s.starts_with("art-") && b[4..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
+/// One of Dan's kept notes (relay notes.ts): listed in the tray beside the artefacts.
+fn note_id_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() > 5 && b.len() <= 45 && s.starts_with("note-") && b[5..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// What the tray lists and the user can tap: an artefact or a kept note.
+fn tray_item_id_ok(s: &str) -> bool {
+    artifact_id_ok(s) || note_id_ok(s)
+}
+
 fn short_title(v: Option<&Value>) -> bool {
     v.and_then(Value::as_str).is_some_and(|t| !t.is_empty() && t.chars().count() <= 80)
 }
@@ -963,10 +974,15 @@ fn check_tray(obj: &Map<String, Value>) -> Result<(), String> {
     for item in items {
         let a = item.as_object().ok_or("a tray artefact must be an object")?;
         only_keys(a, &["artifactId", "title", "type", "kind", "version", "versions", "created", "updated", "parentId", "deletedAt", "requestId", "request", "updatedBy"])?;
-        if !a.get("artifactId").and_then(Value::as_str).is_some_and(artifact_id_ok) || !short_title(a.get("title")) {
+        let item_id = a.get("artifactId").and_then(Value::as_str).unwrap_or("");
+        if !tray_item_id_ok(item_id) || !short_title(a.get("title")) {
             return Err("a tray artefact needs an id and a title".into());
         }
-        if !a.get("type").and_then(Value::as_str).is_some_and(|t| ARTIFACT_TYPES.contains(&t)) || !a.get("kind").and_then(Value::as_str).is_some_and(|k| TRAY_KINDS.contains(&k)) {
+        // A note is type and kind "note", and only a note is.
+        let note = note_id_ok(item_id);
+        let type_ok = a.get("type").and_then(Value::as_str).is_some_and(|t| if note { t == "note" } else { ARTIFACT_TYPES.contains(&t) });
+        let kind_ok = a.get("kind").and_then(Value::as_str).is_some_and(|k| if note { k == "note" } else { TRAY_KINDS.contains(&k) });
+        if !type_ok || !kind_ok {
             return Err("a tray artefact's type or kind is not allowed".into());
         }
         if !whole(a.get("version")) || !whole(a.get("versions")) || !whole(a.get("created")) || !whole(a.get("updated")) {
@@ -1821,6 +1837,13 @@ mod tests {
         assert!(check_server(&ok.replace(r#""request":"make me a list""#, &format!(r#""request":"{}""#, "x".repeat(81)))).is_err(), "the request is shortened");
         assert!(check_server(&ok.replace(r#""requestId":"r-1""#, r#""requestId":7"#)).is_err());
         assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[],"pending":[],"conversationId":"c-20261211-ab12cd34"}"#).is_ok());
+        // Dan's kept notes (relay notes.ts): listed and tappable, but only as type and kind "note".
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"show","artifactId":"note-0123456789ab"}"#), Ok(ClientFrame::TrayDo));
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"show","artifactId":"note-../x"}"#).is_err());
+        let note = ok.replace(r#""artifactId":"art-1","title":"Draft","type":"markdown","kind":"document""#, r#""artifactId":"note-1","title":"Draft","type":"note","kind":"note""#);
+        assert_eq!(check_server(&note), Ok(ServerFrame::Other));
+        assert!(check_server(&ok.replace(r#""artifactId":"art-1","title":"Draft","type":"markdown","kind":"document""#, r#""artifactId":"note-1","title":"Draft","type":"html","kind":"app""#)).is_err(), "a note is never an app");
+        assert!(check_server(&ok.replace(r#""type":"markdown","kind":"document","version":3"#, r#""type":"note","kind":"note","version":3"#)).is_err(), "an artefact is never a note");
         // Action chips: live and in history; kinds and labels checked.
         assert!(check_server(r#"{"v":1,"type":"actions","requestId":"r1","actions":[{"kind":"web","label":"read bbc.co.uk"},{"kind":"file","label":"saved report.pdf"}]}"#).is_ok());
         assert!(check_server(r#"{"v":1,"type":"actions","requestId":"r1","actions":[{"kind":"shell","label":"ran rm"}]}"#).is_err());

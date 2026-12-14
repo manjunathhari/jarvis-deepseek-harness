@@ -372,9 +372,13 @@ fn conversation_id_ok(s: &str) -> bool {
         && b[11..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
+/// What the tray lists: an artefact (`art-…`) or one of Dan's kept notes (`note-…`).
 fn artifact_id_ok(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() > 4 && b.len() <= 44 && s.starts_with("art-") && b[4..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    let id_ok = |prefix: &str| {
+        let b = s.as_bytes();
+        b.len() > prefix.len() && b.len() <= prefix.len() + 40 && s.starts_with(prefix) && b[prefix.len()..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    };
+    id_ok("art-") || id_ok("note-")
 }
 
 /// The artefact tray (docs/conversations.md): what the user tapped, sent as one `tray.do` frame.

@@ -129,7 +129,13 @@ const windowResult = {
   },
 } as const
 
-export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
+/** Where Dan's notes are kept (notes.ts), so either device can open them again. */
+export interface NoteKeeper {
+  opened(windowId: string, title: string, content: string, style?: NoteStyle): void
+  updated(windowId: string, change: { title?: string; content?: string; style?: NoteStyle }): void
+}
+
+export function registerWindowTools(ctx: Context, bridge: WindowBridge, notes?: NoteKeeper): void {
   // Every window Jarvis has open: what the relay knows plus what the PC reports
   // (the PC keeps its windows if the brain restarts).
   async function allWindowIds(): Promise<string[]> {
@@ -168,11 +174,13 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
     },
     async execute(args) {
       const windowId = `w-${randomUUID().slice(0, 8)}`
+      const title = args.title.slice(0, 60), content = args.content.slice(0, MAX_CONTENT), style = styleOf(args)
       const result = await bridge.command({
-        v: 1, type: 'window.open', windowId, kind: 'note',
-        title: args.title.slice(0, 60), content: args.content.slice(0, MAX_CONTENT),
-        ...(styleOf(args) === undefined ? {} : { style: styleOf(args) }),
+        v: 1, type: 'window.open', windowId, kind: 'note', title, content,
+        ...(style === undefined ? {} : { style }),
       })
+      // Kept whether or not this device showed it: the tray and the reply's chip open it on either device.
+      try { notes?.opened(windowId, title, content, style) } catch { /* keeping is best effort */ }
       if (result.ok) return { windowId, ok: true }
       // M3 (review of PR 169): a note window is never reopened under its id, so the advice is update_window, not open again.
       if (result.unconfirmed) return { windowId, ok: false, error: `${NOT_CONFIRMED}: ${result.error ?? 'the device did not answer in time'}. It may still appear. Check list_windows; to change it, use update_window on ${windowId}. A new open_window makes a second window.` }
@@ -203,6 +211,15 @@ export function registerWindowTools(ctx: Context, bridge: WindowBridge): void {
         ...(args.content === undefined ? {} : { content: args.content.slice(0, MAX_CONTENT) }),
         ...(styleOf(args) === undefined ? {} : { style: styleOf(args) }),
       })
+      if (result.ok) {
+        try {
+          notes?.updated(args.windowId, {
+            ...(args.title === undefined ? {} : { title: args.title.slice(0, 60) }),
+            ...(args.content === undefined ? {} : { content: args.content.slice(0, MAX_CONTENT) }),
+            ...(styleOf(args) === undefined ? {} : { style: styleOf(args)! }),
+          })
+        } catch { /* keeping is best effort */ }
+      }
       return { windowId: args.windowId, ...result }
     },
   }))

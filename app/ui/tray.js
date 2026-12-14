@@ -14,7 +14,7 @@
 // and taps go back as `tray.do` (the app's tray_action command). Nothing asks "are you sure":
 // a delete is only a mark the server keeps, and Restore undoes it.
 (function (root) {
-  const KIND_ICON = { app: '▣', document: '▤', picture: '◇', diagram: '◈', code: '⟨⟩' };
+  const KIND_ICON = { app: '▣', document: '▤', picture: '◇', diagram: '◈', code: '⟨⟩', note: '📝' };
   /** Action chips (what Dan did besides artefacts, relay actions.ts): one icon per kind. */
   const ACTION_ICON = { web: '🌐', search: '🔎', note: '📝', file: '💾', document: '📚', room: '☀️', work: '🧭', video: '▶️', reminder: '⏰', todo: '✅' };
   const DAY = 86_400_000;
