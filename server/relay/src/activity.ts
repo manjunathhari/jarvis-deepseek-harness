@@ -267,12 +267,57 @@ export class ActivityLog {
  * model step that began the first word (later than `ask` when tools or earlier steps ran first).
  * `steps`: distinct model steps up to the first word (a retried attempt of a step is not another
  * step). Null where it never happened.
+ * `rounds`: tool rounds in the whole request (model steps that called tools). `preRounds`: those
+ * of them before the first word, while the user heard nothing. Lines from before 14 Dec have neither.
  */
-export interface TurnLegs { ask: number | null; token: number | null; textStep: number | null; steps: number }
+export interface TurnLegs { ask: number | null; token: number | null; textStep: number | null; steps: number; rounds?: number; preRounds?: number }
 
-export function turnLegs(received: number, l: { firstStart?: number; firstChunk?: number; textStart?: number; steps: number }): TurnLegs {
+export function turnLegs(received: number, l: { firstStart?: number; firstChunk?: number; textStart?: number; steps: number; frames?: { rounds: number; preRounds: number } }): TurnLegs {
   const since = (t: number | undefined) => (t === undefined ? null : Math.max(0, t - received))
-  return { ask: since(l.firstStart), token: since(l.firstChunk), textStep: since(l.textStart), steps: l.steps }
+  return {
+    ask: since(l.firstStart), token: since(l.firstChunk), textStep: since(l.textStart), steps: l.steps,
+    ...(l.frames === undefined ? {} : { rounds: l.frames.rounds, preRounds: l.frames.preRounds }),
+  }
+}
+
+/** Tool rounds per turn, over turns that recorded them (Outside Council 13 Dec: "count the rounds"). */
+export interface RoundStats {
+  n: number
+  roundsP50: number
+  roundsP95: number
+  preP50: number
+  preP95: number
+  /** Turns by tool rounds before the first word: none, one, two or more. */
+  pre: { none: number; one: number; more: number }
+  /** First word p50 ms for each of those groups (null with no turns in it). */
+  firstWordP50Ms: { none: number | null; one: number | null; more: number | null }
+}
+
+export function roundStats(turns: Array<{ firstTextMs: number | null; legs?: TurnLegs }>): RoundStats | undefined {
+  const have = turns.filter((t): t is { firstTextMs: number | null; legs: TurnLegs & { rounds: number; preRounds: number } } =>
+    typeof t.legs?.rounds === 'number' && typeof t.legs?.preRounds === 'number')
+  if (have.length === 0) return undefined
+  const group = (k: 'none' | 'one' | 'more') => have.filter(t => (k === 'none' ? t.legs.preRounds === 0 : k === 'one' ? t.legs.preRounds === 1 : t.legs.preRounds >= 2))
+  const firstP50 = (g: typeof have) => {
+    const v = g.map(t => t.firstTextMs).filter((x): x is number => typeof x === 'number')
+    return v.length === 0 ? null : pct(v, 50)
+  }
+  const rounds = have.map(t => t.legs.rounds)
+  const pre = have.map(t => t.legs.preRounds)
+  return {
+    n: have.length,
+    roundsP50: pct(rounds, 50), roundsP95: pct(rounds, 95),
+    preP50: pct(pre, 50), preP95: pct(pre, 95),
+    pre: { none: group('none').length, one: group('one').length, more: group('more').length },
+    firstWordP50Ms: { none: firstP50(group('none')), one: firstP50(group('one')), more: firstP50(group('more')) },
+  }
+}
+
+export function roundsLine(r: RoundStats | undefined): string | undefined {
+  if (r === undefined) return undefined
+  const ms = (v: number | null) => (v === null ? '-' : `${(v / 1000).toFixed(1)} s`)
+  return `Tool rounds per turn (${r.n} turns): p50 ${r.roundsP50}, p95 ${r.roundsP95}; before the first word p50 ${r.preP50}, p95 ${r.preP95}. `
+    + `Turns with no round before speaking ${r.pre.none} (first word p50 ${ms(r.firstWordP50Ms.none)}), one ${r.pre.one} (${ms(r.firstWordP50Ms.one)}), two or more ${r.pre.more} (${ms(r.firstWordP50Ms.more)}).`
 }
 
 export interface LegStats { name: string; label: string; n: number; p50Ms: number; p95Ms: number }
@@ -308,6 +353,8 @@ export interface ActivitySummary {
   firstTextP95Ms: number | null
   /** The first word's legs (turns logged since the legs were added). */
   legs: LegStats[]
+  /** Tool rounds per turn (turns logged since rounds were added). */
+  rounds?: RoundStats
   slowTurns: Array<{ ref: string; firstTextMs: number | null; totalMs: number; legs?: TurnLegs }>
   tools: ToolStats[]
   corrections: Array<{ ref: string; text: string }>
@@ -341,6 +388,7 @@ export function summarize(events: LoggedEvent[], hours: number, slowFirstTextMs 
     firstTextP50Ms: first.length ? pct(first, 50) : null,
     firstTextP95Ms: first.length ? pct(first, 95) : null,
     legs: legStats(turns.map(t => t.event)),
+    ...(roundStats(turns.map(t => t.event)) === undefined ? {} : { rounds: roundStats(turns.map(t => t.event)) }),
     slowTurns: turns.filter(t => t.event.firstTextMs === null || t.event.firstTextMs > slowFirstTextMs).slice(-10)
       .map(t => ({ ref: t.ref, firstTextMs: t.event.firstTextMs, totalMs: t.event.totalMs, ...(t.event.legs ? { legs: t.event.legs } : {}) })),
     tools: [...tools].map(([name, t]) => ({ name, calls: t.ms.length, failures: t.failures, p50Ms: pct(t.ms, 50), p95Ms: pct(t.ms, 95), errors: t.errors }))

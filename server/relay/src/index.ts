@@ -8,6 +8,7 @@
  */
 
 import { FrameGate } from './frame-gate.js'
+import { SPEAK_NOTE, installSpeakCap, speakAfterFrom } from './speak-cap.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
@@ -278,8 +279,18 @@ function statusOf(reason: string | undefined): TurnStatus {
 }
 
 /** The first word's legs for the log line: ask/token/text-step in ms, then the step count. */
-function legsText(l: { ask: number | null; token: number | null; textStep: number | null; steps: number }): string {
-  return `ask ${l.ask ?? '-'} token ${l.token ?? '-'} step ${l.textStep ?? '-'} steps ${l.steps}`
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    /** The pre-speech cap's note (speak-cap.ts). */
+    'jarvis-speak-cap': { kind: 'jarvis-speak-cap'; form: 'notice'; summary: string }
+  }
+}
+
+/** JARVIS_SPEAK_AFTER_ROUNDS: tool rounds Dan may run before he says a word (0 = no cap). */
+const SPEAK_AFTER_ROUNDS = speakAfterFrom(process.env.JARVIS_SPEAK_AFTER_ROUNDS)
+
+function legsText(l: { ask: number | null; token: number | null; textStep: number | null; steps: number; rounds?: number; preRounds?: number }): string {
+  return `ask ${l.ask ?? '-'} token ${l.token ?? '-'} step ${l.textStep ?? '-'} steps ${l.steps}${l.rounds === undefined ? '' : ` rounds ${l.rounds} pre ${l.preRounds ?? 0}`}`
 }
 
 function errorText(error: unknown): string {
@@ -2094,7 +2105,11 @@ export function apply(ctx: Context): void {
   }
 
   // Dan's prompt sections: his session, and the eval's test sessions (eval.ts), get the same ones.
-  function danPrompt(agentCtx: Context, opts: { rules?: readonly string[] } = {}): void {
+  function danPrompt(agentCtx: Context, opts: { rules?: readonly string[]; speakAfter?: number } = {}): void {
+    // The pre-speech cap (speak-cap.ts): off unless JARVIS_SPEAK_AFTER_ROUNDS is set; an eval run can choose its own.
+    installSpeakCap(agentCtx, opts.speakAfter ?? SPEAK_AFTER_ROUNDS,
+      () => createUserMessage({ content: [{ type: 'text', text: SPEAK_NOTE }], source: { kind: 'jarvis-speak-cap', form: 'notice', summary: 'speak first: a tool round ran in silence' } }),
+      m => ctx.logger.info(`jarvis-relay: ${m}`))
     // The user's persona (Settings) for this session only, read fresh on every step,
     // followed by the fixed house rules that keep windows and model switching working.
     agentCtx.systemPrompt.section({
@@ -2424,6 +2439,10 @@ export function apply(ctx: Context): void {
     }
     if (!frames.owns(frame.attemptId)) return
     if (frame.type === 'chunk' && turn.firstText === null) turn.legs.firstChunk ??= at
+    // A tool round (Outside Council 13 Dec): a step that calls tools; before the first word, the
+    // user is waiting in silence for it. Counted when the call starts streaming, so a step that
+    // speaks first and then calls a tool is a round after the first word.
+    if (frame.type === 'chunk' && frame.chunk.type === 'tool-call-delta') frames.toolCall(frame.attemptId, turn.firstText !== null)
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
     if (turn.firstText === null) { turn.firstText = at; turn.legs.textStart = turn.legs.stepStart }
     if (turn.reply.length < 20_000) turn.reply += frame.chunk.text
@@ -2695,6 +2714,7 @@ export function apply(ctx: Context): void {
   }
   {
     const rules = liveRuleIds()
+    ctx.logger.info(`jarvis-relay: speak cap ${SPEAK_AFTER_ROUNDS === 0 ? 'off' : `after ${SPEAK_AFTER_ROUNDS} silent tool round${SPEAK_AFTER_ROUNDS === 1 ? '' : 's'}`}`)
     ctx.logger.info(`jarvis-relay: working rules ${rules.ids.length === 0 ? 'off' : rules.ids.join(', ')}${rules.unknown.length === 0 ? '' : ` (unknown in JARVIS_HOWTOWORK, ignored: ${rules.unknown.join(', ')})`}`)
   }
   if (loop.eval) {
@@ -2713,6 +2733,7 @@ export function apply(ctx: Context): void {
       touch: () => { if (turn !== undefined) turn.lastActivity = Date.now() },
       model: () => brain.modelFor('text'),
       liveRules: () => liveRuleIds().ids,
+      liveSpeakAfter: () => SPEAK_AFTER_ROUNDS,
       zone: morningZone,
     })
   }
@@ -2841,6 +2862,7 @@ export function apply(ctx: Context): void {
     t.received = now
     t.firstText = null
     t.legs = { steps: 0, frames: t.legs.frames }
+    t.legs.frames.resetRounds()
     t.reply = ''
     t.words = said
     t.lastActivity = now

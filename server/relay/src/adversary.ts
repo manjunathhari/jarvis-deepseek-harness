@@ -33,7 +33,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import { redact, type LoggedEvent } from './activity.ts'
 import type { ChatLine } from './chat-log.ts'
-import { caseNumber, isAblation, listRuns, loadCases, parseRule, readRun, type EvalCase, type EvalHandle, type EvalRun } from './eval.ts'
+import { caseNumber, isAblation, listRuns, loadCases, parseRule, readRun, runRounds, type EvalCase, type EvalHandle, type EvalRun } from './eval.ts'
 import { Scheduler, WEEKDAYS, parseTime, validTimeZone, type Weekday } from './scheduler.ts'
 
 // ── what a request for a tool looks like (reviewed; changed only by a PR) ──
@@ -659,7 +659,17 @@ function nightlyClock(): { time: string; timeZone: string } {
   return { time, timeZone }
 }
 
-export interface Nightly { at: number; passed: number; failed: number; human: number; regressed: string[]; notRun?: string[]; dead: boolean; error?: string }
+/** The night's tool rounds for its record (none for runs that did not count them). */
+export function nightlyRounds(run: EvalRun): { preRounds?: { cases: number; total: number; max: number; over: string[] } } {
+  const r = runRounds(run)
+  return r === undefined ? {} : { preRounds: { cases: r.cases, total: r.total, max: r.max, over: r.over } }
+}
+
+export interface Nightly {
+  at: number; passed: number; failed: number; human: number; regressed: string[]; notRun?: string[]; dead: boolean; error?: string
+  /** Tool rounds before the first word over the night's test turns (eval.ts runRounds), from 14 Dec. */
+  preRounds?: { cases: number; total: number; max: number; over: string[] }
+}
 
 /** A missed 03:30 slot older than this is not caught up in the daytime (its turns would compete with the user's). */
 export const CATCH_UP_MS = 3 * 3_600_000
@@ -936,12 +946,12 @@ export function registerAdversaryTools(ctx: Context, host: AdversaryHost): { sch
       }
       record = r === undefined ? { at, passed: 0, failed: 0, human: 0, regressed: [], dead: false, error: 'another eval run was going (tried twice)' }
         : 'error' in r ? { at, passed: 0, failed: 0, human: 0, regressed: [], dead: false, error: r.error }
-        : { at, passed: r.run.passed, failed: r.run.failed, human: r.run.human, regressed: r.regressed, notRun: r.notRun, dead: r.dead }
+        : { at, passed: r.run.passed, failed: r.run.failed, human: r.run.human, regressed: r.regressed, notRun: r.notRun, dead: r.dead, ...nightlyRounds(r.run) }
     } catch (error) {
       record = { at, passed: 0, failed: 0, human: 0, regressed: [], dead: false, error: `the run failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) }
     }
     writeNightly(record)
-    ctx.logger.info(`jarvis-relay: adversary nightly eval: ${record.error ?? `${record.passed} passed, ${record.failed} failed, regressed ${record.regressed.join(', ') || 'none'}${record.notRun?.length ? `, did not run ${record.notRun.join(', ')}` : ''}`}`)
+    ctx.logger.info(`jarvis-relay: adversary nightly eval: ${record.error ?? `${record.passed} passed, ${record.failed} failed, regressed ${record.regressed.join(', ') || 'none'}${record.notRun?.length ? `, did not run ${record.notRun.join(', ')}` : ''}${record.preRounds === undefined ? '' : `, tool rounds before the first word ${record.preRounds.total} in ${record.preRounds.cases} turns (max ${record.preRounds.max}${record.preRounds.over.length ? `; 2+: ${record.preRounds.over.join(', ')}` : ''})`}`}`)
     // A dead run (model down) is not Dan regressing: no line; the report says it.
     const line = record.dead ? undefined : regressionLine(record.regressed, new Date(at).toISOString().slice(0, 10))
     if (line !== undefined) host.announce?.(line, 'nightly')

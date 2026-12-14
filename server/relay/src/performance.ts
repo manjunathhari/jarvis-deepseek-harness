@@ -7,7 +7,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { legStats, legsLine, type ActivityEvent, type LegStats, type LoggedEvent } from './activity.ts'
+import { legStats, legsLine, roundStats, roundsLine, type ActivityEvent, type LegStats, type LoggedEvent, type RoundStats } from './activity.ts'
 
 const DAY = 86_400_000
 /** Dan's first-word budget (docs/architecture-proposal.md). */
@@ -35,6 +35,8 @@ export interface Period {
   totalP95: number
   /** Where the first word went (turns that logged its legs). */
   legs?: LegStats[]
+  /** Tool rounds per turn (turns logged since rounds were added). */
+  rounds?: RoundStats
   byDevice: Array<{ device: string; turns: number; failed: number; firstP50: number; firstP95: number }>
   tools: Array<{ name: string; calls: number; failures: number; p95: number; average: number }>
 }
@@ -64,6 +66,7 @@ export function summarise(events: readonly ActivityEvent[], from: number, to: nu
     totalP50: pct(totals, 50),
     totalP95: pct(totals, 95),
     legs: legStats(turns),
+    ...(roundStats(turns) === undefined ? {} : { rounds: roundStats(turns) }),
     byDevice: [...devices].map(([device, list]) => ({
       device, turns: list.length, failed: list.filter(t => t.status === 'failed').length, firstP50: pct(firsts(list), 50), firstP95: pct(firsts(list), 95),
     })).sort((a, b) => b.turns - a.turns),
@@ -99,6 +102,8 @@ export function report(now: Period, before: Period, days: number, by?: 'device' 
     + `${now.firstP95 > FIRST_WORD_BUDGET_MS ? ` (over the ${ms(FIRST_WORD_BUDGET_MS)} budget)` : ''}`)
   const legs = now.legs === undefined ? undefined : legsLine(now.legs)
   if (legs !== undefined) lines.push(legs)
+  const rounds = roundsLine(now.rounds)
+  if (rounds !== undefined) lines.push(`${rounds}${before.rounds === undefined ? '' : ` Before the first word p95 ${change(now.rounds!.preP95, before.rounds.preP95)}.`}`)
   lines.push(`Whole turn: p50 ${ms(now.totalP50)}, p95 ${ms(now.totalP95)}, p95 ${change(now.totalP95, before.totalP95)}`)
   lines.push(`Tool calls: ${now.toolCalls}, ${now.toolFailures} failed, failures ${change(now.toolFailures, before.toolFailures)}`)
   const many = by === undefined ? 5 : 12
