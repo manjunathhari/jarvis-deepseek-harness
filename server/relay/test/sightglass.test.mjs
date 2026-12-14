@@ -234,7 +234,7 @@ test('T8: a key off the allowlist is refused; a planted secret appears in no res
   const r = await board.ask('config', { keys: ['OPENAI_API_KEY'] })
   outputs.push(r)
   assert.equal(r.status, 'refused')
-  assert.match(r.text, /^Refused: one of the keys is not on the config allowlist\. The board can be asked for: dsh\.version/)
+  assert.match(r.text, /^Refused: the 1st key is not on the config allowlist\. The board can be asked for: dsh\.version/)
   assert.ok(!r.text.includes('OPENAI_API_KEY'), 'a refusal never echoes the input')
   // The planted value itself as a key, and as Dan's "why": neither is echoed or kept.
   outputs.push(await board.ask('config', { keys: [SECRET] }, `because ${PLANTED_TOKEN}`))
