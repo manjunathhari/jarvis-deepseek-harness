@@ -21,7 +21,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { McpClient, McpError } from './mcp.js'
+import { dateTagsOn } from './date-relation.js'
 import { registerDream } from './dream.js'
+import type { NightlyExtra } from './dream-run.js'
 import { latestReport } from './dream-report.js'
 import {
   EMPTIED_KEEP_DAYS, FOLDERS, HIDDEN_ROOMS, MAX_EMPTY, MAX_FACT, ROOM_LOG, ROOM_TRANSCRIPT,
@@ -63,7 +65,7 @@ export interface Memory {
 
 const OFF: Memory = { fileExchange() {} }
 
-export function registerMemoryTools(ctx: Context, settings: MemorySettings): Memory {
+export function registerMemoryTools(ctx: Context, settings: MemorySettings, extras: { nightly?: NightlyExtra } = {}): Memory {
   if (!memoryEnabled(settings)) {
     ctx.logger.info('jarvis-relay: JARVIS_MEMORY_URL or JARVIS_MEMORY_TOKEN is not set, so Dan has no long-term memory')
     return OFF
@@ -182,7 +184,7 @@ export function registerMemoryTools(ctx: Context, settings: MemorySettings): Mem
       const hidden = scope === 'visible'
         ? judged.filter(hit => !HIDDEN_ROOMS.includes(hit.room) && (hit.authority === 'quarantined' || hit.authority === 'superseded')).length
         : 0
-      return { ok: true, message: describeHits(query, shown, hidden) }
+      return { ok: true, message: describeHits(query, shown, hidden, dateTagsOn() ? { now: Date.now(), zone: process.env.JARVIS_TIMEZONE?.trim() || 'Asia/Kolkata' } : undefined) }
     },
   }))
 
@@ -425,6 +427,7 @@ export function registerMemoryTools(ctx: Context, settings: MemorySettings): Mem
     wing,
     dir: dreamDir(),
     logger: { info: message => ctx.logger.info(message), warn: message => ctx.logger.warn(message) },
+    ...(extras.nightly === undefined ? {} : { nightly: extras.nightly }),
   })
 
   ctx.logger.info(`jarvis-relay: long-term memory on (${settings.url}, wing ${wing}, auto-file ${settings.autoFile ? 'on' : 'off'}, dream state ${statePath})`)

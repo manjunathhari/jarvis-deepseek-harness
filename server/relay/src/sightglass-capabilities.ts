@@ -68,6 +68,7 @@ export const MANIFEST: Manifest = {
     { id: 'documents.library', label: 'Find documents in the library', present: 'derived', evidence: 'tool:documents_find' },
     { id: 'verify.claims', label: 'Check a claim against files or a public page before calling it done', present: 'derived', evidence: 'tool:verify' },
     { id: 'errors.book', label: 'Look up what went wrong in the error book', present: 'derived', evidence: 'tool:errors_find' },
+    { id: 'voice.turns', label: 'Turn detection: hear when the user has finished speaking (SAVA or classic), and read how each turn ended', present: 'derived', evidence: 'tool:voice_turns' },
     { id: 'fax.send', label: 'Send a fax', present: false, reason: 'no tool, plugin, device link or service provides fax' },
     { id: 'phone.call', label: 'Make or answer a phone call', present: false, reason: 'no telephony tool or service is connected; the phone app carries chat and voice to Dan only' },
     { id: 'payments', label: 'Make a payment or buy something', present: false, reason: 'no payment tool, card or wallet is connected, by design' },

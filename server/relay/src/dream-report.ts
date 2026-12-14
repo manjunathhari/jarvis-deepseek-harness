@@ -93,6 +93,8 @@ export interface DreamReport {
   /** Folders whose quotes are unchanged since the last report. */
   digestSkipped: string[]
   skipped: Array<{ reason: string; count: number }>
+  /** The day's voice line (voice-watch.ts): numbers only. Absent on reports from before it. */
+  voice?: string
 }
 
 export interface ReportState {
@@ -241,6 +243,10 @@ export function reportMarkdown(report: DreamReport): string {
   lines.push('')
   lines.push(report.note)
   lines.push('')
+  if (report.voice !== undefined) {
+    lines.push(report.voice)
+    lines.push('')
+  }
   const older = report.totals.conversations - report.totals.conversationsInWindow
   lines.push(
     `Read ${report.counts.scanned} of ${report.totals.memories} memories: `

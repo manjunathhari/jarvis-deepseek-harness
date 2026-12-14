@@ -44,6 +44,8 @@ import { qualityLoop, qualityLoopLine } from './quality-loop.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
+import { VOICE_TURNS_RULES, VOICE_TURNS_URL, fetchTurns, registerVoiceTurnsTool } from './voice-turns.js'
+import { VoiceWatch, probeOf } from './voice-watch.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
 import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
@@ -62,6 +64,8 @@ import { jobRow } from './alfred-board.js'
 import { startAlfred } from './alfred-link.js'
 import { ActivityLog, TurnLog, approvalOutcome, isCorrection, shortCall, toolTarget, turnLegs, type ApprovalHow } from './activity.js'
 import { LEDGER_RULES, registerLedgerTool } from './ledger.js'
+import { danCompactionOn, mountDanCompaction } from './dan-compaction.js'
+import { registerWorkRatesTool } from './work-rates.js'
 import { ChatLog, MAX_LIMIT as MAX_HISTORY_LIMIT } from './chat-log.js'
 import { guardSettings, isStopRequest, onRequestWhileBusy, overLimit } from './turn-guard.js'
 import { steerQuietMs, steerText, steeringOn } from './steer.js'
@@ -187,6 +191,10 @@ interface ActiveTurn {
   /** user: the device asked; helper: Dan speaks up because a helper finished. */
   /** 'card': Dan carrying out a card the user said yes to after it was kept for later. */
   origin: 'user' | 'helper' | 'card'
+  /** Tokens Dan's conversation held when the turn began (activity `ctxTokens`), when measured. */
+  ctxTokens?: number
+  /** Time spent summarising Dan's conversation in this turn (activity `compactMs`), if any. */
+  compactMs?: number
   /** For a 'card' turn: the request that raised the kept card (activity log `rerunOf`). */
   rerunOf?: string
   /** The device that asked: the reply, approvals and windows go to it. */
@@ -815,6 +823,29 @@ export function apply(ctx: Context): void {
   }
   const fileSaver = registerFileTools(ctx, fileBridge, fileApprovals)
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
+  // How Dan's spoken turns ended (voice service /turns, numbers only): docs/turn-taking.md.
+  registerVoiceTurnsTool(ctx)
+  // The voice path, watched (voice-watch.ts): measurement only. Reads the same 50-turn ring,
+  // files voice.turn.cutoff entries and counts the day for the dream report. JARVIS_VOICE_WATCH_MS=0 off.
+  const voiceToken = process.env.JARVIS_UPSTREAM_TOKEN ?? ''
+  const voiceZone = process.env.JARVIS_TIMEZONE?.trim() || 'Asia/Kolkata'
+  const voiceWatch = new VoiceWatch({
+    now: Date.now,
+    book: entries => { try { errorBook?.add(entries) } catch (error) { ctx.logger.warn(`jarvis-relay: voice watch: ${errorText(error)}`) } },
+  })
+  const voiceWatchMs = Number(process.env.JARVIS_VOICE_WATCH_MS ?? 15_000)
+  if (voiceToken !== '' && Number.isFinite(voiceWatchMs) && voiceWatchMs > 0) {
+    let watching = false
+    setInterval(() => {
+      if (watching) return
+      watching = true
+      fetchTurns(VOICE_TURNS_URL(), voiceToken)
+        .then(raw => { voiceWatch.take(raw) })
+        .catch(() => { /* down: the health check says so when asked */ })
+        .finally(() => { watching = false })
+    }, Math.max(2_000, voiceWatchMs)).unref()
+    process.stdout.write(`jarvis-relay: voice watch on (every ${Math.round(Math.max(2_000, voiceWatchMs) / 1000)} s; cut-offs to the error book, day line in the dream report)\n`)
+  }
   registerMemoryInfoTool(ctx)
   registerNetworkInfoTool(ctx)
   registerDiskInfoTool(ctx)
@@ -840,7 +871,9 @@ export function apply(ctx: Context): void {
   }
   setInterval(() => { void syncRound() }, 30_000).unref()
   const memorySettings = readMemorySettings()
-  const memory = registerMemoryTools(ctx, memorySettings)
+  const memory = registerMemoryTools(ctx, memorySettings, {
+    nightly: { line: (now, zone) => voiceWatch.dayLine(now, zone), taken: now => { voiceWatch.dayLine(now, voiceZone, true) } },
+  })
 
   // ── brain settings: model per input (voice / typed) and the persona ──────
   const fallback = ctx.agentDefaultModel.currentSelection()
@@ -1065,6 +1098,7 @@ export function apply(ctx: Context): void {
   const activity = new ActivityLog(
     process.env.JARVIS_ACTIVITY_DIR ?? join(settings.dshHome, 'jarvis-activity'), Date.now,
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
+    60, () => liveRuleIds().ids,
   )
   // Short redacted excerpts of the user's requests and Dan's replies, for Jeeves's reflection (14 days).
   const turnLog = new TurnLog(
@@ -1544,6 +1578,7 @@ export function apply(ctx: Context): void {
       },
       ...(errorBook === undefined ? {} : { errors: { recent: (hours: number) => errorBook!.recent(hours) } }),
       turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
+      voice: { probe: async signal => probeOf(await fetchTurns(VOICE_TURNS_URL(), voiceToken, signal)), timeZone: voiceZone },
     }
   }
   registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })
@@ -1670,6 +1705,8 @@ export function apply(ctx: Context): void {
   // The Ledger: what Dan did, per tool call, with its card (docs/ledger.md).
   const ledgerOn = process.env.JARVIS_LEDGER !== '0'
   if (ledgerOn) registerLedgerTool(ctx, hours => activity.read(hours), () => notifyZone())
+  // How often Dan stops short, period against period: the real-use gate for the working rules (docs/work-rates.md).
+  registerWorkRatesTool(ctx, { events: hours => activity.read(hours), lines: since => conversations.linesSince(since), zone: () => notifyZone() })
   process.stdout.write(`jarvis-relay: ledger ${ledgerOn ? 'on' : 'off'}\n`)
   process.stdout.write(`jarvis-relay: performance ${performanceOn ? 'on' : 'off'}\n`)
   // Document library (docs/documents.md): Dan's index of files in his library and workspace. Off with JARVIS_DOCUMENTS=0.
@@ -1962,6 +1999,38 @@ export function apply(ctx: Context): void {
     rotating = (old?.dispose() ?? Promise.resolve()).catch(() => undefined).finally(() => { rotating = undefined })
   }
   const ownsAgent = (agent: unknown) => handle !== undefined && agent === handle.agent
+  // Summaries and tool-result trimming for Dan's conversation (dan-compaction.ts): DSH mounts
+  // them only inside presets, and Dan's session has none, so the relay mounts them in his setup.
+  const danCompaction = danCompactionOn()
+  process.stdout.write(`jarvis-relay: dan compaction ${danCompaction ? 'on (summary at 25%, keeps the newest 5%, tool results trimmed past 8192 chars)' : 'off'}\n`)
+  let compactionChecked = false
+  /** Mount Dan's summariser on his agent's own context, unless a host-wide one already hears every agent. */
+  function mountDanSummariser(agentCtx: Context): void {
+    if (!danCompaction) return
+    if (ctx.get('compaction') !== undefined) {
+      // A compaction row in the live profile would summarise Dan too, and two engines on one
+      // conversation fail each other's summaries: keep the host's and say so loudly.
+      process.stdout.write('jarvis-relay: dan compaction SKIPPED: a host compaction service is live (remove the compaction-basic / tool-result-pruner row from the profile)\n')
+      ctx.logger.error('jarvis-relay: dan compaction skipped: a host compaction service is live')
+      return
+    }
+    mountDanCompaction(agentCtx, {
+      checking: trigger => {
+        if (compactionChecked) return
+        compactionChecked = true
+        process.stdout.write(`jarvis-relay: dan compaction: checking Dan's conversation (${trigger})\n`)
+      },
+      summarising: () => {
+        process.stdout.write(`jarvis-relay: dan compaction: summarising Dan's conversation${turn?.ctxTokens === undefined ? '' : ` (~${turn.ctxTokens} tokens at turn start)`}\n`)
+      },
+      summarised: (ms, ok) => {
+        if (turn !== undefined) turn.compactMs = (turn.compactMs ?? 0) + ms
+        process.stdout.write(`jarvis-relay: dan compaction: summary ${ok ? 'done' : 'FAILED'} in ${(ms / 1000).toFixed(1)} s\n`)
+        if (ms > 60_000) ctx.logger.warn(`jarvis-relay: dan compaction: summary took ${Math.round(ms / 1000)} s (the turn waited)`)
+      },
+      compacted: (trigger, tokens) => process.stdout.write(`jarvis-relay: dan compaction: folded ~${tokens} tokens (${trigger})\n`),
+    })
+  }
 
   // Dan's context budget (context-budget.ts, docs/context-budget.md): the safety net under
   // DSH's own compaction, so one long conversation can never lock Dan out of the model.
@@ -2234,6 +2303,13 @@ export function apply(ctx: Context): void {
       text: DEVICE_INFO_RULES,
       interpolate: false,
     })
+    // Hearing: Dan reads how his spoken turns ended and proposes (never makes) changes.
+    agentCtx.systemPrompt.section({
+      name: 'deployment:turn-log',
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 8.1,
+      text: VOICE_TURNS_RULES,
+      interpolate: false,
+    })
     // Server memory: one read-only line, its own section.
     agentCtx.systemPrompt.section({
       name: 'deployment:memory-info',
@@ -2383,6 +2459,7 @@ export function apply(ctx: Context): void {
     const setup = (agentCtx: Context) => {
       installModelSelection(agentCtx)
       danPrompt(agentCtx)
+      mountDanSummariser(agentCtx)
     }
     let agent: AgentHandle
     try {
@@ -2727,6 +2804,7 @@ export function apply(ctx: Context): void {
       touch: () => { if (turn !== undefined) turn.lastActivity = Date.now() },
       model: () => brain.modelFor('text'),
       liveRules: () => liveRuleIds().ids,
+      zone: morningZone,
     })
   }
 
@@ -2790,6 +2868,7 @@ export function apply(ctx: Context): void {
       dir: missionsDir,
       isDan: agent => ownsAgent(agent),
       today: () => localDate(morningZone(), Date.now()),
+      zone: morningZone,
       ...(verifyOn ? { verdicts: async () => (await readVerdicts(process.env.JARVIS_VERIFY_DIR ?? join(settings.dshHome, 'verify'), { limit: 50, days: 1, failuresOnly: false })).rows } : {}),
       userWords: () => turn?.words,
     })
@@ -3025,10 +3104,11 @@ export function apply(ctx: Context): void {
       handover = await freshConversation(sw.why, `the user ${sw.why === 'new' ? 'started a new conversation' : `reopened "${sw.title}"`}`, sw.note)
       agent = handle!.agent
     }
-    const size = conversationTokens(agent)
+    let size = conversationTokens(agent)
     if (overBudget(size, budget)) {
       handover = await freshConversation('size', `conversation ${sessionName} is ~${size} tokens (limit ${budget.resetTokens})`)
       agent = handle!.agent
+      size = conversationTokens(agent)
     }
     // The model the user picked for this kind of request, applied from this step on.
     const chosen = brain.modelFor(via)
@@ -3039,7 +3119,7 @@ export function apply(ctx: Context): void {
     if (skipCancelled(client, requestId, text, context, origin)) return
     starting.delete(requestId)
     if (box.settled !== undefined) turnDone = box.settled
-    turn = { requestId, origin, client, via, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }) }
+    turn = { requestId, origin, client, via, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }), ...(size === undefined ? {} : { ctxTokens: size }) }
     const active = turn
     box.turn = active
     box.free?.()
@@ -3115,6 +3195,8 @@ export function apply(ctx: Context): void {
       ...(status === 'failed' ? failureOf(active, active.endCode ?? active.endError?.code ?? 'TURN_FAILED', active.endError?.message ?? `turn ended: ${active.endReason ?? 'unknown'}`, active.words ?? text) : {}),
       req: active.requestId,
       ...(active.rerunOf === undefined ? {} : { rerunOf: active.rerunOf }),
+      ...(active.ctxTokens === undefined ? {} : { ctxTokens: active.ctxTokens }),
+      ...(active.compactMs === undefined ? {} : { compactMs: active.compactMs }),
     })
     // The correction's own request: the turns before it in the log are what it corrects.
     if (origin === 'user' && isCorrection(active.words ?? text)) activity.record({ kind: 'correction', text: active.words ?? text, device: active.client.device, req: active.requestId })
@@ -3748,6 +3830,8 @@ export function apply(ctx: Context): void {
     })
   }).catch((error: unknown) => {
     ctx.logger.error(`jarvis-relay: failed to start: ${errorText(error)}`)
+    // ctx.logger does not reach the container log; this line does.
+    process.stdout.write(`jarvis-relay: failed to start: ${errorText(error)}\n`)
   })
 
   ctx.effect(() => () => {

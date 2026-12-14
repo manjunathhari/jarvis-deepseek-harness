@@ -183,7 +183,7 @@ function makeClient(ws) {
   }
 }
 
-async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) {
+async function turn(c, text, { cancelAfterMs, via, screen, clock, where, waitMs } = {}) {
   const requestId = randomUUID()
   const sentAt = Date.now()
   c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}), ...(screen ? { screen } : {}), ...(clock ? { clock } : {}), ...(where ? { where } : {}) })
@@ -192,7 +192,7 @@ async function turn(c, text, { cancelAfterMs, via, screen, clock, where } = {}) 
   let firstWordAt = null
   let actions = []
   for (;;) {
-    const f = await c.next(x => x.requestId === requestId)
+    const f = await c.next(x => x.requestId === requestId, waitMs)
     if (f.type === 'text') { firstWordAt ??= Date.now(); reply += f.delta }
     if (f.type === 'actions') actions = f.actions
     if (f.type === 'turn.end') return { ...f, reply, actions, firstWordMs: firstWordAt && firstWordAt - sentAt }
@@ -659,7 +659,7 @@ if (process.env.EXPECT_MEMORY === '1') {
 
   await check('memory: recall finds the fact, dated, with its id', async () => {
     const t = await turn(c, 'recall when does the gardener come')
-    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \(facts, allowed\): The gardener comes on Wednesdays\./)
+    assert.match(t.reply, /\[drawer_dan_facts_\w+\] \d{4}-\d{2}-\d{2} \[said today; plans in it were as of then, outcome not recorded\] \(facts, allowed\): The gardener comes on Wednesdays\./)
     return t.timings ? `turn ${t.timings.total} ms` : ''
   })
 
@@ -839,6 +839,14 @@ await check('ledger: lists the cards Dan showed and how they were answered', asy
   assert.match(t.reply, /protected_test_action · .*asked, you said yes \(/)
   assert.match(t.reply, /protected_test_action · .*asked, you said no \(/)
   return t.reply.split('\n')[0]
+})
+
+await check('work rates: counts the requests of the last day, period against period', async () => {
+  const t = await turn(c, 'how often do you stop short')
+  assert.match(t.reply, /^Rates: Work rates \(before \| after\)/)
+  assert.match(t.reply, /Requests: \d+ \| [1-9]\d*/)
+  assert.match(t.reply, /Stopped short after a failed tool, per 100: /)
+  return t.reply.slice(0, 120)
 })
 
 await check('activity log: a tool call, its card and the turn all carry the id of their request', async () => {
@@ -1365,7 +1373,9 @@ if (process.env.EXPECT_MORNING) {
       return { id: start.requestId, text: text.delta }
     }
     const t = await step('start', turn(c, 'start the morning review'))
-    assert.match(t.reply, /starts as soon as you finish this reply \(about \d+ minutes?, Weather, Most covered, World, India, Bengaluru, Live TV\)/)
+    // Mondays add "The week" (the Quality loop's weekly line) after the weather.
+    assert.match(t.reply, /starts as soon as you finish this reply \(about \d+ minutes?, Weather, (The week, )?Most covered, World, India, Bengaluru, Live TV\)/)
+    const weekly = /Weather, The week,/.test(t.reply)
     const l1 = await line()
     assert.match(l1.text, /^Good morning\. In Bengaluru it is 24 degrees/)
     assert.equal((await step('focus', c.next(f => f.type === 'room.cmd' && f.action === 'focus', 1_000))).tile, 't-weather')
@@ -1374,7 +1384,12 @@ if (process.env.EXPECT_MORNING) {
     assert.equal(bar.windowId, room.windowId)
     // The PC says it has read the line: the next comes.
     c.send({ type: 'spoken', requestId: l1.id })
-    const l2 = await line()
+    let l2 = await line()
+    // On a Monday, read through The week's lines to the most covered story.
+    for (let i = 0; weekly && i < 8 && !/^The story most outlets/.test(l2.text); i++) {
+      c.send({ type: 'spoken', requestId: l2.id })
+      l2 = await line()
+    }
     assert.match(l2.text, /^The story most outlets are covering: Magnitude 7\.1 earthquake/)
     // "Skip" by voice: handled at once, no model turn; the World part starts.
     const t0 = Date.now()
@@ -2228,6 +2243,31 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.match(t.reply, /Working rules in the test turns: R1, R3, R13 \(as live\)/)
     p.close?.()
     return `${t.reply.slice(0, 80)}`
+  })
+
+  await check('date tags: run_eval dates runs the 24 dated items in test turns, each arm kept apart and compared with the other', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    try {
+      await p.next(x => x.type === 'ready')
+      p.drain()
+      const off = await turn(p, 'run the date tag test with tags off', { waitMs: 180_000 })
+      assert.equal(off.status, 'completed')
+      assert.match(off.reply, /Date tag test, tags off: 24 test turns \(20 passed items, 4 upcoming\)/)
+      assert.match(off.reply, /No tags on run yet to compare with/)
+      const on = await turn(p, 'run the date tag test with tags on', { waitMs: 180_000 })
+      assert.match(on.reply, /Date tag test, tags on: 24 test turns/)
+      assert.match(on.reply, /Newest tags off run/)
+      assert.match(on.reply, /Gate on the flags/)
+      assert.match(on.reply, /Kept as date-tests\/.*-on\.json/)
+      // Kept apart: the cases' runs folder holds no date test file at its top.
+      const runs = join(process.env.DSH_HOME, 'jarvis-eval', 'runs')
+      assert.ok(readdirSync(runs).every(n => !/-(on|off)\.json$/.test(n)), 'date runs are not eval runs')
+      assert.equal(readdirSync(join(runs, 'date-tests')).length, 2)
+      // The test items never reached a device or the chat.
+      const h = await history(p, { limit: 30 })
+      assert.ok(!h.lines.some(l => /dentist appointment, Dr Rao/i.test(l.text)), 'no test item in the chat')
+      return on.reply.split(' | ').slice(0, 2).join(' | ')
+    } finally { p.close?.() }
   })
 
   await check('how to work: a case that answers fs_write never writes, and its test turn asks for no card', async () => {

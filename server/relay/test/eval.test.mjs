@@ -316,3 +316,17 @@ test('the c14 rename moves last night\'s c14 file aside too', () => {
   assert.equal(cases.find(c => caseNumber(c.id) === 'c14').id, 'c14-player-one-to-top')
   assert.deepEqual(readdirSync(join(dir, 'superseded')), ['c14-move-player-one-top.json'])
 })
+
+test('a run with a baseline reports a paired interval, not just a count', () => {
+  const mk = passes => ({
+    at: 1,
+    results: passes.map((p, i) => ({ id: `c${i}`, pass: p, why: [], forHuman: [], tools: [], ms: 1, status: 'completed', reply: 'ok' })),
+    passed: passes.filter(p => p === true).length,
+    failed: passes.filter(p => p === false).length,
+    human: 0,
+    ms: 100,
+  })
+  const text = reportText(mk(Array.from({ length: 10 }, (_, i) => i < 8)), mk(Array.from({ length: 10 }, (_, i) => i < 5)), [])
+  assert.match(text, /Paired with the last run/)
+  assert.match(text, /5-point target/)
+})

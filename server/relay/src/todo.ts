@@ -17,6 +17,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { access, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { localDate, localParts, validTimeZone } from './scheduler.ts'
+import { dateTagsOn, relationTag } from './date-relation.ts'
 
 export const TAGS = ['home', 'work'] as const
 export type Tag = typeof TAGS[number]
@@ -252,6 +253,8 @@ export interface RunOptions {
   now: number
   /** The user's IANA time zone. */
   zone: string
+  /** Date relation tags on dates (date-relation.ts); default JARVIS_DATE_TAGS (on). */
+  tags?: boolean
 }
 
 /** One line of the user's text: breaks become spaces, invisible characters go, spaces squeeze. */
@@ -270,14 +273,36 @@ function cleanText(value: unknown): string | TodoAnswer {
 const isAnswer = (x: unknown): x is TodoAnswer => typeof x === 'object' && x !== null && 'ok' in x
 
 /** "due 2026-12-08 18:00" style detail of an item, with its state against the clock. */
-function describe(item: TodoItem, now: { date: string; minutes: number }, zone: string): string {
+/** One item's line after its number, as list shows it (date-test.ts replays it in both formats). */
+export function describeItem(item: TodoItem, now: number, zoneName: string, tags: boolean): string {
+  const zone = validTimeZone(zoneName) ? zoneName : DEFAULT_ZONE
+  return describe(item, clockOf(zone, now), zone, tags ? now : undefined)
+}
+
+function describe(item: TodoItem, now: { date: string; minutes: number }, zone: string, tagAt?: number): string {
   const parts = [item.text]
   if (item.tag !== undefined) parts.push(`[${item.tag}]`)
+  if (tagAt !== undefined) {
+    const due = dueText(item, tagAt, zone)
+    if (due !== '') parts.push(due)
+    return parts.join(' ')
+  }
   if (item.due !== undefined) parts.push(`due ${item.due}${item.time === undefined ? '' : ` ${item.time}`}`)
   if (item.done !== undefined) parts.push(`(done ${localDate(zone, Date.parse(item.done) || 0)})`)
   else if (overdue(item, now)) parts.push('(overdue)')
   else if (item.due === now.date) parts.push('(today)')
   return parts.join(' ')
+}
+
+/**
+ * The tagged due part of an item (date-relation.ts): "due [Sat 2026-12-06 · 7 days ago · passed ·
+ * not marked done, outcome not recorded]"; a done item says when it was done instead.
+ */
+export function dueText(item: Pick<TodoItem, 'due' | 'time' | 'done'>, now: number, zone: string): string {
+  const doneOn = item.done === undefined ? undefined : localDate(zone, Date.parse(item.done) || 0)
+  if (item.due === undefined) return doneOn === undefined ? '' : `(done ${doneOn})`
+  const tag = relationTag(item.due, item.time, now, zone, doneOn !== undefined ? { outcome: `done ${doneOn}` } : { passedNote: 'not marked done' })
+  return `due ${tag}${doneOn !== undefined && !tag.includes('passed') ? ` (done ${doneOn})` : ''}`
 }
 
 function minutesOf(time: string): number {
@@ -310,6 +335,7 @@ const NEEDS_USER = (what: string) => `Only the user decides that. Ask them first
 export async function runTodo(store: TodoStore, args: TodoArgs, opts: RunOptions): Promise<TodoAnswer> {
   const zone = validTimeZone(opts.zone) ? opts.zone : DEFAULT_ZONE
   const clock = clockOf(zone, opts.now)
+  const tagAt = (opts.tags ?? dateTagsOn()) ? opts.now : undefined
   const action = args.action
   if (typeof action !== 'string' || !(ACTIONS as readonly string[]).includes(action)) {
     return fail(`Unknown action. Use one of: ${ACTIONS.join(', ')}.`)
@@ -342,7 +368,7 @@ export async function runTodo(store: TodoStore, args: TodoArgs, opts: RunOptions
         const note = due !== undefined && time !== undefined ? ' Dan will mention it when it comes due.' : ''
         return {
           data: { ...data, nextId: data.nextId + 1, items: [...data.items, item] },
-          message: `Added ${item.id}: ${describe(item, clock, zone)}.${note}`,
+          message: `Added ${item.id}: ${describe(item, clock, zone, tagAt)}.${note}`,
         }
       })
     }
@@ -367,7 +393,7 @@ export async function runTodo(store: TodoStore, args: TodoArgs, opts: RunOptions
       const label = what[0] === '' ? what.slice(1).join(' ') : what.join(' ')
       if (ordered.length === 0) return { ok: true, message: `No ${label} items. (Today is ${clock.date}.)` }
       const shown = ordered.slice(0, MAX_LISTED)
-      const lines = shown.map(i => `${i.id}. ${describe(i, clock, zone)}`)
+      const lines = shown.map(i => `${i.id}. ${describe(i, clock, zone, tagAt)}`)
       const more = ordered.length > shown.length ? [`(${ordered.length - shown.length} more not shown: filter by tag or when.)`] : []
       return { ok: true, message: [`${ordered.length} ${label} ${ordered.length === 1 ? 'item' : 'items'} (today is ${clock.date}):`, ...lines, ...more].join('\n') }
     }
@@ -396,7 +422,7 @@ export async function runTodo(store: TodoStore, args: TodoArgs, opts: RunOptions
         if (item === undefined) return { error: noItem(id).message }
         if (item.done === undefined) return { data, message: `${id} is already open: ${item.text}.` }
         const { done: _done, ...open } = item
-        return { data: { ...data, items: data.items.map(i => (i === item ? open : i)) }, message: `Reopened ${id}: ${describe(open, clock, zone)}.` }
+        return { data: { ...data, items: data.items.map(i => (i === item ? open : i)) }, message: `Reopened ${id}: ${describe(open, clock, zone, tagAt)}.` }
       })
     }
 
@@ -430,7 +456,7 @@ export async function runTodo(store: TodoStore, args: TodoArgs, opts: RunOptions
           created: item.created, ...(item.done === undefined ? {} : { done: item.done }),
         }
         const note = time !== undefined && time !== item.time ? ' Dan will mention it when it comes due.' : ''
-        return { data: { ...data, items: data.items.map(i => (i === item ? next : i)) }, message: `Updated ${id}: ${describe(next, clock, zone)}.${note}` }
+        return { data: { ...data, items: data.items.map(i => (i === item ? next : i)) }, message: `Updated ${id}: ${describe(next, clock, zone, tagAt)}.${note}` }
       })
     }
 

@@ -8,7 +8,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 COPY jarvis_voice ./jarvis_voice
-# The model files are part of the image (about 420 MB), each checked against a pinned SHA-256.
+# The model files are part of the image (about 470 MB with SAVA's 51 MB), each checked against a
+# pinned SHA-256. PyTorch (for SAVA) is the CPU-only wheel, from requirements.txt.
 RUN python -m jarvis_voice.fetch_models /models
 RUN useradd --system --uid 10003 --home /app jarvisvoice
 USER jarvisvoice

@@ -7,9 +7,12 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { diskCost } from './disk-cost.mjs'
 import {
+
   REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, claimDue, dueLine, inQuiet, lateness, markDelivered,
   nextOccurrence, parseDays, parseWhen, quietEnd, registerReminderTool, runReminder,
 } from '../src/reminders.ts'
+// The formats before the date relation tags (13 Dec 2026); the tags are tested in date-relation.test.mjs.
+process.env.JARVIS_DATE_TAGS = '0'
 
 const root = mkdtempSync(join(tmpdir(), 'reminders-'))
 test.after(() => rmSync(root, { recursive: true, force: true }))
