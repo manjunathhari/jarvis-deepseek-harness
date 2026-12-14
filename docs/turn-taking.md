@@ -78,3 +78,23 @@ and possible cut-offs (a new turn that began within 1.5 s of the previous one en
 on the same device). His rule: say what the records show and propose one change
 (threshold, minimum pause, hold-below, or classic). He cannot change the settings:
 they need Manj's yes and a voice restart.
+
+## Watching the voice path (measurement only, 14 Dec 2026)
+
+`server/relay/src/voice-watch.ts` reads the same 50-turn ring every 15 s
+(`JARVIS_VOICE_WATCH_MS`, 0 = off). It changes nothing about the detector.
+
+- **Health check `voice.turns`** (scope `voice`, in `health_check` and the board's health and
+  trace): `up; detector sava; threshold 0.90, min pause 200 ms, hold below 0.10; N turns heard
+  since HH:MM`, or `down: not reachable (ECONNREFUSED)` (fail) when the service is stopped.
+- **Error class `voice.turn.cutoff`** (info, source `voice`): at most one entry per turn, when
+  a SAVA turn ended with P(turn) below the threshold (`reason: low-confidence`), or the user
+  began speaking again within 1 s of it ending, on the same device (`reason: spoke-again`,
+  `gapMs`). The detail has detector, turn, speechMs, quietMs and device only. Entry ids are
+  `voice-<voice start>-<seq>`, so a repeat is ignored. The first read after a relay start only
+  sets the cursor.
+- **Nightly line** in Dream's 03:00 report: turns heard, median P(turn), cut-off events, turns
+  that fell back to classic (SAVA mode ended by the 800 ms rule, or SAVA failed on that
+  microphone), and the longest wait (quiet after the user stopped, until the turn ended). The
+  day's counts are kept in memory only; after a relay restart the line says since when.
+- Sightglass capability `voice.turns` ("turn detection"), evidenced by the `voice_turns` tool.

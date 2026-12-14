@@ -44,7 +44,8 @@ import { qualityLoop, qualityLoopLine } from './quality-loop.js'
 import { MEMORY_RULES, registerMemoryTools } from './memory.js'
 import { FILE_RULES, FileApprovals, registerFileTools, type FileBridge, type FsTarget } from './files.js'
 import { DEVICE_INFO_RULES, registerDeviceInfoTool } from './device-info.js'
-import { VOICE_TURNS_RULES, registerVoiceTurnsTool } from './voice-turns.js'
+import { VOICE_TURNS_RULES, VOICE_TURNS_URL, fetchTurns, registerVoiceTurnsTool } from './voice-turns.js'
+import { VoiceWatch, probeOf } from './voice-watch.js'
 import { MEMORY_INFO_RULES, registerMemoryInfoTool } from './memory-info.js'
 import { NETWORK_INFO_RULES, registerNetworkInfoTool } from './network-info.js'
 import { DISK_INFO_RULES, registerDiskInfoTool } from './disk-info.js'
@@ -816,6 +817,27 @@ export function apply(ctx: Context): void {
   registerDeviceInfoTool(ctx, { diskPath: settings.workspace })
   // How Dan's spoken turns ended (voice service /turns, numbers only): docs/turn-taking.md.
   registerVoiceTurnsTool(ctx)
+  // The voice path, watched (voice-watch.ts): measurement only. Reads the same 50-turn ring,
+  // files voice.turn.cutoff entries and counts the day for the dream report. JARVIS_VOICE_WATCH_MS=0 off.
+  const voiceToken = process.env.JARVIS_UPSTREAM_TOKEN ?? ''
+  const voiceZone = process.env.JARVIS_TIMEZONE?.trim() || 'Asia/Kolkata'
+  const voiceWatch = new VoiceWatch({
+    now: Date.now,
+    book: entries => { try { errorBook?.add(entries) } catch (error) { ctx.logger.warn(`jarvis-relay: voice watch: ${errorText(error)}`) } },
+  })
+  const voiceWatchMs = Number(process.env.JARVIS_VOICE_WATCH_MS ?? 15_000)
+  if (voiceToken !== '' && Number.isFinite(voiceWatchMs) && voiceWatchMs > 0) {
+    let watching = false
+    setInterval(() => {
+      if (watching) return
+      watching = true
+      fetchTurns(VOICE_TURNS_URL(), voiceToken)
+        .then(raw => { voiceWatch.take(raw) })
+        .catch(() => { /* down: the health check says so when asked */ })
+        .finally(() => { watching = false })
+    }, Math.max(2_000, voiceWatchMs)).unref()
+    process.stdout.write(`jarvis-relay: voice watch on (every ${Math.round(Math.max(2_000, voiceWatchMs) / 1000)} s; cut-offs to the error book, day line in the dream report)\n`)
+  }
   registerMemoryInfoTool(ctx)
   registerNetworkInfoTool(ctx)
   registerDiskInfoTool(ctx)
@@ -841,7 +863,9 @@ export function apply(ctx: Context): void {
   }
   setInterval(() => { void syncRound() }, 30_000).unref()
   const memorySettings = readMemorySettings()
-  const memory = registerMemoryTools(ctx, memorySettings)
+  const memory = registerMemoryTools(ctx, memorySettings, {
+    nightly: { line: (now, zone) => voiceWatch.dayLine(now, zone), taken: now => { voiceWatch.dayLine(now, voiceZone, true) } },
+  })
 
   // ── brain settings: model per input (voice / typed) and the persona ──────
   const fallback = ctx.agentDefaultModel.currentSelection()
@@ -1496,6 +1520,7 @@ export function apply(ctx: Context): void {
       },
       ...(errorBook === undefined ? {} : { errors: { recent: (hours: number) => errorBook!.recent(hours) } }),
       turns: () => activity.read(24).flatMap(e => (e.event.kind === 'turn' && e.event.origin === undefined ? [{ firstTextMs: e.event.firstTextMs, status: e.event.status }] : [])),
+      voice: { probe: async signal => probeOf(await fetchTurns(VOICE_TURNS_URL(), voiceToken, signal)), timeZone: voiceZone },
     }
   }
   registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })

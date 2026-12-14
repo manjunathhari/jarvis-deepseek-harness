@@ -18,6 +18,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 export interface TurnRecord {
+  /** The voice service's running number for the record (newer builds). */
+  seq?: number
   at: number               // epoch ms when the turn ended (the reply was asked for)
   device: string
   heard: boolean           // false = only noise, nothing to answer
@@ -71,7 +73,9 @@ export function cleanRecords(raw: unknown): TurnRecord[] {
     const at = num(o.at)
     if (at === null) return []
     const str = (v: unknown) => (typeof v === 'string' ? v.slice(0, 32) : null)
+    const seq = num(o.seq)
     return [{
+      ...(seq === null ? {} : { seq }),
       at, device: str(o.device) ?? 'unknown', heard: o.heard === true, words: num(o.words) ?? 0,
       speechMs: num(o.speechMs), quietMs: num(o.quietMs), detector: str(o.detector), why: str(o.why), turn: num(o.turn),
     }]
@@ -155,14 +159,26 @@ export interface VoiceTurnsHost {
   token?: string
 }
 
-async function fetchLive(url: string, token: string): Promise<unknown> {
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) })
+export const VOICE_TURNS_URL = (): string => process.env.JARVIS_VOICE_TURNS_URL ?? 'http://127.0.0.1:8792/turns'
+
+/** One read of the voice service's /turns report; throws with a short reason (e.g. ECONNREFUSED) when it is down. */
+export async function fetchTurns(url: string, token: string, signal?: AbortSignal): Promise<unknown> {
+  if (!token) throw new Error('no voice service token on this server')
+  const timeout = AbortSignal.timeout(5000)
+  let res: Response
+  try {
+    res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+  } catch (err) {
+    const cause = (err as { cause?: { code?: string } }).cause?.code
+    throw new Error(cause ? `not reachable (${cause})` : `not reachable (${(err as Error).name === 'TimeoutError' ? 'no answer in 5 s' : (err as Error).message})`)
+  }
   if (!res.ok) throw new Error(`voice service answered ${res.status}`)
   return res.json()
 }
+const fetchLive = (url: string, token: string) => fetchTurns(url, token)
 
 export function registerVoiceTurnsTool(ctx: Context, host: VoiceTurnsHost = {}): void {
-  const url = host.url ?? process.env.JARVIS_VOICE_TURNS_URL ?? 'http://127.0.0.1:8792/turns'
+  const url = host.url ?? VOICE_TURNS_URL()
   const token = host.token ?? process.env.JARVIS_UPSTREAM_TOKEN ?? ''
   ctx.tools.register(defineTool({
     name: 'voice_turns',

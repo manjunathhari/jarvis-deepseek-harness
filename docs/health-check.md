@@ -6,7 +6,7 @@ One read-only tool for Dan. It checks the whole setup in parallel and answers wi
 health_check(scope?, timeout_s?)
 ```
 
-- `scope`: `all` (default), `pc`, `phone`, `room`, `alfred`, `jeeves`, `memory`, `helpers`, `web`, `video` or `relay`.
+- `scope`: `all` (default), `pc`, `phone`, `room`, `alfred`, `jeeves`, `memory`, `helpers`, `web`, `video`, `voice` or `relay`.
 - `timeout_s`: 1 to 10 seconds per check (default 5). A check that does not answer is a `fail`; the others are not held up.
 
 The reply starts with a summary (`Health: 1 fail, 2 warn, 14 ok, 3 skipped.`), then what is not ok (worst first), then what is ok, one line each: `[status] id: detail (ms)`. The tool itself always succeeds; problems are in the list. Details are one line, at most 160 characters, and anything that looks like a secret is shown as `(detail withheld)`. No headline text is printed. A device's own refusal text is passed on (cleaned).
@@ -19,6 +19,7 @@ The reply starts with a summary (`Health: 1 fail, 2 warn, 14 ok, 3 skipped.`), t
 | `pc.app`, `phone.app` | the app's own build from its `client.hello`: warn when it sends none (older than 10 Dec) or cannot show a window kind the server sends, naming the update; skipped when not connected or just connected |
 | `pc.folder`, `phone.folder` | a read-only listing of the Dan folder, with the entry count; the device's own refusal is passed on. Waits at most `timeout_s` (a little less, so the folder check reports the slow device); the listing is given the check's abort signal and stops at once on a timeout. Each device writes one "Health check" line per run in its `.dan-audit.log` (the only trace the tool leaves, besides flushing the activity log's buffer when reading reply speeds) |
 | `room.service` | the service's `/health`: feeds ok of total, weather present, YouTube key present (presence only, never the key), YouTube quota used of cap. Warn when no feed is ok or the quota is used up |
+| `voice.turns` | the voice service (GET /turns): up with the live detector, threshold, min pause, hold below and turns heard since it started; down = fail |
 | `room.headlines` | per scope (world, india, local): item count and age. An empty feed = fail; over 30 min or stale = warn |
 | `room.top` | by the top story's `method`: `gdelt` or `gdelt+gnews` = ok (wider index reachable; warn if the cached story is stale); `feeds` = warn (worked out from the room's own feeds). `gdeltOnly` is not used: it is also true when GDELT is up and Google News disagrees |
 | `room.channels` | channels from the service's cache (no quota): how many, which are live; warn if YouTube is off in the service |

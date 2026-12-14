@@ -82,13 +82,19 @@ class Service:
     speech_pool: ThreadPoolExecutor = field(default_factory=lambda: ThreadPoolExecutor(1, "speech"))
     started: float = field(default_factory=time.monotonic)
     turns: deque = field(default_factory=lambda: deque(maxlen=TURN_RECORDS))
+    started_at: int = field(default_factory=lambda: int(time.time() * 1000))
+    seq: int = 0                 # turn records since start (the relay's cursor)
+    heard_since_start: int = 0   # turns with words since start (noise not counted)
 
     def note_turn(self, event: dict[str, Any], end: dict[str, Any], device: str) -> None:
         """Keep a record of how a turn ended, for Dan's voice_turns tool. Numbers only: never
         the words that were heard."""
         ms = event.get("ms", {})
+        self.seq += 1
+        if event["type"] == "heard.final":
+            self.heard_since_start += 1
         self.turns.append({
-            "at": int(time.time() * 1000), "device": device,
+            "seq": self.seq, "at": int(time.time() * 1000), "device": device,
             "heard": event["type"] == "heard.final",
             "words": len(event.get("text", "").split()),
             "speechMs": ms.get("speech"), "quietMs": ms.get("quiet"),
@@ -99,7 +105,8 @@ class Service:
         h = self.hearing
         return {"detector": h.detector, "endOfTurnMs": h.end_of_turn_ms, "holdMs": h.hold_ms,
                 "turnThreshold": h.turn_threshold, "minPauseMs": h.sava_min_pause_ms,
-                "holdBelow": h.sava_hold_below, "turns": list(self.turns)}
+                "holdBelow": h.sava_hold_below, "startedAt": self.started_at,
+                "heardSinceStart": self.heard_since_start, "turns": list(self.turns)}
 
     def health(self) -> dict[str, Any]:
         return {"ok": True, "voice": self.speaker.default_voice, "hearing": self.models is not None}
