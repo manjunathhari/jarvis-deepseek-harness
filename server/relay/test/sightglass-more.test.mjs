@@ -179,6 +179,46 @@ test('the board answers sixteen kinds; each new one checks its parameters', () =
   for (const path of ['../x', '/etc/passwd', 'a/../b', '-c', 'a//b']) assert.equal(check('code', { op: 'files', path }).ok, false, path)
 })
 
+// ── J-34 (Jeeves, 14 Dec): refusals that help Dan correct himself, never echoing his input ──
+
+test('J-34: a leading-slash repository path is read as relative; system and escaping paths are still refused', () => {
+  assert.deepEqual(check('code', { op: 'read', path: '/server/relay/src/index.ts' }), { ok: true, params: { op: 'read', path: 'server/relay/src/index.ts', from: 1, to: 50 } })
+  assert.deepEqual(check('code', { op: 'files', path: '//docs' }), { ok: true, params: { op: 'files', path: 'docs' } })
+  // Dan's two refusals of 13 Dec (lines 154, 157): "." is the repository's top.
+  assert.deepEqual(check('code', { op: 'files', path: '.' }), { ok: true, params: { op: 'files' } })
+  assert.deepEqual(check('code', { op: 'grep', path: './', text: 'quality' }), { ok: true, params: { op: 'grep', text: 'quality' } })
+  assert.deepEqual(check('code', { op: 'read', path: './docs/a.md' }), { ok: true, params: { op: 'read', path: 'docs/a.md', from: 1, to: 50 } })
+  assert.match(check('code', { op: 'read', path: '.' }).refusal, /"code" read needs path/)
+  for (const path of ['./../x', 'a/./b', '../x']) assert.equal(check('code', { op: 'files', path }).ok, false, path)
+  for (const path of ['/etc/passwd', '/data/dsh/profiles/jarvis', '/home/dan/.ssh', '/../x', '/a/../../b', '/']) {
+    const r = check('code', { op: 'files', path })
+    assert.equal(r.ok, false, path)
+    assert.match(r.refusal, /like server\/relay\/src/)
+    assert.ok(!r.refusal.includes(path.slice(1) || '/x'), 'the path is not echoed')
+  }
+})
+
+test('J-34: a wrong config key gets its place and the nearest allowed keys, and is never repeated', () => {
+  const r = check('config', { keys: ['dsh.version', 'model.idd'] })
+  assert.equal(r.ok, false)
+  assert.equal(r.refusal, 'Refused: the 2nd key (nearest: model.id) is not on the config allowlist. Leave keys out to get them all.')
+  assert.ok(!r.refusal.includes('model.idd'))
+  // Nothing near: the full list, still without the key.
+  const far = check('config', { keys: ['OPENAI_API_KEY'] })
+  assert.match(far.refusal, /^Refused: the 1st key is not on the config allowlist\. The board can be asked for: dsh\.version/)
+  assert.ok(!far.refusal.includes('OPENAI'))
+})
+
+test('J-34: kinds, groups and scopes name their nearest; a parameter for another kind is named only if it is the tool\'s own', () => {
+  assert.match(check('helth', {}).refusal, /^Refused: that is not a kind the board answers\. Nearest: health\.$/)
+  assert.match(check('moon', {}).refusal, /^Refused: the board answers only these kinds: /)
+  assert.match(check('errors', { scope: 'all' }).refusal, /^Refused: "errors" takes only hours, limit \(scope is for other kinds\)\.$/)
+  const junk = check('errors', { 'rm -rf': 1 })
+  assert.equal(junk.refusal, 'Refused: "errors" takes only hours, limit.')
+  const logs = check('logs', { pattern: 'tools' })
+  assert.equal(logs.refusal, 'Refused: "logs" needs pattern: startup, plugin, tool or model. Nearest: tool.')
+})
+
 // ── A1: now ───────────────────────────────────────────────────────────────
 
 test('A1: "now" gives three sections with counts, "nothing" where empty; a card and a job both appear', async () => {

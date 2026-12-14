@@ -121,6 +121,61 @@ export const ALLOWED: Record<MoreKind, string[]> = {
   sessions: ['limit', 'session', 'text'],
   trace: ['item'],
 }
+/** Edit distance, for "nearest allowed" hints (short strings only). */
+function distance(a: string, b: string): number {
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i += 1) {
+    let diag = prev[0]!
+    prev[0] = i
+    for (let j = 1; j <= b.length; j += 1) {
+      const up = prev[j]!
+      prev[j] = Math.min(up + 1, prev[j - 1]! + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1))
+      diag = up
+    }
+  }
+  return prev[b.length]!
+}
+
+/**
+ * The allowed values nearest to what was given, at most `n`, for a refusal that helps Dan correct
+ * himself. The input itself is never echoed (a refusal may be shown on the page and kept in the
+ * audit, and the input could be anything): only allowlisted names come back. Empty when none is near.
+ */
+export function nearest(given: unknown, allowed: readonly string[], n = 3): string[] {
+  if (typeof given !== 'string') return []
+  const g = given.trim().toLowerCase().slice(0, 80)
+  if (g === '') return []
+  const scored = allowed.map(a => {
+    const x = a.toLowerCase()
+    const d = x.includes(g) || g.includes(x) ? 0 : distance(g, x)
+    return { a, d }
+  }).filter(({ a, d }) => d <= Math.max(2, Math.floor(a.length / 3)))
+  return scored.sort((x, y) => x.d - y.d || x.a.localeCompare(y.a)).slice(0, n).map(x => x.a)
+}
+
+/** " Nearest: a, b." or '' (for the end of a refusal). */
+export const nearText = (near: string[]) => (near.length === 0 ? '' : ` Nearest: ${near.join(', ')}.`)
+
+/**
+ * "." is the repository's top (no path) and "./x" is x. A code path that differs from a plain relative one only by leading slashes ("/server/relay/src")
+ * is read as that relative path, unless it starts at a system folder (/etc, /data, /home...); it still has to pass
+ * CODE_PATH (no "..", plain characters), so nothing outside the repository becomes reachable.
+ * Anything else is left as given (and refused when it is not plain).
+ */
+export function normalPath(path: unknown): unknown {
+  if (typeof path !== 'string') return path
+  // "." is the repository's top (13 Dec: refused twice in a row, then "src" worked): the same as no path.
+  // "./x" is x. Only a leading "./"; any other "." segment is still refused.
+  if (/^\.\/*$/.test(path)) return undefined
+  if (path.startsWith('./')) { const rel = path.replace(/^(\.\/+)+/, ''); return CODE_PATH.test(rel) ? rel : path }
+  if (!path.startsWith('/')) return path
+  const rel = path.replace(/^\/+/, '')
+  // "/etc/passwd" or "/data/dsh/..." is a path on the machine, not in the repository: not guessed at.
+  if (SYSTEM_ROOTS.has(rel.split('/')[0]!.toLowerCase())) return path
+  return CODE_PATH.test(rel) ? rel : path
+}
+const SYSTEM_ROOTS = new Set(['bin', 'boot', 'data', 'dev', 'etc', 'home', 'lib', 'lib64', 'media', 'mnt', 'opt', 'proc', 'root', 'run', 'sbin', 'srv', 'sys', 'tmp', 'usr', 'var', 'workspace', 'users', 'volumes'])
+
 /** A path inside the repository: relative, no "..", plain characters (the gate checks again). */
 export const CODE_PATH = /^(?!\/)(?!-)(?!.*(^|\/)\.{1,2}(\/|$))(?!.*\/\/)[A-Za-z0-9._\-/@+ ]{1,200}$/
 const SESSION_ID = /^sg_\d{8}-\d{4}_[0-9a-f]{6}$/
@@ -135,8 +190,10 @@ export function checkMore(kind: MoreKind, p: Record<string, unknown>): Checked {
       // Anything but a read is refused in one line, whatever else was asked.
       if (!(CODE_OPS as readonly string[]).includes(String(p.op ?? ''))) return refuse('the board only reads code (op files, grep or read); it never writes or runs anything.')
       const op = String(p.op)
-      const path = given(p.path) ? p.path : undefined
-      if (path !== undefined && (typeof path !== 'string' || !CODE_PATH.test(path))) return refuse('"code" path must be a plain relative path inside the repository.')
+      const path = given(p.path) ? normalPath(p.path) : undefined
+      if (path !== undefined && (typeof path !== 'string' || !CODE_PATH.test(path))) {
+        return refuse('"code" path must be a plain relative path inside the repository, like server/relay/src (no "..", no drive or home folder).')
+      }
       if (op === 'files') {
         if (given(p.text) || given(p.from) || given(p.to)) return refuse('"code" files takes only path (a folder to list, optional).')
         return { ok: true, params: { op, ...(path ? { path } : {}) } }
