@@ -729,6 +729,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dan-desk"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dan-files"
 version = "0.1.0"
 dependencies = [
@@ -1939,6 +1948,7 @@ name = "jarvis"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dan-desk",
  "dan-files",
  "futures-util",
  "serde",

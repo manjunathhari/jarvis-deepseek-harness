@@ -232,6 +232,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
     let approvals = approval.clone();
     let says_per_minute = config.says_per_minute;
     let device_name = device.to_string();
+    let is_phone = device_name.starts_with("phone");
     let to_brain = async move {
         let mut recent_says: std::collections::VecDeque<Instant> = Default::default();
         let mut recent_reports: std::collections::VecDeque<Instant> = Default::default();
@@ -280,6 +281,13 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                     }
                 }
                 ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::RemindersSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet | ClientFrame::TrayDo | ClientFrame::RailOpen | ClientFrame::NotifyAck | ClientFrame::ClientHello | ClientFrame::VoiceState => {}
+                ClientFrame::PcControl | ClientFrame::PcResult => {
+                    // Desktop control is the PC's own switch; a phone never sends it.
+                    if device_name.starts_with("phone") {
+                        let _ = refuse_tx.send(refusal("only the PC turns desktop control on or off")).await;
+                        continue;
+                    }
+                }
                 ClientFrame::ErrorsReport => {
                     let now = Instant::now();
                     while recent_reports.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {
@@ -301,6 +309,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
 
     // brain -> PC (plus the gate's own refusals)
     let to_pc = async move {
+        let mut recent_pc_calls: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
         loop {
             tokio::select! {
                 message = up_rx.next() => {
@@ -316,6 +325,21 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                         }
                         Ok(ServerFrame::ApprovalClosed { approval_id }) => {
                             approval.lock().await.closed(&approval_id);
+                        }
+                        Ok(ServerFrame::PcCall) if is_phone => {
+                            warn!("dropped a pc.call meant for a phone");
+                            continue;
+                        }
+                        Ok(ServerFrame::PcCall) => {
+                            let now = Instant::now();
+                            while recent_pc_calls.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {
+                                recent_pc_calls.pop_front();
+                            }
+                            if recent_pc_calls.len() >= frames::PC_CALLS_PER_MINUTE {
+                                warn!("dropped a pc.call: over the per-minute limit");
+                                continue;
+                            }
+                            recent_pc_calls.push_back(now);
                         }
                         Ok(ServerFrame::Other) => {}
                         Err(reason) => {

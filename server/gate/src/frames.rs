@@ -54,8 +54,22 @@ pub enum ClientFrame {
     ErrorsReport,
     NotifyAck,
     ClientHello,
+    PcControl,
+    PcResult,
     VoiceState,
 }
+
+/// The agent-desktop tools the brain may ask the PC to run (`pc.call`). The PC checks
+/// each again, with its arguments (app/dan-desk Guard); this list is the same.
+pub const PC_TOOLS: &[&str] = &[
+    "desktop_list_windows", "desktop_snapshot", "desktop_launch", "desktop_click", "desktop_expand", "desktop_collapse",
+    "desktop_toggle", "desktop_set_value", "desktop_type", "desktop_scroll",
+];
+/// Most `pc.call`s the brain may send one PC in a minute (a loop is a bug, not work). The relay
+/// stops at 100 and tells Dan the step was not sent; this is the wall behind it.
+pub const PC_CALLS_PER_MINUTE: usize = 120;
+/// Longest answer text from the PC (`pc.result`), inside the 64 KB frame.
+const MAX_PC_TEXT: usize = 60 * 1024;
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
 const JEEVES_TOPICS: &[&str] = &["models", "harness", "voice", "memory", "safety"];
@@ -453,6 +467,54 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             only_keys(obj, &["v", "type", "at"])?;
             Ok(ClientFrame::Ping)
         }
+        // The PC app turned agent-desktop on (with its version) or off (with why)
+        // (docs/pc-control.md). Only the PC may send it (main.rs refuses it from a phone).
+        "pc.control" => {
+            only_keys(obj, &["v", "type", "on", "version", "reason"])?;
+            match obj.get("on").and_then(Value::as_bool) {
+                Some(false) => {
+                    if let Some(r) = obj.get("reason") {
+                        if !r.as_str().is_some_and(|s| s.len() <= 200) {
+                            return Err("reason must be a short string".into());
+                        }
+                    }
+                }
+                Some(true) => {
+                    let version = obj.get("version").and_then(Value::as_str).unwrap_or_default();
+                    if version.is_empty() || version.len() > 31 || !version.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)) {
+                        return Err("pc.control version is not a version".into());
+                    }
+                    if obj.contains_key("reason") {
+                        return Err("pc.control on carries no reason".into());
+                    }
+                }
+                None => return Err("on must be true or false".into()),
+            }
+            Ok(ClientFrame::PcControl)
+        }
+        // The answer to one `pc.call`: agent-desktop's answer as the PC trimmed it, or why not.
+        "pc.result" => {
+            only_keys(obj, &["v", "type", "requestId", "ok", "error", "text"])?;
+            id(obj, "requestId")?;
+            let Some(ok) = obj.get("ok").and_then(Value::as_bool) else {
+                return Err("ok must be true or false".into());
+            };
+            // A failure says why and carries no answer; a success carries no error.
+            if ok == obj.contains_key("error") || (!ok && obj.contains_key("text")) {
+                return Err("ok:false needs an error and no text; ok:true has no error".into());
+            }
+            if let Some(e) = obj.get("error") {
+                if !e.as_str().is_some_and(|s| s.len() <= 500) {
+                    return Err("error must be a short string".into());
+                }
+            }
+            if let Some(t) = obj.get("text") {
+                if !t.as_str().is_some_and(|s| s.len() <= MAX_PC_TEXT) {
+                    return Err("text must be a string under 60 KB".into());
+                }
+            }
+            Ok(ClientFrame::PcResult)
+        }
         // Stop one of Dan's helpers (or all) from its badge on the orb.
         "helper.cancel" => {
             only_keys(obj, &["v", "type", "helperId"])?;
@@ -765,6 +827,8 @@ fn check_work_view(v: &Value) -> Result<(), String> {
 pub enum ServerFrame {
     ApprovalRequest { approval_id: String, expires_at_ms: u64 },
     ApprovalClosed { approval_id: String },
+    /// One step for agent-desktop on the PC: never sent to a phone (main.rs).
+    PcCall,
     Other,
 }
 
@@ -816,7 +880,7 @@ fn check_error_entries(obj: &Map<String, Value>) -> Result<(), String> {
 
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
-    "window.open", "window.update", "window.close", "desk.command", "fs.command", "busy", "error", "pong", "settings",
+    "window.open", "window.update", "window.close", "desk.command", "fs.command", "pc.call", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
     "rail", "rail.opened", "actions", "voice.listen",
 ];
@@ -1122,6 +1186,17 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             approval_id: id(obj, "approvalId")?,
             expires_at_ms: obj.get("expiresAt").and_then(Value::as_u64).ok_or("approval.request needs expiresAt")?,
             })
+        }
+        "pc.call" => {
+            only_keys(obj, &["v", "type", "requestId", "tool", "args"])?;
+            id(obj, "requestId")?;
+            if !obj.get("tool").and_then(Value::as_str).is_some_and(|t| PC_TOOLS.contains(&t)) {
+                return Err("pc.call tool is not allowed".into());
+            }
+            if !obj.get("args").is_some_and(Value::is_object) {
+                return Err("pc.call args must be an object".into());
+            }
+            Ok(ServerFrame::PcCall)
         }
         "fs.command" => {
             only_keys(obj, &["v", "type", "requestId", "op", "args", "approvalId", "actor"])?;
@@ -1544,6 +1619,50 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"fs.command","requestId":"f1","op":"list","args":{},"actor":7}"#).is_err());
         assert_eq!(check_client(r#"{"v":1,"type":"fs.result","requestId":"f1","ok":true,"data":{"entries":[]}}"#), Ok(ClientFrame::FsResult));
         assert!(check_client(r#"{"v":1,"type":"fs.result","requestId":"f1","ok":true,"data":[1]}"#).is_err());
+    }
+
+    #[test]
+    fn pc_control_frames_are_checked() {
+        let on = r#"{"v":1,"type":"pc.control","on":true,"version":"1.4.1"}"#;
+        assert_eq!(check_client(on), Ok(ClientFrame::PcControl));
+        assert_eq!(check_client(r#"{"v":1,"type":"pc.control","on":false,"reason":"switched off"}"#), Ok(ClientFrame::PcControl));
+        for bad in [
+            on.replace("1.4.1", "<b>"),
+            on.replace("1.4.1", ""),
+            on.replace(r#""on":true"#, r#""on":"yes""#),
+            on.replace(r#""version""#, r#""url":"http://100.1.1.1:1/mcp","version""#),
+            on.replace(r#""version""#, r#""key":"aa","version""#),
+            on.replace(r#""version""#, r#""reason":"x","version""#),
+        ] {
+            assert!(check_client(&bad).is_err(), "{bad}");
+        }
+        assert!(check_client(&format!(r#"{{"v":1,"type":"pc.control","on":false,"reason":"{}"}}"#, "x".repeat(201))).is_err());
+        // pc.result: a short error or the trimmed text, nothing else.
+        assert_eq!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":true,"text":"{\"ok\":true}"}"#), Ok(ClientFrame::PcResult));
+        assert_eq!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":false,"error":"refused on the PC"}"#), Ok(ClientFrame::PcResult));
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":true,"data":{}}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":"yes"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":true,"text":7}"#).is_err());
+        // A failure can't pass as an answer, and a success can't hide an error.
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":false}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":false,"error":"x","text":"{\"ok\":true}"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"pc.result","requestId":"p1","ok":true,"error":"x"}"#).is_err());
+        // close_app and the other dropped tools are gone.
+        for gone in ["desktop_close_app", "desktop_double_click", "desktop_check", "desktop_uncheck", "desktop_clear", "desktop_version"] {
+            assert!(check_server(&format!(r#"{{"v":1,"type":"pc.call","requestId":"p1","tool":"{gone}","args":{{}}}}"#)).is_err(), "{gone}");
+        }
+        // pc.call: only the listed tools, args an object.
+        assert_eq!(check_server(r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_snapshot","args":{"window_id":"w-1"}}"#), Ok(ServerFrame::PcCall));
+        for bad in [
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_clipboard_get","args":{}}"#,
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_press","args":{"combo":"win+r"}}"#,
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_sandbox_exec","args":{}}"#,
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_launch","args":"notepad"}"#,
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_launch"}"#,
+            r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_launch","args":{},"headed":true}"#,
+        ] {
+            assert!(check_server(bad).is_err(), "{bad}");
+        }
         let card = r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"fs_write","reason":"r","expiresAt":5,"action":{"op":"write","path":"a.md","content":"x"}}"#;
         assert_eq!(check_server(card), Ok(ServerFrame::ApprovalRequest { approval_id: "a1".into(), expires_at_ms: 5 }));
         assert!(check_server(r#"{"v":1,"type":"approval.request","approvalId":"a1","toolName":"t","reason":"r","expiresAt":5,"action":{"op":"list","path":"."}}"#).is_err());

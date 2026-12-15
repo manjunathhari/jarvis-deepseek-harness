@@ -15,6 +15,8 @@ mod files;
 mod link_rules;
 #[cfg(desktop)]
 mod orb;
+#[cfg(desktop)]
+mod pc_control;
 #[cfg(mobile)]
 mod phone;
 mod place;
@@ -908,6 +910,12 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             tauri::async_runtime::spawn(async move { handle_desk_command(&app2, &frame).await });
             return;
         }
+        #[cfg(desktop)]
+        "pc.call" => {
+            // One step of Dan's on this PC: checked by dan_desk::Guard, run by agent-desktop (pc_control.rs).
+            pc_control::on_call(app, &frame);
+            return;
+        }
         "fs.command" => {
             // Dan's folder: checked and run on this device, PC or phone (files.rs and the dan-files crate).
             files::on_command(app, frame);
@@ -926,6 +934,9 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             set_status(app, "online");
             send_frame(app, hello_frame(option_env!("DAN_BUILD"), option_env!("DAN_COMMIT"), cfg!(desktop)));
             errlog::link_up(app);
+            // Desktop control that is on: the brain is told again (pc_control.rs).
+            #[cfg(desktop)]
+            pc_control::on_link_ready(app);
         }
         "errors.ack" => { errlog::on_ack(app, &frame); return }
         "rail" => {
@@ -1094,6 +1105,9 @@ async fn link_loop(app: AppHandle) {
                 }
             }
         }
+        // Nothing PC control showed before the drop counts after it (pc_control.rs).
+        #[cfg(desktop)]
+        pc_control::on_link_down(&app);
         errlog::link_down(&app, why.as_deref());
         // Kept once per refusal, not on every retry; sent when a new token gets through.
         if status == "refused" && !was_refused {
@@ -1215,6 +1229,7 @@ fn run_desktop() {
         .manage(orb::Orb::default())
         .manage(voice::Voice::default())
         .manage(files::FilesState::default())
+        .manage(pc_control::PcState::default())
         .on_menu_event(orb::on_menu)
         .setup(|app| {
             let handle = app.handle().clone();

@@ -22,6 +22,7 @@ jobs:
           workspaces: |
             app/src-tauri
             app/dan-files
+            app/dan-desk
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -40,12 +41,20 @@ jobs:
         run: sh app/work-wasm/build.sh
       - name: Install the Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
+      - name: Fetch the pinned agent-desktop (npm tarball SHA-512, then the exe's SHA-256; the installer bundles it, so it comes before any app build)
+        run: python -I app/dan-desk/fetch_agent_desktop.py app/dan-desk/bin/agent-desktop.exe
       - name: Window geometry tests
         run: cargo test --lib
         working-directory: app/src-tauri
       - name: Dan's folder tests (path guard, approvals, Recycle Bin, audit log)
         run: cargo test --locked
         working-directory: app/dan-files
+      - name: PC control tests (the PC-side wall around agent-desktop - tools, arguments, hidden apps, refs)
+        run: cargo test --locked
+        working-directory: app/dan-desk
+      - name: PC control smoke (the real agent-desktop behind the real guard - refusals, hidden apps, Notepad typing)
+        run: cargo run --locked --example smoke -- bin/agent-desktop.exe
+        working-directory: app/dan-desk
       - name: Build the installer
         run: cargo tauri build
         working-directory: app/src-tauri

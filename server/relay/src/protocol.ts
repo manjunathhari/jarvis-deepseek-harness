@@ -38,6 +38,10 @@ export type ClientFrame =
   | { v: 1; type: 'rail.open'; panel: RailOpenPanel }
   /** Errors the device kept (a crash, a page error, a refused link), sent when the link is up (docs/errors.md). */
   | { v: 1; type: 'errors.report'; entries: DeviceError[] }
+  /** The PC app turned agent-desktop on (with its version) or off (docs/pc-control.md). */
+  | { v: 1; type: 'pc.control'; on: boolean; version?: string; reason?: string }
+  /** The PC's answer to one pc.call: agent-desktop's answer as the PC trimmed it, or why not. */
+  | { v: 1; type: 'pc.result'; requestId: string; ok: boolean; error?: string; text?: string }
   /** The device's listening changed (asleep or awake, docs/voice-sleep.md), or it answers a voice.listen (requestId). */
   | ({ v: 1; type: 'voice.state' } & ListenReport)
   | RoomEventFrame
@@ -274,6 +278,8 @@ export type ServerFrame =
   | { v: 1; type: 'desk.command'; requestId: string; op: DeskOp; args: Record<string, unknown> }
   /** actor: set when a helper sent it ("Helper h1 (files)"), for the PC's audit log. */
   | { v: 1; type: 'fs.command'; requestId: string; op: FsOp; args: Record<string, unknown>; approvalId?: string; actor?: string }
+  /** One step for agent-desktop on the PC (pc-control.ts); the PC's guard checks it again. */
+  | { v: 1; type: 'pc.call'; requestId: string; tool: string; args: Record<string, unknown> }
   /** Dan's helpers for the orb's badges: the ones working, and those that finished in the last minute. */
   | { v: 1; type: 'helpers'; helpers: HelperBadge[] }
   /** Answer to history.get: lines in order; reset when the device's afterSeq was unknown here. */
@@ -421,6 +427,21 @@ export function parseClientFrame(raw: string): ClientFrame {
     }
     case 'ping':
       return { v: 1, type: 'ping', ...(typeof f.at === 'number' ? { at: f.at } : {}) }
+    case 'pc.control': {
+      if (typeof f.on !== 'boolean') throw new Error('invalid pc.control')
+      if (!f.on) return { v: 1, type: 'pc.control', on: false, ...(typeof f.reason === 'string' ? { reason: f.reason.slice(0, 200) } : {}) }
+      if (typeof f.version !== 'string' || !/^[0-9][0-9A-Za-z.+-]{0,30}$/.test(f.version)) throw new Error('invalid pc.control')
+      return { v: 1, type: 'pc.control', on: true, version: f.version }
+    }
+    case 'pc.result': {
+      if (!str(f.requestId) || typeof f.ok !== 'boolean') throw new Error('invalid pc.result')
+      if (f.text !== undefined && typeof f.text !== 'string') throw new Error('invalid pc.result')
+      return {
+        v: 1, type: 'pc.result', requestId: f.requestId, ok: f.ok,
+        ...(typeof f.error === 'string' ? { error: f.error.slice(0, 500) } : {}),
+        ...(typeof f.text === 'string' ? { text: f.text.slice(0, 64 * 1024) } : {}),
+      }
+    }
     case 'helper.cancel':
       if (typeof f.helperId !== 'string' || !/^(h\d{1,6}|all)$/.test(f.helperId)) throw new Error('invalid helper.cancel')
       return { v: 1, type: 'helper.cancel', helperId: f.helperId }

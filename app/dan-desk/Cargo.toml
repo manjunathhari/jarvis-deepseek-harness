@@ -1,0 +1,15 @@
+[package]
+name = "dan-desk"
+version = "0.1.0"
+description = "Dan's hands on the PC: the PC-side wall around agent-desktop (pinned 1.4.1), tested anywhere"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+
+# Windows only: which file a process runs from (trusted folders), and a job object so
+# agent-desktop dies with the app.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security"] }

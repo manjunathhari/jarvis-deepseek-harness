@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../dan-desk/bin/agent-desktop.exe": "agent-desktop.exe"
+    }
+  }
+}
