@@ -359,7 +359,35 @@ function inOpenMenu(pool: readonly Found[], all: readonly { window: PcWindow }[]
   return small.length === 1 && windows.size === 1 && pool.length - small.length >= 1 ? small[0] : undefined
 }
 
-export function findElement(views: readonly { window: PcWindow; snap: PcSnapshot }[], name: string, role?: string): FindResult {
+/** Can text be put in this element (a field or a combo box, or one that offers SetValue/TypeText)? */
+export function isEditable(el: PcElement): boolean {
+  return /^(edit|text ?field|text ?box|combo ?box|document)$/i.test(el.role) || el.actions.some(a => /^(setvalue|typetext)$/i.test(a))
+}
+
+/**
+ * Several fields by one name in one window, each inside the one before (a Save As box's
+ * "File name:" combo box and the edit inside it): the innermost, the one that takes the text.
+ * Anything else (two fields side by side) stays a tie.
+ */
+function innermost(pool: readonly Found[]): Found | undefined {
+  if (new Set(pool.map(f => f.window.id)).size !== 1) return undefined
+  const els = pool[0]!.snap.elements
+  const at = pool.map(f => els.indexOf(f.el)).sort((a, b) => a - b)
+  if (at.some(i => i < 0)) return undefined
+  for (let k = 1; k < at.length; k++) {
+    const parent = els[at[k - 1]!]!
+    // Everything between the two is deeper than the outer one: the inner one sits inside it.
+    if (!els.slice(at[k - 1]! + 1, at[k]! + 1).every(e => e.depth > parent.depth)) return undefined
+  }
+  const last = els[at.at(-1)!]!
+  return pool.find(f => f.el === last)
+}
+
+/**
+ * Find an element by name (see below). `kind` 'type' keeps only fields that take text, and
+ * when the same name is both in a dialog and behind it, the dialog's (the one in front) wins.
+ */
+export function findElement(views: readonly { window: PcWindow; snap: PcSnapshot }[], name: string, role?: string, kind?: 'click' | 'type', dialogs?: ReadonlySet<string>): FindResult {
   const want = name.trim().toLowerCase()
   if (want === '') return { ok: false, reason: 'no element name given' }
   const all: Found[] = views.flatMap(v => v.snap.elements.filter(e => e.ref !== undefined).map(el => ({ el, window: v.window, snap: v.snap })))
@@ -369,6 +397,16 @@ export function findElement(views: readonly { window: PcWindow; snap: PcSnapshot
   const enabled = pool.filter(f => !f.el.states.includes('disabled'))
   if (enabled.length > 0) pool = enabled
   if (pool.length === 1) return { ok: true, found: pool[0]! }
+  if (kind === 'type' && pool.length > 1) {
+    const fields = pool.filter(f => isEditable(f.el))
+    if (fields.length > 0) pool = fields
+    // The dialog in front: when the matches lie in exactly one dialog and in windows that are not dialogs.
+    const inDialog = pool.filter(f => dialogs?.has(f.window.id))
+    if (inDialog.length > 0 && inDialog.length < pool.length && new Set(inDialog.map(f => f.window.id)).size === 1) pool = inDialog
+    if (pool.length === 1) return { ok: true, found: pool[0]! }
+    const inner = innermost(pool)
+    if (inner !== undefined) return { ok: true, found: inner }
+  }
   const shown = pool.length > 1 ? inOpenMenu(pool, views) : undefined
   if (shown !== undefined) return { ok: true, found: shown }
   if (pool.length === 0) return { ok: false, reason: `no element called "${name}" is in ${views.map(v => v.window.title || v.window.process).join(' or ') || 'the session\'s windows'}` }

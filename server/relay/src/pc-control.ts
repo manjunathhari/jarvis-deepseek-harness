@@ -286,14 +286,14 @@ export class PcHands {
   }
 
   /** Resolve a name on fresh snapshots of the session's windows. */
-  private async target(s: Session, name: string, role: string | undefined, signal?: AbortSignal): Promise<{ found?: Found; dialogs?: Set<string>; fail?: PcAnswer }> {
+  private async target(s: Session, name: string, role: string | undefined, signal?: AbortSignal, kind?: 'click' | 'type'): Promise<{ found?: Found; dialogs?: Set<string>; fail?: PcAnswer }> {
     const v = await this.views(s.apps, signal)
     if (v.fail !== undefined) return { fail: v.fail }
     if (v.views!.length === 0) {
       const why = v.unread!.length > 0 ? `Not done: ${v.unread!.join('; ')}.` : `None of ${s.apps.map(a => a.name).join(', ')} is open. Use pc_open first.`
       return { fail: { ok: false, message: why } }
     }
-    const r = findElement(v.views!, name, role)
+    const r = findElement(v.views!, name, role, kind, v.dialogs)
     if (!r.ok) return { fail: { ok: false, message: `Not done: ${r.reason}.` } }
     return { found: r.found, dialogs: v.dialogs! }
   }
@@ -354,7 +354,7 @@ export class PcHands {
     if (!('apps' in s)) return s
     if (text.length > MAX_TEXT) return { ok: false, message: `That is ${text.length} characters; type at most ${MAX_TEXT} at a time.` }
     const t0 = this.deps.now()
-    const { found, dialogs, fail } = await this.target(s, field, undefined, signal)
+    const { found, dialogs, fail } = await this.target(s, field, undefined, signal, 'type')
     if (fail !== undefined) return fail
     const f = found!
     const hidden = isPassword(f.el)

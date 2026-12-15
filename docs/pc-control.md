@@ -156,6 +156,12 @@ whatever folder the box is showing. With the Dan folder paused or unavailable, n
 The card says "set the file name ... it goes in the Dan folder", never the name. Clicking
 Save or Open in the box still asks.
 
+**Typing picks the field (Jeeves J-37):** a Save As box can show four controls called
+"File name:" (a label, a combo box, the edit inside it, a column header). For `pc_type` only
+fields that take text count. When the same name is in one dialog and in a window behind it,
+the dialog's wins. When the fields sit one inside the other, the innermost one is used. Two
+fields side by side with one name are still refused, with the choices listed.
+
 **Cards go to the PC orb only** (like file cards): never mirrored to the phone, and a
 spoken yes counts only when said at the PC. With no PC connected the card is cancelled.
 

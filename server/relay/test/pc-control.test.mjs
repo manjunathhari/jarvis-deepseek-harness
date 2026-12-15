@@ -328,3 +328,31 @@ test('a Save As file name is a bare name, set whole, and the card says it goes i
   assert.equal(set.args.value, 'note.txt', 'the relay sends the bare name; the PC puts the Dan folder in front')
   assert.ok(!r.audit.some(l => JSON.stringify(l).includes('note.txt')), 'the audit has no name')
 })
+
+test('four "File name:" controls in a Save As box: Dan types into the edit inside the combo box', async () => {
+  const dialogEls = s => [
+    { d: 0, role: 'text', name: 'File name:', ref: `@${s}:e3`, actions: [] },
+    { d: 0, role: 'combobox', name: 'File name:', ref: `@${s}:e4`, actions: ['Expand', 'SetValue'], value: '*.txt' },
+    { d: 1, role: 'edit', name: 'File name:', ref: `@${s}:e5`, actions: ['SetValue', 'TypeText'], value: '*.txt' },
+    { d: 0, role: 'button', name: 'File name:', ref: `@${s}:e6`, actions: ['Click'] },
+    { d: 0, role: 'button', name: 'Save', ref: `@${s}:e9`, actions: ['Click'] },
+  ]
+  const r = rig({
+    windows: [{ id: 'w-1', app: 'notepad.exe', title: '*Untitled - Notepad', width: 768, height: 519 }, { id: 'w-3', app: 'notepad.exe', title: 'Save as', width: 900, height: 600 }],
+    elements: { 'w-3': dialogEls },
+  })
+  await session(r)
+  const out = await r.hands.type('File name:', 'note.txt', false, r.ask)
+  assert.equal(out.ok, true, out.message)
+  const set = r.calls.filter(c => c.tool === 'desktop_set_value').at(-1)
+  assert.match(set.args.ref_id, /:e5$/, 'the edit inside the combo box')
+  // Two separate boxes by one name, side by side, stay a tie: Dan is asked to be exact.
+  const r2 = rig({
+    windows: [{ id: 'w-3', app: 'notepad.exe', title: 'Save as', width: 900, height: 600 }],
+    elements: { 'w-3': s => [{ d: 1, role: 'edit', name: 'Name', ref: `@${s}:e1`, actions: ['SetValue'] }, { d: 1, role: 'edit', name: 'Name', ref: `@${s}:e2`, actions: ['SetValue'] }] },
+  })
+  await session(r2)
+  const tie = await r2.hands.type('Name', 'x', false, r2.ask)
+  assert.equal(tie.ok, false)
+  assert.match(tie.message, /more than one/)
+})
