@@ -12,6 +12,7 @@ quick-access panel buttons"). The tray on the left is untouched and the two neve
 | Jeeves (`#9b8cd0`) | The latest brief (the `jeeves_brief` artefact), plus a line "N ideas wait on your yes or no" | `rail.open {panel: jeeves}` → the tray's `showOnDevice` for the brief's artefact → `rail.opened` |
 | Board (`#68b3b0`) | Sightglass's address with Copy, and "Only you can open the board ... Dan cannot open it." | Nothing is sent. The address comes from the `rail` frame (the page's live address), never from the client. The rail never opens it and never says whether it is open. With no address it says only that the page is not being served (or that the address has not arrived yet). "Dan cannot open it" rests on his browser refusing private and tailnet addresses (`browse-policy.ts`: `.ts.net` and CGNAT are off limits), not on this rail. |
 | Errors (`#d1736a`) | The existing Errors panel, read-only, in the browser | The app opens the address it kept from the `rail` frame (`rail_open errors`), like the admin screen; on the phone only a `*.ts.net` address |
+| Admin (`#38BDF8`, shield) | The admin monitor's job card: the run an Admin Queue wake started | The rail's own sheet; Open answer = `rail_open admin`, Open the admin chat = `open_admin`. See [admin-monitor.md](admin-monitor.md) |
 
 One list (`REGISTRY` in `app/ui/rail.js`) holds `{id, name, icon, accent, opener, badge}`: a
 fifth button is one more entry. No placeholder slots. The rail scrolls if it ever runs out of room.

@@ -526,14 +526,15 @@ fn is_rail_url(url: &str) -> bool {
         && url.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b))
 }
 
-/// The quick-access rail (docs/quick-rail.md): Morning Room and Jeeves ask the server to open
+/// The quick-access rail (docs/quick-rail.md): Morning Room, Jeeves and the admin's answer ask the server to open
 /// what already exists on this device (answered by `rail.opened`); Errors opens the Errors
 /// panel's address in the browser, the address the server last sent, never one from the page.
 /// There is no Board here: the board is only ever opened by the user, from its address.
 #[tauri::command]
 fn rail_open(app: AppHandle, panel: String) -> Result<(), String> {
     match panel.as_str() {
-        "morning" | "jeeves" => {
+        // admin: the admin job's answer file, opened by the server as an artefact here.
+        "morning" | "jeeves" | "admin" => {
             if !send_frame(&app, json!({ "v": 1, "type": "rail.open", "panel": panel })) {
                 return Err("I can't reach the server right now.".into());
             }

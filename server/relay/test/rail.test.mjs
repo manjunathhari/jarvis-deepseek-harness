@@ -107,3 +107,17 @@ test('the book lists classes first seen in the last 14 days, newest first', () =
   assert.equal(keys[1], b.find({ kind: 'panic', words: 'first' })[0].key)
   assert.equal(b.newClassKeys(14, 1).length, 1)
 })
+
+test('the admin job rides on the rail frame, and a tap on Open answer opens it', async () => {
+  const job = { id: 'aj-mj3k-1', state: 'answered', title: 'Wake test', files: ['2026-12-15-wake-test.md'], wokenAt: 1, startedAt: 2, endedAt: 3, steps: 14, lastTool: 'documents_find', answer: 'a.md' }
+  const f = railFrame(sources({ admin: () => ({ job, waiting: 2 }) }))
+  assert.deepEqual(f.admin, { id: 'aj-mj3k-1', state: 'answered', title: 'Wake test', wokenAt: 1, startedAt: 2, endedAt: 3, steps: 14, lastTool: 'documents_find', answer: 'a.md', waiting: 2 })
+  assert.equal('files' in f.admin, false, 'request file names stay on the server')
+  assert.equal(railFrame(sources({ admin: () => ({ waiting: 0 }) })).admin, undefined)
+  assert.equal(railFrame(sources({ admin: () => { throw new Error('x') } })).admin, undefined)
+  assert.deepEqual(parseClientFrame('{"v":1,"type":"rail.open","panel":"admin"}'), { v: 1, type: 'rail.open', panel: 'admin' })
+  const host = { openRoom: async () => ({ ok: false }), showArtifact: async () => undefined, jeeves: () => undefined }
+  assert.deepEqual(await railOpen('admin', host), { v: 1, type: 'rail.opened', panel: 'admin', ok: false, message: 'The admin monitor is off on this server.' })
+  assert.deepEqual(await railOpen('admin', { ...host, adminAnswer: async () => ({ windowId: 'w-ans1' }) }), { v: 1, type: 'rail.opened', panel: 'admin', ok: true, windowId: 'w-ans1' })
+  assert.deepEqual(await railOpen('admin', { ...host, adminAnswer: async () => ({ message: 'The admin has not written an answer yet.' }) }), { v: 1, type: 'rail.opened', panel: 'admin', ok: false, message: 'The admin has not written an answer yet.' })
+})

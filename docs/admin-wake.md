@@ -94,3 +94,7 @@ wakes arriving. Then pause it from the Automation tasks page (or with `schedule_
   - a second approval within 60 s was retried and admitted;
   - the index and Admin writes were ignored;
   - an approval made while DSH was stopped woke the admin once at the next start.
+
+## Seeing the run
+
+The admin monitor ([admin-monitor.md](admin-monitor.md)) follows the run a wake starts and shows it on the apps' rail.

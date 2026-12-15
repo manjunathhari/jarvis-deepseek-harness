@@ -402,7 +402,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         // The board and the Errors panel are never opened by the server, so they are not here.
         "rail.open" => {
             only_keys(obj, &["v", "type", "panel"])?;
-            obj.get("panel").and_then(Value::as_str).filter(|p| RAIL_OPEN_PANELS.contains(p)).ok_or("rail.open panel must be morning or jeeves")?;
+            obj.get("panel").and_then(Value::as_str).filter(|p| RAIL_OPEN_PANELS.contains(p)).ok_or("rail.open panel must be morning, jeeves or admin")?;
             Ok(ClientFrame::RailOpen)
         }
         // Errors the device kept (a crash, a failed page, a lost link), sent when the link is up.
@@ -766,7 +766,7 @@ fn check_notify(obj: &Map<String, Value>) -> Result<(), String> {
         }
     }
     let kind = obj.get("kind").and_then(Value::as_str).ok_or("notify needs a kind")?;
-    if !["approval", "alfred", "jeeves", "helper", "error", "council"].contains(&kind) {
+    if !["approval", "alfred", "jeeves", "helper", "error", "council", "admin"].contains(&kind) {
         return Err("notify kind is not allowed".into());
     }
     if !obj.get("title").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty() && t.chars().count() <= 60) {
@@ -958,7 +958,8 @@ fn check_voice_listen(obj: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-const RAIL_OPEN_PANELS: &[&str] = &["morning", "jeeves"];
+const RAIL_OPEN_PANELS: &[&str] = &["morning", "jeeves", "admin"];
+const ADMIN_STATES: &[&str] = &["woken", "working", "answered", "failed"];
 const MAX_RAIL_CLASSES: usize = 99;
 const MAX_RAIL_ADDRESS: usize = 512;
 
@@ -971,9 +972,53 @@ fn rail_address(v: Option<&Value>) -> bool {
     })
 }
 
-/// The rail (`rail`): two addresses, class keys and a count. Never content.
+/// Plain short text: no control characters, at most `max` characters.
+fn short_text(v: Option<&Value>, max: usize) -> bool {
+    v.and_then(Value::as_str).is_some_and(|t| !t.is_empty() && t.chars().count() <= max && !t.chars().any(char::is_control))
+}
+
+/// The admin monitor's job on the rail (docs/admin-monitor.md): names, times and counts only.
+fn check_rail_admin(a: &Value) -> Result<(), String> {
+    let a = a.as_object().ok_or("rail admin must be an object")?;
+    only_keys(a, &["id", "state", "title", "wokenAt", "startedAt", "endedAt", "steps", "lastTool", "answer", "reason", "waiting"])?;
+    if !a.get("id").and_then(Value::as_str).is_some_and(|i| i.len() <= 64 && i.starts_with("aj-") && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+        return Err("rail admin id is not a job id".into());
+    }
+    if !a.get("state").and_then(Value::as_str).is_some_and(|s| ADMIN_STATES.contains(&s)) {
+        return Err("rail admin state is not known".into());
+    }
+    if !short_text(a.get("title"), 80) {
+        return Err("rail admin title must be short text".into());
+    }
+    if !a.get("wokenAt").is_some_and(|t| t.as_u64().is_some()) {
+        return Err("rail admin wokenAt must be a time in ms".into());
+    }
+    for key in ["startedAt", "endedAt"] {
+        if a.get(key).is_some_and(|t| t.as_u64().is_none()) {
+            return Err(format!("rail admin {key} must be a time in ms"));
+        }
+    }
+    if !a.get("steps").and_then(Value::as_u64).is_some_and(|n| n <= 9999) || !a.get("waiting").and_then(Value::as_u64).is_some_and(|n| n <= 99) {
+        return Err("rail admin needs steps (0-9999) and waiting (0-99)".into());
+    }
+    if a.get("lastTool").is_some_and(|t| !t.as_str().is_some_and(|t| !t.is_empty() && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)))) {
+        return Err("rail admin lastTool is not a tool name".into());
+    }
+    if a.get("answer").is_some_and(|f| !short_text(Some(f), 160) || f.as_str().is_some_and(|f| f.contains('/') || f.contains('\\') || f.starts_with('.'))) {
+        return Err("rail admin answer must be a file name".into());
+    }
+    if a.get("reason").is_some_and(|r| !short_text(Some(r), 200)) {
+        return Err("rail admin reason must be short text".into());
+    }
+    Ok(())
+}
+
+/// The rail (`rail`): two addresses, class keys, a count and the admin job. Never content.
 fn check_rail(obj: &Map<String, Value>) -> Result<(), String> {
-    only_keys(obj, &["v", "type", "board", "errors", "errorClasses", "jeeves"])?;
+    only_keys(obj, &["v", "type", "board", "errors", "errorClasses", "jeeves", "admin"])?;
+    if let Some(a) = obj.get("admin") {
+        check_rail_admin(a)?;
+    }
     for key in ["board", "errors"] {
         if obj.contains_key(key) && !rail_address(obj.get(key)) {
             return Err(format!("rail {key} must be an http(s) address"));
@@ -996,7 +1041,7 @@ fn check_rail(obj: &Map<String, Value>) -> Result<(), String> {
 /// The answer to a rail.open: which window it opened, or a short reason.
 fn check_rail_opened(obj: &Map<String, Value>) -> Result<(), String> {
     only_keys(obj, &["v", "type", "panel", "ok", "windowId", "message"])?;
-    obj.get("panel").and_then(Value::as_str).filter(|p| RAIL_OPEN_PANELS.contains(p)).ok_or("rail.opened panel must be morning or jeeves")?;
+    obj.get("panel").and_then(Value::as_str).filter(|p| RAIL_OPEN_PANELS.contains(p)).ok_or("rail.opened panel must be morning, jeeves or admin")?;
     if !obj.get("ok").is_some_and(Value::is_boolean) {
         return Err("rail.opened needs ok".into());
     }
@@ -2112,6 +2157,7 @@ mod tests {
         assert_eq!(check_client(r#"{"v":1,"type":"rail.open","panel":"morning"}"#), Ok(ClientFrame::RailOpen));
         assert_eq!(check_client(r#"{"v":1,"type":"rail.open","panel":"jeeves"}"#), Ok(ClientFrame::RailOpen));
         // The board and the Errors panel are never opened by the server.
+        assert_eq!(check_client(r#"{"v":1,"type":"rail.open","panel":"admin"}"#), Ok(ClientFrame::RailOpen));
         assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"board"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"errors"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"morning","url":"https://x"}"#).is_err());
@@ -2143,6 +2189,13 @@ mod tests {
         assert!(check_server(&ok.replace("a1b2c3d4e5f6", "<b>")).is_err());
         assert!(check_server(&ok.replace("\"undecided\":2", "\"undecided\":2000")).is_err());
         assert!(check_server(r#"{"v":1,"type":"rail","errorClasses":[],"content":"x"}"#).is_err());
+        let admin = r#"{"v":1,"type":"rail","errorClasses":[],"admin":{"id":"aj-mj3k-1","state":"answered","title":"Wake test","wokenAt":1765800000000,"startedAt":1765800001000,"endedAt":1765800100000,"steps":14,"lastTool":"documents_find","answer":"2026-12-15-wake-test.md","waiting":0}}"#;
+        assert_eq!(check_server(admin), Ok(ServerFrame::Other));
+        assert!(check_server(&admin.replace("answered", "done")).is_err());
+        assert!(check_server(&admin.replace("2026-12-15-wake-test.md", "../etc/passwd")).is_err());
+        assert!(check_server(&admin.replace("\"waiting\":0", "\"waiting\":0,\"body\":\"x\"")).is_err());
+        assert!(check_server(&admin.replace("documents_find", "rm -rf")).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"rail.opened","panel":"admin","ok":false,"message":"The admin has not written an answer yet."}"#), Ok(ServerFrame::Other));
         assert_eq!(check_server(r#"{"v":1,"type":"rail.opened","panel":"jeeves","ok":true,"windowId":"w-ab12cd34"}"#), Ok(ServerFrame::Other));
         assert_eq!(check_server(r#"{"v":1,"type":"rail.opened","panel":"morning","ok":false,"message":"The Morning Room did not open."}"#), Ok(ServerFrame::Other));
         assert!(check_server(r#"{"v":1,"type":"rail.opened","panel":"board","ok":true}"#).is_err());

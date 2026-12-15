@@ -50,6 +50,7 @@ export const MANIFEST: Manifest = {
     artifacts: ['open_artifact', 'update_artifact', 'get_artifact', 'list_artifacts'],
     windows: ['open_window', 'close_window', 'list_windows', 'update_window'],
     voice: ['voice_turns', 'voice_listen'],
+    admin: ['admin_status'],
   },
   capabilities: [
     { id: 'video.storyboard', label: 'Turn a video into storyboard images', present: 'derived', evidence: 'tool:video_storyboard' },
@@ -72,6 +73,7 @@ export const MANIFEST: Manifest = {
     { id: 'voice.turns', label: 'Turn detection: hear when the user has finished speaking (SAVA or classic), and read how each turn ended', present: 'derived', evidence: 'tool:voice_turns' },
     { id: 'voice.sleep', label: 'Sleep and wake: stop listening on request (sleep, mute, stop listening, or for a time) and wake by the microphone button', present: 'derived', evidence: 'tool:voice_listen' },
     { id: 'voice.wake_phrase', label: 'Wake by saying "wake up Dan" while asleep (phone only: a keyword spotter on the phone, Settings switch, nothing sent while asleep)', present: 'derived', evidence: 'tool:voice_listen' },
+    { id: 'admin.monitor', label: 'Follow the DSH admin\'s run after an approved Admin Queue request wakes it (woken, working, answered, failed), read-only', present: 'derived', evidence: 'tool:admin_status' },
     { id: 'fax.send', label: 'Send a fax', present: false, reason: 'no tool, plugin, device link or service provides fax' },
     { id: 'phone.call', label: 'Make or answer a phone call', present: false, reason: 'no telephony tool or service is connected; the phone app carries chat and voice to Dan only' },
     { id: 'payments', label: 'Make a payment or buy something', present: false, reason: 'no payment tool, card or wallet is connected, by design' },

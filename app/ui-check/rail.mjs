@@ -59,6 +59,68 @@ async function noOverlap(t, label, topSel, bottomSel) {
   return r;
 }
 
+
+/** The admin monitor (docs/admin-monitor.md): shield states, chip, job card, open answer. */
+const adminJob = (over = {}) => ({ id: 'aj-mj3k-1', state: 'working', title: 'Wake test', wokenAt: Date.now() - 102_000, startedAt: Date.now() - 100_000, steps: 14, lastTool: 'documents_find', waiting: 0, ...over });
+async function adminChecks(t, label, shots, opener) {
+  const { p, emit, badge, btn, pressed, after, shown } = t;
+  // Idle: grey shield, no chip; the card says there is no job yet.
+  assert.equal(await p.$eval(btn('admin'), (b) => b.dataset.state), 'idle', `${label}: idle shield`);
+  assert.equal(await shown('.rail-chip'), false, `${label}: no chip while idle`);
+  // Woken: blue, chip with the title, badge 1.
+  await emit(railFrame({ admin: adminJob({ state: 'woken', startedAt: undefined, steps: 0, lastTool: undefined, wokenAt: Date.now() - 3_000 }) }));
+  await p.waitForTimeout(60);
+  assert.equal(await p.$eval(btn('admin'), (b) => b.dataset.state), 'woken');
+  assert.equal(await p.textContent('.rail-chip'), '⛨ Admin woken · Wake test', `${label}: woken chip`);
+  assert.equal(await badge('admin'), '1');
+  // Working: amber, live time and steps, +1 waiting.
+  await emit(railFrame({ admin: adminJob({ waiting: 1 }) }));
+  await p.waitForTimeout(60);
+  assert.equal(await p.$eval(btn('admin'), (b) => b.dataset.state), 'working');
+  assert.match(await p.textContent('.rail-chip'), /^⛨ Admin working · 1:4\d · 14 steps · \+1 waiting$/, `${label}: working chip`);
+  assert.equal(await badge('admin'), '1', `${label}: one waiting`);
+  await opener(btn('admin'));
+  await p.waitForTimeout(80);
+  assert.deepEqual(await pressed(), ['admin']);
+  const card = await p.textContent('.rail-sheet');
+  assert.match(card, /Admin job/);
+  assert.match(card, /Wake test · approved/);
+  assert.match(card, /Woken · \d\d:\d\d:\d\d · by an approved request/);
+  assert.match(card, /Working · 1:4\d · 14 steps · last: documents_find/);
+  assert.match(card, /Answer · not yet/);
+  assert.match(card, /1 more approved request waits/);
+  assert.ok(!/Open answer/.test(card), `${label}: no answer to open yet`);
+  if (shots) await p.screenshot({ path: `${shots}/${label}-admin-working.png` });
+  let sent = await after(() => p.click('.rail-sheet .rail-copy.quiet'));
+  assert.deepEqual(sent, [{ cmd: 'open_admin', args: undefined }], `${label}: Open the admin chat opens the admin screen`);
+  // Answered: green, ✓ until the card is opened, Open answer asks the server.
+  await emit(railFrame({ admin: adminJob({ state: 'answered', endedAt: Date.now(), answer: '2026-12-15-wake-test.md' }) }));
+  await p.waitForTimeout(60);
+  const done = await p.textContent('.rail-sheet');
+  assert.match(done, /Answer · 2026-12-15-wake-test.md/);
+  assert.match(done, /Ran · 1:40 · 14 steps/);
+  assert.equal(await p.textContent('.rail-chip'), '✓ Admin answered · 1:40');
+  if (shots) await p.screenshot({ path: `${shots}/${label}-admin-answered.png` });
+  sent = await after(() => p.click('.rail-sheet .rail-copy:not(.quiet)'));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'admin' } }], `${label}: Open answer asks the server`);
+  await p.click('.rail-sheet-x');
+  await p.waitForTimeout(40);
+  // Failed, not yet opened: red, ! on the button, chip until opened.
+  await emit(railFrame({ admin: adminJob({ id: 'aj-mj3k-2', state: 'failed', endedAt: Date.now(), reason: 'the run ended in an error: directory does not exist' }) }));
+  await p.waitForTimeout(60);
+  assert.equal(await p.$eval(btn('admin'), (b) => b.dataset.state), 'failed');
+  assert.equal(await badge('admin'), '!');
+  assert.equal(await p.textContent('.rail-chip'), '! Admin run failed');
+  await p.click('.rail-chip');
+  await p.waitForTimeout(80);
+  assert.match(await p.textContent('.rail-sheet'), /Failed · the run ended in an error: directory does not exist/);
+  if (shots) await p.screenshot({ path: `${shots}/${label}-admin-failed.png` });
+  assert.equal(await badge('admin'), null, `${label}: opened, the ! goes`);
+  assert.equal(await shown('.rail-chip'), false, `${label}: opened, the chip goes`);
+  await p.click('.rail-sheet-x');
+  await p.waitForTimeout(40);
+}
+
 // ── the phone ──────────────────────────────────────────────────────────────
 {
   const t = await page('phone.html', { width: 412, height: 915 });
@@ -69,7 +131,7 @@ async function noOverlap(t, label, topSel, bottomSel) {
 
   // Order, names (the visible label is the icon alone), no placeholder slots.
   assert.deepEqual(await p.$$eval('.rail-btn', (bs) => bs.map((b) => [b.dataset.id, b.getAttribute('aria-label').replace(/ \(.*\)$/, ''), b.textContent.replace(/\d+/g, '').trim()])),
-    [['morning', 'Morning Room', ''], ['jeeves', 'Jeeves', ''], ['board', 'Board', ''], ['errors', 'Errors', '']], 'phone: four buttons in order, icons only');
+    [['morning', 'Morning Room', ''], ['jeeves', 'Jeeves', ''], ['board', 'Board', ''], ['errors', 'Errors', ''], ['admin', 'Admin', '']], 'phone: five buttons in order, icons only');
   const sizes = await p.$$eval('.rail-btn', (bs) => bs.map((b) => [b.offsetWidth, b.offsetHeight]));
   assert.ok(sizes.every(([w, h]) => w >= 44 && w <= 48 && h >= 44 && h <= 48), `phone: 44-48 px targets ${JSON.stringify(sizes)}`);
   const ys = await p.$$eval('.rail-btn', (bs) => bs.map((b) => b.getBoundingClientRect()));
@@ -106,7 +168,7 @@ async function noOverlap(t, label, topSel, bottomSel) {
   await p.waitForTimeout(60);
   assert.equal(await shown('#note-sheet'), false, 'phone: back to the chat');
   assert.deepEqual(await pressed(), [], 'phone: the highlight goes with the panel');
-  assert.deepEqual(await visibleButtons(), ['morning', 'jeeves', 'board', 'errors']);
+  assert.deepEqual(await visibleButtons(), ['morning', 'jeeves', 'board', 'errors', 'admin']);
 
   // Swiping back (‹ Chat) also lets go of the button.
   await p.click(btn('morning'));
@@ -205,6 +267,7 @@ async function noOverlap(t, label, topSel, bottomSel) {
   assert.ok(!(await p.evaluate(() => document.getElementById('app').classList.contains('rail-on'))));
   await p.evaluate(() => { const c = document.getElementById('rail-shown'); c.checked = true; c.dispatchEvent(new Event('change')); });
   assert.ok(await shown('.rail'), 'phone: back on');
+  await adminChecks(t, 'phone', shots, (sel) => p.click(sel));
   assert.deepEqual(t.errors, [], 'phone: no page errors');
   await t.context.close();
 }
@@ -311,7 +374,7 @@ for (const [w, h] of [[360, 640], [412, 915]]) {
   assert.equal(Math.round(chat.right - r.right), 6, 'pc: 6 px in from the column edge');
   const drawer = await p.$('.tray:not([hidden])');
   if (drawer) { const d = await drawer.boundingBox(); assert.ok(r.right <= d.x + 0.5, 'pc: not over the docked tray'); }
-  assert.deepEqual(await p.$$eval('.rail-btn', (bs) => bs.map((b) => b.dataset.id)), ['morning', 'jeeves', 'board', 'errors']);
+  assert.deepEqual(await p.$$eval('.rail-btn', (bs) => bs.map((b) => b.dataset.id)), ['morning', 'jeeves', 'board', 'errors', 'admin']);
   assert.equal(await p.$eval(btn('jeeves'), (b) => b.title), 'Jeeves', 'pc: hover shows the name');
   assert.equal(await badge('jeeves'), '3');
   // Morning Room: selected while its window is open; a click again brings it forward.
@@ -337,6 +400,8 @@ for (const [w, h] of [[360, 640], [412, 915]]) {
   if (shots) await p.screenshot({ path: `${shots}/pc-rail-board.png` });
   await p.keyboard.press('Escape');
   assert.deepEqual(await pressed(), []);
+  assert.ok(await p.evaluate(() => document.getElementById('app').classList.contains('mode-max')), 'pc: Esc closed the sheet only, the full view stays');
+  await adminChecks(t, 'pc', shots, (sel) => p.click(sel));
   // The normal view has no chat column: no strip.
   await p.evaluate(() => window.__emit('orb-state', { mode: 'normal', sideTray: null, alwaysOnTop: true, closeAction: null, userName: 'Manj', replyExtra: 0, windows: [], chat: { dock: 'right', sideSize: 420, bottomSize: 300, state: 'open' } }));
   await p.waitForTimeout(500);

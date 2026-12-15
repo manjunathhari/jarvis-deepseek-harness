@@ -103,3 +103,43 @@
 body .rail-on .log, body .rail-on .chat-offline { padding-right: 58px; }
 body .rail-on .waiting { margin-right: 58px; }
 .rail { margin-right: env(safe-area-inset-right, 0px); }
+
+/* The admin monitor (docs/admin-monitor.md): the shield's state colours, the chip, the job card. */
+.rail-btn[data-id="admin"][data-state="woken"] { border-color: #38BDF8; color: #38BDF8; box-shadow: 0 0 10px rgba(56, 189, 248, 0.45); }
+.rail-btn[data-id="admin"][data-state="working"] { border-color: #F5B544; color: #F5B544; animation: rail-admin-pulse 1.6s ease-in-out infinite; }
+.rail-btn[data-id="admin"][data-state="answered"] { border-color: #34D399; color: #34D399; }
+.rail-btn[data-id="admin"][data-state="failed"] { border-color: #F87171; color: #F87171; }
+.rail-btn[data-id="admin"][data-state="answered"] .rail-badge { border-color: #34D399; color: #34D399; }
+.rail-btn[data-id="admin"][data-state="failed"] .rail-badge { border-color: #F87171; color: #F87171; }
+@keyframes rail-admin-pulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(245, 181, 68, 0.16), 0 0 8px rgba(245, 181, 68, 0.3); }
+  50% { box-shadow: 0 0 0 4px rgba(245, 181, 68, 0.22), 0 0 16px rgba(245, 181, 68, 0.5); }
+}
+@media (prefers-reduced-motion: reduce) { .rail-btn[data-id="admin"][data-state="working"] { animation: none; box-shadow: 0 0 0 3px rgba(245, 181, 68, 0.2); } }
+.rail-chip {
+  --chip: #38BDF8;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px auto 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--chip);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--chip);
+  font: 500 12px/18px system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 92%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail-chip[hidden] { display: none; }
+.rail-sheet.admin { border-color: #38BDF855; width: min(320px, calc(100vw - 80px)); }
+.rail-sheet-sub { color: #8ea0b5; font-size: 12px; margin: -4px 0 10px; }
+.rail-step { display: flex; gap: 10px; align-items: flex-start; font-size: 12.5px; margin: 0 0 9px; line-height: 1.4; }
+.rail-step-dot { width: 11px; height: 11px; border-radius: 50%; margin-top: 3px; flex: none; }
+.rail-step-text { color: #8ea0b5; word-break: break-word; }
+.rail-step-text b { color: #dbe4ee; font-weight: 600; }
+.rail-sheet.admin .rail-copy { border-color: #38BDF8; background: #38BDF81f; }
+.rail-sheet.admin .rail-copy.quiet { border-color: #2c3a4f; background: transparent; }
