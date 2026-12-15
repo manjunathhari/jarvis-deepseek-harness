@@ -49,7 +49,7 @@ export interface DreamRunOptions {
 
 export interface DreamRunResult { report: DreamReport; json: string; markdown: string }
 
-interface ListedDrawer { id: string; filedAt?: string }
+export interface ListedDrawer { id: string; filedAt?: string }
 interface Drawer extends ListedDrawer { room: string; content: string }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -58,6 +58,8 @@ const PAGE = 100
 const READ_BATCH = 200
 const MAX_PER_KNOWLEDGE_ROOM = 300
 const MAX_PROMOTION_DRAWERS = 300
+/** A conversation that cannot be read this many nights running is passed over. */
+const READ_FAILURE_NIGHTS = 3
 const QUOTES_PER_DIGEST = 5
 /** A fact saved up to this long before a conversation was filed counts as the same turn. */
 const SAME_TURN_BEFORE_MS = 5 * 60 * 1000
@@ -88,6 +90,34 @@ async function listRooms(host: DreamHost): Promise<Array<[string, number]>> {
     .filter((entry): entry is [string, number] => typeof entry[1] === 'number' || typeof entry[1] === 'string')
     .map(([room, count]) => [room, Number(count) || 0] as [string, number])
     .filter(([, count]) => count > 0)
+}
+
+/**
+ * Where the next night's window starts. It starts at the first listed chat not
+ * fully looked at (inclusive), and remembers the chats already read that share
+ * that exact timestamp, so a group filed in the same millisecond is neither
+ * skipped nor read twice. With everything read and the listing complete, the
+ * window moves to now. If the date filter was ignored, it does not move.
+ */
+export function nextCursor(input: {
+  listed: ListedDrawer[]
+  finished: Set<string>
+  listingCut: boolean
+  filterIgnored: boolean
+  windowStart: number
+  now: number
+  doneBefore: Set<string>
+}): { at: number; doneAtCursor: string[] } {
+  const { listed, finished, listingCut, filterIgnored, windowStart, now, doneBefore } = input
+  const stay = { at: windowStart, doneAtCursor: [...doneBefore].sort() }
+  if (filterIgnored) return stay
+  const firstOpen = listed.find(entry => !finished.has(entry.id))
+  if (firstOpen === undefined && !listingCut) return { at: now, doneAtCursor: [] }
+  const stopAt = at((firstOpen ?? listed[listed.length - 1])?.filedAt)
+  if (!Number.isFinite(stopAt)) return stay
+  const done = listed.filter(entry => at(entry.filedAt) === stopAt && finished.has(entry.id)).map(entry => entry.id)
+  const carried = stopAt === windowStart ? [...doneBefore] : []
+  return { at: stopAt, doneAtCursor: [...new Set([...carried, ...done])].sort() }
 }
 
 /**
@@ -125,8 +155,9 @@ async function listDrawers(
 }
 
 /** Full content for the listed drawers, in batches of 200. Missing or unreadable ids are skipped. */
-async function readDrawers(host: DreamHost, listed: ListedDrawer[], room: string): Promise<{ drawers: Drawer[]; failed: number }> {
+async function readDrawers(host: DreamHost, listed: ListedDrawer[], room: string): Promise<{ drawers: Drawer[]; failed: number; failedIds: string[] }> {
   const drawers: Drawer[] = []
+  const failedIds: string[] = []
   let failed = 0
   for (let index = 0; index < listed.length; index += READ_BATCH) {
     const chunk = listed.slice(index, index + READ_BATCH)
@@ -140,6 +171,7 @@ async function readDrawers(host: DreamHost, listed: ListedDrawer[], room: string
       const result = byId.get(entry.id)
       if (result === undefined || result.error !== undefined || typeof result.content !== 'string') {
         failed++
+        failedIds.push(entry.id)
         continue
       }
       const metadata = isRecord(result.metadata) ? result.metadata : {}
@@ -151,7 +183,7 @@ async function readDrawers(host: DreamHost, listed: ListedDrawer[], room: string
       })
     }
   }
-  return { drawers, failed }
+  return { drawers, failed, failedIds }
 }
 
 /** A digest hash: same folder, same full quotes, same hash. */
@@ -261,26 +293,44 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
   const inWindow = (entry: ListedDrawer): boolean => Number.isFinite(at(entry.filedAt)) && (at(entry.filedAt) as number) >= sinceMs
   const archiveAge = (entry: ListedDrawer): boolean => Number.isFinite(at(entry.filedAt)) && (at(entry.filedAt) as number) < archiveAt
   const recent = await listDrawers(host, ROOM_TRANSCRIPT, MAX_PROMOTION_DRAWERS, { since: promotionSince })
-  // Checked again here: a MemPalace without the filter returns the whole room.
-  const recentConversations = recent.entries.filter(inWindow).sort(byFiling)
-  const conversationsInWindow = recent.entries.length === recentConversations.length ? recent.total : recentConversations.length
-  if (recent.more) stop(`promotion cap (${MAX_PROMOTION_DRAWERS} of ${conversationsInWindow} conversations in the window)`)
+  // Checked again here: a MemPalace that ignores the filter returns the whole
+  // room, oldest first. Then the window is unknown, so the report says so and
+  // the cursor stays where it is (fail closed, never skip to now).
+  const inWindowListed = recent.entries.filter(inWindow)
+  const filterIgnored = inWindowListed.length !== recent.entries.length
+  if (filterIgnored) stop('the memory server ignored the date filter; conversations were not read', 'promote')
+  // Chats at the cursor's own timestamp that an earlier night already read.
+  const doneBefore = new Set(Number.isFinite(previous) && previous === windowStart ? state.doneAtCursor ?? [] : [])
+  const recentConversations = filterIgnored
+    ? []
+    : inWindowListed.filter(entry => !(at(entry.filedAt) === windowStart && doneBefore.has(entry.id))).sort(byFiling)
+  const conversationsInWindow = filterIgnored ? 0 : Math.max(0, recent.total - (recent.entries.length - recentConversations.length))
+  if (recent.more && !filterIgnored) stop(`promotion cap (${MAX_PROMOTION_DRAWERS} of ${conversationsInWindow} conversations in the window)`)
   const old = await listDrawers(host, ROOM_TRANSCRIPT, MAX_ARCHIVE, { before: archiveBefore })
   const oldConversations = old.entries.filter(archiveAge).sort(byFiling)
   if (old.more) stop(`archive cap (${MAX_ARCHIVE} of ${old.total})`)
   const promotionListed = recentConversations
   const archiveListed = oldConversations
-  // When the promotion cap cut the window, the cursor stops at the last chat
-  // read, so the rest are read the next night instead of being skipped for good.
-  const lastRead = recent.more ? at(promotionListed[promotionListed.length - 1]?.filedAt) : undefined
 
   let promotionDrawers: Drawer[] = []
+  let failedIds: string[] = []
   try {
     const read = await readDrawers(host, promotionListed, ROOM_TRANSCRIPT)
-    promotionDrawers = read.drawers
+    promotionDrawers = read.drawers.sort(byFiling)
+    failedIds = read.failedIds
     if (read.failed > 0) skip('could not be read', read.failed)
   } catch {
     skip('could not read the conversation archive')
+  }
+  // Conversations fully looked at this night. The cursor moves only past an
+  // unbroken run of these, so a cap, the deadline or a failed read leaves the
+  // rest for the next night.
+  const finished = new Set<string>()
+  const readFailures: Record<string, number> = {}
+  for (const id of failedIds) {
+    const nights = (state.readFailures?.[id] ?? 0) + 1
+    if (nights >= READ_FAILURE_NIGHTS) { finished.add(id); skip(`could not be read ${READ_FAILURE_NIGHTS} nights running; passed over`) }
+    else readFailures[id] = nights
   }
 
   // ── merge: word-for-word copies, never near-duplicates ─────────────────────
@@ -353,9 +403,11 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
   let notTyped = 0
   for (const drawer of promotionDrawers) {
     if (outOfTime()) { stop('5-minute deadline'); break }
+    if (promote.length >= MAX_PROMOTE) { stop(`promotion cap (${MAX_PROMOTE})`); break }
     const typed = parseUserTyped(drawer.content)
-    if (typed === null) { notTyped++; continue }
-    if (savedInTurn(drawer.filedAt)) { skip('saved by remember in the same turn'); continue }
+    if (typed === null) { notTyped++; finished.add(drawer.id); continue }
+    if (savedInTurn(drawer.filedAt)) { skip('saved by remember in the same turn'); finished.add(drawer.id); continue }
+    let cut = false
     for (const candidate of promotionCandidates(typed)) {
       const key = promotionKey(candidate.quote)
       if (key === '' || proposed.has(key)) continue
@@ -363,7 +415,9 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
       if (alreadyReported.has(key)) { skip('already reported'); continue }
       const match = classifyTopic(candidate.quote)
       if (match.ambiguous) { skip('ambiguous topic'); continue }
-      if (promote.length >= MAX_PROMOTE) { stop(`promotion cap (${MAX_PROMOTE})`); break }
+      // Cut inside a chat: it is read again next night; what it already gave is
+      // remembered as reported, so it is not proposed twice.
+      if (promote.length >= MAX_PROMOTE) { stop(`promotion cap (${MAX_PROMOTE})`); cut = true; break }
       promote.push({
         from: drawer.id,
         to: match.folder ?? 'facts',
@@ -373,7 +427,8 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
       })
       proposed.add(key)
     }
-    if (promote.length >= MAX_PROMOTE) { stop(`promotion cap (${MAX_PROMOTE})`); break }
+    if (cut) break
+    finished.add(drawer.id)
   }
   if (notTyped > 0) skip('not a typed message', notTyped)
 
@@ -467,10 +522,15 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
   // The cursor advances only after the report is safely on disk. A failed write
   // leaves the window where it was, so the next night tries again.
   state.lastReportAt = new Date(now).toISOString()
-  const advanceTo = lastRead !== undefined && Number.isFinite(lastRead)
-    ? Math.max(lastRead, windowStart + 1)
-    : now
-  state.promotionSince = new Date(Math.max(advanceTo, Number.isFinite(previous) ? previous : 0)).toISOString()
+  const cursor = nextCursor({
+    listed: promotionListed, finished, listingCut: recent.more, filterIgnored,
+    windowStart, now, doneBefore,
+  })
+  state.promotionSince = new Date(cursor.at).toISOString()
+  if (cursor.doneAtCursor.length > 0) state.doneAtCursor = cursor.doneAtCursor
+  else delete state.doneAtCursor
+  if (Object.keys(readFailures).length > 0) state.readFailures = readFailures
+  else delete state.readFailures
   markReported(state, promote.map(item => promotionKey(item.quote)))
   for (const item of digest) state.digestHashes[item.room] = item.hash
   try {

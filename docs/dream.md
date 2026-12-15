@@ -87,9 +87,14 @@ before paging: once `since` the window start (for promotion) and once `before`
 the 90-day line (for archive). Until 14 Dec there was one listing of the whole
 archive capped at 1,000; MemPalace lists oldest first, so once Dan had more than
 1,000 chats the cap cut off the newest ones, the very chats the window is for,
-and the cursor then moved past them for good. When the promotion cap (300) cuts
-a window now, the cursor stops at the last chat read, so the rest are read the
-next night.
+and the cursor then moved past them for good. The cursor moves only past an unbroken run of chats that were fully looked at.
+Whatever stopped the night (the 300-chat listing cap, the 50-promotion cap, the
+5-minute deadline, or a chat that could not be read), the next window starts
+at the first chat not yet looked at. Chats filed in the same millisecond as
+that one and already read are remembered by id (`doneAtCursor`), so a group is
+neither skipped nor read twice. A chat that cannot be read three nights running
+is passed over and named in the skipped list. If the memory server ignores the
+date filter, the report says so, reads no chats and leaves the cursor alone.
 
 ## Digests and identical runs
 
