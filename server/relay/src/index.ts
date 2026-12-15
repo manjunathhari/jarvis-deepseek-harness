@@ -9,6 +9,7 @@
 
 import { FrameGate } from './frame-gate.js'
 import { SPEAK_NOTE, installSpeakCap, isToolCallStart, speakAfterFrom } from './speak-cap.js'
+import { holdDue, holdPolicyFrom, holdSent, type HoldState } from './hold-line.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
@@ -213,7 +214,7 @@ interface ActiveTurn {
   /** Dan has said words in this request (not just blanks): a tool round after this is not silent. */
   heard?: boolean
   /** When the model was first asked, its first token, and the step that began the first word (server clock). */
-  legs: { firstStart?: number; firstChunk?: number; stepStart?: number; textStart?: number; steps: number; frames: FrameGate }
+  legs: { firstStart?: number; firstChunk?: number; stepStart?: number; textStart?: number; steps: number; frames: FrameGate; hold?: HoldState }
   /** Dan's reply as streamed, for filing in long-term memory after the turn. */
   reply: string
   endReason: string | undefined
@@ -303,9 +304,11 @@ declare module '@deepseek-ai/dsh-llm' {
 
 /** JARVIS_SPEAK_AFTER_ROUNDS: tool rounds Dan may run before he says a word (0 = no cap). */
 const SPEAK_AFTER_ROUNDS = speakAfterFrom(process.env.JARVIS_SPEAK_AFTER_ROUNDS)
+/** Dan's holding line in long silent tool chains (hold-line.ts, docs/hold-line.md); null = off. */
+const HOLD_POLICY = holdPolicyFrom(process.env.JARVIS_HOLD_LINES)
 
-function legsText(l: { ask: number | null; token: number | null; textStep: number | null; steps: number; rounds?: number; preRounds?: number }): string {
-  return `ask ${l.ask ?? '-'} token ${l.token ?? '-'} step ${l.textStep ?? '-'} steps ${l.steps}${l.rounds === undefined ? '' : ` rounds ${l.rounds} pre ${l.preRounds ?? 0}`}`
+function legsText(l: { ask: number | null; token: number | null; textStep: number | null; steps: number; rounds?: number; preRounds?: number; holds?: number; holdMs?: number }): string {
+  return `ask ${l.ask ?? '-'} token ${l.token ?? '-'} step ${l.textStep ?? '-'} steps ${l.steps}${l.rounds === undefined ? '' : ` rounds ${l.rounds} pre ${l.preRounds ?? 0}`}${l.holds === undefined ? '' : ` holds ${l.holds} at ${l.holdMs ?? '-'}`}`
 }
 
 function errorText(error: unknown): string {
@@ -319,6 +322,7 @@ const HONESTY_RULES = 'Be straight about what you know and what you did. '
   + 'Call the tool that knows before you claim anything about the user\'s past, their files or a measurement (recall, history_search, documents_find, performance; to confirm a file or page is there, verify), and if it comes back empty, say plainly that you have nothing on it. '
   + 'If a tool does not exist or did not run, say so in one line and offer what you can do instead; never imply it happened. '
   + 'Say you moved, opened, played, saved, sent or changed something only when the tool that does it ran in this turn and said it worked; a call that was refused, failed or did not run (whatever the tool), or one you only meant to make, is not that, so say it has not happened. The one exception is a window, artifact or page result that says it is "not confirmed on screen yet": that may have worked, so look with list_windows first, as the house rules say, and report what you see. '
+  + 'Before you ask the user to switch something on or change a setting because a tool said it is off, check the live state once more or retry the action once; send them to the menu only if it still says off (Jeeves R-8). '
   + 'For the most-covered story say "most covered" and give the number of outlets. '
   + 'A missing result is an answer: say it.'
 
@@ -2865,6 +2869,22 @@ export function apply(ctx: Context): void {
     sendTo(turn.client, { v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
   }, { global: true })
 
+  // Dan's holding line (hold-line.ts): a spoken request that has run a chain of tools in silence
+  // gets one short fixed line on its device; the frame carries no words (the device owns them).
+  // Checked every second; it reads only the turn's clocks and round count.
+  if (HOLD_POLICY !== null) {
+    const policy = HOLD_POLICY
+    setInterval(() => {
+      const t = turn
+      if (t === undefined || t.origin !== 'user' || t.stopping === true) return
+      const hold = (t.legs.hold ??= { n: 0 })
+      const now = Date.now()
+      if (!holdDue(policy, hold, { now, received: t.received, preRounds: t.legs.frames.preRounds, heard: t.heard === true || t.firstText !== null, cardWaiting: approval !== undefined, spoken: t.via === 'voice' })) return
+      const n = holdSent(hold, now)
+      sendTo(t.client, { v: 1, type: 'hold', requestId: t.requestId, n })
+    }, 1_000).unref()
+  }
+
   // The turn is closing (steer.ts): a message from now on waits for its own turn.
   ctx.on('agent/turn-stopping', ({ agent }) => {
     if (turn !== undefined && ownsAgent(agent)) turn.closing = true
@@ -3140,6 +3160,7 @@ export function apply(ctx: Context): void {
   {
     const rules = liveRuleIds()
     ctx.logger.info(`jarvis-relay: speak cap ${SPEAK_AFTER_ROUNDS === 0 ? 'off' : `after ${SPEAK_AFTER_ROUNDS} silent tool round${SPEAK_AFTER_ROUNDS === 1 ? '' : 's'}`}`)
+    ctx.logger.info(`jarvis-relay: holding line ${HOLD_POLICY === null ? 'off' : `after ${HOLD_POLICY.afterRounds} silent tool rounds and ${HOLD_POLICY.afterMs / 1000} s, every ${HOLD_POLICY.everyMs / 1000} s, ${HOLD_POLICY.max} at most`}`)
     ctx.logger.info(`jarvis-relay: working rules ${rules.ids.length === 0 ? 'off' : rules.ids.join(', ')}${rules.unknown.length === 0 ? '' : ` (unknown in JARVIS_HOWTOWORK, ignored: ${rules.unknown.join(', ')})`}`)
   }
   if (loop.eval) {

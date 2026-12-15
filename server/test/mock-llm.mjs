@@ -51,6 +51,7 @@
 //   work map              -> "map: add the area X", "map: put NAME at TARGET in AREA", "map: where is X", "map: show X", "map: check" call map_*;
 //   work window           -> "work: open", "work: show the area X", "work: focus on X", "work: refresh", "work: close" call work_*;
 //   to-do list            -> "add buy milk to my list" calls todo add (home); "what is on my list" calls todo list;
+//                            "check my list quietly" calls todo list twice in silence, then thinks 9.5 s (holding line)
 //                            "tick off buy milk" calls todo done for the number the last list showed (confirmed: true);
 //                            "tick off buy milk unasked" does the same without confirmed; the reply repeats the tool's result
 //   reminders             -> "remind me at HH:MM to X" calls reminder add (with "then run a health check": task);
@@ -365,6 +366,11 @@ createServer((req, res) => {
     } else if (last?.role === 'user' && userText(last).startsWith('[Timing note from the relay')) {
       // The pre-speech cap (speak-cap.ts): a round ran in silence, so speak first.
       await streamText(res, 'Speaking first, as the timing note asks: the page is open and the recipe is on it.')
+    } else if (last?.role === 'tool' && /^check my list quietly/.test(lastUserText(messages).toLowerCase().replace(/^\[device: [^\]]*\]\n?/, ''))) {
+      // The holding line (hold-line.ts): two silent tool rounds, then a long think before the first word.
+      const since = messages.slice(messages.findLastIndex(m => m.role === 'user') + 1).filter(m => m.role === 'tool').length
+      if (since < 2) streamToolCall(res, 'todo', { action: 'list' })
+      else { await sleep(9_500); await streamText(res, 'Your list is checked, sir.') }
     } else if (last?.role === 'tool') {
       const text = String(last.content ?? '')
       if (/(draw|redraw|break) with archify/.test(lastUserText(messages).toLowerCase()) && lastCall.startsWith('archify_')) {
@@ -557,6 +563,8 @@ createServer((req, res) => {
         else await streamText(res, `Reminder: ${lines.join(' / ')}`)
       } else if (/^add buy milk to my list/.test(lower)) {
         streamToolCall(res, 'todo', { action: 'add', text: 'Buy milk', tag: 'home' })
+      } else if (/^check my list quietly/.test(lower)) {
+        streamToolCall(res, 'todo', { action: 'list' })
       } else if (/^what is on my list/.test(lower)) {
         streamToolCall(res, 'todo', { action: 'list' })
       } else if (/^tick off buy milk/.test(lower)) {

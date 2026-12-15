@@ -908,7 +908,11 @@ const SERVER_TYPES: &[&str] = &[
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "pc.call", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
     "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "actions", "voice.listen",
+    "hold",
 ];
+
+/// The most holding lines in one request (relay hold-line.ts HOLD_DEFAULTS.max, with room).
+const MAX_HOLD_LINES: u64 = 10;
 
 /// Who changed a device's listening (`voice.state` by).
 const LISTEN_BY: &[&str] = &["phrase", "wake-phrase", "button", "dan", "timer", "start", "voice-off"];
@@ -1468,6 +1472,15 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         "voice.listen" => {
             check_voice_listen(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        // A holding line is due (docs/hold-line.md): only the request and its number, no words.
+        "hold" => {
+            only_keys(obj, &["v", "type", "requestId", "n"])?;
+            id(obj, "requestId")?;
+            if !obj.get("n").and_then(Value::as_u64).is_some_and(|n| (1..=MAX_HOLD_LINES).contains(&n)) {
+                return Err(format!("hold n must be 1 to {MAX_HOLD_LINES}"));
+            }
             Ok(ServerFrame::Other)
         }
         // The brain kept these errors: the device may forget them.
@@ -2131,6 +2144,9 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"voice.state","asleep":true,"voice":"on","requestId":"a/b"}"#).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"sleep","minutes":10}"#), Ok(ServerFrame::Other));
         assert_eq!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"wake"}"#), Ok(ServerFrame::Other));
+        assert_eq!(check_server(r#"{"v":1,"type":"hold","requestId":"r1","n":1}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"hold","requestId":"r1","n":0}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"hold","requestId":"r1","n":1,"text":"done, sir"}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"wake","minutes":5}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"sleep","minutes":0}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"voice.listen","requestId":"vl-1","action":"sleep","minutes":721}"#).is_err());

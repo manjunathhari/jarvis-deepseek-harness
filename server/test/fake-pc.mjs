@@ -191,11 +191,13 @@ async function turn(c, text, { cancelAfterMs, via, screen, clock, where, waitMs 
   let reply = ''
   let firstWordAt = null
   let actions = []
+  const holds = []
   for (;;) {
     const f = await c.next(x => x.requestId === requestId, waitMs)
     if (f.type === 'text') { firstWordAt ??= Date.now(); reply += f.delta }
     if (f.type === 'actions') actions = f.actions
-    if (f.type === 'turn.end') return { ...f, reply, actions, firstWordMs: firstWordAt && firstWordAt - sentAt }
+    if (f.type === 'hold') holds.push({ n: f.n, keys: Object.keys(f).sort().join(','), beforeWord: firstWordAt === null, ms: Date.now() - sentAt })
+    if (f.type === 'turn.end') return { ...f, reply, actions, holds, firstWordMs: firstWordAt && firstWordAt - sentAt }
     if (f.type === 'busy' || f.type === 'error') throw new Error(`${f.type}: ${f.message ?? ''}`)
   }
 }
@@ -2306,6 +2308,30 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     assert.equal(line.legs.preRounds, 1, JSON.stringify(line))
     p.close?.()
     return `rounds ${line.legs.rounds} pre ${line.legs.preRounds}`
+  })
+
+  await check('holding line: a spoken request with two silent tool rounds gets one hold frame (no words) before the first word; a typed one none', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    try {
+      await p.next(x => x.type === 'ready')
+      p.drain()
+      const spoken = await turn(p, 'check my list quietly', { via: 'voice', waitMs: 60_000 })
+      assert.equal(spoken.status, 'completed')
+      assert.equal(spoken.holds.length, 1, JSON.stringify(spoken.holds))
+      assert.deepEqual(spoken.holds[0], { ...spoken.holds[0], n: 1, keys: 'n,requestId,type,v', beforeWord: true })
+      assert.ok(spoken.holds[0].ms >= 8_000, `not before 8 s (${spoken.holds[0].ms} ms)`)
+      const log = await activityLines(ls => ls.some(e => e.kind === 'turn' && e.req === spoken.requestId))
+      const line = log.find(e => e.kind === 'turn' && e.req === spoken.requestId)
+      assert.equal(line.legs.holds, 1, JSON.stringify(line.legs))
+      assert.ok(line.legs.holdMs >= 8_000 && line.legs.holdMs < line.firstTextMs, JSON.stringify(line))
+      assert.ok(line.legs.preRounds >= 2, JSON.stringify(line.legs))
+      const typed = await turn(p, 'check my list quietly', { waitMs: 60_000 })
+      assert.equal(typed.holds.length, 0, 'a typed request reads the orb')
+      // Never in the chat.
+      const h = await history(p, { limit: 20 })
+      assert.ok(!h.lines.some(l => /Still on it|bear with me|Still working through/.test(l.text)), 'no holding line in the chat')
+      return `hold at ${spoken.holds[0].ms} ms, first word ${spoken.firstWordMs} ms`
+    } finally { p.close?.() }
   })
 
   await check('date tags: run_eval dates runs the 24 dated items in test turns, each arm kept apart and compared with the other', async () => {

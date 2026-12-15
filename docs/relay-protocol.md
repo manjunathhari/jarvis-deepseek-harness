@@ -116,6 +116,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | `rail` | `board?` (Sightglass's address), `errors?` (the Errors panel's address), `errorClasses` (up to 99 class keys first seen in the last 14 days, newest first), `jeeves?` (`{ undecided, brief }`) | The quick-access rail's addresses and badges ([quick-rail.md](quick-rail.md)). Addresses are http(s) with URL-safe characters only. Sent on connect, after an error report, and every 20 s when it changed. The app keeps `errors` and gives the page only `true`. |
 | `rail.opened` | `panel`, `ok`, `windowId?`, `message?` | The answer to `rail.open`: the window it opened (already sent as `window.open` / `window.update`), or a short reason. |
 | `voice.listen` | `requestId`, `action` (`sleep`/`wake`), `minutes?` (1-720, sleep only) | Dan's `voice_listen` tool asks the device to sleep or wake its listening; the device answers `voice.state`. |
+| `hold` | `requestId`, `n` (1-10) | A holding line is due ([hold-line.md](hold-line.md)): a spoken request has run a chain of tools in silence. No words: the device picks one of its fixed lines and plays it only if the user still waits in silence. |
 | `errors.ack` | `ids` | The error book kept these entries of an `errors.report` (new or already kept): the device may forget them. |
 | `helpers` | `helpers` (`[{ id, role, task, state, note, elapsedS }]`) | Dan's helpers for the orb's badges: those queued or running, and those that ended in the last minute. Sent after `ready`, on every change (at most 4 a second) and every 5 s while one runs. |
 

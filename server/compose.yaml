@@ -113,6 +113,8 @@ services:
       JARVIS_HOWTOWORK: ${JARVIS_HOWTOWORK:-R1,R3,R13}
       # Pre-speech cap (docs/tool-rounds.md): Dan speaks after this many silent tool rounds; 0 = off.
       JARVIS_SPEAK_AFTER_ROUNDS: ${JARVIS_SPEAK_AFTER_ROUNDS:-0}
+      # Holding line in long silent tool chains (docs/hold-line.md); 0 turns it off.
+      JARVIS_HOLD_LINES: ${JARVIS_HOLD_LINES:-1}
       # Dan's own summariser + tool-result trimming (docs/context-budget.md); 0 turns it off.
       JARVIS_DAN_COMPACTION: ${JARVIS_DAN_COMPACTION:-1}
       # Fresh conversation past this many tokens (docs/context-budget.md); 0 turns the reset off.
