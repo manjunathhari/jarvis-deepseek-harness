@@ -15,7 +15,10 @@ it never sends the admin session anything, never interrupts it and never reads a
 
 With no job since the server started, the shield is grey. A second approval while the admin
 works waits its turn (DSH holds the wake); the chip shows `+1 waiting` and the next job starts
-when the run ends. The title comes from the request file names (date and extension dropped),
+when the run ends. DSH often starts the admin's run before its Run now call answers; a turn that
+began at or after the moment the wake was asked for is the job's own run (it goes straight to
+Working, with the tool calls it has made so far), while an older turn is a busy one to wait out.
+The title comes from the request file names (date and extension dropped),
 never from their contents.
 
 Tapping the shield (or the chip) opens the job card: Woken (time), Working or Ran (time, tool

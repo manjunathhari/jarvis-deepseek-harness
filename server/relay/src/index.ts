@@ -1918,8 +1918,8 @@ export function apply(ctx: Context): void {
       queueDir,
       stateFile: join(settings.dshHome, 'jarvis-admin-wake.json'),
       log: line => process.stdout.write(`jarvis-relay: ${line}\n`),
-      onWake: (result, files) => {
-        if (result === 'admitted') adminMonitor?.woke(files)
+      onWake: (result, files, askedAt) => {
+        if (result === 'admitted') adminMonitor?.woke(files, askedAt)
         else if (result === 'pending') adminMonitor?.held(files)
       },
       async wake() {

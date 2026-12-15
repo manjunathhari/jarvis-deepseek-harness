@@ -120,6 +120,10 @@ export class AdminMonitor {
   private session: string | undefined
   /** The worker's turn in progress, if any. */
   private inTurn: number | undefined
+  /** When that turn started, and its tool calls so far (a job can take over a turn already going). */
+  private turnStartedAt: number | undefined
+  private turnSteps = 0
+  private turnLastTool: string | undefined
   private current: AdminJob | undefined
   /** The job's own turn, and a turn it must wait out (the admin was busy when woken). */
   private jobTurn: number | undefined
@@ -157,6 +161,7 @@ export class AdminMonitor {
     if (id === this.session) return
     this.session = id
     this.inTurn = undefined
+    this.turnStartedAt = undefined
     if (id !== undefined) this.o.log(`admin-monitor: following the admin session ${id}`)
   }
 
@@ -168,8 +173,13 @@ export class AdminMonitor {
   /** Approved requests still waiting for their wake (the admin is busy). */
   get waiting(): number { return this.waitingFiles.length }
 
-  /** A wake was admitted for these files. */
-  woke(files: readonly string[]): void {
+  /**
+   * A wake was admitted for these files. askedAt = when the wake was asked for: DSH can start the
+   * admin's run before its run() call answers, so a turn that began at or after askedAt is this
+   * wake's own run, not a busy one to wait out (15 Dec: the shield stayed on "woken" for a run
+   * that was already working).
+   */
+  woke(files: readonly string[], askedAt?: number): void {
     if (this.stopped) return
     const now = this.o.now()
     const j = this.current
@@ -192,7 +202,8 @@ export class AdminMonitor {
     this.clearTimers()
     this.current = { id: `aj-${now.toString(36)}-${++this.seq}`, state: 'woken', title: titleOf(files), files: [...files], wokenAt: now, steps: 0 }
     this.jobTurn = undefined
-    this.after = this.inTurn
+    const ours = askedAt !== undefined && this.inTurn !== undefined && this.turnStartedAt !== undefined && this.turnStartedAt >= askedAt
+    this.after = ours ? undefined : this.inTurn
     this.waitingFiles = this.waitingFiles.filter(f => !files.includes(f))
     this.baselineReady = this.list(this.o.answersDir).then(
       (all) => { this.baseline = new Map(all.map(f => [f.name, f.mtimeMs])) },
@@ -205,7 +216,14 @@ export class AdminMonitor {
       this.end('failed', 'the admin did not start a run (look in the admin chat)')
     }, within)
     this.startTimer.unref?.()
-    this.o.log(`admin-monitor: woken for ${files.length} request${files.length === 1 ? '' : 's'}${this.after === undefined ? '' : ' (the admin is busy; it runs next)'}`)
+    this.o.log(`admin-monitor: woken for ${files.length} request${files.length === 1 ? '' : 's'}${ours ? ' (its run has already started)' : this.after === undefined ? '' : ' (the admin is busy; it runs next)'}`)
+    if (ours) {
+      const j = this.current
+      this.startJob(j, this.inTurn, this.turnStartedAt)
+      j.steps = this.turnSteps
+      if (this.turnLastTool !== undefined) j.lastTool = this.turnLastTool
+      if (j.steps > 0) this.scanSoon()
+    }
     this.o.onChange()
   }
 
@@ -228,12 +246,19 @@ export class AdminMonitor {
         // what is there, and the queued wake's job takes this turn.
         if (j !== undefined && j.state === 'working' && j.endedAt !== undefined) this.finishNow()
         this.inTurn = turn ?? -1
+        this.turnStartedAt = this.o.now()
+        this.turnSteps = 0
+        this.turnLastTool = undefined
         const k = this.current
         if (k === undefined || k.state !== 'woken') return
         this.startJob(k, turn)
         return
       }
       case 'tool/call': {
+        if (this.inTurn !== undefined && (turn === undefined || turn === this.inTurn)) {
+          this.turnSteps++
+          this.turnLastTool = toolName(data.name) ?? this.turnLastTool
+        }
         if (j === undefined || j.state !== 'working' || (turn !== undefined && this.jobTurn !== undefined && turn !== this.jobTurn)) return
         j.steps++
         const name = toolName(data.name)
@@ -244,6 +269,7 @@ export class AdminMonitor {
       }
       case 'turn/end': {
         this.inTurn = undefined
+        this.turnStartedAt = undefined
         // The busy run the job waited out ended: the next turn is the job's.
         if (j !== undefined && j.state === 'woken' && this.after !== undefined && (turn === undefined || turn <= this.after)) { this.after = undefined; return }
         if (j === undefined || j.state !== 'working' || (turn !== undefined && this.jobTurn !== undefined && turn !== this.jobTurn)) return
@@ -268,12 +294,12 @@ export class AdminMonitor {
     this.stopWatch()
   }
 
-  private startJob(j: AdminJob, turn: number | undefined): void {
+  private startJob(j: AdminJob, turn: number | undefined, startedAt?: number): void {
     if (this.after !== undefined && turn !== undefined && turn <= this.after) return
     clearTimeout(this.startTimer)
     this.startTimer = undefined
     j.state = 'working'
-    j.startedAt = this.o.now()
+    j.startedAt = startedAt ?? this.o.now()
     this.jobTurn = turn
     this.after = undefined
     this.startWatch()
