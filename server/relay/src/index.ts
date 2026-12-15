@@ -81,7 +81,7 @@ import { WindowAcks } from './window-acks.js'
 import { ALREADY_OPEN, confirmOpen, routeWindow } from './window-route.ts'
 import { asWindows } from './format.js'
 import { JEEVES_RULES, startJeeves } from './jeeves-agent.js'
-import { HEALTH_RULES, registerHealthTool, VIDEO_TOOLS, type HealthDeps } from './health.js'
+import { HEALTH_RULES, ago, registerHealthTool, VIDEO_TOOLS, type HealthCheck, type HealthDeps } from './health.js'
 import { cookiesInfo, programVersion, VIDEO_RULES, videoPluginVersion } from './video-tools.js'
 import { CookieCheck } from './cookie-check.js'
 import { TODO_RULES, TodoStore, clockOf, registerTodoTool } from './todo.js'
@@ -1712,7 +1712,25 @@ export function apply(ctx: Context): void {
       voice: { probe: async signal => probeOf(await fetchTurns(VOICE_TURNS_URL(), voiceToken, signal)), timeZone: voiceZone, listening: () => listenBook.line() },
     }
   }
-  registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps })
+  const adminWakeTask = (process.env.JARVIS_ADMIN_WAKE_SCHEDULE ?? '').trim()
+  let adminWake: AdminQueueWake | undefined
+  const adminWakeCheck: HealthCheck = {
+    id: 'admin.wake',
+    scope: 'admin',
+    title: 'Admin Queue wake',
+    run(ctx) {
+      const s = adminWake?.status()
+      if (s === undefined || !s.on) return { status: 'skipped', detail: 'the Admin Queue wake is off' }
+      const parts = [
+        `on (schedule ${s.taskId})`,
+        `${s.wakes} ${s.wakes === 1 ? 'wake' : 'wakes'} since start`,
+        ...(s.lastWake === undefined ? [] : [`last wake ${ago(ctx.now() - s.lastWake.at)} ago (${s.lastWake.source})`]),
+        ...(s.lastProblem === undefined ? [] : [`last problem: ${s.lastProblem.kind}`]),
+      ]
+      return s.lastProblem === undefined ? { status: 'ok', detail: parts.join('; ') } : { status: 'warn', detail: parts.join('; ') }
+    },
+  }
+  registerHealthTool(ctx, { isDan: agent => ownsAgent(agent), deps: healthDeps, extra: () => [adminWakeCheck] })
   // ── Sightglass, the board (docs/sightglass.md): a read-only window into the harness that only
   // the user opens, from the admin screen. Dan gets status/ask/propose and no opener. Off with SIGHTGLASS=0.
   const sightglass = (() => {
@@ -1863,11 +1881,11 @@ export function apply(ctx: Context): void {
   // Admin Queue wake (docs/admin-wake.md): a newly approved request in the library's Admin Queue
   // wakes the DSH admin session at once, through DSH's schedule "Run now" on the task named by
   // JARVIS_ADMIN_WAKE_SCHEDULE (its target is the admin session). Off when unset or JARVIS_ADMIN_WAKE=0.
-  const adminWakeTask = (process.env.JARVIS_ADMIN_WAKE_SCHEDULE ?? '').trim()
   if (process.env.JARVIS_ADMIN_WAKE !== '0' && adminWakeTask !== '') {
     const queueDir = process.env.JARVIS_ADMIN_QUEUE_DIR
       ?? join(process.env.JARVIS_DOCUMENTS_DIR ?? join(settings.dshHome, 'jarvis-documents', 'library'), 'Admin Queue')
-    const adminWake = new AdminQueueWake({
+    const aw = new AdminQueueWake({
+      taskId: adminWakeTask,
       queueDir,
       stateFile: join(settings.dshHome, 'jarvis-admin-wake.json'),
       log: line => process.stdout.write(`jarvis-relay: ${line}\n`),
@@ -1884,11 +1902,12 @@ export function apply(ctx: Context): void {
         }
       },
     })
-    void adminWake.start().then(
+    adminWake = aw
+    void aw.start().then(
       () => process.stdout.write(`jarvis-relay: admin wake on (${queueDir} -> schedule ${adminWakeTask})\n`),
       error => process.stdout.write(`jarvis-relay: admin wake did not start (${errorText(error)})\n`),
     )
-    ctx.effect(() => () => adminWake.stop())
+    ctx.effect(() => () => aw.stop())
   } else {
     process.stdout.write('jarvis-relay: admin wake off\n')
   }

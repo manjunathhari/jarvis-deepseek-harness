@@ -73,6 +73,9 @@ restart. On 15 December the 10:20 wake's turn failed at once because its working
 | `JARVIS_ADMIN_WAKE` | on | `0` turns the wake off. |
 | `JARVIS_ADMIN_QUEUE_DIR` | `<library>/Admin Queue` | The folder to watch. |
 
+`health_check` reports the wake as an `admin.wake` line: `ok` when healthy, `warn` when the last
+attempt gave up while busy, could not find the wake task, or failed, and `skipped` when the wake is off.
+
 ## The 30-minute fallback
 
 Keep "Admin Queue watch — approved requests" running until the wake task's receipts show event

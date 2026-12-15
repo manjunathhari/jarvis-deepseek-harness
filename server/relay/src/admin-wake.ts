@@ -24,6 +24,18 @@ import { basename, dirname, join } from 'node:path'
 /** What one wake attempt came to. */
 export type WakeResult = 'admitted' | 'pending' | 'missing' | 'failed'
 
+/** Why the last wake gave up or failed (what health_check warns about). */
+export type WakeProblemKind = 'gave-up-busy' | 'task-not-found' | 'failed'
+
+export interface AdminWakeStatus {
+  /** Whether the wake is running (its instance exists only while it is on). */
+  on: boolean
+  taskId: string
+  wakes: number
+  lastWake?: { at: number; source: string }
+  lastProblem?: { kind: WakeProblemKind; at: number; source: string }
+}
+
 export interface AdminWakeOptions {
   /** The Admin Queue folder. */
   queueDir: string
@@ -40,6 +52,8 @@ export interface AdminWakeOptions {
   retryMs?: number
   /** ...for this long, then leave it to the timer fallback (default 20 min). */
   retryForMs?: number
+  /** The schedule task id the wake runs, for the status line (default ''). */
+  taskId?: string
 }
 
 interface Snapshot {
@@ -95,9 +109,11 @@ export class AdminQueueWake {
   private stopped = false
   /** Wakes admitted since start, for tests and the status line. */
   wakes = 0
+  private lastWake?: { at: number; source: string }
+  private lastProblem?: { kind: WakeProblemKind; at: number; source: string }
 
   constructor(options: AdminWakeOptions) {
-    this.o = { quietMs: 2_000, maxWaitMs: 10_000, retryMs: 30_000, retryForMs: 20 * 60_000, ...options }
+    this.o = { quietMs: 2_000, maxWaitMs: 10_000, retryMs: 30_000, retryForMs: 20 * 60_000, taskId: '', ...options }
   }
 
   /** Read the saved snapshot, compare with the folder now (one wake if approvals arrived while down), then watch. */
@@ -128,6 +144,17 @@ export class AdminQueueWake {
     this.watcher = undefined
     clearTimeout(this.quietTimer)
     clearTimeout(this.retryTimer)
+  }
+
+  /** What health_check reports: on/off, the schedule task, and the last wake and problem. */
+  status(): AdminWakeStatus {
+    return {
+      on: !this.stopped,
+      taskId: this.o.taskId,
+      wakes: this.wakes,
+      ...(this.lastWake === undefined ? {} : { lastWake: { ...this.lastWake } }),
+      ...(this.lastProblem === undefined ? {} : { lastProblem: { ...this.lastProblem } }),
+    }
   }
 
   /** Watch the queue folder; if it is missing, watch its parent until it appears. */
@@ -242,6 +269,8 @@ export class AdminQueueWake {
     if (this.stopped) return
     if (result === 'admitted') {
       this.wakes++
+      this.lastWake = { at: Date.now(), source }
+      this.lastProblem = undefined
       this.pendingSince = undefined
       this.o.log(`admin-wake: woke the admin (${source}; ${files.length} newly approved: ${files.join(', ')})`)
       const left = (this.snapshot.pending ?? []).filter(f => !files.includes(f))
@@ -257,12 +286,14 @@ export class AdminQueueWake {
       if (Date.now() - this.pendingSince >= this.o.retryForMs) {
         this.o.log('admin-wake: the admin stayed busy too long; leaving it to the timer fallback')
         this.pendingSince = undefined
+        this.lastProblem = { kind: 'gave-up-busy', at: Date.now(), source }
         return
       }
       this.retryTimer = setTimeout(() => void this.attempt(source), this.o.retryMs)
       return
     }
     this.pendingSince = undefined
+    this.lastProblem = { kind: result === 'missing' ? 'task-not-found' : 'failed', at: Date.now(), source }
     this.o.log(result === 'missing'
       ? 'admin-wake: the wake task was not found (JARVIS_ADMIN_WAKE_SCHEDULE); the timer fallback stays'
       : 'admin-wake: the wake failed; the timer fallback stays')
