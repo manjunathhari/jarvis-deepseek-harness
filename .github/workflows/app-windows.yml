@@ -55,6 +55,10 @@ jobs:
       - name: PC control smoke (the real agent-desktop behind the real guard - refusals, hidden apps, Notepad typing)
         run: cargo run --locked --example smoke -- bin/agent-desktop.exe
         working-directory: app/dan-desk
+      - name: Notepad menu probe (prints where each copy of a menu item lives; never fails the build)
+        continue-on-error: true
+        run: cargo run --locked --example menu_probe -- bin/agent-desktop.exe
+        working-directory: app/dan-desk
       - name: Build the installer
         run: cargo tauri build
         working-directory: app/src-tauri
