@@ -20,7 +20,7 @@ Sometimes a spoken request makes Dan run a chain of tools before he can answer. 
   - nothing is playing;
   - the user is not talking (no speech start or partial in the last 1.5 s).
 
-  The line stops the waiting tone. It is cut short, like a filler, when his answer's sound is ready.
+  With the waiting tone on (Settings > While Dan thinks: Tone), the tone comes first: a line that falls due while it plays waits, and is said only if the tone gives up (after 45 s) with Dan still silent. Later lines follow as usual. So most long turns hear only the tone. It is cut short, like a filler, when his answer's sound is ready.
 - **Voice.** The lines are made by the same Kokoro voice as the fillers. They are made once while the voice is idle, and kept on the device.
 
 ## Switches

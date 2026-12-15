@@ -89,10 +89,10 @@ async function openVoice({ waitSound = 'words', gate = false, ear = false } = {}
       const T = window.DanTone
       if (!T || T.__wrapped) return
       const start = T.start
-      T.start = (ctx, dest, vol) => {
+      T.start = (ctx, dest, vol, onGiveUp) => {
         const rec = { at: performance.now(), stoppedWith: null, vol }
         window.__tones.push(rec)
-        const h = start(ctx, dest, vol)
+        const h = start(ctx, dest, vol, onGiveUp)
         return { stop: (ms) => { if (rec.stoppedWith === null) rec.stoppedWith = ms ?? 'default'; h.stop(ms) }, get stopped() { return h.stopped } }
       }
       T.__wrapped = true
@@ -614,6 +614,27 @@ test('a hold frame plays one short line on a spoken request that waits in silenc
   await holdFrame(page, 'r-h', 3)
   await page.waitForTimeout(400)
   assert.equal(await page.evaluate(() => window.__fillersPlayed), 2, 'none once his words have arrived')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('with the tone on, the tone comes first: a due line waits until the tone gives up', async () => {
+  const { page, errors } = await openVoice({ waitSound: 'tone' })
+  await page.evaluate(() => { window.__danToneMaxS = 2.5 })   // 45 s in the app
+  await holdsReady(page)
+  await ask(page, 'check my list quietly')
+  await page.evaluate(() => window.__frame({ v: 1, type: 'turn.start', requestId: 'r-q' }))
+  await page.waitForFunction(() => window.__tones.length === 1, null, { timeout: 4000 })
+  await holdFrame(page, 'r-q', 1)
+  await page.waitForTimeout(400)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 0, 'no line over the tone')
+  assert.equal(await page.evaluate(() => window.__tones[0].stoppedWith), null, 'the tone keeps playing')
+  // The tone gives up on the long wait: the line that waited is said then.
+  await page.waitForFunction(() => window.__fillersPlayed === 1, null, { timeout: 4000 })
+  await page.waitForTimeout(400)   // the line has finished
+  await holdFrame(page, 'r-q', 2)
+  await page.waitForFunction(() => window.__fillersPlayed === 2, null, { timeout: 2000 })
+  assert.equal(await page.evaluate(() => window.__tones.length), 1, 'the tone does not start again')
   assert.deepEqual(errors, [])
   await page.close()
 })

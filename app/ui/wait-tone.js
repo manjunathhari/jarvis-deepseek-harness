@@ -60,13 +60,15 @@
 
   /**
    * Start the tone into `dest` (an AudioNode of `ctx`) at `vol` (0-100, default
-   * DEFAULT_VOLUME). Returns { stop(fadeMs) }; stopping twice is harmless.
+   * DEFAULT_VOLUME). Returns { stop(fadeMs), stopped }; stopping twice is harmless.
+   * `onGiveUp` runs once if the tone stops by itself after MAX_S (the reply is taking long).
    */
-  function start(ctx, dest, vol = DEFAULT_VOLUME) {
+  function start(ctx, dest, vol = DEFAULT_VOLUME, onGiveUp = null) {
     const rec = loaded.get(ctx);
     if (!rec) preload(ctx);
-    if (rec && rec.buffer) return startFile(ctx, dest, rec.buffer, vol);
-    return startChord(ctx, dest, vol);
+    const t = rec && rec.buffer ? startFile(ctx, dest, rec.buffer, vol) : startChord(ctx, dest, vol);
+    t.onGiveUp = onGiveUp;
+    return t;
   }
 
   function startFile(ctx, dest, buffer, vol) {
@@ -138,8 +140,10 @@
       for (const n of nodes) { try { n.stop(end + 0.05); } catch (e) { /* already stopped */ } }
       setTimeout(() => { try { tail.disconnect(); } catch (e) { /* gone */ } }, (end - now) * 1000 + 200);
     };
-    const cap = setTimeout(() => stop(2000), MAX_S * 1000);
-    return { stop, get stopped() { return stopped; } };
+    const maxS = (typeof window !== 'undefined' && window.__danToneMaxS) || MAX_S;   // tests shorten it
+    const cap = setTimeout(() => { stop(2000); if (handle.onGiveUp) handle.onGiveUp(); }, maxS * 1000);
+    const handle = { stop, onGiveUp: null, get stopped() { return stopped; } };
+    return handle;
   }
 
   root.DanTone = {
