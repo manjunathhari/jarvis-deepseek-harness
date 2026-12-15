@@ -305,3 +305,26 @@ test('Windows 11 Notepad\'s open File menu: Dan clicks Save as in the menu, with
   assert.equal(r.asked.length, asked + 1)
   assert.match(r.asked.at(-1), /can save/)
 })
+
+test('a Save As file name is a bare name, set whole, and the card says it goes in the Dan folder', async () => {
+  const r = rig({
+    windows: [{ id: 'w-1', app: 'notepad.exe', title: '*Untitled - Notepad', width: 768, height: 519 }, { id: 'w-3', app: 'notepad.exe', title: 'Save as', width: 900, height: 600 }],
+    elements: { 'w-3': s => [{ d: 0, role: 'combobox', name: 'File name:', ref: `@${s}:e5`, actions: ['SetValue'], value: '*.txt' }, { d: 0, role: 'button', name: 'Save', ref: `@${s}:e9`, actions: ['Click'] }] },
+  })
+  await session(r)
+  const before = r.calls.length
+  for (const bad of ['C:\\Users\\M\\Desktop\\note.txt', '..\\note.txt', 'sub/note.txt', '*.txt', '']) {
+    const out = await r.hands.type('File name', bad, false, r.ask)
+    assert.equal(out.ok, false, bad)
+    assert.match(out.message, /Dan folder|file name/)
+  }
+  assert.equal(r.calls.slice(before).filter(c => c.tool === 'desktop_set_value' || c.tool === 'desktop_type').length, 0, 'nothing sent for a path')
+  const out = await r.hands.type('File name', 'note.txt', false, r.ask)
+  assert.equal(out.ok, true, out.message)
+  assert.match(out.message, /Dan folder/)
+  assert.match(r.asked.at(-1), /set the file name in Save as \(8 characters; it goes in the Dan folder\)/)
+  assert.ok(!r.asked.at(-1).includes('note.txt'), 'the card never shows the name')
+  const set = r.calls.filter(c => c.tool === 'desktop_set_value').at(-1)
+  assert.equal(set.args.value, 'note.txt', 'the relay sends the bare name; the PC puts the Dan folder in front')
+  assert.ok(!r.audit.some(l => JSON.stringify(l).includes('note.txt')), 'the audit has no name')
+})

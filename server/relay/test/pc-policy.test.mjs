@@ -152,6 +152,20 @@ test('the hidden list matches the PC\'s (app/dan-desk)', async () => {
   // Both walls read dialog titles from the same list.
   const titles = /const DIALOG_TITLES: &\[&str\] = &\[([\s\S]*?)\n\];/.exec(rust)[1]
   assert.deepEqual([...titles.matchAll(/"([^"]+)"/g)].map(m => m[1]), [...p.DIALOG_TITLE_TERMS])
+  const labels = /const FILE_NAME_LABELS: &\[&str\] = &\[([\s\S]*?)\n\];/.exec(rust)[1]
+  assert.deepEqual([...labels.matchAll(/"([^"]+)"/g)].map(m => m[1]), [...p.FILE_NAME_LABELS])
+})
+
+test('file name boxes and bare file names (the PC checks the same)', () => {
+  const el = (role, name) => ({ role, name, actions: [], states: [], depth: 0 })
+  for (const [role, name] of [['combobox', 'File name:'], ['edit', 'File &name:'], ['Edit', 'Dateiname:'], ['combo box', 'Nom du fichier :'], ['textfield', '文件名(&N):'], ['edit', 'ファイル名(N):'], ['combobox', '파일 이름(N):'], ['edit', 'Имя файла:']]) {
+    assert.ok(p.isFileNameBox(el(role, name)), `${role} ${name}`)
+  }
+  for (const [role, name] of [['text', 'File name:'], ['button', 'File name'], ['edit', 'Find what:'], ['edit', 'File names list'], ['edit', 'Text Editor']]) {
+    assert.equal(p.isFileNameBox(el(role, name)), false, `${role} ${name}`)
+  }
+  for (const ok of ['note.txt', 'Notepad save test, 15 December 2026.txt', 'a..b.txt', 'résumé.txt']) assert.equal(p.fileNameProblem(ok), undefined, ok)
+  for (const bad of ['', ' x.txt', 'x.txt ', 'x.', '.hidden', 'C:\\x.txt', '..\\x', 'a/b', 'd:x', '*.txt', 'a?.txt', 'con.txt', 'LPT1', 'x'.repeat(201)]) assert.ok(p.fileNameProblem(bad), bad)
 })
 
 test('pc.control and pc.result frames', async () => {
