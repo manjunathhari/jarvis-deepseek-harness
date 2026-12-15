@@ -131,6 +131,8 @@ import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LI
 import { LIST_OPEN_LINE, Listing, NOTED_MARK, VOICE_TURN_RULES, finishNow, readBackRequest } from './listing.js'
 import { railFrame, railOpen, type RailOpenPanel } from './rail.js'
 import { PcHands, auditFile, type PcLink } from './pc-control.js'
+import { PhoneHands, type PhoneLink } from './phone-hands.js'
+import { registerPhoneTools } from './phone-tools.js'
 import { pcApps } from './pc-policy.js'
 import { PcCards, pcAsker, registerPcTools } from './pc-tools.js'
 
@@ -1356,6 +1358,55 @@ export function apply(ctx: Context): void {
     const names = apps.map(a => a.name)
     registerPcTools(ctx, pcHands, pcAsker(ctx, pcCards), names)
     process.stdout.write(`jarvis-relay: PC control ready (apps: ${names.join(', ')}); waiting for the PC to turn it on\n`)
+  }
+  // ── Dan's hands on the phone, phase 1: the apps in "Dan's apps", looking only (phone-hands.ts, docs/phone-hands.md) ──
+  // Off with JARVIS_PHONE_HANDS=off. On, nothing happens until a phone sends phone.control on;
+  // each step is a phone.call to that phone and its phone.result.
+  let phoneDevice: string | undefined
+  let phoneHands: PhoneHands | undefined
+  const phoneWaiters = new Map<string, { ws: WebSocket; resolve: (a: { ok: boolean; text?: string; error?: string }) => void }>()
+  const dropPhoneWaiters = (ws: WebSocket | undefined, why: string) => {
+    for (const [id, w] of phoneWaiters) {
+      if (ws !== undefined && w.ws !== ws) continue
+      phoneWaiters.delete(id)
+      w.resolve({ ok: false, error: `${why}; the phone did not answer` })
+    }
+  }
+  /** When each recent phone.call was sent (the gate allows 60 a minute; the relay stops at 50 and says so). */
+  const phoneSent: number[] = []
+  const PHONE_CALLS_PER_MINUTE = 50
+  const phoneLink: PhoneLink = {
+    async call(tool, args, signal) {
+      if (signal?.aborted === true) return { ok: false, error: 'the reply was stopped, so nothing was sent to the phone' }
+      const device = [...clients.values()].find(c => isOpen(c) && c.phone && c.device === phoneDevice)
+      if (device === undefined) return { ok: false, error: 'the phone is offline' }
+      const now = Date.now()
+      while (phoneSent.length > 0 && now - phoneSent[0]! > 60_000) phoneSent.shift()
+      if (phoneSent.length >= PHONE_CALLS_PER_MINUTE) return { ok: false, error: 'too many phone steps in one minute; this one was not sent. Wait a moment' }
+      phoneSent.push(now)
+      const requestId = randomUUID()
+      const answer = new Promise<{ ok: boolean; text?: string; error?: string }>((resolve) => {
+        const done = (a: { ok: boolean; text?: string; error?: string }) => { clearTimeout(timer); signal?.removeEventListener('abort', giveUp); resolve(a) }
+        const giveUp = () => { if (phoneWaiters.delete(requestId)) done({ ok: false, error: 'the phone did not answer in 20 seconds' }) }
+        const timer = setTimeout(giveUp, 20_000)
+        timer.unref()
+        signal?.addEventListener('abort', giveUp, { once: true })
+        phoneWaiters.set(requestId, { ws: device.ws, resolve: done })
+      })
+      if (!sendTo(device, { v: 1, type: 'phone.call', requestId, tool, args })) {
+        phoneWaiters.get(requestId)?.resolve({ ok: false, error: 'the phone is offline' })
+        phoneWaiters.delete(requestId)
+      }
+      return await answer
+    },
+  }
+  if (process.env.JARVIS_PHONE_HANDS !== 'off') {
+    phoneHands = new PhoneHands({
+      audit: auditFile(process.env.JARVIS_PHONE_AUDIT ?? join(settings.dshHome, 'jarvis-phone', 'audit.jsonl')),
+      report: e => { try { errorBook?.add([{ source: 'relay', device: phoneDevice ?? 'phone', ...e }]) } catch (error) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(error)}`) } },
+    })
+    registerPhoneTools(ctx, phoneHands)
+    process.stdout.write('jarvis-relay: phone app helper ready (looking only); waiting for the phone to turn it on\n')
   }
   // A daily check that YouTube still takes the server's cookies (cookie-check.ts, docs/video-tools.md).
   /** Dan's video tools running now: the cookie check waits for them (they share the cookies file). */
@@ -4250,6 +4301,35 @@ export function apply(ctx: Context): void {
           void handleRoomEvent(morning, room, client.phone ? 'phone' : 'pc', frame as RoomEvent, m => ctx.logger.warn(`jarvis-relay: ${m}`))
           return
         }
+        case 'phone.control': {
+          // Only a phone turns its app helper on or off (the gate refuses it from a PC too).
+          if (!client.phone || phoneHands === undefined) return
+          if (frame.on) {
+            // One phone at a time: the latest phone to turn it on has it.
+            if (phoneDevice !== undefined && phoneDevice !== client.device) dropPhoneWaiters(undefined, 'another phone took over')
+            phoneDevice = client.device
+            phoneHands.attach(phoneLink, frame.apps ?? [])
+            ctx.logger.info(`jarvis-relay: phone app helper on (${client.device}, ${frame.apps?.length ?? 0} apps)`)
+          } else {
+            if (client.device !== phoneDevice) return
+            phoneHands.detach(frame.reason ?? 'turned off on the phone')
+            dropPhoneWaiters(ws, 'the app helper was switched off')
+            phoneDevice = undefined
+            ctx.logger.info(`jarvis-relay: phone app helper off (${client.device}${frame.reason === undefined ? '' : `: ${frame.reason}`})`)
+          }
+          return
+        }
+        case 'phone.result': {
+          const waiter = phoneWaiters.get(frame.requestId)
+          if (waiter === undefined || waiter.ws !== ws) return // only from the phone that was asked
+          phoneWaiters.delete(frame.requestId)
+          waiter.resolve({
+            ok: frame.ok,
+            ...(frame.error === undefined ? {} : { error: frame.error }),
+            ...(frame.text === undefined ? {} : { text: frame.text }),
+          })
+          return
+        }
         case 'pc.result': {
           const waiter = pcWaiters.get(frame.requestId)
           if (waiter === undefined || waiter.ws !== ws) return // only from the PC that was asked
@@ -4306,6 +4386,8 @@ export function apply(ctx: Context): void {
           openWindows.delete(windowId)
         }
         dropPcWaiters(ws, 'the PC disconnected')
+        dropPhoneWaiters(ws, 'the phone disconnected')
+        if (phoneDevice === device) { phoneHands?.detach('the phone disconnected'); phoneDevice = undefined }
         if (pcDevice === device) { pcHands?.detach('the PC disconnected'); pcDevice = undefined }
         ctx.logger.info(`jarvis-relay: ${device} disconnected`)
       }

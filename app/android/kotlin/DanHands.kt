@@ -1,0 +1,342 @@
+package com.manjunathhari.dan
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.AlertDialog
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Dan's hands on the phone, phase 1 (docs/phone-hands.md): an accessibility service that reads
+ * the screen of the apps the user put in "Dan's apps", and nothing else. It never taps, types
+ * or scrolls in this phase.
+ *
+ * Walls, all on the phone (the relay checks the folder again on its side):
+ * - Android's own switch: the service does nothing until the user turns it on in
+ *   Accessibility settings, and Android shows that it is on.
+ * - The folder: package names in the "dan_hands" preferences, changed only from the native
+ *   picker below (the web page cannot add an app by itself). Blocked apps (DanHandsRules) are
+ *   never offered and are dropped if they somehow get in.
+ * - Every call checks the app in front against the folder, at that moment, and refuses while
+ *   the phone is locked. A password field's text is never sent.
+ * - A bar at the top says "Dan is looking at X · Tap to stop" for a few seconds after each look;
+ *   a tap stops Dan's hands until the user resumes in Settings.
+ */
+class DanHands : AccessibilityService() {
+    companion object {
+        private const val TAG = "dan-hands"
+        private const val PREFS = "dan_hands"
+        private const val KEY_APPS = "apps"
+        private const val KEY_STOPPED = "stopped"
+        private const val MAX_DEPTH = 30
+        private const val BAR_MS = 6000L
+        private const val OPEN_POLL_MS = 250L
+        private const val OPEN_WAIT_MS = 3000L
+
+        @Volatile var live: DanHands? = null
+        private val work = Executors.newSingleThreadScheduledExecutor()
+        private val main = Handler(Looper.getMainLooper())
+
+        private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+        /** The app's name as the launcher shows it, or null when it is not installed. */
+        fun label(ctx: Context, pkg: String): String? = try {
+            val pm = ctx.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        } catch (e: PackageManager.NameNotFoundException) {
+            null
+        }
+
+        /** The folder's packages, blocked ones dropped. */
+        fun folder(ctx: Context): List<String> {
+            val raw = prefs(ctx).getString(KEY_APPS, "") ?: ""
+            return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct().filter {
+                DanHandsRules.blockReason(it, label(ctx, it) ?: "", ctx.packageName) == null
+            }.take(40)
+        }
+
+        private fun saveFolder(ctx: Context, pkgs: List<String>) {
+            prefs(ctx).edit().putString(KEY_APPS, pkgs.joinToString("\n")).apply()
+            live?.limitEvents()
+        }
+
+        fun stopped(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_STOPPED, false)
+
+        fun setStopped(ctx: Context, on: Boolean) {
+            prefs(ctx).edit().putBoolean(KEY_STOPPED, on).apply()
+            DanService.tellPage("hands")
+        }
+
+        /** For Settings and phone.control: {enabled, stopped, apps:[{pkg,name,installed}]}. */
+        fun state(ctx: Context): String {
+            val apps = folder(ctx).joinToString(",") { pkg ->
+                val name = label(ctx, pkg)
+                "{\"pkg\":${DanHandsRules.quote(pkg)},\"name\":${DanHandsRules.quote(name ?: pkg)},\"installed\":${name != null}}"
+            }
+            return "{\"enabled\":${live != null},\"stopped\":${stopped(ctx)},\"apps\":[$apps]}"
+        }
+
+        /** Launchable apps that may go in the folder, by name. */
+        private fun choosable(ctx: Context): List<Pair<String, String>> {
+            val pm = ctx.packageManager
+            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            return pm.queryIntentActivities(launcher, 0).map { it.activityInfo.packageName }.distinct()
+                .mapNotNull { pkg ->
+                    val name = label(ctx, pkg) ?: return@mapNotNull null
+                    if (DanHandsRules.blockReason(pkg, name, ctx.packageName) != null) null else pkg to name
+                }.sortedBy { it.second.lowercase() }
+        }
+
+        /** The native picker: the only way apps get into the folder. Call on the UI thread. */
+        fun pick(activity: android.app.Activity) {
+            val apps = choosable(activity)
+            val now = folder(activity).toSet()
+            val chosen = BooleanArray(apps.size) { apps[it].first in now }
+            AlertDialog.Builder(activity)
+                .setTitle("Dan's apps")
+                .setMultiChoiceItems(apps.map { it.second }.toTypedArray(), chosen) { _, i, on -> chosen[i] = on }
+                .setPositiveButton("Save") { _, _ ->
+                    val keep = apps.indices.filter { chosen[it] }.map { apps[it].first }.take(40)
+                    saveFolder(activity, keep)
+                    DanService.tellPage("hands")
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        /** "Let Dan look again?": a native yes, so nothing but the user undoes the stop bar. UI thread. */
+        fun confirmResume(activity: android.app.Activity) {
+            if (!stopped(activity)) return
+            AlertDialog.Builder(activity)
+                .setTitle("Let Dan look again?")
+                .setMessage("Dan may read the screens of the apps in Dan's apps again when you ask.")
+                .setPositiveButton("Let Dan look") { _, _ -> setStopped(activity, false) }
+                .setNegativeButton("Not now", null)
+                .show()
+        }
+
+        /** Android's Accessibility settings, where the user switches the helper on or off. */
+        fun openSettings(ctx: Context) {
+            try {
+                ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                Log.w(TAG, "accessibility settings: $e")
+            }
+        }
+
+        private fun fail(code: String) = "{\"ok\":false,\"error\":${DanHandsRules.quote(code)}}"
+        private fun done(text: String) = "{\"ok\":true,\"text\":${DanHandsRules.quote(text)}}"
+
+        /**
+         * One call from the relay: {"tool":"apps"|"look"|"open","app"?}. Runs off the page's thread;
+         * [answer] gets {"ok",text|error}.
+         */
+        fun call(ctx: Context, json: String, answer: (String) -> Unit) {
+            val app = ctx.applicationContext
+            work.execute { guarded(answer) { handle(app, json, answer) } }
+        }
+
+        /** Runs [step]; a crash answers BAD_CALL instead of leaving the relay waiting. */
+        private inline fun guarded(noinline answer: (String) -> Unit, step: () -> Unit) {
+            try { step() } catch (e: Exception) {
+                Log.w(TAG, "call: $e")
+                answer(fail("BAD_CALL"))
+            }
+        }
+
+        private fun normal(s: String) = s.lowercase().replace(Regex("\\s+"), " ")
+
+        /** The checks every look and open start with, or the refusal code. */
+        private fun refusal(ctx: Context): String? {
+            if (live == null) return "OFF"
+            if (stopped(ctx)) return "STOPPED"
+            val keyguard = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            if (keyguard.isKeyguardLocked) return "LOCKED"
+            return null
+        }
+
+        private fun handle(ctx: Context, json: String, answer: (String) -> Unit) {
+            val req = try { org.json.JSONObject(json) } catch (e: Exception) { answer(fail("BAD_CALL")); return }
+            val tool = req.optString("tool")
+            val app = req.optString("app", "").trim()
+            if (tool == "apps") {
+                val list = folder(ctx).joinToString(",") { pkg ->
+                    val name = label(ctx, pkg)
+                    "{\"name\":${DanHandsRules.quote(name ?: pkg)},\"pkg\":${DanHandsRules.quote(pkg)},\"installed\":${name != null}}"
+                }
+                answer(done("[$list]"))
+                return
+            }
+            if (tool != "look" && tool != "open") { answer(fail("BAD_CALL")); return }
+            refusal(ctx)?.let { answer(fail(it)); return }
+            // The app Dan named, matched by its name as the phone shows it.
+            val named: String? = if (app.isEmpty()) null else {
+                folder(ctx).firstOrNull { normal(label(ctx, it) ?: it) == normal(app) }
+                    ?: run { answer(fail("UNKNOWN_APP")); return }
+            }
+            if (tool == "look") { answer(lookNow(ctx, named)); return }
+            val pkg = named ?: run { answer(fail("BAD_CALL")); return }
+            val launch = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: run { answer(fail("NOT_INSTALLED")); return }
+            try {
+                ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                Log.w(TAG, "open: $e")
+                answer(fail("NOT_OPENED"))
+                return
+            }
+            waitForFront(ctx, pkg, System.currentTimeMillis() + OPEN_WAIT_MS, answer)
+        }
+
+        /** After an open: look once [pkg] is in front, checking every 250 ms without holding the thread. */
+        private fun waitForFront(ctx: Context, pkg: String, until: Long, answer: (String) -> Unit) {
+            work.schedule(Runnable {
+                guarded(answer) {
+                    val front = live?.rootInActiveWindow?.packageName?.toString()
+                    when {
+                        refusal(ctx) != null -> answer(fail(refusal(ctx)!!))
+                        front == pkg -> {
+                            // Let the first screen draw before reading it.
+                            work.schedule(Runnable { guarded(answer) { answer(lookNow(ctx, pkg)) } }, 400, TimeUnit.MILLISECONDS)
+                        }
+                        System.currentTimeMillis() >= until -> answer(lookNow(ctx, pkg))
+                        else -> waitForFront(ctx, pkg, until, answer)
+                    }
+                }
+            }, OPEN_POLL_MS, TimeUnit.MILLISECONDS)
+        }
+
+        private fun lookNow(ctx: Context, named: String?): String {
+            refusal(ctx)?.let { return fail(it) }
+            val hands = live ?: return fail("OFF")
+            return hands.look(ctx, named)
+        }
+    }
+
+    private var bar: TextView? = null
+    private val hideBar = Runnable { removeBar() }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        live = this
+        limitEvents()
+        DanService.tellPage("hands")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+    override fun onInterrupt() {}
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        live = null
+        main.post { removeBar() }
+        DanService.tellPage("hands")
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        live = null
+        main.post { removeBar() }
+        super.onDestroy()
+    }
+
+    /** Events only from the folder's apps (only a filter: the real check is in every call). */
+    fun limitEvents() {
+        try {
+            val info = serviceInfo ?: return
+            val pkgs = folder(this)
+            info.packageNames = if (pkgs.isEmpty()) arrayOf(packageName) else pkgs.toTypedArray()
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            serviceInfo = info
+        } catch (e: Exception) {
+            Log.w(TAG, "limit events: $e")
+        }
+    }
+
+    /** The screen of the app in front, if it is in the folder (and is [named], when given). */
+    private fun look(ctx: Context, named: String?): String {
+        // The folder as it is now, not as it was when the call came in.
+        val inFolder = folder(ctx)
+        if (named != null && named !in inFolder) return fail("UNKNOWN_APP")
+        val root = rootInActiveWindow ?: return fail("NOTHING_ON_SCREEN")
+        val pkg = root.packageName?.toString() ?: return fail("NOTHING_ON_SCREEN")
+        if (pkg !in inFolder) return fail(if (named != null) "NOT_IN_FRONT" else "NOT_IN_FOLDER")
+        if (named != null && pkg != named) return fail("NOT_IN_FRONT")
+        if (DanHandsRules.blockReason(pkg, label(ctx, pkg) ?: "", ctx.packageName) != null) return fail("NOT_IN_FOLDER")
+        val elements = mutableListOf<DanHandsRules.Element>()
+        walk(root, 0, elements)
+        if (elements.isEmpty()) return fail("NOTHING_ON_SCREEN")
+        val name = label(ctx, pkg) ?: pkg
+        main.post { showBar(name) }
+        return done(DanHandsRules.screenJson(name, elements, pkg = pkg))
+    }
+
+    private fun walk(node: AccessibilityNodeInfo?, depth: Int, out: MutableList<DanHandsRules.Element>) {
+        if (node == null || depth > MAX_DEPTH || out.size >= DanHandsRules.MAX_ELEMENTS) return
+        if (node.isVisibleToUser) {
+            DanHandsRules.element(
+                node.className?.toString(), node.text, node.contentDescription,
+                if (android.os.Build.VERSION.SDK_INT >= 26) node.hintText else null,
+                node.viewIdResourceName, node.isClickable, node.isEditable, node.isCheckable, node.isChecked,
+                node.isScrollable, node.isSelected, node.isEnabled, node.isPassword,
+            )?.let { out.add(it) }
+        }
+        for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1, out)
+    }
+
+    /** "Dan is looking at X · Tap to stop", over everything, for a few seconds. */
+    private fun showBar(app: String) {
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val view = bar ?: TextView(this).also { v ->
+                v.setBackgroundColor(Color.argb(230, 20, 24, 40))
+                v.setTextColor(Color.WHITE)
+                v.textSize = 14f
+                v.gravity = Gravity.CENTER
+                v.setPadding(24, 18, 24, 18)
+                v.setOnClickListener {
+                    setStopped(this, true)
+                    removeBar()
+                }
+                val lp = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT,
+                )
+                lp.gravity = Gravity.TOP
+                wm.addView(v, lp)
+                bar = v
+            }
+            view.text = "Dan is looking at $app · Tap to stop"
+            main.removeCallbacks(hideBar)
+            main.postDelayed(hideBar, BAR_MS)
+        } catch (e: Exception) {
+            Log.w(TAG, "bar: $e")
+        }
+    }
+
+    private fun removeBar() {
+        val v = bar ?: return
+        bar = null
+        try {
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v)
+        } catch (e: Exception) {
+            Log.w(TAG, "remove bar: $e")
+        }
+    }
+}

@@ -56,6 +56,8 @@ pub enum ClientFrame {
     ClientHello,
     PcControl,
     PcResult,
+    PhoneControl,
+    PhoneResult,
     VoiceState,
 }
 
@@ -70,6 +72,13 @@ pub const PC_TOOLS: &[&str] = &[
 pub const PC_CALLS_PER_MINUTE: usize = 120;
 /// Longest answer text from the PC (`pc.result`), inside the 64 KB frame.
 const MAX_PC_TEXT: usize = 60 * 1024;
+
+/// What the brain may ask the phone's helper to do (`phone.call`, docs/phone-hands.md). Phase 1
+/// only looks: list Dan's apps, read the screen of the app in front, bring a folder app to the
+/// front. The phone checks each again (DanHands.kt); this list is the same.
+pub const PHONE_TOOLS: &[&str] = &["apps", "look", "open"];
+/// Most `phone.call`s the brain may send one phone in a minute. The relay stops at 50.
+pub const PHONE_CALLS_PER_MINUTE: usize = 60;
 
 /// Jeeves's topics (`jeeves.set`), each switched on or off.
 const JEEVES_TOPICS: &[&str] = &["models", "harness", "voice", "memory", "safety"];
@@ -540,6 +549,58 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             }
             Ok(ClientFrame::PcResult)
         }
+        // The phone's helper (DanHands) switched on with the apps in Dan's folder, or off
+        // (docs/phone-hands.md). Only a phone may send it (main.rs refuses it from a PC).
+        "phone.control" => {
+            only_keys(obj, &["v", "type", "on", "apps", "reason"])?;
+            match obj.get("on").and_then(Value::as_bool) {
+                Some(true) => {
+                    if obj.contains_key("reason") {
+                        return Err("phone.control on carries no reason".into());
+                    }
+                    let Some(apps) = obj.get("apps").and_then(Value::as_array) else {
+                        return Err("phone.control on needs apps".into());
+                    };
+                    if apps.len() > 40 || !apps.iter().all(|a| a.as_str().is_some_and(|s| !s.is_empty() && s.chars().count() <= 60)) {
+                        return Err("apps must be at most 40 short names".into());
+                    }
+                }
+                Some(false) => {
+                    if obj.contains_key("apps") {
+                        return Err("phone.control off carries no apps".into());
+                    }
+                    if let Some(r) = obj.get("reason") {
+                        if !r.as_str().is_some_and(|s| s.len() <= 200) {
+                            return Err("reason must be a short string".into());
+                        }
+                    }
+                }
+                None => return Err("on must be true or false".into()),
+            }
+            Ok(ClientFrame::PhoneControl)
+        }
+        // The answer to one `phone.call`: what the helper read, trimmed on the phone, or why not.
+        "phone.result" => {
+            only_keys(obj, &["v", "type", "requestId", "ok", "error", "text"])?;
+            id(obj, "requestId")?;
+            let Some(ok) = obj.get("ok").and_then(Value::as_bool) else {
+                return Err("ok must be true or false".into());
+            };
+            if ok == obj.contains_key("error") || (!ok && obj.contains_key("text")) {
+                return Err("ok:false needs an error and no text; ok:true has no error".into());
+            }
+            if let Some(e) = obj.get("error") {
+                if !e.as_str().is_some_and(|s| s.len() <= 500) {
+                    return Err("error must be a short string".into());
+                }
+            }
+            if let Some(t) = obj.get("text") {
+                if !t.as_str().is_some_and(|s| s.len() <= MAX_PC_TEXT) {
+                    return Err("text must be a string under 60 KB".into());
+                }
+            }
+            Ok(ClientFrame::PhoneResult)
+        }
         // Stop one of Dan's helpers (or all) from its badge on the orb.
         "helper.cancel" => {
             only_keys(obj, &["v", "type", "helperId"])?;
@@ -854,6 +915,8 @@ pub enum ServerFrame {
     ApprovalClosed { approval_id: String },
     /// One step for agent-desktop on the PC: never sent to a phone (main.rs).
     PcCall,
+    /// One step for the phone's helper (DanHands): never sent to a PC (main.rs).
+    PhoneCall,
     Other,
 }
 
@@ -905,7 +968,7 @@ fn check_error_entries(obj: &Map<String, Value>) -> Result<(), String> {
 
 const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
-    "window.open", "window.update", "window.close", "desk.command", "fs.command", "pc.call", "busy", "error", "pong", "settings",
+    "window.open", "window.update", "window.close", "desk.command", "fs.command", "pc.call", "phone.call", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
     "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "actions", "voice.listen",
     "hold",
@@ -1452,6 +1515,24 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             }
             Ok(ServerFrame::PcCall)
         }
+        "phone.call" => {
+            only_keys(obj, &["v", "type", "requestId", "tool", "args"])?;
+            id(obj, "requestId")?;
+            if !obj.get("tool").and_then(Value::as_str).is_some_and(|t| PHONE_TOOLS.contains(&t)) {
+                return Err("phone.call tool is not allowed".into());
+            }
+            let Some(args) = obj.get("args").and_then(Value::as_object) else {
+                return Err("phone.call args must be an object".into());
+            };
+            // Only an app name, and only for look and open.
+            only_keys(args, &["app"])?;
+            if let Some(app) = args.get("app") {
+                if !app.as_str().is_some_and(|s| !s.is_empty() && s.chars().count() <= 60) {
+                    return Err("phone.call app must be a short name".into());
+                }
+            }
+            Ok(ServerFrame::PhoneCall)
+        }
         "fs.command" => {
             only_keys(obj, &["v", "type", "requestId", "op", "args", "approvalId", "actor"])?;
             id(obj, "requestId")?;
@@ -1935,6 +2016,41 @@ mod tests {
             r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_launch","args":"notepad"}"#,
             r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_launch"}"#,
             r#"{"v":1,"type":"pc.call","requestId":"p1","tool":"desktop_launch","args":{},"headed":true}"#,
+        ] {
+            assert!(check_server(bad).is_err(), "{bad}");
+        }
+        // phone.control: on with the folder's app names, off with a reason, nothing else.
+        assert_eq!(check_client(r#"{"v":1,"type":"phone.control","on":true,"apps":["Rapido","Uber"]}"#), Ok(ClientFrame::PhoneControl));
+        assert_eq!(check_client(r#"{"v":1,"type":"phone.control","on":true,"apps":[]}"#), Ok(ClientFrame::PhoneControl));
+        assert_eq!(check_client(r#"{"v":1,"type":"phone.control","on":false,"reason":"stopped on the phone"}"#), Ok(ClientFrame::PhoneControl));
+        for bad in [
+            r#"{"v":1,"type":"phone.control","on":true}"#,
+            r#"{"v":1,"type":"phone.control","on":true,"apps":["Rapido"],"reason":"x"}"#,
+            r#"{"v":1,"type":"phone.control","on":false,"apps":["Rapido"]}"#,
+            r#"{"v":1,"type":"phone.control","on":true,"apps":[7]}"#,
+            r#"{"v":1,"type":"phone.control","on":true,"apps":[""]}"#,
+            r#"{"v":1,"type":"phone.control","on":"yes","apps":[]}"#,
+            r#"{"v":1,"type":"phone.control","on":true,"apps":[],"packages":["com.x"]}"#,
+        ] {
+            assert!(check_client(bad).is_err(), "{bad}");
+        }
+        let many = format!(r#"{{"v":1,"type":"phone.control","on":true,"apps":[{}]}}"#, vec![r#""a""#; 41].join(","));
+        assert!(check_client(&many).is_err());
+        // phone.result: like pc.result.
+        assert_eq!(check_client(r#"{"v":1,"type":"phone.result","requestId":"p1","ok":true,"text":"{}"}"#), Ok(ClientFrame::PhoneResult));
+        assert_eq!(check_client(r#"{"v":1,"type":"phone.result","requestId":"p1","ok":false,"error":"LOCKED"}"#), Ok(ClientFrame::PhoneResult));
+        assert!(check_client(r#"{"v":1,"type":"phone.result","requestId":"p1","ok":false}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"phone.result","requestId":"p1","ok":true,"error":"x"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"phone.result","requestId":"p1","ok":false,"error":"x","text":"{}"}"#).is_err());
+        // phone.call: only look/open/apps, args holding at most an app name.
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"look","args":{}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"open","args":{"app":"Rapido"}}"#), Ok(ServerFrame::PhoneCall));
+        for bad in [
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"look","args":{"package":"com.x"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"open","args":{"app":7}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"look"}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"look","args":{},"text":"x"}"#,
         ] {
             assert!(check_server(bad).is_err(), "{bad}");
         }

@@ -167,6 +167,19 @@
         <label class="check"><input type="checkbox" id="files-sync"> Keep in sync with the PC's Dan folder</label>
         <div class="setup-note" id="files-note"></div>
 
+        <div id="hands-settings" hidden>
+          <div class="card-title sub">Dan's apps</div>
+          <div class="setup-note">Apps you put here, and only these, Dan may look at: he reads their screen when you ask (for a fare, an order, a status). For now he can only look, never tap or type. Banking, UPI, Settings, the Play Store and messaging can never go in. A bar shows at the top whenever Dan looks; tap it to stop him.</div>
+          <div class="setup-note" id="hands-status"></div>
+          <div class="setup-note" id="hands-apps"></div>
+          <div class="card-buttons">
+            <button type="button" class="yes" id="hands-pick">Choose apps</button>
+            <button type="button" class="no" id="hands-android">Switch on in Android</button>
+            <button type="button" class="yes" id="hands-resume" hidden>Let Dan look again</button>
+          </div>
+          <div class="setup-note">If Android greys out the switch ("restricted setting"), open the phone's settings for Dan, tap ⋮ and "Allow restricted settings", then try again.</div>
+        </div>
+
         <div class="card-title sub">Conversation</div>
         <label class="check"><input type="checkbox" id="rail-shown"> Show the quick-access buttons (Morning Room, Jeeves, Board, Errors, Admin) on the right</label>
         <div class="setup-note">Kept on this phone only.</div>
@@ -323,5 +336,6 @@
   <script src="sleep.js"></script>
   <script src="voice.js"></script>
   <script src="awake.js"></script>
+  <script src="hands.js"></script>
 </body>
 </html>

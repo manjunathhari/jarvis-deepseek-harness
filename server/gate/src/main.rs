@@ -288,6 +288,13 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                         continue;
                     }
                 }
+                ClientFrame::PhoneControl | ClientFrame::PhoneResult => {
+                    // The phone's helper is the phone's own switch; a PC never sends it.
+                    if !device_name.starts_with("phone") {
+                        let _ = refuse_tx.send(refusal("only the phone turns its app helper on or off")).await;
+                        continue;
+                    }
+                }
                 ClientFrame::ErrorsReport => {
                     let now = Instant::now();
                     while recent_reports.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {
@@ -310,6 +317,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
     // brain -> PC (plus the gate's own refusals)
     let to_pc = async move {
         let mut recent_pc_calls: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
+        let mut recent_phone_calls: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
         loop {
             tokio::select! {
                 message = up_rx.next() => {
@@ -340,6 +348,21 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                                 continue;
                             }
                             recent_pc_calls.push_back(now);
+                        }
+                        Ok(ServerFrame::PhoneCall) if !is_phone => {
+                            warn!("dropped a phone.call meant for a PC");
+                            continue;
+                        }
+                        Ok(ServerFrame::PhoneCall) => {
+                            let now = Instant::now();
+                            while recent_phone_calls.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {
+                                recent_phone_calls.pop_front();
+                            }
+                            if recent_phone_calls.len() >= frames::PHONE_CALLS_PER_MINUTE {
+                                warn!("dropped a phone.call: over the per-minute limit");
+                                continue;
+                            }
+                            recent_phone_calls.push_back(now);
                         }
                         Ok(ServerFrame::Other) => {}
                         Err(reason) => {

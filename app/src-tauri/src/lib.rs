@@ -12,6 +12,7 @@ mod errlog;
 #[cfg(desktop)]
 mod desk;
 mod files;
+mod hands;
 mod link_rules;
 #[cfg(desktop)]
 mod orb;
@@ -922,7 +923,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "actions", "voice.listen", "hold"];
+const ORB_FRAMES: &[&str] = &["phone.call", "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "actions", "voice.listen", "hold"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -956,6 +957,9 @@ fn handle_frame(app: &AppHandle, raw: &str) {
             pc_control::on_call(app, &frame);
             return;
         }
+        // One step for the phone's app helper: the page hands it to DanHands (hands.js). Never on a PC.
+        #[cfg(desktop)]
+        "phone.call" => return,
         "fs.command" => {
             // Dan's folder: checked and run on this device, PC or phone (files.rs and the dan-files crate).
             files::on_command(app, frame);
@@ -1213,6 +1217,8 @@ fn run_phone() {
             cancel_helper,
             answer_approval,
             notify_ack,
+            hands::phone_result,
+            hands::phone_control,
             voice_state,
             link_status,
             link_kick,
