@@ -47,6 +47,11 @@ shape of a sentence, not just the silence after it.
   - in between: the classic timing (800, or 1600 on a dangling word).
   So SAVA can only make a finished sentence end sooner, or hold a pause it is sure of; when
   it is unsure, Dan waits exactly as long as before.
+  The pause is counted inside the turn only (fix of 15 Dec 2026): SAVA's count of quiet frames
+  starts again when a turn opens, and no pause is counted while Silero still hears speech.
+  Before, a turn Silero opened before SAVA had judged a speech frame ended at once on the
+  minutes of quiet before it (chopping one sentence into several 0.3 s turns, each reported
+  with a "pause" of minutes, such as the 193 s wait in the 14 Dec report).
 - **Fallback**: `JARVIS_TURN_DETECTOR=classic` brings back exactly the rules above (Silero
   and a fixed silence). The service also falls back to classic by itself, with an error line
   in the log, if SAVA's weights or PyTorch cannot be loaded.
@@ -90,13 +95,15 @@ they need Manj's yes and a voice restart.
 - **Error class `voice.turn.cutoff`** (info, source `voice`, rule v2): at most one entry per turn,
   when a SAVA turn ended with P(turn) in the plausible band — at least 0.6 and below the
   threshold (`reason: low-confidence`) — or the user began speaking again within 1.5 s of it
-  ending, on the same device (`reason: spoke-again`, `gapMs`). Never when the turn ended because
+  ending, on the same device (`reason: spoke-again`, `gapMs`; the new turn's start is its end
+  less `speechMs`, which already includes its closing pause). Never when the turn ended because
   the hold ran out after a long silence (`why: silence`). The detail has reason, detector, turn,
   speechMs, quietMs, device, the threshold (and the gap for spoke-again), and the rule version only. Entry ids are
   `voice-<voice start>-<seq>`, so a repeat is ignored. The first read after a relay start only
   sets the cursor.
 - **Nightly line** in Dream's 03:00 report: turns heard, median P(turn), cut-off events, turns
   that fell back to classic (SAVA mode ended by the 800 ms rule, or SAVA failed on that
-  microphone), and the longest wait (quiet after the user stopped, until the turn ended). The
+  microphone), and the longest wait (quiet after the user stopped, until the turn ended; a pause longer
+  than its own turn is the old stale count and is left out). The
   day's counts are kept in memory only; after a relay restart the line says since when.
 - Sightglass capability `voice.turns` ("turn detection"), evidenced by the `voice_turns` tool.

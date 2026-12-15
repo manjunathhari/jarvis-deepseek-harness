@@ -276,6 +276,10 @@ class Listener:
             self._quiet = 0
             self._held = 0
             self._last_partial = ""
+            # SAVA's quiet count runs on between turns; a new turn starts it again, or a turn
+            # Silero opened before SAVA judged a speech frame would end at once on the minutes
+            # of quiet before it (and report them as this turn's pause).
+            self._still = 0
             for w in self._pre:
                 self._accept(w)
             self._pre.clear()
@@ -287,7 +291,7 @@ class Listener:
             self._accept(window)
         self._decode()
         if self._sava is not None:
-            return events + self._sava_end()
+            return events + self._sava_end(speaking)
         if speaking:
             self._quiet = 0
             self._held = 0
@@ -312,12 +316,14 @@ class Listener:
             return events
         return events + self._partial(text)
 
-    def _sava_end(self) -> list[Event]:
+    def _sava_end(self, speaking: bool) -> list[Event]:
         """SAVA's end of turn. The pause is counted from the last speech frame SAVA judged,
-        which is `lag` frames older than its verdict, so the lag is part of the pause."""
+        which is `lag` frames older than its verdict, so the lag is part of the pause. While
+        Silero still hears speech the turn never ends on a pause: Silero opened the turn, and a
+        sound SAVA does not call speech must not end it a few hundred ms in."""
         s = self.settings
         text = self._text()
-        pause_ms = (self._still + self._sava_model.lag) * FRAME_MS if self._still else 0
+        pause_ms = (self._still + self._sava_model.lag) * FRAME_MS if self._still and not speaking else 0
         self._quiet = int(pause_ms * RATE / 1000)
         finished = sounds_finished(text)
         why = ""
