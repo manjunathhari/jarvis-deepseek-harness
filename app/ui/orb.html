@@ -128,6 +128,13 @@
             <label class="field">Volume
               <select id="wait-volume" aria-label="Volume of the waiting tone"></select>
             </label>
+            <label class="field">During long work
+              <select id="hold-lines" aria-label="What Dan says during long work">
+                <option value="on">A short line</option>
+                <option value="off">Nothing</option>
+              </select>
+            </label>
+            <div class="setup-note">When a spoken request makes Dan run several tools in a row before he can answer, he says a short line such as "Still on it, sir." about every 25 seconds, three at most. With the tone on, the tone plays first and a line comes only if the tone runs out (after 45 seconds). It only says he is still working, never what he found.</div>
           </fieldset>
           <fieldset class="brain" id="reminders" disabled>
             <div class="card-title sub">Reminders</div>
@@ -313,6 +320,7 @@
   <script src="reminder-settings.js"></script>
   <script src="notify.js"></script>
   <script src="filler.js"></script>
+  <script src="hold.js"></script>
   <script src="wait-tone.js"></script>
   <script src="sleep.js"></script>
   <script src="voice.js"></script>

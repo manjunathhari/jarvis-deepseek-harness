@@ -44,7 +44,7 @@ const PAGE = `<!doctype html><html><body data-sleep="on">
   window.jarvisOrb = { setVoiceState() {}, say: (t) => window.__said.push(t), onFrame: (fn) => listeners.add(fn), stop() {}, mode: () => 'normal' };
   window.__frame = (f) => { for (const fn of listeners) fn(f); };
 </script>
-<script src="filler.js"></script><script src="wait-tone.js"></script><script src="sleep.js"></script><script src="voice.js"></script></body></html>`
+<script src="filler.js"></script><script src="hold.js"></script><script src="wait-tone.js"></script><script src="sleep.js"></script><script src="voice.js"></script></body></html>`
 
 // waitSound: what plays while Dan thinks ('words' for the filler tests, null for the default).
 async function openVoice({ waitSound = 'words', gate = false, ear = false } = {}) {
@@ -89,10 +89,10 @@ async function openVoice({ waitSound = 'words', gate = false, ear = false } = {}
       const T = window.DanTone
       if (!T || T.__wrapped) return
       const start = T.start
-      T.start = (ctx, dest, vol) => {
+      T.start = (ctx, dest, vol, onGiveUp) => {
         const rec = { at: performance.now(), stoppedWith: null, vol }
         window.__tones.push(rec)
-        const h = start(ctx, dest, vol)
+        const h = start(ctx, dest, vol, onGiveUp)
         return { stop: (ms) => { if (rec.stoppedWith === null) rec.stoppedWith = ms ?? 'default'; h.stop(ms) }, get stopped() { return h.stopped } }
       }
       T.__wrapped = true
@@ -120,7 +120,7 @@ test('a review line is reported once its sound has played, and only then', async
   assert.deepEqual(await spoken(), [], 'not before the sound has played')
   await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'review_spoken'), null, { timeout: 5000 })
   assert.deepEqual(await spoken(), ['room-1'])
-  const speaks = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !/^(filler|line)-/.test(c.args.frame.id)).length)
+  const speaks = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !/^(filler|line|hold)-/.test(c.args.frame.id)).length)
   assert.ok(speaks >= 1)
   // An ordinary reply is never reported.
   await line('r-7', 'Good morning, sir.', null)
@@ -172,7 +172,7 @@ test('Stop speaking from the notification ends this reply\'s voice; the rest is 
     window.__frame({ v: 1, type: 'text', requestId: 'r-1', delta: 'The first sentence is here. ' })
   })
   await page.waitForFunction(() => window.jarvisVoice.speaking(), null, { timeout: 3000 })
-  const before = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !/^(filler|line)-/.test(c.args.frame.id)).length)
+  const before = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !/^(filler|line|hold)-/.test(c.args.frame.id)).length)
   await page.evaluate(() => window.jarvisVoice.stopTurn())
   assert.equal(await page.evaluate(() => window.jarvisVoice.speaking()), false)
   await page.evaluate(() => {
@@ -180,7 +180,7 @@ test('Stop speaking from the notification ends this reply\'s voice; the rest is 
     window.__frame({ v: 1, type: 'turn.end', requestId: 'r-1', status: 'completed' })
   })
   await page.waitForTimeout(300)
-  const after = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !/^(filler|line)-/.test(c.args.frame.id)).length)
+  const after = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'voice_control' && c.args.frame.type === 'speak' && !/^(filler|line|hold)-/.test(c.args.frame.id)).length)
   assert.equal(after, before, 'nothing more sent to be spoken')
   assert.ok(await page.evaluate(() => window.__calls.some(c => c.cmd === 'voice_control' && c.args.frame.type === 'hush')))
   assert.deepEqual(await page.evaluate(() => window.__said), [], 'an ordinary reply asks nothing of the brain')
@@ -585,6 +585,85 @@ test('switching voice off while asleep ends the sleep; resting never reopens the
   assert.equal(await page.evaluate(() => window.jarvisVoice.asleep()), null)
   const st = (await states(page)).at(-1)
   assert.equal(st.voice, 'off'); assert.equal(st.asleep, false)
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+// ── holding line (app/ui/hold.js rules, played by voice.js; docs/hold-line.md) ──────────
+// The tone and fillers are off here, so every "filler" source that starts is a holding line.
+const holdsReady = (page) => page.waitForFunction(() => (window.__spoke || []).filter(id => /^hold-\d+$/.test(id)).length === 3, null, { timeout: 3000 })
+const holdFrame = (page, requestId, n) => page.evaluate(({ requestId, n }) => window.__frame({ v: 1, type: 'hold', requestId, n }), { requestId, n })
+
+test('a hold frame plays one short line on a spoken request that waits in silence', async () => {
+  const { page, errors } = await openVoice({ waitSound: 'off' })
+  await holdsReady(page)
+  await ask(page, 'save a note on the PC')
+  await page.evaluate(() => window.__frame({ v: 1, type: 'turn.start', requestId: 'r-h' }))
+  await holdFrame(page, 'r-h', 1)
+  await page.waitForFunction(() => window.__fillersPlayed === 1, null, { timeout: 2000 })
+  await holdFrame(page, 'r-other', 2)   // another request's line: ignored
+  await page.waitForTimeout(300)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 1)
+  await page.waitForTimeout(300)
+  await holdFrame(page, 'r-h', 2)
+  await page.waitForFunction(() => window.__fillersPlayed === 2, null, { timeout: 2000 })
+  const order = await page.evaluate(() => window.__fillerOrder)
+  assert.equal(order.length, 2)
+  // His answer: no line after it.
+  await page.evaluate(() => window.__frame({ v: 1, type: 'text', requestId: 'r-h', delta: 'Saved, sir. ' }))
+  await holdFrame(page, 'r-h', 3)
+  await page.waitForTimeout(400)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 2, 'none once his words have arrived')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('with the tone on, the tone comes first: a due line waits until the tone gives up', async () => {
+  const { page, errors } = await openVoice({ waitSound: 'tone' })
+  await page.evaluate(() => { window.__danToneMaxS = 2.5 })   // 45 s in the app
+  await holdsReady(page)
+  await ask(page, 'check my list quietly')
+  await page.evaluate(() => window.__frame({ v: 1, type: 'turn.start', requestId: 'r-q' }))
+  await page.waitForFunction(() => window.__tones.length === 1, null, { timeout: 4000 })
+  await holdFrame(page, 'r-q', 1)
+  await page.waitForTimeout(400)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 0, 'no line over the tone')
+  assert.equal(await page.evaluate(() => window.__tones[0].stoppedWith), null, 'the tone keeps playing')
+  // The tone gives up on the long wait: the line that waited is said then.
+  await page.waitForFunction(() => window.__fillersPlayed === 1, null, { timeout: 4000 })
+  await page.waitForTimeout(400)   // the line has finished
+  await holdFrame(page, 'r-q', 2)
+  await page.waitForFunction(() => window.__fillersPlayed === 2, null, { timeout: 2000 })
+  assert.equal(await page.evaluate(() => window.__tones.length), 1, 'the tone does not start again')
+  assert.deepEqual(errors, [])
+  await page.close()
+})
+
+test('no holding line while the user talks, for a typed request, or when switched off', async () => {
+  const { page, errors } = await openVoice({ waitSound: 'off' })
+  await holdsReady(page)
+  // Typed: nothing was heard, so no one waits at the speaker.
+  await page.evaluate(() => window.__frame({ v: 1, type: 'turn.start', requestId: 'r-t' }))
+  await holdFrame(page, 'r-t', 1)
+  await page.waitForTimeout(300)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 0, 'typed request')
+  await page.evaluate(() => window.__frame({ v: 1, type: 'turn.end', requestId: 'r-t', status: 'completed' }))
+  // Spoken, but the user has started talking again.
+  await ask(page, 'find my notes')
+  await page.evaluate(() => window.__frame({ v: 1, type: 'turn.start', requestId: 'r-s' }))
+  await page.evaluate(() => window.__server({ type: 'speech.start' }))
+  await holdFrame(page, 'r-s', 1)
+  await page.waitForTimeout(300)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 0, 'the user is talking')
+  // Switched off in Settings.
+  await page.evaluate(() => { window.__server({ type: 'heard.none' }); localStorage.setItem('dan.holdLines', 'off') })
+  await page.waitForTimeout(1600)
+  await holdFrame(page, 'r-s', 2)
+  await page.waitForTimeout(300)
+  assert.equal(await page.evaluate(() => window.__fillersPlayed), 0, 'switched off')
+  await page.evaluate(() => localStorage.setItem('dan.holdLines', 'on'))
+  await holdFrame(page, 'r-s', 3)
+  await page.waitForFunction(() => window.__fillersPlayed === 1, null, { timeout: 2000 })
   assert.deepEqual(errors, [])
   await page.close()
 })

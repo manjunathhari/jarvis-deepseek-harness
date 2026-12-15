@@ -27,6 +27,7 @@
   const PIECE_WORDS = [6, 9, 13, 18, 24, 32];
   const FIRST_PIECE_MAX = 8;      // a first sentence longer than this is cut at a comma (Kokoro on the VPS makes ~35 chars/s)
   const FILLERS = Filler.PHRASES;
+  const Hold = window.DanHold;       // hold.js: Dan's holding line during long work (docs/hold-line.md)
   const STOP_WORDS = /^(stop|wait|cancel|hold on|pause|quiet|enough|shut up)$/;
   // Said while George talks, these mean "go on", not a new request (dsh-voice-mode's
   // backchannelYield idea): George dips, then carries on.
@@ -46,6 +47,12 @@
   const pending = new Map();    // piece id -> { chunks: [] } while it arrives
   const fillerBufs = [];        // decoded filler AudioBuffers
   let fillerTimer = null, fillerLast = -1;
+  const holdBufs = [];          // decoded holding lines (hold.js PHRASES), made once while idle
+  let holdStart = 0;            // where this request's holding lines start in the list
+  let holdWanted = null;        // { k, requestId }: a line asked for on the spot, played when it arrives
+  let holdDeferred = null;      // { n, requestId }: a line due while the tone plays, said when the tone gives up
+  let userTalking = false;      // the server heard speech start and no end yet
+  let lastSpeechAt = NaN;       // Date.now() of the last speech start or partial heard
   let tone = null;              // the waiting tone while it plays ({ stop(fadeMs) })
   let awaitingReply = false;    // the user asked by voice and George has not spoken yet
   let replyTextSeen = false;    // this reply's first words have arrived: no filler may start now
@@ -134,20 +141,24 @@
         break;
       case 'speech.start':
         check.speech++;
+        userTalking = true; lastSpeechAt = Date.now();
         if (isSpeaking()) duck(true);
         stopTone(300);            // the user is talking again: the room should be quiet
         showHeard('…');
         break;
       case 'heard.partial':
         check.speech++;
+        lastSpeechAt = Date.now();
         showHeard(f.text);
         if (isSpeaking() && STOP_WORDS.test(norm(f.text).join(' '))) { hush(); orb.stop(); showHeard('Stopped.'); }
         break;
       case 'heard.none':
+        userTalking = false;
         duck(false);
         showHeard('');
         break;
       case 'heard.final':
+        userTalking = false;
         if (asleep) { showSleep(); break; }   // a turn that was already open as he fell asleep: dropped
         onHeard(f.text, f.ms);
         if (ptt.releasedAt) endPtt();
@@ -365,6 +376,14 @@
     const buf = toBuffer(p.chunks, p.rate || 24000);
     const filler = /^filler-(\d+)$/.exec(id);
     if (filler) { fillerBufs[Number(filler[1])] = buf; return; }
+    const hold = /^hold-(\d+)(-now)?$/.exec(id);
+    if (hold) {
+      const k = Number(hold[1]);
+      holdBufs[k] = buf;
+      // Asked for because it was needed now: play it if the request still waits in silence.
+      if (hold[2] && holdWanted && holdWanted.k === k && turn && turn.requestId === holdWanted.requestId) { holdWanted = null; playHoldBuf(k); }
+      return;
+    }
     const line = /^line-(sleep|wake)(-now)?$/.exec(id);
     if (line) {
       lineBufs[line[1]] = buf;
@@ -394,6 +413,7 @@
       if (!linked) return;
       if ((turn && !turn.ended) || isSpeaking() || awaitingReply || pending.size) { prepareLinesSoon(); return; }
       for (const kind of ['sleep', 'wake']) if (!lineBufs[kind]) control({ type: 'speak', id: `line-${kind}`, text: Sleep.LINES[kind] });
+      Hold.PHRASES.forEach((text, k) => { if (!holdBufs[k]) control({ type: 'speak', id: `hold-${k}`, text }); });
     }, LINES_AFTER_MS);
   }
   function playLine(kind) {
@@ -402,13 +422,32 @@
     spokenRecently = spokenRecently.concat(norm(Sleep.LINES[kind])).slice(-80);
     schedule(buf);
   }
+  // A holding line (hold.js): the server says one is due; it plays only if the user still waits
+  // in silence on a spoken request. Cut short like a filler when the answer's sound is ready.
+  function holdAllowed() {
+    return Hold.mayPlay({ on: enabled && Hold.settings(localStorage).on, awaitingReply, replyTextSeen, speaking: isSpeaking(), userTalking, lastSpeechAt, now: Date.now() });
+  }
+  // The waiting tune comes first: while it plays, a due line waits and is said only if the
+  // tune gives up (Tone.MAX_S) with the request still silent.
+  function playHold(n) {
+    if (!holdAllowed()) return;
+    if (tone && !tone.stopped) { holdDeferred = { n, requestId: turn.requestId }; return; }
+    const k = Hold.pick(n, holdStart);
+    if (!holdBufs[k]) { if (linked) { holdWanted = { k, requestId: turn.requestId }; control({ type: 'speak', id: `hold-${k}-now`, text: Hold.PHRASES[k] }); } return; }
+    playHoldBuf(k);
+  }
+  function playHoldBuf(k) {
+    if (!holdAllowed() || !holdBufs[k] || (tone && !tone.stopped)) return;
+    spokenRecently = spokenRecently.concat(norm(Hold.PHRASES[k])).slice(-80);
+    schedule(holdBufs[k], { filler: true });
+  }
   function prepareFillers() {
     FILLERS.forEach((text, k) => { if (!fillerBufs[k]) control({ type: 'speak', id: `filler-${k}`, text }); });
   }
   function playFiller() {
     if (!Filler.mayStart({ on: enabled, awaitingReply, speaking: isSpeaking(), replyTextSeen })) return;
     const { mode } = Filler.settings(localStorage);
-    if (mode === 'tone') { if (!tone) tone = Tone.start(out(), outGain, Tone.volume(localStorage)); return; }
+    if (mode === 'tone') { if (!tone) tone = Tone.start(out(), outGain, Tone.volume(localStorage), toneGaveUp); return; }
     if (mode !== 'words') return;
     const k = Filler.pick(FILLERS.map((_, i) => !!fillerBufs[i]), fillerLast);
     if (k < 0) return;
@@ -432,6 +471,12 @@
     }
     if (!cut) return;
     playEnd = Math.max(t, ...[...playing].map((src) => src.endAt));
+  }
+  // The tone stopped by itself on a long wait: a holding line that waited for it is said now.
+  function toneGaveUp() {
+    const d = holdDeferred;
+    holdDeferred = null;
+    if (d && turn && turn.requestId === d.requestId) playHold(d.n);
   }
   // The waiting tone fades out (Dan's voice is starting, or the wait is over).
   function stopTone(fadeMs) {
@@ -564,8 +609,13 @@
       // A new reply: stop the last one, but leave a filler (it fades out when the answer is ready).
       if ([...playing].some((src) => !src.filler)) hush();
       turn = { requestId: f.requestId, text: '', sentChars: 0, pieces: 0, got: 0, carry: [], ended: false, prefix: `t${pieceSeq++}-`, room: f.origin === 'room' };
+      holdStart = Math.floor(Math.random() * Hold.PHRASES.length);
+      holdWanted = null;
+      holdDeferred = null;
       if (turn.room) roomAt = Date.now();
       refreshState();
+    } else if (f.type === 'hold' && turn && f.requestId === turn.requestId) {
+      playHold(f.n);
     } else if (f.type === 'text' && turn && f.requestId === turn.requestId) {
       // Dan's first words are here; his sound follows in about a second, so no filler now.
       if (f.delta && /\S/.test(f.delta)) { replyTextSeen = true; clearTimeout(fillerTimer); }
@@ -616,6 +666,12 @@
       });
     });
     show();
+    // During long work (hold.js): Dan's holding line on or off, on this device.
+    const hold = $('hold-lines');
+    if (hold) {
+      hold.value = Hold.settings(localStorage).on ? 'on' : 'off';
+      hold.addEventListener('change', () => localStorage.setItem('dan.holdLines', hold.value));
+    }
   })();
 
   // ── on and off ───────────────────────────────────────────────────────────

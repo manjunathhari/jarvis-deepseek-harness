@@ -303,6 +303,8 @@ export type ServerFrame =
   | { v: 1; type: 'window.close'; windowId: string }
   /** Dan asks the device to sleep or wake its listening (voice_listen); it answers with voice.state and the same requestId. */
   | { v: 1; type: 'voice.listen'; requestId: string; action: 'sleep' | 'wake'; minutes?: number }
+  /** A holding line is due on this request's device (hold-line.ts): its number only, the device has the words. */
+  | { v: 1; type: 'hold'; requestId: string; n: number }
   /** The error book kept these entries of an errors.report: the device may forget them. */
   | { v: 1; type: 'errors.ack'; ids: string[] }
   /** activeRequestId: the reply Dan is busy with, so any device can stop it (cancel with that id). */
