@@ -38,7 +38,8 @@ import { deviceLine, placesStatus, type Where } from './place.js'
 interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string; rerunOf?: string; chatAdded?: boolean }
 import { registerWindowTools, type DeskAnswer, type DeviceTarget, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
-import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
+import { DOCUMENT_RULES, Library, libraryRoots, registerDocumentTools } from './documents.js'
+import { dreamDir } from './memory-state.js'
 import { AdminQueueWake, wakeResultOf } from './admin-wake.js'
 import { PERFORMANCE_RULES, registerPerformanceTool, type ConversationNow } from './performance.js'
 import { VERIFY_RULES, prepareRoots, readVerdicts, registerVerifyTools } from './verify.js'
@@ -1843,7 +1844,7 @@ export function apply(ctx: Context): void {
   if (documentsOn) {
     const library = new Library(
       process.env.JARVIS_DOCUMENTS_DIR ?? join(settings.dshHome, 'jarvis-documents', 'library'),
-      [settings.workspace, ...(process.env.JARVIS_DOCUMENTS_ROOTS ?? '').split(':')],
+      libraryRoots(settings.workspace, dreamDir()),
     )
     registerDocumentTools(ctx, {
       library,

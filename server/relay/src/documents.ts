@@ -9,8 +9,9 @@
  *   documents_open   the text of one document, or the picture for an image
  *   documents_save   keep notes or a report as markdown in the library (default Research/)
  *
- * Only folders inside the library and Dan's workspace can be indexed or opened (plus any in
- * JARVIS_DOCUMENTS_ROOTS): never the rest of the server, where the keys and passwords live.
+ * Only folders inside the library and Dan's workspace can be indexed or opened (plus the
+ * nightly dream reports, and any in JARVIS_DOCUMENTS_ROOTS): never the rest of the server,
+ * where the keys and passwords live.
  * Nothing it scans is changed. No dependencies: PDF text from its content streams, Office files
  * read as ZIP archives, images handed to the model to look at.
  */
@@ -216,6 +217,16 @@ export function officeText(buf: Buffer, ext: string): string {
 }
 
 // ── where Dan may look ───────────────────────────────────────────────────
+
+/**
+ * The folders besides the library itself that Dan may index and open: his workspace, the
+ * nightly dream reports (reports/ only, not the rest of the dream folder, which keeps
+ * copies of emptied memories), and any in JARVIS_DOCUMENTS_ROOTS. The library only ever
+ * writes inside its own folder, so these stay read-only.
+ */
+export function libraryRoots(workspace: string, dreamDir: string, env: Record<string, string | undefined> = process.env): string[] {
+  return [workspace, join(dreamDir, 'reports'), ...(env.JARVIS_DOCUMENTS_ROOTS ?? '').split(':')]
+}
 
 /** Is `path` one of `roots` or inside one? Both already resolved to real paths. */
 export function within(path: string, roots: readonly string[]): boolean {

@@ -26,7 +26,10 @@ with the same folder and index format, so everything he already indexed and save
 ## Where it may look
 
 Only inside the library (`$DSH_HOME/jarvis-documents/library`, or `JARVIS_DOCUMENTS_DIR`), Dan's
-workspace (`JARVIS_WORKSPACE`), and any folders listed in `JARVIS_DOCUMENTS_ROOTS` (colon separated).
+workspace (`JARVIS_WORKSPACE`), the nightly dream reports (`$DSH_HOME/dream/reports`, or
+`JARVIS_DREAM_DIR`/reports: that folder only, not the dream state or the copies of emptied memories
+beside it), and any folders listed in `JARVIS_DOCUMENTS_ROOTS` (colon separated). The library writes
+only inside its own folder, so the workspace, the reports and these roots are read-only to it.
 Never the rest of the server, where keys and passwords live. Real paths are checked, so a link cannot
 lead out, and links inside a folder are not followed. An entry indexed before this limit existed, from
 another folder, never shows in a search (not even its excerpt), cannot be opened, and is dropped from

@@ -1,11 +1,11 @@
 // Unit tests for Dan's document library (docs/documents.md): readers, where it may look, scan, save, find, open.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateRawSync, deflateSync } from 'node:zlib'
 import { test } from 'node:test'
-import { Library, officeText, pdfText, registerDocumentTools, safeFolder, unzip, within, xmlText } from '../src/documents.ts'
+import { Library, libraryRoots, officeText, pdfText, registerDocumentTools, safeFolder, unzip, within, xmlText } from '../src/documents.ts'
 
 /** A minimal ZIP with deflated members, as Office writes them. */
 function zip(files) {
@@ -199,4 +199,27 @@ test('saving the same title twice in one second keeps both', async () => {
   assert.match(b.path, /-2\.md$/)
   assert.match(readFileSync(a.path, 'utf8'), /one/)
   assert.match(readFileSync(b.path, 'utf8'), /two/)
+})
+
+test('the dream reports can be read, but not the rest of the dream folder', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'docs-dream-'))
+  const workspace = join(base, 'workspace'); mkdirSync(workspace)
+  const dream = join(base, 'dream')
+  mkdirSync(join(dream, 'reports'), { recursive: true })
+  mkdirSync(join(dream, 'emptied'))
+  writeFileSync(join(dream, 'reports', '2026-12-15-0300.md'), '# Dream report\n\nRead 126 of 1791 memories.\n')
+  writeFileSync(join(dream, 'state.json'), '{}')
+  writeFileSync(join(dream, 'emptied', 'x.jsonl'), '{"content":"an emptied memory"}\n')
+  const roots = libraryRoots(workspace, dream, {})
+  assert.deepEqual(roots.filter(Boolean), [workspace, join(dream, 'reports')])
+  const library = new Library(join(base, 'library'), roots)
+
+  assert.equal((await library.allowed(join(dream, 'reports'))).ok, true)
+  assert.equal((await library.allowed(dream)).ok, false)
+  assert.equal((await library.allowed(join(dream, 'emptied'))).ok, false)
+  const r = await library.scan(join(dream, 'reports'))
+  assert.equal(r.added, 1)
+  assert.equal(library.find('dream report')[0]?.name, '2026-12-15-0300.md')
+  // Read-only: nothing new appears in the reports folder.
+  assert.deepEqual(readdirSync(join(dream, 'reports')), ['2026-12-15-0300.md'])
 })
