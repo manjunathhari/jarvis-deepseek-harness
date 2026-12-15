@@ -21,7 +21,7 @@ import type { ActivityEvent, LoggedEvent } from './activity.ts'
 import type { ChatLine } from './chat-log.ts'
 
 /** Tools that look for something: one of these coming back empty is "one search". */
-export const SEARCH_TOOLS = new Set(['fs_search', 'fs_list', 'documents_find', 'documents_scan', 'recall', 'history_search', 'lookout_search', 'lookout_news', 'errors_find'])
+export const SEARCH_TOOLS = new Set(['fs_search', 'fs_list', 'documents_find', 'documents_scan', 'recall', 'history_search', 'tray_search', 'lookout_search', 'lookout_news', 'errors_find'])
 
 const NOT_THERE = /\b(couldn'?t find|could not find|can'?t find|cannot find|didn'?t find|did not find|found nothing|no sign of|not anywhere|nowhere|there (?:is|are) no|there'?s no|no (?:notes?|files?|record|results?|matches|messages?|mention) (?:of|about|on|for|match))/i
 const OFFER = /\b(would you like me to|shall i|do you want me to|want me to|should i|let me know if you(?:'d| would) like)\b[^.!?]*\?/i

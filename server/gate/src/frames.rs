@@ -352,7 +352,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         // The artefact tray (docs/conversations.md): what the user tapped. No delete of files,
         // only a mark the server keeps; ids are checked by shape here and by the relay again.
         "tray.do" => {
-            only_keys(obj, &["v", "type", "action", "conversationId", "artifactId", "title"])?;
+            only_keys(obj, &["v", "type", "action", "conversationId", "artifactId", "title", "query", "kind", "month", "hours"])?;
             let action = obj.get("action").and_then(Value::as_str).ok_or("tray.do needs an action")?;
             if !TRAY_ACTIONS.contains(&action) {
                 return Err("tray.do action is not allowed".into());
@@ -365,6 +365,22 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             }
             if obj.get("title").is_some_and(|t| !t.as_str().is_some_and(|t| t.chars().count() <= 200)) {
                 return Err("title is at most 200 characters".into());
+            }
+            // Search words, a kind to narrow it to, a month to list, or the quiet gap in hours.
+            if obj.get("query").is_some_and(|q| !q.as_str().is_some_and(|q| q.chars().count() <= 200)) {
+                return Err("query is at most 200 characters".into());
+            }
+            if obj.get("kind").is_some_and(|k| !k.as_str().is_some_and(|k| TRAY_KINDS.contains(&k) || k == "note")) {
+                return Err("kind is not a tray kind".into());
+            }
+            if obj.get("month").is_some_and(|m| !m.as_str().is_some_and(month_ok)) {
+                return Err("month must be YYYY-MM".into());
+            }
+            if obj.get("hours").is_some_and(|h| !h.as_u64().is_some_and(|h| h <= 24)) {
+                return Err("hours must be a whole number up to 24".into());
+            }
+            if action == "month" && !obj.contains_key("month") || action == "gap" && !obj.contains_key("hours") {
+                return Err(format!("tray.do {action} is missing its value"));
             }
             let need_conv = matches!(action, "open" | "rename");
             let need_art = matches!(action, "delete" | "restore" | "show");
@@ -882,7 +898,7 @@ const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "pc.call", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
-    "rail", "rail.opened", "actions", "voice.listen",
+    "tray.found", "tray.month", "rail", "rail.opened", "actions", "voice.listen",
 ];
 
 /// Who changed a device's listening (`voice.state` by).
@@ -985,11 +1001,131 @@ fn check_rail_opened(obj: &Map<String, Value>) -> Result<(), String> {
 }
 
 const MAX_HISTORY_LINES: u64 = 300;
-const TRAY_ACTIONS: &[&str] = &["get", "new", "open", "rename", "delete", "restore", "show"];
+const TRAY_ACTIONS: &[&str] = &["get", "new", "open", "rename", "delete", "restore", "show", "search", "month", "gap"];
 const TRAY_KINDS: &[&str] = &["app", "document", "picture", "diagram", "code"];
 const MAX_TRAY_ITEMS: usize = 500;
 const MAX_TRAY_UPDATED_BY: usize = 5;
-const MAX_TRAY_CONVERSATIONS: usize = 100;
+const MAX_TRAY_CONVERSATIONS: usize = 300;
+/// One month's conversations (`tray.month`), and the months counted in a tray frame.
+const MAX_TRAY_MONTH_ROWS: usize = 500;
+const MAX_TRAY_MONTHS: usize = 600;
+/// What the tray's search sends back (`tray.found`), at most.
+const MAX_FOUND_ARTIFACTS: usize = 120;
+const MAX_FOUND_CONVERSATIONS: usize = 25;
+const MAX_FOUND_LINES: usize = 25;
+const MAX_SNIPPET: usize = 300;
+/// Who started a conversation the user has not spoken in yet (relay conversations.ts).
+const CONVERSATION_SOURCES: &[&str] = &["reminder", "alfred", "helper"];
+
+/// "YYYY-MM", month 01 to 12.
+fn month_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 7 && b[..4].iter().all(u8::is_ascii_digit) && b[4] == b'-' && b[5..].iter().all(u8::is_ascii_digit)
+        && matches!(s[5..].parse::<u8>(), Ok(1..=12))
+}
+
+/// One earlier conversation as the tray lists it: id, title, times, artefact count, and maybe a source.
+fn check_tray_conversation(item: &Value) -> Result<(), String> {
+    let c = item.as_object().ok_or("a tray conversation must be an object")?;
+    only_keys(c, &["id", "title", "created", "updated", "count", "source"])?;
+    if !c.get("id").and_then(Value::as_str).is_some_and(conversation_id_ok) || !short_title(c.get("title"))
+        || !whole(c.get("created")) || !whole(c.get("updated")) || !whole(c.get("count"))
+    {
+        return Err("a tray conversation needs an id, a title, times and a count".into());
+    }
+    if c.get("source").is_some_and(|s| !s.as_str().is_some_and(|s| CONVERSATION_SOURCES.contains(&s))) {
+        return Err("a tray conversation's source is not allowed".into());
+    }
+    Ok(())
+}
+
+/// A short plain line of found text (a snippet): no control characters.
+fn snippet_ok(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.chars().count() <= MAX_SNIPPET && !s.chars().any(char::is_control))
+}
+
+/// What the tray's search found (`tray.found`): titles, ids, times and short snippets, never content.
+fn check_tray_found(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "query", "kind", "artifacts", "conversations", "lines", "counts"])?;
+    if !obj.get("query").and_then(Value::as_str).is_some_and(|q| q.chars().count() <= 200) {
+        return Err("tray.found needs its query".into());
+    }
+    if obj.get("kind").is_some_and(|k| !k.as_str().is_some_and(|k| TRAY_KINDS.contains(&k) || k == "note")) {
+        return Err("tray.found kind is not a tray kind".into());
+    }
+    let arts = obj.get("artifacts").and_then(Value::as_array).ok_or("tray.found artifacts must be a list")?;
+    if arts.len() > MAX_FOUND_ARTIFACTS {
+        return Err("tray.found has too many artefacts".into());
+    }
+    for item in arts {
+        let a = item.as_object().ok_or("a found artefact must be an object")?;
+        only_keys(a, &["artifactId", "title", "type", "kind", "version", "updated", "conversationId", "conversationTitle", "snippet", "deletedAt"])?;
+        let item_id = a.get("artifactId").and_then(Value::as_str).unwrap_or("");
+        if !tray_item_id_ok(item_id) || !short_title(a.get("title")) || !whole(a.get("version")) || !whole(a.get("updated")) {
+            return Err("a found artefact needs an id, a title, a version and a time".into());
+        }
+        let note = note_id_ok(item_id);
+        let type_ok = a.get("type").and_then(Value::as_str).is_some_and(|t| if note { t == "note" } else { ARTIFACT_TYPES.contains(&t) });
+        let kind_ok = a.get("kind").and_then(Value::as_str).is_some_and(|k| if note { k == "note" } else { TRAY_KINDS.contains(&k) });
+        if !type_ok || !kind_ok {
+            return Err("a found artefact's type or kind is not allowed".into());
+        }
+        if a.get("conversationId").is_some_and(|c| !c.as_str().is_some_and(conversation_id_ok)) || a.get("conversationTitle").is_some_and(|t| !short_title(Some(t)))
+            || a.get("snippet").is_some_and(|t| !snippet_ok(t)) || a.get("deletedAt").is_some_and(|d| !whole(Some(d)))
+        {
+            return Err("a found artefact's conversation, snippet or deleted time is not allowed".into());
+        }
+    }
+    let convs = obj.get("conversations").and_then(Value::as_array).ok_or("tray.found conversations must be a list")?;
+    if convs.len() > MAX_FOUND_CONVERSATIONS {
+        return Err("tray.found has too many conversations".into());
+    }
+    for item in convs {
+        let c = item.as_object().ok_or("a found conversation must be an object")?;
+        only_keys(c, &["id", "title", "updated", "count", "source", "current"])?;
+        if !c.get("id").and_then(Value::as_str).is_some_and(conversation_id_ok) || !short_title(c.get("title")) || !whole(c.get("updated")) || !whole(c.get("count")) {
+            return Err("a found conversation needs an id, a title, a time and a count".into());
+        }
+        if c.get("source").is_some_and(|s| !s.as_str().is_some_and(|s| CONVERSATION_SOURCES.contains(&s))) || c.get("current").is_some_and(|v| v != &Value::Bool(true)) {
+            return Err("a found conversation's source is not allowed".into());
+        }
+    }
+    let lines = obj.get("lines").and_then(Value::as_array).ok_or("tray.found lines must be a list")?;
+    if lines.len() > MAX_FOUND_LINES {
+        return Err("tray.found has too many lines".into());
+    }
+    for item in lines {
+        let l = item.as_object().ok_or("a found line must be an object")?;
+        only_keys(l, &["conversationId", "conversationTitle", "lineId", "who", "at", "snippet"])?;
+        let who_ok = l.get("who").and_then(Value::as_str).is_some_and(|w| w == "me" || w == "dan");
+        let line_ok = l.get("lineId").and_then(Value::as_str).is_some_and(|s| !s.is_empty() && s.len() <= MAX_ID);
+        if !l.get("conversationId").and_then(Value::as_str).is_some_and(conversation_id_ok) || !short_title(l.get("conversationTitle"))
+            || !line_ok || !who_ok || !whole(l.get("at")) || !l.get("snippet").is_some_and(snippet_ok)
+        {
+            return Err("a found line needs its conversation, id, speaker, time and snippet".into());
+        }
+    }
+    let counts = obj.get("counts").and_then(Value::as_object).ok_or("tray.found counts must be an object")?;
+    for (k, v) in counts {
+        if !(TRAY_KINDS.contains(&k.as_str()) || k == "note") || !whole(Some(v)) {
+            return Err("tray.found counts are per kind".into());
+        }
+    }
+    Ok(())
+}
+
+/// One month's earlier conversations (`tray.month`).
+fn check_tray_month(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "month", "conversations"])?;
+    if !obj.get("month").and_then(Value::as_str).is_some_and(month_ok) {
+        return Err("tray.month needs its month".into());
+    }
+    let convs = obj.get("conversations").and_then(Value::as_array).ok_or("tray.month conversations must be a list")?;
+    if convs.len() > MAX_TRAY_MONTH_ROWS {
+        return Err("tray.month has too many conversations".into());
+    }
+    convs.iter().try_for_each(check_tray_conversation)
+}
 
 /// c-YYYYMMDD-<1..16 lowercase letters or digits>
 fn conversation_id_ok(s: &str) -> bool {
@@ -1025,7 +1161,23 @@ fn whole(v: Option<&Value>) -> bool {
 
 /// The tray (`tray`): titles, kinds, versions and times only, never content.
 fn check_tray(obj: &Map<String, Value>) -> Result<(), String> {
-    only_keys(obj, &["v", "type", "conversation", "artifacts", "conversations"])?;
+    only_keys(obj, &["v", "type", "conversation", "artifacts", "conversations", "older", "gapHours"])?;
+    if obj.get("gapHours").is_some_and(|h| !h.as_u64().is_some_and(|h| h <= 24)) {
+        return Err("tray gapHours must be a whole number up to 24".into());
+    }
+    if let Some(older) = obj.get("older") {
+        let months = older.as_array().ok_or("tray older must be a list")?;
+        if months.len() > MAX_TRAY_MONTHS {
+            return Err("tray has too many months".into());
+        }
+        for m in months {
+            let m = m.as_object().ok_or("a tray month must be an object")?;
+            only_keys(m, &["month", "count"])?;
+            if !m.get("month").and_then(Value::as_str).is_some_and(month_ok) || !whole(m.get("count")) {
+                return Err("a tray month needs its month and a count".into());
+            }
+        }
+    }
     let c = obj.get("conversation").and_then(Value::as_object).ok_or("tray needs its conversation")?;
     only_keys(c, &["id", "title", "created"])?;
     if !c.get("id").and_then(Value::as_str).is_some_and(conversation_id_ok) || !short_title(c.get("title")) || !whole(c.get("created")) {
@@ -1066,16 +1218,7 @@ fn check_tray(obj: &Map<String, Value>) -> Result<(), String> {
     if convs.len() > MAX_TRAY_CONVERSATIONS {
         return Err("tray has too many conversations".into());
     }
-    for item in convs {
-        let c = item.as_object().ok_or("a tray conversation must be an object")?;
-        only_keys(c, &["id", "title", "created", "updated", "count"])?;
-        if !c.get("id").and_then(Value::as_str).is_some_and(conversation_id_ok) || !short_title(c.get("title"))
-            || !whole(c.get("created")) || !whole(c.get("updated")) || !whole(c.get("count"))
-        {
-            return Err("a tray conversation needs an id, a title, times and a count".into());
-        }
-    }
-    Ok(())
+    convs.iter().try_for_each(check_tray_conversation)
 }
 const MAX_PENDING_ITEMS: usize = 20;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -1233,6 +1376,14 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         "tray" => {
             check_tray(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        "tray.found" => {
+            check_tray_found(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        "tray.month" => {
+            check_tray_month(obj)?;
             Ok(ServerFrame::Other)
         }
         "actions" => {
@@ -1970,5 +2121,41 @@ mod tests {
         assert!(check_server(r#"{"v":1,"type":"actions","requestId":"r1","actions":[{"kind":"web","label":"x","url":"https://x"}]}"#).is_err());
         assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[{"seq":1,"id":"r1:dan","who":"dan","text":"ok","at":1,"device":"pc","actions":[{"kind":"note","label":"note: list"}]}],"pending":[]}"#).is_ok());
         assert!(check_server(r#"{"v":1,"type":"history","latestSeq":1,"reset":false,"lines":[{"seq":1,"id":"r1:dan","who":"dan","text":"ok","at":1,"device":"pc","actions":"x"}],"pending":[]}"#).is_err());
+    }
+
+    #[test]
+    fn tray_search_months_and_gap() {
+        // The user's search, a month to list, and the quiet gap.
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"search","query":"ev charger","kind":"document"}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"search","kind":"note"}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"month","month":"2026-11"}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"gap","hours":3}"#), Ok(ClientFrame::TrayDo));
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"month"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"month","month":"2026-13"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"month","month":"26-11"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"gap"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"gap","hours":-1}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"gap","hours":48}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"search","kind":"video"}"#).is_err());
+        assert!(check_client(&format!(r#"{{"v":1,"type":"tray.do","action":"search","query":"{}"}}"#, "x".repeat(201))).is_err());
+        // The tray frame: older months, the gap, and a source on a row.
+        let tray = r#"{"v":1,"type":"tray","conversation":{"id":"c-20261211-ab12cd34","title":"Hernia","created":1},"artifacts":[],"conversations":[{"id":"c-20261210-ff","title":"Reminders","created":1,"updated":2,"count":0,"source":"reminder"}],"older":[{"month":"2026-10","count":12}],"gapHours":3}"#;
+        assert_eq!(check_server(tray), Ok(ServerFrame::Other));
+        assert!(check_server(&tray.replace(r#""source":"reminder""#, r#""source":"anyone""#)).is_err());
+        assert!(check_server(&tray.replace("2026-10", "2026-1x")).is_err());
+        assert!(check_server(&tray.replace(r#""gapHours":3"#, r#""gapHours":99"#)).is_err());
+        // One month's rows.
+        assert_eq!(check_server(r#"{"v":1,"type":"tray.month","month":"2026-10","conversations":[{"id":"c-20261010-aa","title":"Old","created":1,"updated":2,"count":1}]}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"tray.month","month":"x","conversations":[]}"#).is_err());
+        // What the search found: ids, titles, times and short snippets only.
+        let found = r#"{"v":1,"type":"tray.found","query":"ev charg","artifacts":[{"artifactId":"art-1","title":"EV charger quotes","type":"markdown","kind":"document","version":3,"updated":2,"conversationId":"c-20261210-ff","conversationTitle":"EV charger quotes"},{"artifactId":"note-1","title":"Budget","type":"note","kind":"note","version":1,"updated":2,"snippet":"…the 7 kW EV charger adds…","deletedAt":3}],"conversations":[{"id":"c-20261210-ff","title":"EV charger quotes","updated":2,"count":1,"current":true}],"lines":[{"conversationId":"c-20261210-ff","conversationTitle":"EV charger quotes","lineId":"q1:me","who":"me","at":1,"snippet":"get three quotes for the EV charger"}],"counts":{"document":4,"note":2}}"#;
+        assert_eq!(check_server(found), Ok(ServerFrame::Other));
+        assert!(check_server(&found.replace(r#""snippet":"get three quotes for the EV charger""#, &format!(r#""snippet":"{}""#, "x".repeat(301)))).is_err(), "snippets are short");
+        assert!(check_server(&found.replace(r#""snippet":"get three"#, r#""snippet":"a
+get three"#)).is_err(), "one line");
+        assert!(check_server(&found.replace(r#""who":"me""#, r#""who":"system""#)).is_err());
+        assert!(check_server(&found.replace(r#""counts":{"document":4"#, r#""counts":{"virus":4"#)).is_err());
+        assert!(check_server(&found.replace(r#""version":3,"updated":2,"conversationId""#, r#""version":3,"updated":2,"content":"x","conversationId""#)).is_err(), "no content");
+        assert!(check_server(&found.replace(r#""current":true"#, r#""current":false"#)).is_err());
     }
 }

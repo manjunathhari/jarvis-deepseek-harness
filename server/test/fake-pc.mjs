@@ -2487,6 +2487,53 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     return `conversations ${first} and ${second}`
   })
 
+  // Organising and search (docs/conversations.md#organising-and-search).
+  await check('tray search: finds the calculator by title and the words said; a month and the quiet gap go through the gate', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await p.next(x => x.type === 'ready')
+    // The index is built 15 s after start; ask until it answers.
+    let found
+    for (let i = 0; i < 40 && !found; i++) {
+      p.drain()
+      p.send({ type: 'tray.do', action: 'search', query: 'calculator' })
+      const f = await p.next(x => x.type === 'tray.found' || x.type === 'error', 5_000)
+      if (f.type === 'tray.found') found = f
+      else { assert.match(f.message, /getting ready/); await new Promise(r => setTimeout(r, 1_000)) }
+    }
+    assert.ok(found, 'the search answered')
+    assert.equal(found.query, 'calculator')
+    assert.ok(found.artifacts.some(a => a.title === 'Calculator' && a.kind === 'app' && a.conversationTitle === 'Calculator work'), 'the artefact by title, with its conversation')
+    assert.ok(found.conversations.some(c => c.title === 'Calculator work'), 'the conversation')
+    assert.ok(found.lines.some(l => l.who === 'me' && /calculator/i.test(l.snippet)), 'the line said in chat')
+    // The Artefacts tab: newest first, narrowed by kind.
+    p.drain()
+    p.send({ type: 'tray.do', action: 'search', query: '', kind: 'app' })
+    const apps = await p.next(x => x.type === 'tray.found', 5_000)
+    assert.ok(apps.artifacts.length > 0 && apps.artifacts.every(a => a.kind === 'app'))
+    assert.ok(apps.counts.app >= 1)
+    // A month, and the quiet gap (kept, sent to every device).
+    const d = new Date(); const month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    p.drain()
+    p.send({ type: 'tray.do', action: 'month', month })
+    const m = await p.next(x => x.type === 'tray.month', 5_000)
+    assert.equal(m.month, month)
+    p.drain()
+    p.send({ type: 'tray.do', action: 'gap', hours: 6 })
+    const t = await p.next(x => x.type === 'tray' && x.gapHours === 6, 5_000)
+    assert.ok(Array.isArray(t.older))
+    p.drain()
+    p.send({ type: 'tray.do', action: 'gap', hours: 3 })
+    await p.next(x => x.type === 'tray' && x.gapHours === 3, 5_000)
+    // The gate refuses a bad month or gap.
+    p.drain()
+    p.send({ type: 'tray.do', action: 'month', month: '2026-13' })
+    assert.match((await p.next(x => x.type === 'error', 5_000)).message, /month/)
+    p.drain()
+    p.send({ type: 'tray.do', action: 'gap', hours: 99 })
+    assert.match((await p.next(x => x.type === 'error', 5_000)).message, /hours/)
+    return `${found.artifacts.length} artefact(s), ${found.conversations.length} conversation(s), ${found.lines.length} line(s)`
+  })
+
   // The quick-access rail (docs/quick-rail.md): addresses and badges on connect; a tap opens what
   // exists on the device that tapped (not the PC); the board and the Errors panel are never asked of the server.
   await check('rail: the frame arrives on connect; Morning Room opens on the tapping phone only; Jeeves answers; board is refused', async () => {

@@ -8,7 +8,12 @@
  *
  * The tray on each device answers "what came out of this conversation?": the current
  * conversation's artefacts (children one level under their parent), then the earlier
- * conversations, newest first. "New conversation" starts an empty one, and Dan starts a fresh
+ * conversations, newest first: the newest few hundred in the frame (the app folds them by day,
+ * month and year), and only a count per month for older ones, fetched when a month is opened.
+ * When nothing has been said for the quiet gap (3 hours unless the user picks another in the
+ * tray), the next thing said starts a new conversation by itself. A conversation that Dan's own
+ * announcements started (a reminder, Alfred finishing, a helper finishing) carries that source
+ * until the user says something in it; the app lists those as one row per source. "New conversation" starts an empty one, and Dan starts a fresh
  * brain conversation at his next turn; reopening an earlier one brings back its lines and tray.
  *
  * Stored in $DSH_HOME/jarvis-conversations:
@@ -33,14 +38,22 @@ export const TITLE_CHARS = 40
 export const NEW_TITLE = 'New conversation'
 /** Lines kept in one conversation's file (and in memory for the current one). */
 export const KEEP_CONVERSATION_LINES = 2_000
-/** Earlier conversations listed in the tray. */
-export const MAX_LISTED = 60
 /** The tray's "from" line: the request's words, at most this many characters. */
 export const REQUEST_CHARS = 80
 /** Later requests remembered per artefact. */
 export const MAX_UPDATED_BY = 5
 /** Old chat is split into separate conversations where nothing was said for this long. */
 export const MIGRATION_GAP_MS = 3 * 60 * 60 * 1000
+/** Earlier conversations sent in the tray frame; older ones go as a count per month. */
+export const RECENT_ROWS = 300
+/** Conversations sent for one month when the user opens it. */
+export const MAX_FOLD_ROWS = 500
+/** The quiet gaps the user can pick (hours; 0 = never start one by itself). */
+export const GAP_CHOICES = [0, 1, 3, 6, 12] as const
+export const DEFAULT_GAP_HOURS = 3
+/** Who started a conversation that the user has not spoken in yet. */
+export const CONVERSATION_SOURCES = ['reminder', 'alfred', 'helper'] as const
+export type ConversationSource = typeof CONVERSATION_SOURCES[number]
 
 export interface ConversationMeta {
   id: string
@@ -51,6 +64,8 @@ export interface ConversationMeta {
   updated: number
   /** Made when conversations began, from older chat or artefacts. */
   migrated?: true
+  /** Started by Dan's own announcement, and the user has said nothing in it yet. */
+  source?: ConversationSource
 }
 
 export interface ArtifactLink {
@@ -98,16 +113,22 @@ export interface TrayArtifact {
   updatedBy?: string[]
 }
 
-export interface TrayConversation { id: string; title: string; created: number; updated: number; count: number }
+export interface TrayConversation { id: string; title: string; created: number; updated: number; count: number; source?: ConversationSource }
+
+/** Older conversations not in the frame: how many in each month ("YYYY-MM", the user's time zone). */
+export interface TrayMonth { month: string; count: number }
 
 /** The `tray` frame's body. */
 export interface Tray {
   conversation: { id: string; title: string; created: number }
   artifacts: TrayArtifact[]
   conversations: TrayConversation[]
+  older: TrayMonth[]
+  /** Hours of quiet before a new conversation starts by itself (0: never). */
+  gapHours: number
 }
 
-interface IndexFile { v: 1; current: string; conversations: ConversationMeta[]; links: Record<string, ArtifactLink> }
+interface IndexFile { v: 1; current: string; conversations: ConversationMeta[]; links: Record<string, ArtifactLink>; gapHours?: number }
 
 /** What the user sees an artefact as. An Archify page is a diagram even though it is html. */
 export function kindOf(type: string, source?: string): TrayKind {
@@ -158,6 +179,8 @@ export class ConversationStore {
   private lines: ChatLine[] = []
   /** Which conversation a request began in, so Dan's reply joins it even after a switch. */
   private readonly requestConv = new Map<string, string>()
+  /** When the current conversation became current (a reopened one is not "quiet" at once). */
+  private activeSince = Date.now()
 
   /**
    * @param seed  used once, when there is no index yet: the chat lines kept so far and the
@@ -215,8 +238,8 @@ export class ConversationStore {
     return true
   }
 
-  /** A chat line as the chat log kept it: into the conversation its request began in. */
-  addLine(line: ChatLine): void {
+  /** A chat line as the chat log kept it: into the conversation its request began in (returned). */
+  addLine(line: ChatLine): string {
     const requestId = line.id.replace(/:(me|dan)$/, '')
     let c = this.requestConv.get(requestId)
     if (c === undefined || !this.meta(c)) {
@@ -227,6 +250,8 @@ export class ConversationStore {
     const m = this.meta(c)!
     m.updated = Math.max(m.updated, line.at)
     if (line.who === 'me' && !m.named && m.title === NEW_TITLE) m.title = titleFrom(line.text)
+    // The user spoke in it: an ordinary conversation from now on, not one of Dan's announcements.
+    if (line.who === 'me' && m.source !== undefined) delete m.source
     try {
       appendFileSync(this.file(c), JSON.stringify(line) + '\n', { mode: 0o600 })
     } catch (error) {
@@ -237,7 +262,11 @@ export class ConversationStore {
       if (this.lines.length > KEEP_CONVERSATION_LINES * 1.5) this.compact()
     }
     this.save()
+    return c
   }
+
+  /** Every tray item (artefact or note id) and where it belongs. */
+  links(): Array<[string, ArtifactLink]> { return Object.entries(this.index.links) }
 
   /** Remember which conversation a request belongs to before any line of it is written. */
   beginRequest(requestId: string): void {
@@ -266,19 +295,60 @@ export class ConversationStore {
    * Start a new conversation and make it current. An empty current one (nothing said, nothing
    * made) is reused rather than leaving a blank behind.
    */
-  start(): ConversationMeta {
+  start(source?: ConversationSource): ConversationMeta {
     const cur = this.current()
+    this.activeSince = Date.now()
     if (this.lines.length === 0 && !this.hasArtifacts(cur.id) && !cur.named) {
       cur.created = cur.updated = Date.now()
+      if (source !== undefined) cur.source = source
+      else delete cur.source
       this.save()
       return cur
     }
     const c = this.fresh()
+    if (source !== undefined) c.source = source
     this.index.conversations.push(c)
     this.index.current = c.id
     this.lines = []
     this.save()
     return c
+  }
+
+  /**
+   * Dan is about to speak up on his own into the current conversation: if nothing is in it yet,
+   * it is marked as his announcement's (until the user says something in it).
+   */
+  markSource(source: ConversationSource): void {
+    const cur = this.current()
+    if (this.lines.length > 0 || this.hasArtifacts(cur.id) || cur.named || cur.source === source) return
+    cur.source = source
+    this.save()
+  }
+
+  /** Hours of quiet before a new conversation starts by itself (0: never). */
+  get gapHours(): number {
+    const g = this.index.gapHours
+    return typeof g === 'number' && (GAP_CHOICES as readonly number[]).includes(g) ? g : DEFAULT_GAP_HOURS
+  }
+
+  /** The user picked another quiet gap in the tray. False when it is not one of the choices. */
+  setGapHours(hours: unknown): boolean {
+    if (typeof hours !== 'number' || !(GAP_CHOICES as readonly number[]).includes(hours)) return false
+    this.index.gapHours = hours
+    this.save()
+    return true
+  }
+
+  /**
+   * True when the current conversation has something in it and nothing has happened in it for
+   * the quiet gap: the next thing said should start a new one.
+   */
+  quiet(now = Date.now()): boolean {
+    const gap = this.gapHours
+    if (gap <= 0) return false
+    const cur = this.current()
+    if (this.lines.length === 0 && !this.hasArtifacts(cur.id)) return false
+    return now - Math.max(cur.updated, this.activeSince) >= gap * 3_600_000
   }
 
   /** Make an earlier conversation current again (its lines and tray come back). */
@@ -293,6 +363,7 @@ export class ConversationStore {
     }
     this.index.current = id
     this.lines = this.readLines(id)
+    this.activeSince = Date.now()
     this.save()
     return m
   }
@@ -339,11 +410,7 @@ export class ConversationStore {
    * file is gone, e.g. a stopped helper's half-made one).
    */
   tray(summary: (artifactId: string) => ArtifactSummary | undefined): Tray {
-    const counts = new Map<string, number>()
-    for (const [a, l] of Object.entries(this.index.links)) {
-      if (l.d !== undefined || !summary(a)) continue
-      counts.set(l.c, (counts.get(l.c) ?? 0) + 1)
-    }
+    const counts = this.counts(summary)
     const cur = this.current()
     // What each request of this conversation asked, for the tray's "from" line.
     const asked = new Map<string, string>()
@@ -367,14 +434,47 @@ export class ConversationStore {
     // A child whose parent is gone or deleted stands on its own.
     const shown = new Set(artifacts.filter(x => x.deletedAt === undefined).map(x => x.artifactId))
     for (const x of artifacts) if (x.parentId !== undefined && !shown.has(x.parentId)) delete x.parentId
-    const conversations = this.index.conversations
-      .filter(c => c.id !== cur.id)
-      .map(c => ({ id: c.id, title: c.title, created: c.created, updated: c.updated, count: counts.get(c.id) ?? 0 }))
-      .filter(c => c.count > 0 || this.meta(c.id)!.updated > this.meta(c.id)!.created || this.meta(c.id)!.named)
-      .sort((x, y) => y.updated - x.updated)
-      .slice(0, MAX_LISTED)
-    return { conversation: { id: cur.id, title: cur.title, created: cur.created }, artifacts, conversations }
+    const all = this.earlier(counts)
+    const older = new Map<string, number>()
+    for (const c of all.slice(RECENT_ROWS)) older.set(monthKey(c.updated), (older.get(monthKey(c.updated)) ?? 0) + 1)
+    return {
+      conversation: { id: cur.id, title: cur.title, created: cur.created },
+      artifacts,
+      conversations: all.slice(0, RECENT_ROWS),
+      older: [...older].map(([month, count]) => ({ month, count })),
+      gapHours: this.gapHours,
+    }
   }
+
+  /**
+   * One month's earlier conversations ("YYYY-MM", the user's time zone), newest first: the app
+   * asks when the user opens a month the tray frame only counted.
+   */
+  month(month: string, summary: (artifactId: string) => ArtifactSummary | undefined): TrayConversation[] {
+    return this.earlier(this.counts(summary)).filter(c => monthKey(c.updated) === month).slice(0, MAX_FOLD_ROWS)
+  }
+
+  /** Every conversation but the current one, as the tray lists it, newest first. */
+  private earlier(counts: Map<string, number>): TrayConversation[] {
+    const cur = this.index.current
+    return this.index.conversations
+      .filter(c => c.id !== cur && ((counts.get(c.id) ?? 0) > 0 || c.updated > c.created || c.named))
+      .map(c => ({ id: c.id, title: c.title, created: c.created, updated: c.updated, count: counts.get(c.id) ?? 0, ...(c.source === undefined ? {} : { source: c.source }) }))
+      .sort((x, y) => y.updated - x.updated)
+  }
+
+  /** Live (not deleted, file still there) artefacts per conversation. */
+  private counts(summary: (artifactId: string) => ArtifactSummary | undefined): Map<string, number> {
+    const counts = new Map<string, number>()
+    for (const [a, l] of Object.entries(this.index.links)) {
+      if (l.d !== undefined || !summary(a)) continue
+      counts.set(l.c, (counts.get(l.c) ?? 0) + 1)
+    }
+    return counts
+  }
+
+  /** Every conversation's id, title and when it was last used (search, tray_search). */
+  all(): readonly ConversationMeta[] { return this.index.conversations }
 
   private hasArtifacts(id: string): boolean {
     return Object.values(this.index.links).some(l => l.c === id)
@@ -453,6 +553,11 @@ export class ConversationStore {
 
 const DAY_FMT = new Intl.DateTimeFormat('en-GB', { timeZone: process.env.JARVIS_TIMEZONE ?? 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' })
 const DAY_KEY = new Intl.DateTimeFormat('en-CA', { timeZone: process.env.JARVIS_TIMEZONE ?? 'Asia/Kolkata' })
+
+/** "YYYY-MM" of a time, in the user's time zone (the tray's month folds). */
+export function monthKey(at: number): string {
+  return DAY_KEY.format(at).slice(0, 7)
+}
 
 /**
  * Group what existed before conversations: the chat lines are split where nothing was said

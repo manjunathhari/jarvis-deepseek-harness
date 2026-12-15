@@ -384,10 +384,16 @@ fn artifact_id_ok(s: &str) -> bool {
 }
 
 /// The artefact tray (docs/conversations.md): what the user tapped, sent as one `tray.do` frame.
-/// Answered by a `tray` frame (and, for show, a window.open for this device).
+/// Answered by a `tray` frame (and, for show, a window.open for this device; for search a
+/// `tray.found`, for month a `tray.month`).
 #[tauri::command]
-fn tray_action(app: AppHandle, action: String, conversation_id: Option<String>, artifact_id: Option<String>, title: Option<String>) -> Result<(), String> {
-    const ACTIONS: &[&str] = &["get", "new", "open", "rename", "delete", "restore", "show"];
+#[allow(clippy::too_many_arguments)]
+fn tray_action(
+    app: AppHandle, action: String, conversation_id: Option<String>, artifact_id: Option<String>, title: Option<String>,
+    query: Option<String>, kind: Option<String>, month: Option<String>, hours: Option<u64>,
+) -> Result<(), String> {
+    const ACTIONS: &[&str] = &["get", "new", "open", "rename", "delete", "restore", "show", "search", "month", "gap"];
+    const KINDS: &[&str] = &["app", "document", "picture", "diagram", "code", "note"];
     if !ACTIONS.contains(&action.as_str()) {
         return Err("not a tray action".into());
     }
@@ -402,6 +408,23 @@ fn tray_action(app: AppHandle, action: String, conversation_id: Option<String>, 
     }
     if let Some(t) = title {
         frame["title"] = json!(t.chars().take(200).collect::<String>());
+    }
+    if let Some(q) = query {
+        frame["query"] = json!(q.chars().filter(|c| !c.is_control()).take(200).collect::<String>());
+    }
+    if let Some(k) = kind {
+        if !KINDS.contains(&k.as_str()) { return Err("not a kind of artefact".into()); }
+        frame["kind"] = json!(k);
+    }
+    if let Some(m) = month {
+        let b = m.as_bytes();
+        let ok = b.len() == 7 && b[..4].iter().all(u8::is_ascii_digit) && b[4] == b'-' && matches!(m[5..].parse::<u8>(), Ok(1..=12));
+        if !ok { return Err("not a month".into()); }
+        frame["month"] = json!(m);
+    }
+    if let Some(h) = hours {
+        if h > 24 { return Err("not a number of hours".into()); }
+        frame["hours"] = json!(h);
     }
     if !send_frame(&app, frame) {
         return Err("I can't reach the server right now.".into());
@@ -882,7 +905,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "rail", "rail.opened", "actions", "voice.listen"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "tray.found", "tray.month", "rail", "rail.opened", "actions", "voice.listen"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };

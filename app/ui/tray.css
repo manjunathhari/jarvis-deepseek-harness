@@ -141,3 +141,52 @@
   .mode-max .stage .art-chip { color: #e0f2fe; background: rgba(56,189,248,.1); }
   .mode-max .stage .art-chip.act, .mode-max .stage .art-chip.act:hover { color: rgba(230,236,255,.82); background: rgba(222,226,255,.05); border-color: rgba(222,226,255,.22); }
 }
+
+/* Search, tabs, date folds and series (docs/conversations.md, "A tidy tray"). */
+.tray-tools { padding: 0 10px 6px; }
+.tray-search { display: flex; align-items: center; gap: 8px; height: 38px; margin: 2px 6px 8px; padding: 0 10px 0 12px; border-radius: 11px;
+  background: rgba(255,255,255,.05); border: 1px solid rgba(165,180,252,.18); color: rgba(222,226,255,.55); cursor: text; }
+.tray-search.on, .tray-search:focus-within { border-color: rgba(56,189,248,.55); background: rgba(56,189,248,.07); color: #e9ebfb; }
+.tray-search .g { flex: none; display: inline-grid; place-items: center; }
+.tray-search .q { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: transparent; color: #fff; font: inherit; font-size: 14px; }
+.tray-search .q::placeholder { color: rgba(222,226,255,.5); }
+.tray-search .q::-webkit-search-cancel-button { display: none; }
+.tray-search .clr { flex: none; width: 24px; height: 24px; display: inline-grid; place-items: center; border: 0; border-radius: 6px; background: rgba(255,255,255,.08); color: rgba(230,233,255,.75); cursor: pointer; }
+.tray-search .clr[hidden], .tray-search .k[hidden] { display: none; }
+.tray-search .k { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 6px; border: 1px solid rgba(165,180,252,.25); color: rgba(222,226,255,.45); }
+.tray-tabs { display: flex; gap: 4px; margin: 0 6px; padding: 3px; border-radius: 10px; background: rgba(255,255,255,.04); }
+.tray-tabs .tab { flex: 1; height: 30px; border: 0; border-radius: 8px; background: transparent; color: rgba(222,226,255,.6); font-size: 13px; cursor: pointer; }
+.tray-tabs .tab.on { background: rgba(56,189,248,.16); color: #7dd3fc; font-weight: 700; }
+.fold { display: flex; align-items: center; gap: 8px; width: calc(100% - 12px); margin: 8px 6px 2px; padding: 8px 9px; border: 0; border-radius: 10px;
+  background: rgba(255,255,255,.035); color: rgba(233,235,251,.88); font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
+.fold:hover, .fold:focus-visible { background: rgba(165,180,252,.09); outline: none; }
+.fold .a { width: 12px; color: rgba(222,226,255,.45); }
+.fold .l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fold .c { font-size: 12px; color: #7dd3fc; font-weight: 700; font-variant-numeric: tabular-nums; }
+.fold.inner, .fold.quick { width: calc(100% - 30px); margin-left: 24px; background: transparent; font-weight: 500; }
+.fold.quick { color: rgba(222,226,255,.6); }
+.fold.series .l { color: #e9ebfb; }
+.fold-wait { margin: 4px 16px; font-size: 12.5px; color: rgba(222,226,255,.5); }
+.fold-wait.inner { margin-left: 34px; }
+.conv-row.inner { padding-left: 28px; }
+.gap-line { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 16px 8px 6px; font-size: 12.5px; color: rgba(222,226,255,.55); }
+.gap-sel { font: inherit; font-size: 12.5px; color: #e9ebfb; background: rgba(255,255,255,.06); border: 1px solid rgba(165,180,252,.25); border-radius: 7px; padding: 2px 4px; }
+.gap-sel option { color: #000; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 2px 6px 6px; }
+.chip { padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(165,180,252,.22); background: transparent; color: rgba(222,226,255,.78); font-size: 12.5px; cursor: pointer; }
+.chip.on { background: #38BDF8; border-color: #38BDF8; color: #04203a; font-weight: 700; }
+.res-sec { margin: 12px 6px 4px; font-size: 11px; font-weight: 700; letter-spacing: .9px; text-transform: uppercase; color: rgba(210,216,255,.45); }
+.res-sec .n { color: #38BDF8; margin-left: 6px; }
+mark.hit { background: rgba(56,189,248,.28); color: #fff; border-radius: 3px; }
+.snip { font-size: 12px; color: rgba(222,226,255,.62); margin-top: 3px; line-height: 1.35; white-space: normal; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.art-row.found { border: 0; }
+.art-row.found .ti { white-space: nowrap; }
+.conv-row.line-hit .ti { font-size: 12.5px; color: rgba(222,226,255,.7); }
+.kind-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 4px 6px 6px; }
+.kind { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; padding: 10px; border-radius: 12px; text-align: left;
+  background: rgba(56,189,248,.06); border: 1px solid rgba(56,189,248,.2); color: #e9ebfb; cursor: pointer; }
+.kind.on { background: rgba(56,189,248,.16); border-color: rgba(56,189,248,.55); }
+.kind .ic2 { font-size: 16px; color: #7dd3fc; }
+.kind .nm { font-size: 13px; font-weight: 700; }
+.kind .ct { font-size: 12px; color: rgba(222,226,255,.6); font-variant-numeric: tabular-nums; }
+/* The tray is navy satin in both themes, so these need no light variants. */

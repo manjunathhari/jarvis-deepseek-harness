@@ -163,6 +163,24 @@ export class ArtifactStore {
     }
   }
 
+  /**
+   * An artefact's type, title and latest content, read without keeping the record in memory
+   * (the tray's search index reads every artefact once when it is built).
+   */
+  latestOf(id: string): { type: ArtifactType; title: string; content: string } | undefined {
+    if (!/^art-[a-z0-9]{1,40}$/.test(id)) return undefined
+    let r = this.cache.get(id)
+    if (!r) {
+      try {
+        r = JSON.parse(readFileSync(this.file(id), 'utf8')) as ArtifactRecord
+        if (r.artifactId !== id || !isType(r.type) || !Array.isArray(r.versions) || r.versions.length === 0) return undefined
+      } catch {
+        return undefined
+      }
+    }
+    return { type: r.type, title: r.title, content: latest(r).content }
+  }
+
   /** Add a version (the whole new content). */
   /** requestId: the request a helper's revision belongs to (null: none); left out, the running one. */
   update(id: string, content: string, title?: string, source?: string, requestId?: string | null): ArtifactRecord | undefined {
