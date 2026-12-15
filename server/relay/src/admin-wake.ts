@@ -41,7 +41,7 @@ export interface AdminWakeOptions {
   /** ...for this long, then leave it to the timer fallback (default 20 min). */
   retryForMs?: number
   /** What each wake did, for the admin monitor (admin-monitor.ts): admitted, or held while the admin is busy. */
-  onWake?: (result: WakeResult, files: readonly string[]) => void
+  onWake?: (result: WakeResult, files: readonly string[], askedAt: number) => void
 }
 
 interface Snapshot {
@@ -239,6 +239,8 @@ export class AdminQueueWake {
     this.waking = true
     const files = [...(this.snapshot.pending ?? [])]
     let result: WakeResult
+    // When the wake was asked for: DSH can start the admin's run before run() answers.
+    const askedAt = Date.now()
     try { result = await this.o.wake() } catch { result = 'failed' }
     this.waking = false
     if (this.stopped) return
@@ -246,7 +248,7 @@ export class AdminQueueWake {
       this.wakes++
       this.pendingSince = undefined
       this.o.log(`admin-wake: woke the admin (${source}; ${files.length} newly approved: ${files.join(', ')})`)
-      try { this.o.onWake?.('admitted', files) } catch { /* the monitor's own problem */ }
+      try { this.o.onWake?.('admitted', files, askedAt) } catch { /* the monitor's own problem */ }
       const left = (this.snapshot.pending ?? []).filter(f => !files.includes(f))
       const { pending: _, ...rest } = this.snapshot
       this.snapshot = left.length > 0 ? { ...rest, pending: left } : rest
@@ -256,7 +258,7 @@ export class AdminQueueWake {
       return
     }
     if (result === 'pending') {
-      try { this.o.onWake?.('pending', files) } catch { /* the monitor's own problem */ }
+      try { this.o.onWake?.('pending', files, askedAt) } catch { /* the monitor's own problem */ }
       this.pendingSince ??= Date.now()
       if (Date.now() - this.pendingSince >= this.o.retryForMs) {
         this.o.log('admin-wake: the admin stayed busy too long; leaving it to the timer fallback')
