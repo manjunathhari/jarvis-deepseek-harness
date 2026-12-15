@@ -72,6 +72,13 @@ class DanHandsRulesTest {
         assertTrue(DanHandsRules.screenJson("Rapido", listOf(fare), pkg = "com.rapido.passenger").contains("\"pkg\":\"com.rapido.passenger\""))
     }
 
+    @Test fun screenFitsTheFrameAfterItsQuotesAreEscapedAgain() {
+        val many = (1..300).map { DanHandsRules.Element("TextView", "\"\"\"\"\"\"\"\"\"\" $it", "", "", "", listOf("tap")) }
+        val json = DanHandsRules.screenJson("Swiggy", many)
+        assertTrue(DanHandsRules.wireBytes(json) <= 56 * 1024)
+        assertEquals(DanHandsRules.wireBytes("a\"b\\"), 6)
+    }
+
     @Test fun emptyElementsAreDroppedAndRolesAreShort() {
         assertNull(DanHandsRules.element("android.widget.FrameLayout", null, null, null, null,
             false, false, false, false, false, false, true, false))

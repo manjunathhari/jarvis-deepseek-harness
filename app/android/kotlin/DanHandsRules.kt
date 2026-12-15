@@ -157,15 +157,21 @@ object DanHandsRules {
     /** Most elements one look sends (the relay shows Dan at most 200). */
     const val MAX_ELEMENTS = 300
 
-    /** The screen as the look answer: {"app","elements","more"}, cut to fit [maxBytes]. */
+    /**
+     * Bytes [s] takes once it is itself a JSON string inside the phone.result frame: every
+     * quote and backslash is escaped again there, so a 56 KB screen can be a 70 KB frame.
+     */
+    fun wireBytes(s: String): Int = s.toByteArray(Charsets.UTF_8).size + s.count { it == '"' || it == '\\' }
+
+    /** The screen as the look answer: {"app","pkg"?,"elements","more"}, cut so it still fits [maxBytes] on the wire. */
     fun screenJson(app: String, elements: List<Element>, maxBytes: Int = 56 * 1024, pkg: String = ""): String {
         val head = "{\"app\":${quote(app.take(60))}," + (if (pkg.isEmpty()) "" else "\"pkg\":${quote(pkg.take(120))},") + "\"elements\":["
         val out = StringBuilder(head)
-        var bytes = head.toByteArray(Charsets.UTF_8).size + 40
+        var bytes = wireBytes(head) + 40
         var kept = 0
         for (e in elements.take(MAX_ELEMENTS)) {
             val one = elementJson(e)
-            val size = one.toByteArray(Charsets.UTF_8).size + 1
+            val size = wireBytes(one) + 1
             if (bytes + size > maxBytes) break
             if (kept > 0) out.append(',')
             out.append(one)

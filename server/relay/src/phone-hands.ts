@@ -47,6 +47,7 @@ const PHONE_ERRORS: Record<string, string> = {
   NOT_OPENED: 'Android did not let the app come to the front',
   STOPPED: 'the user stopped Dan from the bar on the phone',
   BAD_CALL: 'the phone refused the request',
+  TOO_BIG: 'the screen had too much on it to send; ask the user to scroll to the part that matters',
 }
 
 function oneLine(v: unknown, max: number): string {
@@ -147,8 +148,10 @@ export class PhoneHands {
     if (!r.ok) return { ok: false, message: r.message }
     let apps: unknown
     try { apps = JSON.parse(r.text) } catch { apps = undefined }
-    const list = Array.isArray(apps) ? apps.map(a => oneLine((a as { name?: unknown })?.name, 60)).filter(n => n !== '') : []
-    if (list.length > 0) this.folder = list.slice(0, 40)
+    const entries = Array.isArray(apps) ? (apps as { name?: unknown; installed?: unknown }[]) : []
+    const list = entries.filter(a => a !== null && typeof a === 'object' && a.installed !== false).map(a => oneLine(a.name, 60)).filter(n => n !== '')
+    // The phone's answer is the folder now, empty included (only installed apps can be used).
+    if (Array.isArray(apps)) this.folder = list.slice(0, 40)
     return {
       ok: true,
       message: list.length === 0

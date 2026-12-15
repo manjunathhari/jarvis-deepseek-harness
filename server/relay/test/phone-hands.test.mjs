@@ -155,3 +155,23 @@ test('protocol: phone.control and phone.result', () => {
 test('Sightglass knows the phone tools', () => {
   assert.deepEqual(MANIFEST.groups.phone, [...PHONE_TOOL_NAMES])
 })
+
+test('the phone\'s app list is the folder: empty empties it, uninstalled apps are left out', async () => {
+  const r = rig({ apps: { ok: true, text: JSON.stringify([{ name: 'Rapido', installed: true }, { name: 'Gone', installed: false }]) } })
+  r.hands.attach(r.link, ['Rapido', 'Gone'])
+  assert.match((await r.hands.listApps()).message, /Dan's apps on the phone: Rapido\./)
+  assert.deepEqual(r.hands.apps, ['Rapido'])
+  const e = rig({ apps: { ok: true, text: '[]' } })
+  e.hands.attach(e.link, ['Rapido'])
+  await e.hands.listApps()
+  assert.deepEqual(e.hands.apps, [])
+  assert.equal((await e.hands.look('Rapido')).ok, false)
+})
+
+test('a screen too big to send says what to do; a long emoji name passes like the gate', async () => {
+  const r = rig({ look: { ok: false, error: 'TOO_BIG' } })
+  r.hands.attach(r.link, ['Rapido'])
+  assert.match((await r.hands.look()).message, /scroll/)
+  const name = '🚕'.repeat(40)
+  assert.deepEqual(parseClientFrame(JSON.stringify({ v: 1, type: 'phone.control', on: true, apps: [name] })).apps, [name])
+})
