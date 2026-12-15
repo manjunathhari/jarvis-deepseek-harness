@@ -180,3 +180,22 @@ test('pc.control and pc.result frames', async () => {
   assert.throws(() => parseClientFrame(JSON.stringify({ ...res, text: 5 })))
   assert.throws(() => parseClientFrame(JSON.stringify({ ...res, ok: 'yes' })))
 })
+
+test('typing: fields only, the dialog in front, the innermost of nested boxes; side-by-side stays a tie', () => {
+  const el = (role, name, depth, ref, actions = []) => ({ role, name, depth, ref, actions, states: [] })
+  const w = (id, title, area = 100) => ({ id, process: 'notepad.exe', title, area })
+  const dlg = { elements: [el('text', 'File name:', 0, '@s:e1'), el('combobox', 'File name:', 0, '@s:e2', ['SetValue']), el('edit', 'File name:', 1, '@s:e3', ['SetValue']), el('button', 'Save', 0, '@s:e4', ['Click'])] }
+  const main = { elements: [el('edit', 'File name:', 0, '@m:e1', ['SetValue'])] }
+  const views = [{ window: w('w-1', 'Untitled - Notepad', 400), snap: main }, { window: w('w-3', 'Save as'), snap: dlg }]
+  const r = p.findElement(views, 'File name:', undefined, 'type', new Set(['w-3']))
+  assert.equal(r.ok, true, r.reason)
+  assert.equal(r.found.el.ref, '@s:e3')
+  // Without the dialog set, the main window's copy keeps it a tie.
+  assert.equal(p.findElement(views, 'File name:', undefined, 'type', new Set()).ok, false)
+  // A click is not narrowed this way.
+  assert.equal(p.findElement([views[1]], 'File name:', undefined, 'click', new Set(['w-3'])).ok, false)
+  // A sibling after the combo box at the same depth breaks the nesting: a tie.
+  const flat = { elements: [el('combobox', 'File name:', 0, '@f:e1', ['SetValue']), el('edit', 'Other', 1, '@f:e2'), el('edit', 'File name:', 0, '@f:e3', ['SetValue'])] }
+  assert.equal(p.findElement([{ window: w('w-3', 'Save as'), snap: flat }], 'File name:', undefined, 'type', new Set(['w-3'])).ok, false)
+  assert.ok(p.isEditable(el('combobox', 'x', 0)) && p.isEditable(el('pane', 'x', 0, undefined, ['TypeText'])) && !p.isEditable(el('text', 'x', 0)))
+})
