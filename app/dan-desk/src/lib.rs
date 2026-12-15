@@ -177,6 +177,10 @@ pub const FRESH_FOR: Duration = Duration::from_secs(20);
 pub struct Guard {
     windows: HashMap<String, (String, u64)>,
     refs: HashSet<String>,
+    /// Refs among `refs` that are a file dialog's file name box (Save As, Open).
+    file_name_refs: HashSet<String>,
+    /// The Dan folder (as the user chose it). A name set in a file name box lands there.
+    dan_root: Option<String>,
     /// When the window list and the refs were made.
     listed_at: Option<Instant>,
     looked_at: Option<Instant>,
@@ -186,7 +190,7 @@ pub struct Guard {
 
 impl Default for Guard {
     fn default() -> Self {
-        Self { windows: HashMap::new(), refs: HashSet::new(), listed_at: None, looked_at: None, block_dialogs: BLOCK_DIALOGS }
+        Self { windows: HashMap::new(), refs: HashSet::new(), file_name_refs: HashSet::new(), dan_root: None, listed_at: None, looked_at: None, block_dialogs: BLOCK_DIALOGS }
     }
 }
 
@@ -210,7 +214,12 @@ impl Guard {
 
     /// Forget everything shown (switched off, the link dropped, or a new agent-desktop process).
     pub fn reset(&mut self) {
-        *self = Self { block_dialogs: self.block_dialogs, ..Self::default() };
+        *self = Self { block_dialogs: self.block_dialogs, dan_root: self.dan_root.take(), ..Self::default() };
+    }
+
+    /// The Dan folder now (the app sets it before every check; None if it is not available).
+    pub fn set_dan_root(&mut self, root: Option<String>) {
+        self.dan_root = root.map(|r| r.trim_end_matches(['\\', '/']).to_string()).filter(|r| !r.is_empty());
     }
 
     /// May this call run? Returns the arguments to pass on, or why not.
@@ -258,6 +267,18 @@ impl Guard {
                     return Err(format!("{key} is longer than {MAX_TEXT} characters"));
                 }
                 out.insert(key.into(), json!(t));
+            }
+        }
+        // A file dialog's file name box: only a bare name, and it lands in the Dan folder.
+        if obj.get("ref_id").and_then(Value::as_str).is_some_and(|r| self.file_name_refs.contains(r)) {
+            if tool == "desktop_type" {
+                return Err("a file name box is set whole (set_value), never typed into".into());
+            }
+            if tool == "desktop_set_value" {
+                let name = obj.get("value").and_then(Value::as_str).unwrap_or("");
+                bare_file_name(name)?;
+                let root = self.dan_root.as_deref().ok_or("the Dan folder is not available, so nothing can be saved or opened")?;
+                out.insert("value".into(), json!(format!("{root}\\{name}")));
             }
         }
         match tool {
@@ -310,6 +331,7 @@ impl Guard {
         // between the list and snapshot it came from and the next action.
         if tool != "desktop_snapshot" {
             self.refs.clear();
+            self.file_name_refs.clear();
         }
     }
 
@@ -415,6 +437,11 @@ impl Guard {
                         for e in &elements[..shown] {
                             if let Some(r) = e.get("ref").and_then(Value::as_str) {
                                 self.refs.insert(r.to_string());
+                                let role = e.get("role").and_then(Value::as_str).unwrap_or("");
+                                let name = e.get("name").and_then(Value::as_str).unwrap_or("");
+                                if is_file_name_box(role, name) {
+                                    self.file_name_refs.insert(r.to_string());
+                                }
                             }
                         }
                         return out;
@@ -480,6 +507,59 @@ const DIALOG_TITLES: &[&str] = &[
     // Korean
     "다른 이름으로 저장", "열기", "저장", "인쇄", "바꾸기", "찾기", "글꼴",
 ];
+
+/// The file name box's label in a Save As or Open dialog, in the same 13 languages as
+/// [`DIALOG_TITLES`] (lower case, without the colon or access key). pc-policy.ts has the same list.
+const FILE_NAME_LABELS: &[&str] = &[
+    "file name", "dateiname", "nom du fichier", "nom de fichier", "nombre de archivo", "nombre del archivo",
+    "nome file", "nome del file", "bestandsnaam", "nome do arquivo", "nome do ficheiro", "nome de arquivo",
+    "имя файла", "nazwa pliku", "dosya adı", "文件名", "檔案名稱", "ファイル名", "파일 이름",
+];
+
+/// Is this element a file dialog's file name box: an edit or combo box labelled "File name"?
+pub fn is_file_name_box(role: &str, name: &str) -> bool {
+    let role = role.to_lowercase().replace(' ', "");
+    if !matches!(role.as_str(), "edit" | "textfield" | "textbox" | "combobox") {
+        return false;
+    }
+    let mut n = name.trim().to_lowercase();
+    // An access key: "(&N)", "(N)", full-width brackets too; then "&" marks and the colon.
+    for (open, close) in [('(', ')'), ('（', '）')] {
+        if let (Some(a), Some(b)) = (n.rfind(open), n.rfind(close)) {
+            let inner: String = n[a + open.len_utf8()..b].chars().filter(|c| *c != '&').collect();
+            if b > a && inner.chars().count() == 1 && inner.chars().all(|c| c.is_ascii_alphanumeric()) && n[b + close.len_utf8()..].trim_matches([':', '：', ' ']).is_empty() {
+                n.replace_range(a.., "");
+            }
+        }
+    }
+    let n = n.replace('&', "");
+    let n = n.trim().trim_end_matches([':', '：']).trim();
+    FILE_NAME_LABELS.contains(&n)
+}
+
+/// A plain file name, no folder: what Dan may put in a file name box (it lands in the Dan folder).
+pub fn bare_file_name(name: &str) -> Result<(), String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("give a file name".into());
+    }
+    if n.chars().count() > 200 {
+        return Err("that file name is longer than 200 characters".into());
+    }
+    if n != name || n.ends_with('.') || n.starts_with('.') {
+        return Err("a file name may not start or end with a space or a dot".into());
+    }
+    if n.chars().any(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()) {
+        return Err("only a file name, no folder: it always goes in the Dan folder".into());
+    }
+    let stem = n.split('.').next().unwrap_or("").trim().to_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        return Err("that name is reserved by Windows".into());
+    }
+    Ok(())
+}
 
 /// A title that is a picker word, or starts with one followed by a space. A main window's
 /// title ("Open.txt - Notepad", "Save - Notepad") names its document and app, so it is not one.
@@ -837,6 +917,41 @@ mod tests {
         let a = g.check("desktop_snapshot", &json!({ "window_id": "w-2", "compact": false })).unwrap();
         assert_eq!(a["compact"], true);
         assert_eq!(a["max_depth"], MAX_DEPTH);
+    }
+
+    #[test]
+    fn a_file_name_box_takes_only_a_bare_name_and_it_lands_in_the_dan_folder() {
+        let mut g = listed();
+        let answer = json!({ "command": "snapshot", "ok": true, "data": { "snapshot_id": "sS", "complete": true, "tree": { "children": [
+            { "name": "File name:", "role": "combobox", "ref_id": "@sS:e5", "available_actions": ["SetValue"], "value": "*.txt" },
+            { "name": "Find what:", "role": "edit", "ref_id": "@sS:e6", "available_actions": ["SetValue"] },
+        ] } } }).to_string();
+        g.answer("desktop_snapshot", &json!({ "window_id": "w-2" }), &answer, &yes);
+        let set = |g: &Guard, v: &str| g.check("desktop_set_value", &json!({ "ref_id": "@sS:e5", "value": v }));
+        assert!(set(&g, "note.txt").is_err(), "no Dan folder known yet: nothing is saved");
+        g.set_dan_root(Some("C:\\Users\\M\\Dan\\".into()));
+        assert_eq!(set(&g, "note.txt").unwrap()["value"], "C:\\Users\\M\\Dan\\note.txt");
+        assert_eq!(set(&g, "Notepad save test, 15 December 2026.txt").unwrap()["value"], "C:\\Users\\M\\Dan\\Notepad save test, 15 December 2026.txt");
+        for bad in ["", " x.txt", "x.txt ", "x.", ".hidden", "C:\\Users\\M\\Desktop\\x.txt", "..\\x.txt", "sub/x.txt", "d:x.txt", "*.txt", "a?.txt", "con.txt", "LPT1", "\\\\server\\share\\x"] {
+            assert!(set(&g, bad).is_err(), "{bad:?} must be refused");
+        }
+        assert!(g.check("desktop_type", &json!({ "ref_id": "@sS:e5", "text": "x.txt" })).is_err(), "never typed into");
+        // Other fields in a dialog are untouched.
+        assert_eq!(g.check("desktop_set_value", &json!({ "ref_id": "@sS:e6", "value": "C:\\x" })).unwrap()["value"], "C:\\x");
+        // The root survives a reset (the app sets it again anyway); the boxes do not.
+        g.reset();
+        assert_eq!(g.dan_root.as_deref(), Some("C:\\Users\\M\\Dan"));
+        assert!(g.file_name_refs.is_empty());
+    }
+
+    #[test]
+    fn file_name_labels_in_other_languages() {
+        for (role, name) in [("combobox", "File name:"), ("edit", "File &name:"), ("Edit", "Dateiname:"), ("combo box", "Nom du fichier :"), ("textfield", "文件名(&N):"), ("edit", "ファイル名(N):"), ("combobox", "파일 이름(N):"), ("edit", "Имя файла:")] {
+            assert!(is_file_name_box(role, name), "{role} {name}");
+        }
+        for (role, name) in [("text", "File name:"), ("button", "File name"), ("edit", "Find what:"), ("edit", "File names list"), ("edit", "Text Editor")] {
+            assert!(!is_file_name_box(role, name), "{role} {name}");
+        }
     }
 
     #[test]

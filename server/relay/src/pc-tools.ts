@@ -104,7 +104,8 @@ export function registerPcTools(ctx: Context, pc: PcHands, ask: (toolName: strin
   ctx.tools.register(defineTool({
     name: 'pc_type',
     description: 'Type text into a field by its name from pc_look (at most 2,000 characters). '
-      + 'Password fields and dialogs ask the user first. Returns the new view.',
+      + 'Password fields and dialogs ask the user first. In a Save As or Open box, type only the file name '
+      + '(e.g. "notes.txt", no folder) into "File name": the PC always saves and opens in the Dan folder. Returns the new view.',
     parameters: {
       field: { type: 'string', required: true, description: 'The field\'s name, e.g. "Text Editor".' },
       text: { type: 'string', required: true },
