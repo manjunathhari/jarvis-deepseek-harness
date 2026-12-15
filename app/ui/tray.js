@@ -2,8 +2,14 @@
 //
 // A drawer from the left edge that answers "what came out of this conversation?": this
 // conversation's artefacts (children one level under their parent, the user's deletions in a
-// fold of their own), then the earlier conversations, newest first, then one
-// "+ New conversation" button. Three layouts (setLayout):
+// fold of their own), then the earlier conversations, filed by date: Today, Yesterday and This
+// week open, then a fold per month of this year and per earlier year (months inside), with
+// conversations that made nothing in a "Quick chats" fold of their own. Conversations Dan's
+// announcements started (reminders, Alfred, helpers) are one row per source. Then one
+// "+ New conversation" button, and how long a quiet gap starts a new one by itself.
+// A search box at the top finds artefacts (by title and the words inside), conversations and
+// lines said, in all conversations; the Artefacts tab lists every artefact by kind.
+// Three layouts (setLayout):
 //   overlay  the phone: a drawer from the left edge over the page, with a dim backdrop.
 //   dock     the PC's full view: a column docked at the right edge, open by default; closing
 //            folds it to a thin rail that opens it again. Opening an artefact leaves it open.
@@ -18,6 +24,94 @@
   /** Action chips (what Dan did besides artefacts, relay actions.ts): one icon per kind. */
   const ACTION_ICON = { web: '🌐', search: '🔎', note: '📝', file: '💾', document: '📚', room: '☀️', work: '🧭', video: '▶️', reminder: '⏰', todo: '✅' };
   const DAY = 86_400_000;
+  const KIND_NAME = { document: 'Documents', diagram: 'Diagrams', picture: 'Pictures', app: 'Apps', code: 'Code', note: 'Notes' };
+  const SOURCE_NAME = { reminder: 'Reminders', alfred: "Alfred's jobs", helper: 'Helpers' };
+  const GAP_CHOICES = [0, 1, 3, 6, 12];
+
+  /** Midnight today, local time. */
+  function midnight(now = Date.now()) { const d = new Date(now); d.setHours(0, 0, 0, 0); return d.getTime(); }
+  /** "YYYY-MM" of a time, local (the server counts older months in the user's zone, the same one). */
+  function monthOf(at) { const d = new Date(at); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
+  function monthName(month, withYear) {
+    const [y, m] = month.split('-').map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString([], withYear ? { month: 'long', year: 'numeric' } : { month: 'long' });
+  }
+
+  /**
+   * Earlier conversations filed by date (newest first): Today, Yesterday, This week, then each
+   * month of this year, then each earlier year with its months. `older` adds months the server
+   * only counted. Announcement-started rows (a source) are left out: they go in series.
+   */
+  function fileByDate(rows, older = [], now = Date.now()) {
+    const today = midnight(now);
+    const year = new Date(now).getFullYear();
+    const groups = [];
+    const day = (key, label, from, to) => {
+      const list = rows.filter((c) => !c.source && c.updated >= from && c.updated < to);
+      if (list.length) groups.push({ key, label, rows: list, count: list.length, open: true });
+    };
+    day('today', 'Today', today, Infinity);
+    day('yesterday', 'Yesterday', today - DAY, today);
+    day('week', 'This week', today - 7 * DAY, today - DAY);
+    const months = new Map();
+    for (const c of rows) {
+      if (c.source || c.updated >= today - 7 * DAY) continue;
+      const m = monthOf(c.updated);
+      if (!months.has(m)) months.set(m, { rows: [], extra: 0 });
+      months.get(m).rows.push(c);
+    }
+    for (const o of older) {
+      if (!months.has(o.month)) months.set(o.month, { rows: [], extra: 0 });
+      months.get(o.month).extra += o.count;
+    }
+    const years = new Map();
+    for (const m of [...months.keys()].sort().reverse()) {
+      const v = months.get(m);
+      const g = { key: `m:${m}`, month: m, label: monthName(m, false), rows: v.rows, count: v.rows.length + v.extra, more: v.extra > 0, open: false };
+      const y = Number(m.slice(0, 4));
+      if (y === year) groups.push(g);
+      else {
+        if (!years.has(y)) { const yg = { key: `y:${y}`, label: String(y), months: [], count: 0, open: false }; years.set(y, yg); groups.push(yg); }
+        years.get(y).months.push(g);
+        years.get(y).count += g.count;
+      }
+    }
+    return groups;
+  }
+
+  /** Announcement-started conversations, one series per source, newest first. */
+  function series(rows) {
+    const by = new Map();
+    for (const c of rows) {
+      if (!c.source) continue;
+      if (!by.has(c.source)) by.set(c.source, []);
+      by.get(c.source).push(c);
+    }
+    return [...by].map(([source, list]) => ({ source, label: SOURCE_NAME[source] ?? source, rows: list, updated: list[0].updated }))
+      .sort((a, b) => b.updated - a.updated);
+  }
+
+  /** The words of a query, lower case (as the server splits them). */
+  function words(q) { return String(q ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1).slice(0, 12); }
+
+  /** Text with each query word (as a word start) marked, as DOM nodes. */
+  function highlight(text, q) {
+    const ws = words(q).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const frag = document.createDocumentFragment();
+    if (!ws.length) { frag.append(text); return frag; }
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])(${ws.join('|')})`, 'giu');
+    let at = 0;
+    for (const m of text.matchAll(re)) {
+      if (m.index > at) frag.append(text.slice(at, m.index));
+      const mk = document.createElement('mark');
+      mk.className = 'hit';
+      mk.textContent = m[0];
+      frag.append(mk);
+      at = m.index + m[0].length;
+    }
+    if (at < text.length) frag.append(text.slice(at));
+    return frag;
+  }
 
   /** "09:41" today, "Yesterday 19:20", "Tue 9 Dec" before that. */
   function when(at, now = Date.now()) {
@@ -70,6 +164,16 @@
     let layout = 'overlay';
     let side = 'left';
     let opening = null;
+    // Search and the Artefacts tab (tray.found from the server), and the date folds.
+    let tab = 'conv';
+    let query = '';
+    let kind = '';
+    let found = null;
+    let lib = null;
+    const openFolds = new Set();
+    const monthRows = new Map();
+    let pendingLine = null;
+    let searchTimer = null;
 
     const backdrop = el('div', 'tray-backdrop');
     backdrop.hidden = true;
@@ -99,11 +203,43 @@
     }
     showX();
     const body = el('div', 'tray-body');
+    // The search box and the two tabs stay put above the list while it scrolls.
+    const tools = el('div', 'tray-tools');
+    const search = el('label', 'tray-search');
+    const glass = el('span', 'g');
+    glass.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+    const input = el('input', 'q');
+    input.type = 'search';
+    input.placeholder = 'Search everything';
+    input.maxLength = 200;
+    input.setAttribute('aria-label', 'Search conversations and artefacts');
+    const clear = el('button', 'clr');
+    clear.type = 'button';
+    clear.hidden = true;
+    clear.setAttribute('aria-label', 'Clear the search');
+    clear.innerHTML = '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+    const keyHint = el('span', 'k', 'Ctrl K');
+    keyHint.hidden = !opts.shortcut;
+    search.append(glass, input, clear, keyHint);
+    const tabs = el('div', 'tray-tabs');
+    tabs.setAttribute('role', 'tablist');
+    const tabBtn = (id, label) => {
+      const b = el('button', 'tab', label);
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.dataset.tab = id;
+      b.addEventListener('click', () => setTab(id));
+      tabs.append(b);
+      return b;
+    };
+    const convTab = tabBtn('conv', 'Conversations');
+    const artTab = tabBtn('art', 'Artefacts');
+    tools.append(search, tabs);
     const foot = el('div', 'tray-foot');
     const newBtn = el('button', 'new-conv', '+ New conversation');
     newBtn.type = 'button';
     foot.append(newBtn);
-    drawer.append(head, body, foot);
+    drawer.append(head, tools, body, foot);
     host.append(backdrop, drawer, rail);
 
     const act = (action, args = {}) => invoke('tray_action', { action, ...args }).catch((e) => opts.toast?.(String(e)));
@@ -251,20 +387,43 @@
       return row;
     }
 
-    function convRow(c) {
-      const b = el('button', 'conv-row');
+    function convRow(c, inner = false, fromSearch = false) {
+      const b = el('button', `conv-row${inner ? ' inner' : ''}`);
       b.type = 'button';
+      b.dataset.conv = c.id;
       const sub = el('div', 'sub', `${when(c.updated)} · `);
       sub.append(el('b', null, String(c.count)), document.createTextNode(c.count === 1 ? ' artefact' : ' artefacts'));
-      b.append(el('div', 'ti', c.title), sub);
-      b.addEventListener('click', () => { if (!persistent()) close(); act('open', { conversationId: c.id }); });
+      if (c.current) sub.append(document.createTextNode(' · open now'));
+      const ti = el('div', 'ti');
+      if (fromSearch) ti.append(highlight(c.title, query)); else ti.textContent = c.title;
+      b.append(ti, sub);
+      b.addEventListener('click', () => {
+        if (!persistent()) close();
+        if (c.id !== tray?.conversation.id) act('open', { conversationId: c.id });
+      });
       return b;
     }
 
     function render() {
       if (!isOpen) return;
       closeMenu();
+      convTab.classList.toggle('on', tab === 'conv' && !query);
+      artTab.classList.toggle('on', tab === 'art' && !query);
+      convTab.setAttribute('aria-selected', String(tab === 'conv'));
+      artTab.setAttribute('aria-selected', String(tab === 'art'));
+      search.classList.toggle('on', query !== '');
+      clear.hidden = query === '';
+      keyHint.hidden = !opts.shortcut || query !== '';
       const f = document.createDocumentFragment();
+      if (query) renderFound(f);
+      else if (tab === 'art') renderLibrary(f);
+      else renderConversations(f);
+      const top = body.scrollTop;
+      body.replaceChildren(f);
+      body.scrollTop = top;
+    }
+
+    function renderConversations(f) {
       const live = (tray?.artifacts ?? []).filter((a) => !a.deletedAt);
       const gone = (tray?.artifacts ?? []).filter((a) => a.deletedAt);
       const sec = el('div', 'tray-sec', 'This conversation ');
@@ -285,11 +444,214 @@
         if (showDeleted) for (const a of gone) f.append(artRow(a, false));
       }
       const earlier = tray?.conversations ?? [];
-      if (earlier.length > 0) {
+      const older = tray?.older ?? [];
+      if (earlier.length > 0 || older.length > 0) {
         f.append(el('div', 'tray-sec gap', 'Earlier conversations'));
-        for (const c of earlier) f.append(convRow(c));
+        for (const sr of series(earlier)) {
+          const key = `s:${sr.source}`;
+          f.append(foldRow(key, `🔁 ${sr.label}`, sr.rows.length, 'series'));
+          if (openFolds.has(key)) for (const c of sr.rows) f.append(convRow(c, true));
+        }
+        for (const g of fileByDate(earlier, older)) {
+          if (g.months) {
+            f.append(foldRow(g.key, g.label, g.count));
+            if (openFolds.has(g.key)) for (const m of g.months) renderMonth(f, m, true);
+          } else if (g.month) {
+            renderMonth(f, g, false);
+          } else {
+            f.append(foldRow(g.key, g.label, g.count, '', true));
+            if (!openFolds.has(`shut:${g.key}`)) for (const c of g.rows) f.append(convRow(c));
+          }
+        }
       }
-      body.replaceChildren(f);
+      if (tray) f.append(gapLine());
+    }
+
+    /** One month fold: its conversations with artefacts, then its quick chats in a fold of their own. */
+    function renderMonth(f, g, inner) {
+      f.append(foldRow(g.key, g.label, g.count, inner ? 'inner' : ''));
+      if (!openFolds.has(g.key)) return;
+      let rows = g.rows;
+      if (g.more) {
+        const got = monthRows.get(g.month);
+        if (!got) { f.append(el('div', `fold-wait${inner ? ' inner' : ''}`, 'Loading…')); return; }
+        const ids = new Set(rows.map((c) => c.id));
+        rows = [...rows, ...got.filter((c) => !ids.has(c.id) && !c.source)].sort((a, b) => b.updated - a.updated);
+      }
+      const made = rows.filter((c) => c.count > 0);
+      const quick = rows.filter((c) => c.count === 0);
+      for (const c of made) f.append(convRow(c, inner));
+      if (quick.length) {
+        const qk = `q:${g.month}`;
+        if (made.length === 0) { for (const c of quick) f.append(convRow(c, inner)); return; }
+        f.append(foldRow(qk, 'Quick chats, nothing made', quick.length, `quick${inner ? ' inner' : ''}`));
+        if (openFolds.has(qk)) for (const c of quick) f.append(convRow(c, true));
+      }
+    }
+
+    /** A fold's heading: tap to open or close. `openByDefault` folds start open (Today, This week). */
+    function foldRow(key, label, count, cls = '', openByDefault = false) {
+      const isOpenNow = openByDefault ? !openFolds.has(`shut:${key}`) : openFolds.has(key);
+      const b = el('button', `fold${cls ? ` ${cls}` : ''}`);
+      b.type = 'button';
+      b.dataset.fold = key;
+      b.setAttribute('aria-expanded', String(isOpenNow));
+      b.append(el('span', 'a', isOpenNow ? '⌄' : '›'), el('span', 'l', label), el('span', 'c', String(count)));
+      b.addEventListener('click', () => {
+        if (openByDefault) { if (openFolds.has(`shut:${key}`)) openFolds.delete(`shut:${key}`); else openFolds.add(`shut:${key}`); }
+        else if (openFolds.has(key)) openFolds.delete(key);
+        else {
+          openFolds.add(key);
+          const month = key.startsWith('m:') ? key.slice(2) : null;
+          if (month && (tray?.older ?? []).some((o) => o.month === month) && !monthRows.has(month)) act('month', { month });
+        }
+        render();
+      });
+      return b;
+    }
+
+    /** How long a quiet spell starts a new conversation by itself (the server keeps the choice). */
+    function gapLine() {
+      const box = el('label', 'gap-line');
+      box.append(el('span', null, 'New conversation after '));
+      const sel = el('select', 'gap-sel');
+      sel.setAttribute('aria-label', 'Quiet gap before a new conversation');
+      for (const h of GAP_CHOICES) {
+        const o = el('option', null, h === 0 ? 'never' : `${h} h`);
+        o.value = String(h);
+        if (h === (tray?.gapHours ?? 3)) o.selected = true;
+        sel.append(o);
+      }
+      sel.addEventListener('change', () => act('gap', { hours: Number(sel.value) }));
+      box.append(sel, el('span', null, ' of quiet'));
+      return box;
+    }
+
+    // ── the Artefacts tab: everything ever made, by kind ───────────────────
+    function renderLibrary(f) {
+      if (!lib) { f.append(el('div', 'empty-tray', 'Loading…')); return; }
+      const grid = el('div', 'kind-grid');
+      for (const k of ['document', 'diagram', 'picture', 'app', 'note', 'code']) {
+        const n = lib.counts?.[k] ?? 0;
+        if (!n && k === 'code') continue;
+        const b = el('button', `kind${kind === k ? ' on' : ''}`);
+        b.type = 'button';
+        b.dataset.kind = k;
+        b.append(el('span', 'ic2', KIND_ICON[k]), el('span', 'nm', KIND_NAME[k]), el('span', 'ct', String(n)));
+        b.addEventListener('click', () => { kind = kind === k ? '' : k; lib = null; render(); act('search', { query: '', ...(kind ? { kind } : {}) }); });
+        grid.append(b);
+      }
+      f.append(grid);
+      f.append(el('div', 'tray-sec gap', kind ? `${KIND_NAME[kind]}, newest first` : 'Newest first'));
+      if (lib.artifacts.length === 0) f.append(el('div', 'empty-tray', 'Nothing here yet.'));
+      for (const a of lib.artifacts) f.append(foundRow(a));
+    }
+
+    // ── search results ─────────────────────────────────────────────────────
+    function renderFound(f) {
+      const chips = el('div', 'chips');
+      for (const k of ['', 'document', 'picture', 'diagram', 'app', 'note']) {
+        const b = el('button', `chip${kind === k ? ' on' : ''}`, k ? KIND_NAME[k] : 'Everything');
+        b.type = 'button';
+        b.addEventListener('click', () => { kind = k; runSearch(true); });
+        chips.append(b);
+      }
+      f.append(chips);
+      if (!found || found.query !== query) { f.append(el('div', 'empty-tray', 'Searching…')); return; }
+      const total = found.artifacts.length + found.conversations.length + found.lines.length;
+      if (total === 0) { f.append(el('div', 'empty-tray', `Nothing matches “${query}”. Try fewer or shorter words.`)); return; }
+      const head = (label, n) => { const h = el('div', 'res-sec', label); h.append(el('span', 'n', String(n))); f.append(h); };
+      if (found.artifacts.length) { head('Artefacts', found.artifacts.length); for (const a of found.artifacts) f.append(foundRow(a)); }
+      if (found.conversations.length) {
+        head('Conversations', found.conversations.length);
+        for (const c of found.conversations) f.append(convRow(c, false, true));
+      }
+      if (found.lines.length) {
+        head('Said in chat', found.lines.length);
+        for (const l of found.lines) {
+          const b = el('button', 'conv-row line-hit');
+          b.type = 'button';
+          b.append(el('div', 'ti', `${l.who === 'me' ? 'You' : 'Dan'} · ${when(l.at)} · ${l.conversationTitle}`));
+          const sn = el('div', 'snip');
+          sn.append(highlight(l.snippet, query));
+          b.append(sn);
+          b.addEventListener('click', () => openLine(l));
+          f.append(b);
+        }
+      }
+    }
+
+    /** An artefact the search or the Artefacts tab found: opens it; says where it came from. */
+    function foundRow(a) {
+      const row = el('button', `art-row found${a.deletedAt ? ' gone' : ''}`);
+      row.type = 'button';
+      row.dataset.id = a.artifactId;
+      const ic = el('span', 'ic', KIND_ICON[a.kind] ?? '▣');
+      ic.setAttribute('aria-hidden', 'true');
+      const tx = el('span', 'tx');
+      const ti = el('div', 'ti');
+      ti.append(highlight(a.title, query));
+      const where = a.conversationTitle ? ` · ${a.conversationTitle}` : '';
+      tx.append(ti, el('div', 'sub', `${a.kind} · ${when(a.updated)}${where}${a.deletedAt ? ' · deleted by you' : ''}`));
+      if (a.snippet) { const sn = el('div', 'snip'); sn.append(highlight(a.snippet, query)); tx.append(sn); }
+      row.append(ic, tx, el('span', 'ver', `v${a.version}`));
+      row.addEventListener('click', () => openItem({ ...a, versions: a.version, created: a.updated }));
+      return row;
+    }
+
+    function setTab(id) {
+      tab = id;
+      if (query) { query = ''; input.value = ''; found = null; }
+      if (tab === 'art' && !lib) act('search', { query: '', ...(kind ? { kind } : {}) });
+      render();
+    }
+
+    function runSearch(now = false) {
+      clearTimeout(searchTimer);
+      const q = input.value.replace(/\s+/g, ' ').trim();
+      query = q;
+      if (!q) { found = null; render(); if (tab === 'art') act('search', { query: '', ...(kind ? { kind } : {}) }); return; }
+      render();
+      searchTimer = setTimeout(() => act('search', { query: q, ...(kind ? { kind } : {}) }), now ? 0 : 220);
+    }
+
+    /** Reopen the conversation a line was said in, and show that line when its chat arrives. */
+    function openLine(l) {
+      pendingLine = { id: l.lineId, until: Date.now() + 8000 };
+      if (l.conversationId !== tray?.conversation.id) act('open', { conversationId: l.conversationId });
+      if (!persistent()) close();
+      seekLine();
+    }
+    function seekLine() {
+      if (!pendingLine || !opts.findLine) return;
+      const li = opts.findLine(pendingLine.id);
+      if (li) {
+        pendingLine = null;
+        li.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        li.classList.remove('art-flash');
+        void li.offsetWidth;
+        li.classList.add('art-flash');
+        setTimeout(() => li.classList.remove('art-flash'), 1800);
+        return;
+      }
+      if (Date.now() < pendingLine.until) setTimeout(seekLine, 300);
+      else { pendingLine = null; opts.toast?.('That line is too far back to show here; the conversation is open.'); }
+    }
+
+    /** What the search found, or the Artefacts tab's list. */
+    function onFound(f) {
+      if (f.query === '') {
+        if ((f.kind ?? '') !== kind) return;
+        lib = f;
+      } else {
+        if (f.query !== query || (f.kind ?? '') !== kind) return;
+        found = f;
+      }
+      render();
+    }
+    function onMonth(f) {
+      monthRows.set(f.month, f.conversations ?? []);
+      render();
     }
 
     function showTitle() {
@@ -398,10 +760,16 @@
       for (const badge of [...buttons.map((b) => b.querySelector('.badge')), rail.querySelector('.badge')]) {
         if (badge) { badge.textContent = String(live); badge.hidden = live === 0; }
       }
+      // Counts and lists changed: the Artefacts tab and an open month are fetched again when shown.
+      lib = null;
+      monthRows.clear();
+      if (isOpen && tab === 'art' && !query) act('search', { query: '', ...(kind ? { kind } : {}) });
+      for (const k of openFolds) if (k.startsWith('m:') && (f.older ?? []).some((o) => o.month === k.slice(2))) act('month', { month: k.slice(2) });
       showTitle();
       render();
       decorate();
       if (f.conversation.id !== before) opts.onConversation?.(f.conversation.id, f.conversation.title);
+      if (pendingLine) setTimeout(seekLine, 300);
     }
 
     for (const b of buttons) b.addEventListener('click', toggle);
@@ -410,10 +778,22 @@
     backdrop.addEventListener('click', () => close());
     newBtn.addEventListener('click', () => { if (!persistent()) close(); act('new'); });
     titleEl?.addEventListener('click', rename);
+    input.addEventListener('input', () => runSearch());
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); if (input.value) { input.value = ''; runSearch(true); } else input.blur(); }
+      if (e.key === 'Enter') runSearch(true);
+    });
+    clear.addEventListener('click', (e) => { e.preventDefault(); input.value = ''; runSearch(true); input.focus(); });
     drawer.addEventListener('click', (e) => { if (menu && !menu.contains(e.target) && !e.target.classList?.contains('more')) closeMenu(); });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && isOpen && (menu || layout !== 'dock')) { e.preventDefault(); if (menu) closeMenu(); else close(); }
       if (opts.shortcut && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); toggle(); }
+      // Ctrl+K: straight to the search box, opening the tray first if it is closed.
+      if (opts.shortcut && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        Promise.resolve(isOpen ? true : open()).then(() => setTimeout(() => { input.focus(); input.select(); }, isOpen ? 0 : 220));
+      }
     });
 
     // Swipes: in from the left edge opens (phone), a swipe to the left on the drawer closes.
@@ -430,8 +810,8 @@
     host.addEventListener('touchstart', start, { passive: true });
     host.addEventListener('touchend', end, { passive: true });
 
-    return { onFrame, open, close, toggle, setLayout, decorate, setActions, jumpTo, get isOpen() { return isOpen; }, get layout() { return layout; }, get side() { return side; }, get tray() { return tray; } };
+    return { onFrame, onFound, onMonth, open, close, toggle, setLayout, decorate, setActions, jumpTo, get isOpen() { return isOpen; }, get layout() { return layout; }, get side() { return side; }, get tray() { return tray; } };
   }
 
-  root.DanTray = { create, when, nest, KIND_ICON };
+  root.DanTray = { create, when, nest, fileByDate, series, highlight, words, KIND_ICON };
 })(typeof window !== 'undefined' ? window : globalThis);

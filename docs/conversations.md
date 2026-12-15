@@ -43,7 +43,7 @@ The drawer lists, in order:
 
 1. this conversation's artefacts: kind, when made, latest version; children under their
    parent. The user's deletions are folded under "Deleted by you (n)", each with Restore;
-2. earlier conversations, newest first, each with its artefact count;
+2. earlier conversations, filed by date (see [Organising and search](#organising-and-search));
 3. one **+ New conversation** button.
 
 Tapping an artefact closes the drawer and opens it on that device at its latest version
@@ -60,6 +60,69 @@ empty conversation it reuses it, and a blank conversation left behind is dropped
 its tray come back as they were. Dan also starts a fresh brain conversation, handed a note
 with that conversation's last 12 exchanges and the ids of its artefacts, so he can carry on
 and revise them.
+
+## Organising and search
+
+Asked for by Manj on 15 Dec 2026 ("conversation storage getting lengthy... topic wise or date
+and monthwise and a search for particular doc or artifact"). Phase 1 of the plan
+(https://claude.ai/artifact/DrFuaWHunqcftnmHftpGiT); topics, pins and archiving are Phase 2.
+
+### Filed by date
+
+Earlier conversations are folded, newest first:
+
+- **Today**, **Yesterday** and **This week** (open);
+- each earlier **month of this year** (shut);
+- each **earlier year** as one fold with its months inside.
+
+Inside a month, conversations that made something come first; the ones that made nothing are
+folded under "Quick chats, nothing made". Months are local time (`JARVIS_TIMEZONE`, default
+Asia/Kolkata). The `tray` frame lists the newest 300 earlier conversations in full and only
+counts the rest by month (`older: [{month, count}]`); opening such a month asks for it
+(`tray.do month`, answered by `tray.month` with up to 500 rows). There is no cap of 60 any more.
+
+### Series: conversations Dan started
+
+A conversation that began with Dan speaking unasked (a reminder going off, Alfred's plan or
+receipt, a helper or evidence report) is marked with that **source** (`reminder`, `alfred`,
+`helper`). These are not filed by date: each source is one fold at the top of the list
+("🔁 Reminders", "🔁 Alfred's jobs", "🔁 Helpers"). As soon as the user says something in it,
+the mark is dropped and it files by date like any other. Jeeves's meeting and the morning brief
+do not write chat lines today, so they start no conversation and have no series.
+
+### A new conversation after a quiet spell
+
+When nothing has been said or made in the current conversation for **3 hours**, the relay
+starts a new one by itself (checked once a minute, never during a reply, an approval card or a
+pending switch). Dan gets a fresh brain conversation at his next turn with a short note: that
+it went quiet, the earlier conversation's title, and its last exchanges, to use only if the user
+refers back. An empty conversation is never replaced. The gap is chosen at the bottom of the
+tray (never, 1, 3, 6 or 12 hours); the server keeps the choice in `index.json` (`gapHours`),
+so the PC and the phone share it.
+
+### Search
+
+A search box at the top of the tray (Ctrl+K on the PC) finds, across every conversation:
+
+- **artefacts and notes** by title and by their words (HTML, SVG and code are reduced to plain
+  text, up to 200,000 characters of the latest version), each with the conversation it was made in
+  and, for a word match, the words around it;
+- **conversations** by title or by what was said in them;
+- **lines said in chat** (both sides), with the words around the match. Tapping one reopens its
+  conversation and scrolls to the line, which glows.
+
+Kind chips (Documents, Pictures, Diagrams, Apps, Notes) narrow it. Typing waits 220 ms before
+asking; Enter asks at once; Esc clears. Deleted artefacts are found and say so.
+
+The **Artefacts** tab lists everything ever made, newest first, with a count per kind; a kind
+narrows it.
+
+Behind it is a SQLite full-text index (`search.db` in the conversations folder, FTS5,
+accent-insensitive). It is built from the conversation files and the artefact and note stores
+15 seconds after start when missing or from an older layout, then kept current as lines,
+artefacts and notes are added. It is only an index: deleting it loses nothing, and it is
+rebuilt. `JARVIS_TRAY_SEARCH=0` turns it off. Dan has the same search as a read-only tool,
+`tray_search` (query, optional kind), for "find the document about…".
 
 ## Which request made it
 
@@ -168,6 +231,11 @@ artefacts are drawn in a few milliseconds on both pages (`app/ui-check/tray.mjs`
 - `server/gate` `tray_frames`: what the gate lets through.
 - `server/relay/test/notes.test.mjs`: the note store, restart, pruning, the tray listing.
 - `app/ui-check/notes.mjs`: the note chip on phone and PC asks for `show`; the PC note window copies.
+- `server/relay/test/tray-organise.test.mjs`: month counts, quiet gap, series marks, the search
+  index, rebuild, `tray.do` parsing.
+- `server/gate` `tray_search_months_and_gap`: the new frames.
+- `app/ui-check/tray-organise.mjs`: date, month and year folds, series, a counted month fetched,
+  the gap choice, search (debounce, chips, Esc, Ctrl+K, a found line glowing), the Artefacts tab.
 - `app/ui-check/tray.mjs`: both pages in Chromium (drawer, nesting, delete/restore, rename,
   new, reopen, 20 artefacts, edge swipe, light theme).
 - `server/test/fake-pc.mjs` "a note made on the phone opens on the PC from the tray", and "tray": end to end through DSH, the relay and the gate.

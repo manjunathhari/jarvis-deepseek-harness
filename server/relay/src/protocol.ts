@@ -3,7 +3,8 @@
 import type { ActionChip } from './actions.ts'
 import type { Where } from './place.ts'
 import type { NotifyKind } from './notifications.ts'
-import type { Tray } from './conversations.ts'
+import type { Tray, TrayConversation, TrayKind } from './conversations.ts'
+import type { TrayFound } from './tray-search.ts'
 import { RAIL_OPEN_PANELS, type RailFrame, type RailOpened, type RailOpenPanel } from './rail.ts'
 import { parseListenReport, type ListenReport } from './voice-listen.ts'
 
@@ -33,7 +34,7 @@ export type ClientFrame =
   /** The chat lines after `afterSeq` (or the newest `limit`), and what is waiting for the user. */
   | { v: 1; type: 'history.get'; afterSeq?: number; limit?: number; conversationId?: string }
   /** The artefact tray (docs/conversations.md): only the user's taps send these. */
-  | { v: 1; type: 'tray.do'; action: TrayAction; conversationId?: string; artifactId?: string; title?: string }
+  | { v: 1; type: 'tray.do'; action: TrayAction; conversationId?: string; artifactId?: string; title?: string; query?: string; kind?: TrayKind; month?: string; hours?: number }
   /** The quick-access rail (docs/quick-rail.md): the user tapped Morning Room or Jeeves. */
   | { v: 1; type: 'rail.open'; panel: RailOpenPanel }
   /** Errors the device kept (a crash, a page error, a refused link), sent when the link is up (docs/errors.md). */
@@ -46,7 +47,9 @@ export type ClientFrame =
   | ({ v: 1; type: 'voice.state' } & ListenReport)
   | RoomEventFrame
 
-export const TRAY_ACTIONS = ['get', 'new', 'open', 'rename', 'delete', 'restore', 'show'] as const
+export const TRAY_ACTIONS = ['get', 'new', 'open', 'rename', 'delete', 'restore', 'show', 'search', 'month', 'gap'] as const
+/** What the tray's search can be narrowed to. */
+export const TRAY_FIND_KINDS = ['app', 'document', 'picture', 'diagram', 'code', 'note'] as const
 export type TrayAction = typeof TRAY_ACTIONS[number]
 
 export const ERROR_SEVERITIES = ['debug', 'info', 'warn', 'error', 'fatal'] as const
@@ -286,6 +289,10 @@ export type ServerFrame =
   | { v: 1; type: 'history'; lines: HistoryLine[]; latestSeq: number; reset: boolean; pending: PendingItem[]; conversationId?: string }
   /** The current conversation's tray, and the earlier conversations (conversations.ts). */
   | ({ v: 1; type: 'tray' } & Tray)
+  /** Answer to tray.do search: what matched (tray-search.ts). */
+  | ({ v: 1; type: 'tray.found' } & TrayFound)
+  /** Answer to tray.do month: that month's earlier conversations, newest first. */
+  | { v: 1; type: 'tray.month'; month: string; conversations: TrayConversation[] }
   /** A reply's action chips so far (actions.ts): sent each time one is added. */
   | { v: 1; type: 'actions'; requestId: string; actions: ActionChip[] }
   /** The quick-access rail's addresses and badges, and the answer to a rail.open (rail.ts). */
@@ -511,10 +518,17 @@ export function parseClientFrame(raw: string): ClientFrame {
     }
     case 'tray.do': {
       const bad = () => { throw new Error('invalid tray.do') }
-      for (const k of Object.keys(f)) if (!['v', 'type', 'action', 'conversationId', 'artifactId', 'title'].includes(k)) bad()
+      for (const k of Object.keys(f)) if (!['v', 'type', 'action', 'conversationId', 'artifactId', 'title', 'query', 'kind', 'month', 'hours'].includes(k)) bad()
       if (!(TRAY_ACTIONS as readonly unknown[]).includes(f.action)) bad()
       const action = f.action as TrayAction
       const conv = f.conversationId, art = f.artifactId, title = f.title
+      const query = f.query, kind = f.kind, month = f.month, hours = f.hours
+      if (query !== undefined && (typeof query !== 'string' || query.length > 200)) bad()
+      if (kind !== undefined && !(TRAY_FIND_KINDS as readonly unknown[]).includes(kind)) bad()
+      if (month !== undefined && (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))) bad()
+      if (hours !== undefined && (typeof hours !== 'number' || !Number.isInteger(hours) || hours < 0 || hours > 24)) bad()
+      if (action === 'month' && month === undefined) bad()
+      if (action === 'gap' && hours === undefined) bad()
       if (conv !== undefined && (typeof conv !== 'string' || !/^c-\d{8}-[a-z0-9]{1,16}$/.test(conv))) bad()
       // An artefact, or one of Dan's kept notes (notes.ts): both are listed in the tray.
       if (art !== undefined && (typeof art !== 'string' || !/^(art|note)-[a-z0-9]{1,40}$/.test(art))) bad()
@@ -527,6 +541,10 @@ export function parseClientFrame(raw: string): ClientFrame {
         ...(conv === undefined ? {} : { conversationId: conv as string }),
         ...(art === undefined ? {} : { artifactId: art as string }),
         ...(title === undefined ? {} : { title: title as string }),
+        ...(query === undefined ? {} : { query: query as string }),
+        ...(kind === undefined ? {} : { kind: kind as TrayKind }),
+        ...(month === undefined ? {} : { month: month as string }),
+        ...(hours === undefined ? {} : { hours: hours as number }),
       }
     }
     case 'rail.open': {

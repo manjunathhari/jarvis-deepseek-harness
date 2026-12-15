@@ -58,7 +58,7 @@ import { summary as syncSummary, syncOnce } from './sync.js'
 import { memoryEnabled, readMemorySettings } from './memory-policy.js'
 import { isNoteId, NoteStore } from './notes.js'
 import { ARTIFACT_RULES, ArtifactStore, MAX_FILE_ARTIFACT_CHARS, noteOpen, openFrame, refuse, registerArtifactTools, showArtifact, updateFrame } from './artifacts.js'
-import { ConversationStore } from './conversations.js'
+import { ConversationStore, kindOf as trayKindOf, type ConversationSource, type TrayKind } from './conversations.js'
 import { ARCHIFY_RULES, findArchify, registerArchifyTools } from './archify.js'
 import { SERVIER_RULES, registerServierTools } from './servier.js'
 import { SCHOLAR_SKILLS, findArs, scholarTools } from './scholar.js'
@@ -121,6 +121,8 @@ import { apprenticePrompt, listSkills, registerApprenticeTools } from './apprent
 import { loadStore as loadMissions, missionDueLinesFrom, missionPrompt, registerMissionTools } from './missions.js'
 import { WEEK_DAY, weekLines } from './quality-week.js'
 import { registerHistoryTools } from './history.js'
+import { TrayIndex, find as trayFind, plainText, type TrayFound } from './tray-search.js'
+import { registerTraySearchTool } from './tray-search-tool.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 import { LIST_OPEN_LINE, Listing, NOTED_MARK, VOICE_TURN_RULES, finishNow, readBackRequest } from './listing.js'
 import { railFrame, railOpen, type RailOpenPanel } from './rail.js'
@@ -717,7 +719,31 @@ export function apply(ctx: Context): void {
     () => ({ lines: chat.all(), artifacts: [...artifacts.allSummaries().values()] }),
     message => ctx.logger.warn(`jarvis-relay: ${message}`),
   )
-  chat.onAdd = line => { conversations.addLine(line); if (sharedChat) queueMicrotask(() => pushChat(line.device)) }
+  // The tray's search (tray-search.ts): every chat line, artefact and note, filled as they come.
+  let trayIndex: TrayIndex | undefined
+  if (process.env.JARVIS_TRAY_SEARCH !== '0') {
+    try {
+      trayIndex = new TrayIndex(process.env.JARVIS_CONVERSATIONS_DIR ?? join(settings.dshHome, 'jarvis-conversations'))
+    } catch (error) {
+      ctx.logger.warn(`jarvis-relay: tray search off (${errorText(error)})`)
+    }
+  }
+  const indexSafely = (what: string, f: (i: TrayIndex) => void): void => {
+    if (trayIndex === undefined) return
+    try { f(trayIndex) } catch (error) { ctx.logger.warn(`jarvis-relay: tray search could not index ${what}: ${errorText(error)}`) }
+  }
+  /** An artefact's or note's words for the search: its title and its latest content as plain text. */
+  const itemText = (id: string): string | undefined => {
+    if (isNoteId(id)) { const n = notes.get(id); return n === undefined ? undefined : `${n.title} ${plainText('note', n.content)}` }
+    const a = artifacts.latestOf(id)
+    return a === undefined ? undefined : `${a.title} ${plainText(a.type, a.content)}`
+  }
+  const indexItem = (id: string): void => indexSafely(id, i => { const t = itemText(id); if (t !== undefined) i.setItem(id, t) })
+  chat.onAdd = line => {
+    const c = conversations.addLine(line)
+    indexSafely('a chat line', i => i.addLine(c, line))
+    if (sharedChat) queueMicrotask(() => pushChat(line.device))
+  }
   /**
    * One chat for the PC and the phone (docs/history.md): every device gets every line. A line
    * one device added goes at once to the other connected devices that have synced, as a
@@ -744,12 +770,52 @@ export function apply(ctx: Context): void {
   // started it (given; '' for none), since they land later while other requests run.
   artifacts.onCreate = (r, parentId, conversationId, requestId) => {
     conversations.addArtifact(r.artifactId, parentId, requestId !== undefined ? requestId : conversationId === undefined ? turn?.requestId : undefined, conversationId)
+    indexItem(r.artifactId)
     trayChanged()
   }
   // A note goes under the running request, like Dan's own artefacts: its reply gets a chip for it.
-  notes.onCreate = n => { conversations.addArtifact(n.noteId, undefined, turn?.requestId); trayChanged() }
-  notes.onUpdate = n => { conversations.updatedBy(n.noteId, turn?.requestId); trayChanged() }
-  artifacts.onUpdate = (r, requestId) => { if (conversations.updatedBy(r.artifactId, requestId === undefined ? turn?.requestId : requestId ?? undefined)) trayChanged() }
+  notes.onCreate = n => { conversations.addArtifact(n.noteId, undefined, turn?.requestId); indexItem(n.noteId); trayChanged() }
+  notes.onUpdate = n => { conversations.updatedBy(n.noteId, turn?.requestId); indexItem(n.noteId); trayChanged() }
+  artifacts.onUpdate = (r, requestId) => {
+    indexItem(r.artifactId)
+    if (conversations.updatedBy(r.artifactId, requestId === undefined ? turn?.requestId : requestId ?? undefined)) trayChanged()
+  }
+  /** Every tray item as the search lists it (artefacts and notes, with their conversation). */
+  function* trayItems() {
+    for (const [id, l] of conversations.links()) {
+      const s = isNoteId(id) ? notes.summary(id) : artifacts.summary(id)
+      if (s === undefined) continue
+      yield {
+        artifactId: id, title: s.title, type: s.type, kind: trayKindOf(s.type, s.source), version: s.versions[s.versions.length - 1] ?? 1,
+        updated: s.updated, conversationId: l.c, ...(l.d === undefined ? {} : { deletedAt: l.d }),
+      }
+    }
+  }
+  /** The tray's search, or undefined while its index is off or still being built. */
+  const searchTray = (query: string, kind?: TrayKind): TrayFound | undefined => {
+    if (trayIndex === undefined || !trayIndex.ready) return undefined
+    const counts = new Map<string, number>()
+    for (const it of trayItems()) if (it.deletedAt === undefined) counts.set(it.conversationId, (counts.get(it.conversationId) ?? 0) + 1)
+    return trayFind({ index: trayIndex, conversations: () => conversations.all(), currentId: () => conversations.currentId, items: trayItems, count: id => counts.get(id) ?? 0 }, query, kind)
+  }
+  if (trayIndex !== undefined && !trayIndex.ready) {
+    // Built once from the files (a new index, or a new layout), a little after start.
+    const ix = trayIndex
+    const timer = setTimeout(() => {
+      const t0 = Date.now()
+      void ix.rebuild({
+        conversations: () => conversations.all().map(c => ({ id: c.id, lines: () => conversations.linesOf(c.id) })),
+        items: () => conversations.links().map(([id]) => id),
+        text: itemText,
+      }).then(n => process.stdout.write(`jarvis-relay: tray search built (${n.lines} lines, ${n.items} artefacts and notes) in ${Math.round((Date.now() - t0) / 1000)} s\n`))
+        .catch(error => ctx.logger.warn(`jarvis-relay: tray search could not be built: ${errorText(error)}`))
+    }, 15_000)
+    timer.unref()
+  }
+  if (trayIndex !== undefined) {
+    registerTraySearchTool(ctx, { find: searchTray, zone: () => notifyZone(), isDan: agent => ownsAgent(agent) })
+    process.stdout.write('jarvis-relay: tray search on\n')
+  }
   registerArtifactTools(ctx, bridge, artifacts, settings.workspace, {
     current: () => ({ title: conversations.current().title, ids: conversations.artifactsOf(), deleted: conversations.artifactsOf(undefined, true).filter(id => conversations.link(id)?.d !== undefined) }),
   })
@@ -2068,8 +2134,12 @@ export function apply(ctx: Context): void {
       const owner = [...reminderNotices.map(n => n.owner), ...notices.map(h => h.owner), ...alfredNotices.map(n => n.owner), ...evidenceNotices.map(n => n.owner)].map(o => o as Client | undefined).find(c => isOpen(c))
       const target = owner ?? deskTarget()
       if (target === undefined) { scheduleAnnounce(5_000); return }
+      // What Dan is about to say on his own: a conversation it starts is listed under its source.
+      const helpers = notices.some(h => !h.delivered) || evidenceNotices.length > 0
+      const source: ConversationSource = helpers || (reminderNotices.length > 0 && alfredNotices.length > 0) ? 'helper' : reminderNotices.length > 0 ? 'reminder' : alfredNotices.length > 0 ? 'alfred' : 'helper'
       const text = takeNotices()
       if (text === '') return
+      conversations.markSource(source)
       void runTurn(target, `helper-${randomUUID()}`, text, 'voice', {}, 'helper').catch((error) => {
         ctx.logger.warn(`jarvis-relay: helper announcement failed: ${errorText(error)}`)
       })
@@ -2175,7 +2245,7 @@ export function apply(ctx: Context): void {
    * Set the current conversation aside and open the next one (jarvis-main-N+1). Only while
    * Dan is idle. Returns the note that tells Dan why, with the last few exchanges.
    */
-  async function freshConversation(why: 'size' | 'overflow' | 'new' | 'reopen', detail: string, note?: string): Promise<string> {
+  async function freshConversation(why: 'size' | 'overflow' | 'new' | 'reopen' | 'quiet', detail: string, note?: string): Promise<string> {
     const old = handle
     handle = undefined
     brain.newConversation()
@@ -2197,7 +2267,7 @@ export function apply(ctx: Context): void {
 
   // ── conversations and the tray (docs/conversations.md) ──────────────────
   /** Set by the user's "New conversation" or a reopen; applied when Dan's next turn starts. */
-  let pendingSwitch: { why: 'new' | 'reopen'; title: string; note: string } | undefined
+  let pendingSwitch: { why: 'new' | 'reopen' | 'quiet'; title: string; note: string } | undefined
   /** Open an artefact on the device that tapped it, at its latest version (earlier ones go along). */
   async function showOnDevice(client: Client, artifactId: string): Promise<string | undefined> {
     if (isNoteId(artifactId)) return showNoteOnDevice(client, artifactId)
@@ -2316,7 +2386,42 @@ export function apply(ctx: Context): void {
       case 'show':
         if (!await showOnDevice(client, frame.artifactId!)) reply('That artefact could not be opened.')
         return
+      case 'search': {
+        const found = searchTray(frame.query ?? '', frame.kind)
+        if (found === undefined) { reply('Search is getting ready (it reads everything once after an update). Try again in a minute.'); return }
+        sendTo(client, { v: 1, type: 'tray.found', ...found })
+        return
+      }
+      case 'month':
+        sendTo(client, { v: 1, type: 'tray.month', month: frame.month!, conversations: conversations.month(frame.month!, id => isNoteId(id) ? notes.summary(id) : artifacts.summary(id)) })
+        return
+      case 'gap':
+        if (!conversations.setGapHours(frame.hours)) reply('That is not one of the choices.')
+        else ctx.logger.info(`jarvis-relay: ${client.device} set the quiet gap to ${frame.hours} h`)
+        broadcast(trayFrame())
+        return
     }
+  }
+
+  /**
+   * After the quiet gap (conversations.ts), the conversation is set aside while nobody is
+   * talking, so the next thing said, by the user or by Dan on his own, starts a new one. Dan's
+   * brain follows at his next turn, with the last exchanges in its note.
+   */
+  function freshIfQuiet(): void {
+    if (turn !== undefined || approval !== undefined || rotating !== undefined || pendingSwitch !== undefined) return
+    if (!conversations.quiet()) return
+    const before = conversations.current()
+    const kept = conversations.currentLines().slice(-HANDOVER_LINES * 2)
+    const c = conversations.start()
+    pendingSwitch = { why: 'quiet', title: c.title, note: handoverNote(kept, 'quiet', { title: before.title, hours: conversations.gapHours }) }
+    ctx.logger.info(`jarvis-relay: "${before.title}" was quiet for ${conversations.gapHours} h; new conversation ${c.id}`)
+    broadcast(trayFrame())
+  }
+  {
+    const timer = setInterval(freshIfQuiet, 60_000)
+    timer.unref()
+    ctx.effect(() => () => clearInterval(timer))
   }
 
   // Dan's prompt sections: his session, and the eval's test sessions (eval.ts), get the same ones.
@@ -3292,7 +3397,7 @@ export function apply(ctx: Context): void {
     if (pendingSwitch !== undefined) {
       const sw = pendingSwitch
       pendingSwitch = undefined
-      handover = await freshConversation(sw.why, `the user ${sw.why === 'new' ? 'started a new conversation' : `reopened "${sw.title}"`}`, sw.note)
+      handover = await freshConversation(sw.why, sw.why === 'quiet' ? 'the conversation went quiet' : `the user ${sw.why === 'new' ? 'started a new conversation' : `reopened "${sw.title}"`}`, sw.note)
       agent = handle!.agent
     }
     let size = conversationTokens(agent)
