@@ -336,6 +336,29 @@ export type FindResult = { ok: true; found: Found } | { ok: false; reason: strin
  * then one containing the words, only elements with a ref and not disabled. `role` narrows it
  * (button, menuitem, textfield...). More than one match is refused with the choices, never guessed.
  */
+/** An open menu: its usable elements are menu items (and the menu, separators, groups); no button or field. */
+export function isMenuSnapshot(snap: PcSnapshot): boolean {
+  const usable = snap.elements.filter(e => e.ref !== undefined)
+  return usable.some(e => /^menu ?item$/i.test(e.role)) && usable.every(e => /^(menu ?item|menu|menu ?bar|separator|group|pane|popup|text|image)$/i.test(e.role))
+}
+
+/**
+ * The same item twice, once in an open menu and once in the app's main window (Windows 11
+ * Notepad keeps its menu's items in the main window's tree too): the one in the open menu,
+ * the smaller window of the same program, is the one on screen. Undefined when that does not
+ * single one out (two windows the same size, or copies in more than one small window).
+ */
+function inOpenMenu(pool: readonly Found[], all: readonly { window: PcWindow }[]): Found | undefined {
+  const same = pool.every(f => f.el.role === pool[0]!.el.role && f.el.name === pool[0]!.el.name && f.window.process === pool[0]!.window.process)
+  if (!same) return undefined
+  const sizes = all.filter(v => v.window.process === pool[0]!.window.process).map(v => v.window.area)
+  const main = Math.max(...sizes)
+  if (sizes.filter(a => a === main).length !== 1) return undefined
+  const small = pool.filter(f => f.window.area < main)
+  const windows = new Set(small.map(f => f.window.id))
+  return small.length === 1 && windows.size === 1 && pool.length - small.length >= 1 ? small[0] : undefined
+}
+
 export function findElement(views: readonly { window: PcWindow; snap: PcSnapshot }[], name: string, role?: string): FindResult {
   const want = name.trim().toLowerCase()
   if (want === '') return { ok: false, reason: 'no element name given' }
@@ -346,6 +369,8 @@ export function findElement(views: readonly { window: PcWindow; snap: PcSnapshot
   const enabled = pool.filter(f => !f.el.states.includes('disabled'))
   if (enabled.length > 0) pool = enabled
   if (pool.length === 1) return { ok: true, found: pool[0]! }
+  const shown = pool.length > 1 ? inOpenMenu(pool, views) : undefined
+  if (shown !== undefined) return { ok: true, found: shown }
   if (pool.length === 0) return { ok: false, reason: `no element called "${name}" is in ${views.map(v => v.window.title || v.window.process).join(' or ') || 'the session\'s windows'}` }
   const choices = pool.slice(0, 6).map(f => `${f.el.role} "${f.el.name}" in ${f.window.title}`).join('; ')
   return { ok: false, reason: `more than one element matches "${name}": ${choices}. Name it exactly, or give its role` }
@@ -362,11 +387,41 @@ export function clickTool(el: PcElement): string {
   return 'desktop_click'
 }
 
-/** Why this action needs a fresh card even inside a session, or undefined. */
+/**
+ * Menu items that only open a dialog (Save as, Open, Print, Page setup, Font, Find, Replace):
+ * clicking one writes, sends or deletes nothing, and every step in the dialog it opens asks
+ * first. Never "Save" itself, which writes a named file at once.
+ */
+const OPENS_A_DIALOG = new Set([
+  'save as', 'open', 'print', 'page setup', 'font', 'find', 'replace',
+  'speichern unter', 'öffnen', 'drucken', 'seite einrichten', 'schriftart', 'suchen', 'ersetzen',
+  'enregistrer sous', 'ouvrir', 'imprimer', 'mise en page', 'police', 'rechercher', 'remplacer',
+  'guardar como', 'abrir', 'imprimir', 'configurar página', 'fuente', 'buscar', 'reemplazar',
+  'salva con nome', 'apri', 'stampa', 'imposta pagina', 'carattere', 'trova', 'sostituisci',
+  'opslaan als', 'openen', 'afdrukken', 'pagina-instelling', 'lettertype', 'zoeken', 'vervangen',
+  'salvar como', 'fonte', 'localizar', 'substituir',
+  'сохранить как', 'открыть', 'печать', 'параметры страницы', 'шрифт', 'найти', 'заменить',
+  'zapisz jako', 'otwórz', 'drukuj', 'ustawienia strony', 'czcionka', 'znajdź', 'zamień',
+  'farklı kaydet', 'aç', 'yazdır', 'sayfa yapısı', 'yazı tipi', 'bul', 'değiştir',
+  '另存为', '打开', '打印', '页面设置', '字体', '查找', '替换', '另存新檔', '開啟', '列印', '版面設定', '字型', '尋找', '取代',
+  '名前を付けて保存', '開く', '印刷', 'ページ設定', 'フォント', '検索', '置換',
+  '다른 이름으로 저장', '열기', '인쇄', '페이지 설정', '글꼴', '찾기', '바꾸기',
+])
+export function opensADialog(el: PcElement): boolean {
+  if (!/^menu ?item$/i.test(el.role)) return false
+  const n = el.name.normalize('NFC').toLowerCase().replace(/[(（]&?[a-z0-9][)）]/g, '').replace(/[&_]/g, '').replace(/(\.\.\.|…)\s*$/, '').replace(/\s+/g, ' ').trim()
+  return OPENS_A_DIALOG.has(n)
+}
+
+/**
+ * Why this action needs a fresh card even inside a session, or undefined. A menu item that only
+ * opens a dialog (Save as, Open, Print...) goes without a card when it sits in an open menu popup:
+ * the dialog it opens is carded itself. "Save" and the rest still card.
+ */
 export function actionCardReason(kind: 'click' | 'type', f: Found, dialogs: ReadonlySet<string>): string | undefined {
   if (dialogs.has(f.window.id)) return `it is in the "${f.window.title}" dialog`
   if (kind === 'type' && isPassword(f.el)) return 'it is a password field'
-  if (kind === 'click' && isRiskyName(f.el.name)) return `"${f.el.name}" can save, send, delete or open something`
+  if (kind === 'click' && isRiskyName(f.el.name) && !(opensADialog(f.el) && isMenuSnapshot(f.snap))) return `"${f.el.name}" can save, send, delete or open something`
   return undefined
 }
 

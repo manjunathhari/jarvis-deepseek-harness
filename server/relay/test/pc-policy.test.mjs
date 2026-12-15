@@ -65,6 +65,24 @@ test('elements are found by name with a ref, enabled first, never guessed', () =
   const two = [...views, { window: win('w-3', 'notepad.exe', 'Notepad'), snap: p.parseSnapshot({ snapshot: 's2', elements: notepadElements('s2') }) }]
   assert.match(p.findElement(two, 'File').reason, /more than one element matches "File"/)
   assert.equal(p.findElement(views, 'File', 'menuitem').ok, true)
+  // The same menu item in an open menu (a smaller window of the same program) and in the main
+  // window's tree: the open menu's copy is the one on screen.
+  const item = (snap, e) => ({ d: 1, role: 'menuitem', name: 'Save as', ref: `@${snap}:${e}`, actions: ['Click'] })
+  const menu = [
+    { window: win('w-1', 'notepad.exe', 'Untitled - Notepad', 400_000), snap: p.parseSnapshot({ snapshot: 's5', elements: [...notepadElements('s5'), item('s5', 'e40')] }) },
+    { window: win('w-7', 'notepad.exe', '', 60_000), snap: p.parseSnapshot({ snapshot: 's6', elements: [{ d: 0, role: 'menu', name: 'File', ref: '@s6:e1' }, item('s6', 'e4')] }) },
+  ]
+  assert.equal(p.findElement(menu, 'Save as').found.el.ref, '@s6:e4')
+  assert.equal(p.isMenuSnapshot(menu[1].snap), true)
+  assert.equal(p.isMenuSnapshot(menu[0].snap), false, 'a window with a text field is not a menu')
+  // Two windows the same size: still ambiguous.
+  const even = [menu[0], { ...menu[1], window: win('w-7', 'notepad.exe', '', 400_000) }]
+  assert.match(p.findElement(even, 'Save as').reason, /more than one/)
+  // Menu items that only open a dialog; never Save itself, and never a button.
+  const mi = (name, role = 'menuitem') => ({ role, name, actions: [], states: [], depth: 0 })
+  for (const n of ['Save as', 'Save As...', 'Open…', '&Print...', 'Speichern unter', 'Enregistrer sous…', '另存为(A)...', 'Find']) assert.ok(p.opensADialog(mi(n)), n)
+  for (const n of ['Save', 'Speichern', 'Exit', 'Delete']) assert.equal(p.opensADialog(mi(n)), false, n)
+  assert.equal(p.opensADialog(mi('Save as', 'button')), false)
 })
 
 test('a click becomes the element\'s own headless action', () => {
@@ -76,7 +94,7 @@ test('a click becomes the element\'s own headless action', () => {
 })
 
 test('cards inside a session: dialogs, password fields, risky names', () => {
-  const f = (name, role = 'button', states = [], id = 'w-1') => ({ el: { role, name, actions: [], states, depth: 0 }, window: win(id, 'notepad.exe', 'T'), snap: {} })
+  const f = (name, role = 'button', states = [], id = 'w-1') => ({ el: { role, name, actions: [], states, depth: 0 }, window: win(id, 'notepad.exe', 'T'), snap: { elements: [] } })
   const none = new Set()
   assert.equal(p.actionCardReason('click', f('Edit', 'menuitem'), none), undefined)
   assert.match(p.actionCardReason('click', f('Save'), none), /can save/)
@@ -92,6 +110,12 @@ test('cards inside a session: dialogs, password fields, risky names', () => {
   for (const n of ['Format', 'Bearbeiten', 'Ansicht', 'Édition', 'Zoom', 'Ln 1, Col 1', '是否']) assert.equal(p.actionCardReason('click', f(n, 'menuitem'), none), undefined, n)
   assert.match(p.actionCardReason('type', f('PIN', 'textfield', ['protected']), none), /password/)
   assert.match(p.actionCardReason('click', f('Cancel', 'button', [], 'w-3'), new Set(['w-3'])), /dialog/)
+
+  // In an open menu popup, items that only open a dialog go without a card (the dialog cards); Save still cards.
+  const menu = { elements: [{ role: 'menuitem', name: 'Save', ref: '@s1:e1', actions: [], states: [], depth: 0 }, { role: 'menuitem', name: 'Save as', ref: '@s1:e2', actions: [], states: [], depth: 0 }] }
+  const inMenu = n => ({ ...f(n, 'menuitem'), snap: menu })
+  for (const n of ['Save as', 'Öffnen', 'Enregistrer sous…']) assert.equal(p.actionCardReason('click', inMenu(n), none), undefined, n)
+  assert.match(p.actionCardReason('click', inMenu('Save'), none), /can save/)
 })
 
 test('the view names elements, hides password values, and counts other windows', () => {

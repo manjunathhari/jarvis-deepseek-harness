@@ -125,6 +125,14 @@ returns a fresh view after, so Dan needs fewer rounds. After a card the element 
 again by its **exact** name and role in the same window; if that is not exactly one
 element (the screen changed, "Save all" became "Save"), nothing is done.
 
+**Open menus (Windows 11 Notepad):** an open File menu is its own small popup window, while
+the main window still lists the same items. When a name matches in exactly one smaller
+window of the app and nowhere else outside its largest window, Dan's click goes to the copy
+in the popup, never a guess between two equal windows. A popup that holds only menu items
+is not counted as a dialog. In such a popup, a menu item that only opens a dialog (Save as,
+Open, Print, Page setup, Font, Find, Replace, in the same 13 languages) needs no card,
+because the dialog it opens asks itself; "Save" in the same menu still asks.
+
 **A fresh card every time, even inside a session:** a click on a name like Save,
 Don't Save, Open, Delete, Send, OK, Yes, Close, Sign in, Install, Print, Replace,
 Paste, Clear, and the same words in German, French, Spanish, Italian, Dutch,
