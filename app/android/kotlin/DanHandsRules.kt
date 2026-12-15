@@ -29,6 +29,10 @@ object DanHandsRules {
         "com.bankofbaroda.mconnect", "com.canarabank.mobility", "com.pnb.pnbone", "com.unionbankofindia.vyom",
         "com.idfcfirstbank.optimus", "com.yesbank.yesonline", "com.fss.indus", "com.zerodha.kite3", "com.nextbillion.groww",
         "com.msf.angelmobile", "com.upstox.pro",
+        "com.paypal.android.p2pmobile", "com.venmo", "com.squareup.cash", "com.google.android.apps.walletnfcrel",
+        "com.samsung.android.spay", "com.chase.sig.android", "com.infonow.bofa", "com.wf.wellsfargomobile",
+        "com.konylabs.capitalone", "com.revolut.revolut", "co.uk.getmondo", "com.transferwise.android",
+        "com.coinbase.android", "com.binance.dev", "com.citi.citimobile", "com.barclays.android.barclaysmobilebanking",
         // messaging and mail
         "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.thoughtcrime.securesms",
         "com.google.android.apps.messaging", "com.android.mms", "com.samsung.android.messaging",
@@ -41,19 +45,29 @@ object DanHandsRules {
         "com.tailscale.ipn",
     )
 
-    /** Words that mark an app as money, codes or messages, in its package or its name. */
+    /** Words that mark an app as money, codes or messages, as whole words of its package or name. */
     private val BLOCKED_WORDS = Regex(
         "(?i)(^|[^a-z])(bank|banking|netbanking|upi|bhim|wallet|pay|paisa|loan|credit ?card|demat|trading|stocks?|broker|" +
             "mutual ?funds?|insurance|password|passwords|authenticator|vault|otp|messages|messenger|sms|mail|settings|installer)([^a-z]|$)",
     )
+
+    /** Words that mark it even glued to others ("GPay", "netbank", "PhonePe", "mywallet"). */
+    private val BLOCKED_INSIDE = Regex(
+        "(?i)(bank|wallet|paisa|upi|gpay|phonepe|paytm|paypal|venmo|revolut|monzo|razorpay|mobikwik|freecharge|" +
+            "password|authenticator|messenger|crypto|bitcoin|coinbase|binance)",
+    )
+
+    /** "GPayBusiness" -> "G Pay Business", so camel-case words count as words. */
+    private fun words(s: String): String =
+        s.replace(Regex("([a-z])([A-Z])"), "$1 $2").replace('.', ' ').replace('_', ' ').replace('-', ' ')
 
     /** Why this app may not go in Dan's apps, or null when it may. */
     fun blockReason(pkg: String, label: String, ownPackage: String): String? {
         if (pkg == ownPackage) return "Dan's own app"
         if (pkg in BLOCKED_PACKAGES) return "a protected app"
         if (pkg.startsWith("com.android.settings") || pkg.startsWith("com.android.systemui")) return "a system screen"
-        val words = pkg.replace('.', ' ').replace('_', ' ')
-        if (BLOCKED_WORDS.containsMatchIn(words) || BLOCKED_WORDS.containsMatchIn(label)) return "money, codes or messages"
+        if (BLOCKED_WORDS.containsMatchIn(words(pkg)) || BLOCKED_WORDS.containsMatchIn(words(label)) ||
+            BLOCKED_INSIDE.containsMatchIn(pkg) || BLOCKED_INSIDE.containsMatchIn(label)) return "money, codes or messages"
         return null
     }
 
@@ -87,12 +101,27 @@ object DanHandsRules {
         if (selected) flags.add("selected")
         if (!enabled) flags.add("off")
         if (password) flags.add("password")
-        val t = if (password) "" else clean(text, 200)
-        val d = clean(desc, 120)
-        val h = clean(hint, 80)
+        // A password box shows only that it is one: no text, label or hint (some apps put the
+        // value in the label for screen readers). A box that looks like it takes a code or PIN
+        // (its label, hint or id says so, or it holds 3 to 8 digits) shows no text either.
+        val hiddenText = password || (editable && looksLikeCode(text, desc, hint, viewId))
+        if (hiddenText && !password) flags.add("code")
+        val t = if (hiddenText) "" else clean(text, 200)
+        val d = if (password) "" else clean(desc, 120)
+        val h = if (password) "" else clean(hint, 80)
         val id = viewId?.substringAfter(":id/", viewId)?.take(60) ?: ""
         if (t.isEmpty() && d.isEmpty() && h.isEmpty() && (flags.isEmpty() || flags == listOf("off"))) return null
         return Element(role(className), t, d, h, id, flags)
+    }
+
+    private val CODE_WORDS = Regex("(?i)(otp|one.?time|passcode|mpin|cvv|cvc|verification|(^|[^a-z])(pin|code|upi)([^a-z]|$))")
+    private val DIGITS = Regex("^[0-9 ]{3,12}$")
+
+    /** An editable box that takes a one-time code, PIN or card code. */
+    fun looksLikeCode(text: CharSequence?, desc: CharSequence?, hint: CharSequence?, viewId: String?): Boolean {
+        val t = text?.toString()?.trim() ?: ""
+        if (t.isNotEmpty() && DIGITS.matches(t) && t.count { it.isDigit() } in 3..8) return true
+        return listOf(desc, hint, viewId?.substringAfter(":id/")).any { it != null && CODE_WORDS.containsMatchIn(it) }
     }
 
     private fun clean(s: CharSequence?, max: Int): String =
@@ -129,8 +158,8 @@ object DanHandsRules {
     const val MAX_ELEMENTS = 300
 
     /** The screen as the look answer: {"app","elements","more"}, cut to fit [maxBytes]. */
-    fun screenJson(app: String, elements: List<Element>, maxBytes: Int = 56 * 1024): String {
-        val head = "{\"app\":${quote(app.take(60))},\"elements\":["
+    fun screenJson(app: String, elements: List<Element>, maxBytes: Int = 56 * 1024, pkg: String = ""): String {
+        val head = "{\"app\":${quote(app.take(60))}," + (if (pkg.isEmpty()) "" else "\"pkg\":${quote(pkg.take(120))},") + "\"elements\":["
         val out = StringBuilder(head)
         var bytes = head.toByteArray(Charsets.UTF_8).size + 40
         var kept = 0

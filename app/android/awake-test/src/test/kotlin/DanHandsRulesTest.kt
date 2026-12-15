@@ -41,6 +41,37 @@ class DanHandsRulesTest {
         assertTrue(!DanHandsRules.screenJson("X", listOf(e)).contains("hunter2"))
     }
 
+    @Test fun gluedAndCamelCaseMoneyWordsAndForeignBanks() {
+        assertNotNull(DanHandsRules.blockReason("com.example.app", "GPay", own))
+        assertNotNull(DanHandsRules.blockReason("com.example.mynetbank", "Example", own))
+        assertNotNull(DanHandsRules.blockReason("com.example.app", "PhonePe Business", own))
+        assertNotNull(DanHandsRules.blockReason("com.example.app", "QuickPayNow", own))
+        assertNotNull(DanHandsRules.blockReason("com.revolut.revolut", "Revolut", own))
+        assertNotNull(DanHandsRules.blockReason("com.paypal.android.p2pmobile", "PayPal", own))
+        assertNull(DanHandsRules.blockReason("in.juspay.nammayatri", "Namma Yatri", own))
+    }
+
+    @Test fun passwordLabelHintAndCodeBoxesStayOnThePhone() {
+        val pw = DanHandsRules.element("android.widget.EditText", "x", "value 1234", "hint 5678", null,
+            true, true, false, false, false, false, true, true)!!
+        assertEquals("", pw.text); assertEquals("", pw.desc); assertEquals("", pw.hint)
+        val otp = DanHandsRules.element("android.widget.EditText", "482913", null, "Enter OTP", "com.x:id/otp_box",
+            true, true, false, false, false, false, true, false)!!
+        assertEquals("", otp.text)
+        assertTrue("code" in otp.flags)
+        val digits = DanHandsRules.element("android.widget.EditText", "4829", null, null, null,
+            true, true, false, false, false, false, true, false)!!
+        assertEquals("", digits.text)
+        // An ordinary box keeps its text; a label that is not on an editable box is kept.
+        val pickup = DanHandsRules.element("android.widget.EditText", "MG Road", null, "Pickup", "com.x:id/pickup",
+            true, true, false, false, false, false, true, false)!!
+        assertEquals("MG Road", pickup.text)
+        val fare = DanHandsRules.element("android.widget.TextView", "123", null, null, null,
+            false, false, false, false, false, false, true, false)!!
+        assertEquals("123", fare.text)
+        assertTrue(DanHandsRules.screenJson("Rapido", listOf(fare), pkg = "com.rapido.passenger").contains("\"pkg\":\"com.rapido.passenger\""))
+    }
+
     @Test fun emptyElementsAreDroppedAndRolesAreShort() {
         assertNull(DanHandsRules.element("android.widget.FrameLayout", null, null, null, null,
             false, false, false, false, false, false, true, false))

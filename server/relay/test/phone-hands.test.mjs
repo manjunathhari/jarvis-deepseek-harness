@@ -64,6 +64,22 @@ test('a password field\'s text never reaches Dan, even if the phone sent it', ()
   assert.match(text, /edittext \[edit, password\]/)
 })
 
+test('a password box\'s label and hint, and a code box\'s text, never reach Dan; the package is shown', () => {
+  const text = describeScreen(JSON.stringify({
+    app: 'Rapido', pkg: 'com.rapido.passenger',
+    elements: [
+      { r: 'EditText', t: 'x', d: 'secret-in-label', h: 'secret-in-hint', f: ['edit', 'password'] },
+      { r: 'EditText', t: '482913', h: 'Enter OTP', f: ['edit', 'code'] },
+    ],
+    more: 0,
+  }))
+  assert.doesNotMatch(text, /secret-in-label|secret-in-hint|482913/)
+  assert.match(text, /Rapido \(com\.rapido\.passenger\) is in front/)
+  assert.match(text, /edittext hint "Enter OTP" \[edit, code\]/)
+  // A package that is not a package name is not shown.
+  assert.match(describeScreen(JSON.stringify({ app: 'X', pkg: 'not a pkg!', elements: [] })), /X is in front/)
+})
+
 test('only apps in the folder, matched by name, case forgiven', async () => {
   const r = rig()
   r.hands.attach(r.link, ['Rapido', 'Namma Yatri'])

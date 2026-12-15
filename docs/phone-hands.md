@@ -51,9 +51,20 @@ On the phone (`app/android/kotlin/DanHands.kt`, rules in `DanHandsRules.kt`, uni
 - Every call re-checks, at that moment: helper on, not stopped, phone not locked, the app in front
   is in the folder (and is the app Dan named). Codes: `OFF`, `STOPPED`, `LOCKED`, `NOT_IN_FOLDER`,
   `NOT_IN_FRONT`, `UNKNOWN_APP`, `NOT_INSTALLED`, `NOTHING_ON_SCREEN`, `NOT_OPENED`, `BAD_CALL`.
-- A password field's text never leaves the phone (the relay drops it again if it ever did).
+- A password box's text, label and hint never leave the phone; a box that looks like it takes a
+  code or PIN (label, hint or id says OTP/PIN/CVV/code/verification, or it holds 3 to 8 digits) is
+  sent without its text and flagged `code`. The relay drops both again if they ever came. Limit: an
+  app that shows a code as plain text (not in an editable box) is not caught; that is why money and
+  code apps are kept out of the folder.
+- Glued and camel-case money words count ("GPay", "netbank", "QuickPayNow"), and the package list
+  covers common foreign banks, wallets and crypto apps too.
+- Open does not hold the helper's thread: it checks every 250 ms (up to 3 s) for the app to come
+  to the front, then reads it. Every read checks the folder as it is at that moment.
+- Dan sees the app's package next to its name ("Rapido (com.rapido.passenger)"): the package is what
+  the phone checked; a name is only what the app calls itself.
 - After every look a bar shows at the top for 6 s: "Dan is looking at X · Tap to stop". A tap
-  stops Dan's hands until the user taps "Let Dan look again" in Settings.
+  stops Dan's hands until the user taps "Let Dan look again" in Settings and says yes in Android's
+  own dialog (the page alone cannot undo a stop).
 - Phase 1 has no tap, type or scroll code at all.
 
 On the server:

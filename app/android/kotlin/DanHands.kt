@@ -19,6 +19,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Dan's hands on the phone, phase 1 (docs/phone-hands.md): an accessibility service that reads
@@ -44,10 +45,11 @@ class DanHands : AccessibilityService() {
         private const val KEY_STOPPED = "stopped"
         private const val MAX_DEPTH = 30
         private const val BAR_MS = 6000L
-        private const val OPEN_SETTLE_MS = 1500L
+        private const val OPEN_POLL_MS = 250L
+        private const val OPEN_WAIT_MS = 3000L
 
         @Volatile var live: DanHands? = null
-        private val work = Executors.newSingleThreadExecutor()
+        private val work = Executors.newSingleThreadScheduledExecutor()
         private val main = Handler(Looper.getMainLooper())
 
         private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -117,6 +119,17 @@ class DanHands : AccessibilityService() {
                 .show()
         }
 
+        /** "Let Dan look again?": a native yes, so nothing but the user undoes the stop bar. UI thread. */
+        fun confirmResume(activity: android.app.Activity) {
+            if (!stopped(activity)) return
+            AlertDialog.Builder(activity)
+                .setTitle("Let Dan look again?")
+                .setMessage("Dan may read the screens of the apps in Dan's apps again when you ask.")
+                .setPositiveButton("Let Dan look") { _, _ -> setStopped(activity, false) }
+                .setNegativeButton("Not now", null)
+                .show()
+        }
+
         /** Android's Accessibility settings, where the user switches the helper on or off. */
         fun openSettings(ctx: Context) {
             try {
@@ -134,50 +147,83 @@ class DanHands : AccessibilityService() {
          * [answer] gets {"ok",text|error}.
          */
         fun call(ctx: Context, json: String, answer: (String) -> Unit) {
-            work.execute {
-                val out = try { handle(ctx.applicationContext, json) } catch (e: Exception) {
-                    Log.w(TAG, "call: $e")
-                    fail("BAD_CALL")
-                }
-                answer(out)
+            val app = ctx.applicationContext
+            work.execute { guarded(answer) { handle(app, json, answer) } }
+        }
+
+        /** Runs [step]; a crash answers BAD_CALL instead of leaving the relay waiting. */
+        private inline fun guarded(noinline answer: (String) -> Unit, step: () -> Unit) {
+            try { step() } catch (e: Exception) {
+                Log.w(TAG, "call: $e")
+                answer(fail("BAD_CALL"))
             }
         }
 
-        private fun handle(ctx: Context, json: String): String {
-            val req = try { org.json.JSONObject(json) } catch (e: Exception) { return fail("BAD_CALL") }
+        private fun normal(s: String) = s.lowercase().replace(Regex("\\s+"), " ")
+
+        /** The checks every look and open start with, or the refusal code. */
+        private fun refusal(ctx: Context): String? {
+            if (live == null) return "OFF"
+            if (stopped(ctx)) return "STOPPED"
+            val keyguard = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            if (keyguard.isKeyguardLocked) return "LOCKED"
+            return null
+        }
+
+        private fun handle(ctx: Context, json: String, answer: (String) -> Unit) {
+            val req = try { org.json.JSONObject(json) } catch (e: Exception) { answer(fail("BAD_CALL")); return }
             val tool = req.optString("tool")
             val app = req.optString("app", "").trim()
             if (tool == "apps") {
                 val list = folder(ctx).joinToString(",") { pkg ->
                     val name = label(ctx, pkg)
-                    "{\"name\":${DanHandsRules.quote(name ?: pkg)},\"installed\":${name != null}}"
+                    "{\"name\":${DanHandsRules.quote(name ?: pkg)},\"pkg\":${DanHandsRules.quote(pkg)},\"installed\":${name != null}}"
                 }
-                return done("[$list]")
+                answer(done("[$list]"))
+                return
             }
-            if (tool != "look" && tool != "open") return fail("BAD_CALL")
-            val hands = live ?: return fail("OFF")
-            if (stopped(ctx)) return fail("STOPPED")
-            val keyguard = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-            if (keyguard.isKeyguardLocked) return fail("LOCKED")
-            val inFolder = folder(ctx)
+            if (tool != "look" && tool != "open") { answer(fail("BAD_CALL")); return }
+            refusal(ctx)?.let { answer(fail(it)); return }
             // The app Dan named, matched by its name as the phone shows it.
             val named: String? = if (app.isEmpty()) null else {
-                val want = app.lowercase().replace(Regex("\\s+"), " ")
-                inFolder.firstOrNull { (label(ctx, it) ?: it).lowercase().replace(Regex("\\s+"), " ") == want }
-                    ?: return fail("UNKNOWN_APP")
+                folder(ctx).firstOrNull { normal(label(ctx, it) ?: it) == normal(app) }
+                    ?: run { answer(fail("UNKNOWN_APP")); return }
             }
-            if (tool == "open") {
-                val pkg = named ?: return fail("BAD_CALL")
-                val launch = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return fail("NOT_INSTALLED")
-                try {
-                    ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } catch (e: Exception) {
-                    Log.w(TAG, "open: $e")
-                    return fail("NOT_OPENED")
+            if (tool == "look") { answer(lookNow(ctx, named)); return }
+            val pkg = named ?: run { answer(fail("BAD_CALL")); return }
+            val launch = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: run { answer(fail("NOT_INSTALLED")); return }
+            try {
+                ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                Log.w(TAG, "open: $e")
+                answer(fail("NOT_OPENED"))
+                return
+            }
+            waitForFront(ctx, pkg, System.currentTimeMillis() + OPEN_WAIT_MS, answer)
+        }
+
+        /** After an open: look once [pkg] is in front, checking every 250 ms without holding the thread. */
+        private fun waitForFront(ctx: Context, pkg: String, until: Long, answer: (String) -> Unit) {
+            work.schedule(Runnable {
+                guarded(answer) {
+                    val front = live?.rootInActiveWindow?.packageName?.toString()
+                    when {
+                        refusal(ctx) != null -> answer(fail(refusal(ctx)!!))
+                        front == pkg -> {
+                            // Let the first screen draw before reading it.
+                            work.schedule(Runnable { guarded(answer) { answer(lookNow(ctx, pkg)) } }, 400, TimeUnit.MILLISECONDS)
+                        }
+                        System.currentTimeMillis() >= until -> answer(lookNow(ctx, pkg))
+                        else -> waitForFront(ctx, pkg, until, answer)
+                    }
                 }
-                Thread.sleep(OPEN_SETTLE_MS)
-            }
-            return hands.look(ctx, inFolder, named)
+            }, OPEN_POLL_MS, TimeUnit.MILLISECONDS)
+        }
+
+        private fun lookNow(ctx: Context, named: String?): String {
+            refusal(ctx)?.let { return fail(it) }
+            val hands = live ?: return fail("OFF")
+            return hands.look(ctx, named)
         }
     }
 
@@ -222,7 +268,10 @@ class DanHands : AccessibilityService() {
     }
 
     /** The screen of the app in front, if it is in the folder (and is [named], when given). */
-    private fun look(ctx: Context, inFolder: List<String>, named: String?): String {
+    private fun look(ctx: Context, named: String?): String {
+        // The folder as it is now, not as it was when the call came in.
+        val inFolder = folder(ctx)
+        if (named != null && named !in inFolder) return fail("UNKNOWN_APP")
         val root = rootInActiveWindow ?: return fail("NOTHING_ON_SCREEN")
         val pkg = root.packageName?.toString() ?: return fail("NOTHING_ON_SCREEN")
         if (pkg !in inFolder) return fail(if (named != null) "NOT_IN_FRONT" else "NOT_IN_FOLDER")
@@ -233,7 +282,7 @@ class DanHands : AccessibilityService() {
         if (elements.isEmpty()) return fail("NOTHING_ON_SCREEN")
         val name = label(ctx, pkg) ?: pkg
         main.post { showBar(name) }
-        return done(DanHandsRules.screenJson(name, elements))
+        return done(DanHandsRules.screenJson(name, elements, pkg = pkg))
     }
 
     private fun walk(node: AccessibilityNodeInfo?, depth: Int, out: MutableList<DanHandsRules.Element>) {

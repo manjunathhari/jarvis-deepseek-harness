@@ -184,9 +184,9 @@ members = """
         @android.webkit.JavascriptInterface
         fun handsOpenSettings() { runOnUiThread { DanHands.openSettings(this@MainActivity) } }
 
-        /** Resume after the user tapped the stop bar. Stopping is the bar's job, not the page's. */
+        /** Resume after the stop bar: only through a native "Let Dan look again?" yes. */
         @android.webkit.JavascriptInterface
-        fun handsResume() { DanHands.setStopped(this@MainActivity, false) }
+        fun handsResume() { runOnUiThread { DanHands.confirmResume(this@MainActivity) } }
 
         /** Something happened that counts as use (a reply arrived, the user spoke). */
         @android.webkit.JavascriptInterface

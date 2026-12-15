@@ -55,19 +55,24 @@ function oneLine(v: unknown, max: number): string {
 
 /** A look answer (JSON from the phone) as lines Dan can read. Exported for tests. */
 export function describeScreen(text: string): string {
-  let screen: { app?: unknown; elements?: unknown; more?: unknown }
+  let screen: { app?: unknown; pkg?: unknown; elements?: unknown; more?: unknown }
   try { screen = JSON.parse(text) as typeof screen } catch { return 'The phone sent a screen Dan could not read.' }
-  const app = oneLine(screen.app, 60) || 'an app'
+  const name = oneLine(screen.app, 60) || 'an app'
+  // The package is what the phone checked; the name is only what the app calls itself.
+  const pkg = typeof screen.pkg === 'string' && /^[A-Za-z0-9_.]{1,120}$/.test(screen.pkg) ? screen.pkg : ''
+  const app = pkg === '' ? name : `${name} (${pkg})`
   const elements = Array.isArray(screen.elements) ? (screen.elements as PhoneElement[]) : []
   const lines: string[] = []
   for (const e of elements.slice(0, MAX_LOOK_ELEMENTS)) {
     if (e === null || typeof e !== 'object') continue
     const flags = Array.isArray(e.f) ? e.f.filter((f): f is string => typeof f === 'string').slice(0, 8) : []
     const role = oneLine(e.r, 24).toLowerCase() || 'item'
-    // A password field's text never leaves the phone; if one ever did, it stops here.
-    const words = flags.includes('password') ? '' : oneLine(e.t, 200)
-    const label = oneLine(e.d, 120)
-    const hint = oneLine(e.h, 80)
+    // A password box's text, label and hint never leave the phone, nor a code or PIN box's text;
+    // if one ever did, it stops here.
+    const secret = flags.includes('password')
+    const words = secret || flags.includes('code') ? '' : oneLine(e.t, 200)
+    const label = secret ? '' : oneLine(e.d, 120)
+    const hint = secret ? '' : oneLine(e.h, 80)
     const parts = [role]
     if (words !== '') parts.push(JSON.stringify(words))
     if (label !== '' && label !== words) parts.push(`(${JSON.stringify(label)})`)
