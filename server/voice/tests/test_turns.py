@@ -207,3 +207,36 @@ def test_a_sava_failure_mid_stream_falls_back_to_classic():
     listener._sava.push = broken
     delays, _ = end_after_speech(listener, np.concatenate([tone(1.0), hush(3)]), 1.0)
     assert listener.detector == "classic" and len(delays) == 1
+
+
+class DeafSession(FakeSession):
+    """SAVA that never calls a frame speech (a sound Silero hears as speech and SAVA does not)."""
+
+    def push(self, samples):
+        frames = super().push(samples)
+        frames.speech[:] = 0.02
+        return frames
+
+
+class DeafTurns(FakeTurns):
+    def session(self):
+        return DeafSession(self)
+
+
+def test_a_turn_after_minutes_of_quiet_is_not_ended_by_that_quiet():
+    # SAVA's quiet count ran on for a minute before Silero opened this turn: it once ended the
+    # turn at once and reported the minute as its pause (a 193 s "wait" in the night's report).
+    listener = Listener(FakeModels(turns=DeafTurns(0.95)))
+    delays, events = end_after_speech(listener, np.concatenate([hush(60), tone(3.0), hush(3)]), 63.0)
+    finals = [e for _, e in events if e["type"] == "heard.final"]
+    assert len(finals) == 1, [e["ms"] for e in finals]
+    assert sum(1 for _, e in events if e["type"] == "speech.start") == 1
+    assert finals[0]["ms"]["quiet"] <= finals[0]["ms"]["speech"]
+    assert 0 <= delays[0] <= 0.4, delays
+
+
+def test_sava_still_ends_soon_after_long_quiet_before_the_turn():
+    listener = Listener(FakeModels(turns=FakeTurns(0.95)))
+    delays, _ = end_after_speech(listener, np.concatenate([hush(60), tone(1.5), hush(3)]), 61.5)
+    assert len(delays) == 1 and 0.15 <= delays[0] <= 0.35, delays
+    assert listener.last_end["why"] == "turn"

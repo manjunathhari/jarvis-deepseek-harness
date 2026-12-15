@@ -51,8 +51,8 @@ test('a SAVA turn the hold ran out on (why: silence) files nothing even at a pla
 test('speaking again within 1.5 s of a turn ending marks that turn, once, and not at 1.5 s or more', () => {
   const { w, filed } = watch()
   const first = rec(START + 10_000, { why: 'pause' })
-  // began 10000+500: ended 12800, spoke 2000, quiet 300 -> began 10500, 500 ms after the first ended
-  const soon = rec(START + 12_800)
+  // ended 12500 after 2000 ms of audio (its closing pause included) -> began 10500, 500 ms after the first ended
+  const soon = rec(START + 12_500)
   w.take(report([first, soon]))
   assert.equal(filed.length, 1)
   assert.match(filed[0].id, new RegExp(`-${first.seq}$`))
@@ -66,7 +66,7 @@ test('speaking again within 1.5 s of a turn ending marks that turn, once, and no
 test('a gap of exactly 1.5 s is not a cut-off (strict less-than)', () => {
   const { w, filed } = watch()
   const first = rec(START + 10_000, { why: 'pause' })
-  const second = rec(START + 13_800) // began exactly 1500 ms after the first ended
+  const second = rec(START + 13_500) // began exactly 1500 ms after the first ended
   w.take(report([first, second]))
   assert.equal(filed.length, 0)
 })
@@ -74,7 +74,7 @@ test('a gap of exactly 1.5 s is not a cut-off (strict less-than)', () => {
 test('speaking again soon never marks a hold-ended SAVA turn (why: silence)', () => {
   const { w, filed } = watch()
   const first = rec(START + 10_000, { why: 'silence', turn: 0.8, quietMs: 1600 })
-  const second = rec(START + 12_800) // began 500 ms after the first ended
+  const second = rec(START + 12_500) // began 500 ms after the first ended
   w.take(report([first, second]))
   assert.equal(filed.length, 0)
 })
@@ -153,4 +153,16 @@ test('the dream report shows the voice line once, and older reports without it s
   const md = reportMarkdown({ ...base, voice: line })
   assert.equal(md.split(line).length - 1, 1)
   assert.doesNotMatch(reportMarkdown(base), /Voice, last day/)
+})
+
+test('the closing pause is not counted twice, and a pause longer than the turn is not a wait', () => {
+  const { w, filed } = watch()
+  const first = rec(START + 10_000, { why: 'pause', turn: 0.95 })
+  // 2000 ms of audio with a 1600 ms closing pause, ended 13800: began 11800, 1800 ms after the first
+  const second = rec(START + 13_800, { quietMs: 1600 })
+  // the voice service's old stale count: a "pause" of 193 s in a turn of 320 ms
+  const stale = rec(START + 60_000, { speechMs: 320, quietMs: 193_840, why: 'silence' })
+  w.take(report([first, second, stale]))
+  assert.equal(filed.length, 0)
+  assert.equal(w.day.longestWaitMs, 1600)
 })

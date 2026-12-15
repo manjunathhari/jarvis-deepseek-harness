@@ -92,14 +92,14 @@ def watch(listener, into, ends):
         return listener
     inner, seen = listener._sava_end, {"done": False}
 
-    def wrapped():
-        pause = (listener._still + listener._sava_model.lag) * 40 if listener._still else 0
+    def wrapped(speaking):
+        pause = (listener._still + listener._sava_model.lag) * 40 if listener._still and not speaking else 0
         if pause < 760:
             seen["done"] = False
         elif not seen["done"]:
             seen["done"] = True
             into.append(listener._p_turn)
-        got = inner()
+        got = inner(speaking)
         if any(e["type"] in ("heard.final", "heard.none") for e in got):
             ends.append(listener.last_end.get("why", "?"))
         return got

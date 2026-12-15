@@ -197,12 +197,14 @@ export class VoiceWatch {
       if (r.turn !== null && this.day.turns.length < MAX_DAY_VALUES) this.day.turns.push(r.turn)
       // In SAVA mode: the classic 800 ms rule ended it (why pause), or SAVA failed and this microphone fell back.
       if (probe.detector === 'sava' && (r.detector === 'classic' || r.why === 'pause')) this.day.classic++
-      if (r.quietMs !== null) this.day.longestWaitMs = Math.max(this.day.longestWaitMs, r.quietMs)
+      // A pause longer than the turn itself is the voice service's stale count (fixed there), not a wait.
+      if (r.quietMs !== null && (r.speechMs === null || r.quietMs <= r.speechMs)) this.day.longestWaitMs = Math.max(this.day.longestWaitMs, r.quietMs)
       // The user spoke again soon after the last turn ended: that one was cut short.
       const prev = this.lastHeard.get(r.device)
       // A turn the hold ran out on after a long silence (SAVA `why: 'silence'`) is not a cut-off.
       if (prev !== undefined && r.speechMs !== null && !(prev.detector === 'sava' && prev.why === 'silence')) {
-        const began = r.at - r.speechMs - (r.quietMs ?? 0)
+        // speechMs is the whole turn's audio (its closing pause included), so it alone reaches back to the start.
+        const began = r.at - r.speechMs
         const gap = Math.round(began - prev.at)
         if (gap < SPOKE_AGAIN_MS) book(prev, 'spoke-again', Math.max(0, gap))
       }
