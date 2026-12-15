@@ -46,6 +46,13 @@ Set it up on the admin side, in runtime state (not in the repo):
 2. Put its id in `JARVIS_ADMIN_WAKE_SCHEDULE` and restart the brain. The start log says
    `admin wake on (<folder> -> schedule <id>)`.
 
+## The admin worker's folder
+
+The admin worker session's working directory must be on `/data` — today
+`/data/dsh/jarvis-documents/library/Admin writes` — because `/home/jarvis` is wiped on every
+restart. On 15 December the 10:20 wake's turn failed at once because its working directory
+`/home/jarvis/Admin writes` had been removed by a restart.
+
 ## Bursts, busy admin, restarts
 
 - One burst gives one wake. Only one wake is asked for at a time. An approval that arrives while
