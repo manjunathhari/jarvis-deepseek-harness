@@ -19,6 +19,7 @@ function setup(results = []) {
   const calls = []
   const logs = []
   const make = () => new AdminQueueWake({
+    taskId: 'test-task',
     queueDir: queue, stateFile: join(root, 'state.json'),
     wake: async () => { calls.push(Date.now()); return results.length > 0 ? results.shift() : 'admitted' },
     log: l => logs.push(l), quietMs: 80, maxWaitMs: 400, retryMs: 60, retryForMs: 1_000,
@@ -125,6 +126,65 @@ test('pending for too long gives up and leaves it to the timer', async () => {
   await sleep(1_500); w.stop()
   assert.equal(w.wakes, 0)
   assert.match(t.logs.join('\n'), /timer fallback/)
+  assert.equal(w.status().lastProblem.kind, 'gave-up-busy')
+  assert.equal(w.status().lastProblem.source, 'an Admin Queue change')
+})
+
+test('status() reports on, task id and the wake count', () => {
+  const t = setup()
+  const w = t.make()
+  assert.equal(w.status().on, true)
+  assert.equal(w.status().taskId, 'test-task')
+  assert.equal(w.status().wakes, 0)
+  w.stop()
+  assert.equal(w.status().on, false)
+  assert.equal(w.status().wakes, 0)
+})
+
+test('status() records the last wake (time and source) after an admitted wake', async () => {
+  const t = setup()
+  const w = t.make(); await w.start()
+  const before = Date.now()
+  writeFileSync(join(t.queue, 'req.md'), OK)
+  await sleep(400); w.stop()
+  assert.equal(w.wakes, 1)
+  assert.equal(w.status().lastProblem, undefined)
+  assert.ok(w.status().lastWake.at >= before)
+  assert.equal(w.status().lastWake.source, 'an Admin Queue change')
+})
+
+test('status() records the last problem kind (failed and task-not-found)', async () => {
+  {
+    const t = setup(['failed'])
+    const w = t.make(); await w.start()
+    writeFileSync(join(t.queue, 'req.md'), OK)
+    await sleep(250)
+    assert.equal(w.status().lastProblem.kind, 'failed')
+    assert.equal(w.status().lastWake, undefined)
+    w.stop()
+  }
+  {
+    const t = setup(['missing'])
+    const w = t.make(); await w.start()
+    writeFileSync(join(t.queue, 'req.md'), OK)
+    await sleep(250)
+    assert.equal(w.status().lastProblem.kind, 'task-not-found')
+    w.stop()
+  }
+})
+
+test('a later admitted wake clears the last problem and records the last wake', async () => {
+  const t = setup(['failed'])
+  const w = t.make(); await w.start()
+  writeFileSync(join(t.queue, 'a.md'), OK)
+  await sleep(250)
+  assert.equal(w.status().lastProblem.kind, 'failed')
+  writeFileSync(join(t.queue, 'b.md'), OK)
+  await sleep(300); w.stop()
+  assert.equal(w.wakes, 1)
+  assert.equal(w.status().lastProblem, undefined)
+  assert.ok(w.status().lastWake.at !== undefined)
+  assert.equal(w.status().lastWake.source, 'an Admin Queue change')
 })
 
 test('an approval while a wake is being asked for gets one follow-up wake', async () => {
