@@ -17,6 +17,8 @@ fn main() {
             "cancel",
             "answer_approval",
             "notify_ack",
+            "phone_result",
+            "phone_control",
             "link_status",
             "link_kick",
             "save_settings",

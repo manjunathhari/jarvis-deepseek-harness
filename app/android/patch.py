@@ -71,7 +71,8 @@ assert len(activities) == 1, f"expected one MainActivity.kt, found {activities}"
 activity = activities[0]
 src = activity.read_text()
 package = re.search(r"^package\s+([\w.]+)", src, re.M).group(1)
-for name in ("DanAwake.kt", "DanService.kt", "DanReminders.kt", "DanNotifications.kt", "DanWake.kt"):
+for name in ("DanAwake.kt", "DanService.kt", "DanReminders.kt", "DanNotifications.kt", "DanWake.kt",
+             "DanHandsRules.kt", "DanHands.kt"):
     code = (here / "kotlin" / name).read_text()
     code = re.sub(r"^package\s+[\w.]+", f"package {package}", code, count=1, flags=re.M)
     (activity.parent / name).write_text(code)
@@ -154,6 +155,38 @@ members = """
         /** What the wake phrase listener costs on this phone, for Settings (JSON). */
         @android.webkit.JavascriptInterface
         fun wakeStats(): String = DanWake.stats()
+
+        /**
+         * Dan's hands, phase 1 (DanHands.kt, docs/phone-hands.md). handsCall runs one relay call
+         * off this thread and answers through window.danHandsDone(id, json); the folder changes
+         * only through the native picker (handsPick), never from the page.
+         */
+        @android.webkit.JavascriptInterface
+        fun handsCall(id: String, json: String) {
+            if (!Regex("^[A-Za-z0-9_-]{1,80}$").matches(id)) return
+            DanHands.call(this@MainActivity, json) { out ->
+                runOnUiThread {
+                    danWebView?.evaluateJavascript(
+                        "window.danHandsDone && window.danHandsDone(${org.json.JSONObject.quote(id)}, ${org.json.JSONObject.quote(out)})", null)
+                }
+            }
+        }
+
+        /** {enabled, stopped, apps:[{pkg,name,installed}]} for Settings and phone.control. */
+        @android.webkit.JavascriptInterface
+        fun handsState(): String = DanHands.state(this@MainActivity)
+
+        /** The native "Dan's apps" picker. */
+        @android.webkit.JavascriptInterface
+        fun handsPick() { runOnUiThread { DanHands.pick(this@MainActivity) } }
+
+        /** Android's Accessibility settings (switch the helper on or off). */
+        @android.webkit.JavascriptInterface
+        fun handsOpenSettings() { runOnUiThread { DanHands.openSettings(this@MainActivity) } }
+
+        /** Resume after the user tapped the stop bar. Stopping is the bar's job, not the page's. */
+        @android.webkit.JavascriptInterface
+        fun handsResume() { DanHands.setStopped(this@MainActivity, false) }
 
         /** Something happened that counts as use (a reply arrived, the user spoke). */
         @android.webkit.JavascriptInterface
@@ -251,3 +284,53 @@ if dep not in g:
     gradle.write_text(g)
 print("--- app/build.gradle.kts dependencies ---")
 print(g[g.find("dependencies"):][:600])
+
+# --- Dan's hands on the phone, phase 1 (DanHands.kt, docs/phone-hands.md) ---------------------
+# An accessibility service that reads the screen of the apps in "Dan's apps" only (no taps yet),
+# its config (res/xml/dan_hands.xml), and <queries> so the picker can list launchable apps
+# (Android 11+ package visibility).
+xml = manifest.read_text()
+if "DanHands" not in xml:
+    xml = xml.replace(
+        "</application>",
+        '        <service android:name=".DanHands" android:exported="false"\n'
+        '            android:label="@string/dan_hands_label"\n'
+        '            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">\n'
+        '            <intent-filter>\n'
+        '                <action android:name="android.accessibilityservice.AccessibilityService" />\n'
+        '            </intent-filter>\n'
+        '            <meta-data android:name="android.accessibilityservice" android:resource="@xml/dan_hands" />\n'
+        '        </service>\n    </application>',
+        1,
+    )
+if "<queries>" not in xml:
+    xml = xml.replace(
+        "<application",
+        '<queries>\n        <intent>\n            <action android:name="android.intent.action.MAIN" />\n'
+        '            <category android:name="android.intent.category.LAUNCHER" />\n        </intent>\n'
+        '    </queries>\n    <application',
+        1,
+    )
+manifest.write_text(xml)
+res = gen / "app" / "src" / "main" / "res"
+(res / "xml").mkdir(parents=True, exist_ok=True)
+(res / "xml" / "dan_hands.xml").write_text(
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"\n'
+    '    android:description="@string/dan_hands_description"\n'
+    '    android:accessibilityEventTypes="typeWindowStateChanged"\n'
+    '    android:accessibilityFeedbackType="feedbackGeneric"\n'
+    '    android:accessibilityFlags="flagReportViewIds"\n'
+    '    android:canRetrieveWindowContent="true"\n'
+    '    android:notificationTimeout="500" />\n'
+)
+(res / "values").mkdir(parents=True, exist_ok=True)
+(res / "values" / "dan_hands_strings.xml").write_text(
+    '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
+    '    <string name="dan_hands_label">Dan\\\'s apps</string>\n'
+    '    <string name="dan_hands_description">Lets Dan read the screen of the apps you put in Dan\\\'s apps '
+    '(Settings in the Dan app), and only those. Dan cannot tap or type yet. Never banking, UPI, '
+    'Settings, the Play Store or messaging. A bar shows when Dan looks; tap it to stop.</string>\n'
+    '</resources>\n'
+)
+print("--- DanHands: manifest service, queries, res/xml/dan_hands.xml ---")

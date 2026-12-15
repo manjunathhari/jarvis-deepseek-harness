@@ -43,6 +43,10 @@ export type ClientFrame =
   | { v: 1; type: 'pc.control'; on: boolean; version?: string; reason?: string }
   /** The PC's answer to one pc.call: agent-desktop's answer as the PC trimmed it, or why not. */
   | { v: 1; type: 'pc.result'; requestId: string; ok: boolean; error?: string; text?: string }
+  /** The phone's app helper (DanHands) on with the names in Dan's apps, or off (docs/phone-hands.md). */
+  | { v: 1; type: 'phone.control'; on: boolean; apps?: string[]; reason?: string }
+  /** The phone's answer to one phone.call: what the helper read, trimmed on the phone, or why not. */
+  | { v: 1; type: 'phone.result'; requestId: string; ok: boolean; error?: string; text?: string }
   /** The device's listening changed (asleep or awake, docs/voice-sleep.md), or it answers a voice.listen (requestId). */
   | ({ v: 1; type: 'voice.state' } & ListenReport)
   | RoomEventFrame
@@ -283,6 +287,7 @@ export type ServerFrame =
   | { v: 1; type: 'fs.command'; requestId: string; op: FsOp; args: Record<string, unknown>; approvalId?: string; actor?: string }
   /** One step for agent-desktop on the PC (pc-control.ts); the PC's guard checks it again. */
   | { v: 1; type: 'pc.call'; requestId: string; tool: string; args: Record<string, unknown> }
+  | { v: 1; type: 'phone.call'; requestId: string; tool: 'apps' | 'look' | 'open'; args: { app?: string } }
   /** Dan's helpers for the orb's badges: the ones working, and those that finished in the last minute. */
   | { v: 1; type: 'helpers'; helpers: HelperBadge[] }
   /** Answer to history.get: lines in order; reset when the device's afterSeq was unknown here. */
@@ -449,6 +454,21 @@ export function parseClientFrame(raw: string): ClientFrame {
       if (f.text !== undefined && typeof f.text !== 'string') throw new Error('invalid pc.result')
       return {
         v: 1, type: 'pc.result', requestId: f.requestId, ok: f.ok,
+        ...(typeof f.error === 'string' ? { error: f.error.slice(0, 500) } : {}),
+        ...(typeof f.text === 'string' ? { text: f.text.slice(0, 64 * 1024) } : {}),
+      }
+    }
+    case 'phone.control': {
+      if (typeof f.on !== 'boolean') throw new Error('invalid phone.control')
+      if (!f.on) return { v: 1, type: 'phone.control', on: false, ...(typeof f.reason === 'string' ? { reason: f.reason.slice(0, 200) } : {}) }
+      if (!Array.isArray(f.apps) || f.apps.length > 40 || !f.apps.every(a => typeof a === 'string' && a.trim() !== '' && a.length <= 60)) throw new Error('invalid phone.control')
+      return { v: 1, type: 'phone.control', on: true, apps: (f.apps as string[]).map(a => a.trim()) }
+    }
+    case 'phone.result': {
+      if (!str(f.requestId) || typeof f.ok !== 'boolean') throw new Error('invalid phone.result')
+      if (f.text !== undefined && typeof f.text !== 'string') throw new Error('invalid phone.result')
+      return {
+        v: 1, type: 'phone.result', requestId: f.requestId, ok: f.ok,
         ...(typeof f.error === 'string' ? { error: f.error.slice(0, 500) } : {}),
         ...(typeof f.text === 'string' ? { text: f.text.slice(0, 64 * 1024) } : {}),
       }
