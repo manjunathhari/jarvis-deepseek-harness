@@ -25,7 +25,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
-  actionCardReason, appOfProcess, clickTool, describeOthers, describeWindow, dialogIds, findElement, isDialogSnapshot, isPassword,
+  actionCardReason, appOfProcess, clickTool, describeOthers, describeWindow, dialogIds, findElement, isDialogSnapshot, isDialogTitle, isMenuSnapshot, isPassword,
   parseSnapshot, parseWindows, readReply, type Found, type PcApp, type PcReply, type PcSnapshot, type PcWindow,
 } from './pc-policy.ts'
 
@@ -175,6 +175,8 @@ export class PcHands {
       if (s.snap === undefined) { unread.push(s.fail ?? `could not read "${window.title}"`); continue }
       // A picker or prompt drawn inside the window counts as a dialog too, whatever its title.
       if (isDialogSnapshot(s.snap)) dialogs.add(window.id)
+      // An open menu (Notepad's File menu is a small window of its own) is not a dialog.
+      else if (isMenuSnapshot(s.snap) && !isDialogTitle(window.title)) dialogs.delete(window.id)
       views.push({ window, snap: s.snap })
     }
     return { views, dialogs, all: w.all!, hidden: w.hidden!, unread }

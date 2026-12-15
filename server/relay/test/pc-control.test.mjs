@@ -280,3 +280,28 @@ test('a dialog the PC kept back is named, so Dan asks the user to answer it', as
   await session(r2)
   assert.match((await r2.hands.click('Edit', undefined, r2.ask)).message, /never lets Dan use dialogs/)
 })
+
+test('Windows 11 Notepad\'s open File menu: Dan clicks Save as in the menu, with no card (the Save As box asks)', async () => {
+  const menuItem = (snap, name, e) => ({ d: 1, role: 'menuitem', name, ref: `@${snap}:${e}`, actions: ['Click'] })
+  // The main window's tree keeps the menu's items too; the open menu is a small window of its own.
+  const main = snap => [...notepadElements(snap), menuItem(snap, 'Save as', 'e40'), menuItem(snap, 'Save', 'e41')]
+  const menu = snap => [{ d: 0, role: 'menu', name: 'File', ref: `@${snap}:e1` }, menuItem(snap, 'New tab', 'e2'), menuItem(snap, 'Save', 'e3'), menuItem(snap, 'Save as', 'e4'), menuItem(snap, 'Exit', 'e5')]
+  const r = rig({
+    windows: [
+      { id: 'w-1', app: 'notepad.exe', title: '*Untitled - Notepad', focused: false, width: 768, height: 519 },
+      { id: 'w-7', app: 'notepad.exe', title: '', focused: false, width: 220, height: 300 },
+    ],
+    elements: { 'w-1': main, 'w-7': menu },
+  })
+  await session(r)
+  const asked = r.asked.length
+  const out = await r.hands.click('Save as', undefined, r.ask)
+  assert.equal(out.ok, true, out.message)
+  assert.equal(r.asked.length, asked, 'no card: the Save As box that opens asks before every step')
+  const click = r.calls.filter(c => c.tool === 'desktop_click').at(-1)
+  assert.match(click.args.ref_id, /:e4$/, 'the copy in the open menu')
+  // "Save" itself writes the file at once, so it still asks first.
+  await r.hands.click('Save', undefined, r.ask)
+  assert.equal(r.asked.length, asked + 1)
+  assert.match(r.asked.at(-1), /can save/)
+})
