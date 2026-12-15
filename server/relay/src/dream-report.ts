@@ -105,6 +105,14 @@ export interface ReportState {
   reported: string[]
   /** Digest hash per folder, so an unchanged folder does not get a new digest. */
   digestHashes: Record<string, string>
+  /**
+   * Conversations filed exactly at promotionSince that were already read. The
+   * window starts inclusively at the first chat not yet read, so these are the
+   * ones before it that share its timestamp.
+   */
+  doneAtCursor?: string[]
+  /** Nights a conversation could not be read; after three it is passed over. */
+  readFailures?: Record<string, number>
 }
 
 export const REPORT_VERSION = 1
@@ -139,6 +147,12 @@ export function loadReportState(file: string, warn: (message: string) => void = 
       ...(typeof parsed.promotionSince === 'string' ? { promotionSince: parsed.promotionSince } : {}),
       reported,
       digestHashes,
+      ...(Array.isArray(parsed.doneAtCursor)
+        ? { doneAtCursor: parsed.doneAtCursor.filter((id): id is string => typeof id === 'string') }
+        : {}),
+      ...(isRecord(parsed.readFailures)
+        ? { readFailures: Object.fromEntries(Object.entries(parsed.readFailures).filter((entry): entry is [string, number] => typeof entry[1] === 'number')) }
+        : {}),
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyReportState()

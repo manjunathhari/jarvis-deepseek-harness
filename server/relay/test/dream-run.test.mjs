@@ -49,7 +49,7 @@ function seed() {
   ]
 }
 
-function fakeHost(dir, drawers) {
+function fakeHost(dir, drawers, options = {}) {
   const calls = []
   return {
     calls,
@@ -65,8 +65,8 @@ function fakeHost(dir, drawers) {
       if (name === 'mempalace_list_drawers') {
         // Like MemPalace 3.12: insertion order, since inclusive, before exclusive,
         // a drawer without filed_at dropped while a bound is set, then paged.
-        const since = args.since === undefined ? undefined : Date.parse(args.since)
-        const before = args.before === undefined ? undefined : Date.parse(args.before)
+        const since = args.since === undefined || options.ignoreFilter ? undefined : Date.parse(args.since)
+        const before = args.before === undefined || options.ignoreFilter ? undefined : Date.parse(args.before)
         const list = drawers.filter(item => item.room === args.room).filter((item) => {
           if (since === undefined && before === undefined) return true
           const filed = Date.parse(item.metadata.filed_at ?? '')
@@ -87,7 +87,7 @@ function fakeHost(dir, drawers) {
       if (name === 'mempalace_get_drawers') {
         const results = args.drawer_ids.map((id) => {
           const item = drawers.find(candidate => candidate.drawer_id === id)
-          return item === undefined
+          return item === undefined || options.failIds?.has(id)
             ? { drawer_id: id, error: 'not found' }
             : { drawer_id: id, content: item.content, room: item.room, metadata: item.metadata }
         })
@@ -205,6 +205,8 @@ test('a deadline before the digest stage is named in the report', async (t) => {
   const markdown = readFileSync(result.markdown, 'utf8')
   assert.match(markdown, /Stopped at the 5-minute deadline\./)
   assert.match(markdown, /Digests were not reached before the bound\./)
+  // No chat was looked at, so the window starts at the first one next night.
+  assert.equal(loadReportState(join(dir, 'report-state.json')).promotionSince, new Date(NOW - 3_600_000).toISOString())
 })
 
 test('a report throws when a read fails, so the scheduler records a failure and nothing advances', async (t) => {
@@ -253,24 +255,90 @@ test('the newest chats are read even when over a thousand older ones were filed 
   assert.ok(lists.every(call => call.args.since !== undefined || call.args.before !== undefined))
 })
 
-test('a window over the promotion cap moves the cursor only to the last chat read', async (t) => {
-  const dir = scratch(t)
-  const chats = []
-  const first = NOW - 20 * 3_600_000
-  for (let index = 0; index < 310; index++) {
-    const when = first + index * 60_000
-    chats.push(drawer(`drawer_dan_conversations_c${String(index).padStart(3, '0')}`, 'conversations',
-      exchange(when, 'typed', `I prefer tea number ${index}.`), when))
+function chats(count, start, step, kind, text) {
+  const list = []
+  for (let index = 0; index < count; index++) {
+    const when = typeof step === 'function' ? step(index) : start + index * step
+    list.push(drawer(`drawer_dan_conversations_c${String(index).padStart(3, '0')}`, 'conversations',
+      exchange(when, kind, text(index)), when))
   }
-  const host = fakeHost(dir, chats)
+  return list
+}
+
+test('a window over the listing cap moves the cursor only to the last chat read', async (t) => {
+  const dir = scratch(t)
+  const first = NOW - 20 * 3_600_000
+  const host = fakeHost(dir, chats(310, first, 60_000, 'said', index => `Spoken line ${index}.`))
   const report = (await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })).report
   assert.match(report.bound, /promotion cap \(300 of 310 conversations in the window\)/)
   assert.equal(report.totals.conversationsInWindow, 310)
   assert.equal(report.totals.conversationsRead, 300)
   const state = loadReportState(join(dir, 'report-state.json'))
   assert.equal(state.promotionSince, new Date(first + 299 * 60_000).toISOString())
+  assert.deepEqual(state.doneAtCursor, ['drawer_dan_conversations_c299'])
 
   const next = (await runDreamReport(host, { now: NOW + DAY, timeZone: 'Asia/Kolkata' })).report
   assert.equal(next.bound, null)
-  assert.equal(next.totals.conversationsInWindow, 11)
+  assert.equal(next.totals.conversationsInWindow, 10)
+  assert.equal(next.totals.conversationsRead, 10)
+})
+
+test('the 50-promotion cap leaves the unread chats for the next night', async (t) => {
+  const dir = scratch(t)
+  const first = NOW - 20 * 3_600_000
+  const host = fakeHost(dir, chats(60, first, 60_000, 'typed', index => `I prefer tea number ${index}.`))
+  const report = (await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })).report
+  assert.equal(report.promote.length, 50)
+  assert.match(report.bound, /promotion cap \(50\)/)
+  const state = loadReportState(join(dir, 'report-state.json'))
+  assert.equal(state.promotionSince, new Date(first + 50 * 60_000).toISOString())
+
+  const next = (await runDreamReport(host, { now: NOW + DAY, timeZone: 'Asia/Kolkata' })).report
+  assert.equal(next.bound, null)
+  assert.deepEqual(next.promote.map(item => item.quote), Array.from({ length: 10 }, (_, i) => `I prefer tea number ${50 + i}.`))
+})
+
+test('chats filed in the same millisecond are neither skipped nor read twice', async (t) => {
+  const dir = scratch(t)
+  const first = NOW - 20 * 3_600_000
+  // Chats 48 to 51 share one timestamp; the cap of 50 cuts inside that group.
+  const host = fakeHost(dir, chats(52, first, index => first + Math.min(index, 48) * 60_000, 'typed', index => `I prefer tea number ${index}.`))
+  const report = (await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })).report
+  assert.equal(report.promote.length, 50)
+  const state = loadReportState(join(dir, 'report-state.json'))
+  assert.equal(state.promotionSince, new Date(first + 48 * 60_000).toISOString())
+  assert.deepEqual(state.doneAtCursor, ['drawer_dan_conversations_c048', 'drawer_dan_conversations_c049'])
+
+  const next = (await runDreamReport(host, { now: NOW + DAY, timeZone: 'Asia/Kolkata' })).report
+  assert.deepEqual(next.promote.map(item => item.quote), ['I prefer tea number 50.', 'I prefer tea number 51.'])
+  assert.equal(next.totals.conversationsRead, 2)
+})
+
+test('a memory server that ignores the date filter leaves the cursor where it was', async (t) => {
+  const dir = scratch(t)
+  const host = fakeHost(dir, seed(), { ignoreFilter: true })
+  const report = (await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })).report
+  assert.match(report.bound, /ignored the date filter/)
+  assert.equal(report.totals.conversationsRead, 0)
+  assert.equal(report.promote.length, 0)
+  const state = loadReportState(join(dir, 'report-state.json'))
+  assert.equal(state.promotionSince, new Date(NOW - 7 * DAY).toISOString())
+})
+
+test('a chat that cannot be read holds the cursor, and is passed over after three nights', async (t) => {
+  const dir = scratch(t)
+  const first = NOW - 20 * 3_600_000
+  const list = chats(3, first, 60_000, 'typed', index => `I prefer tea number ${index}.`)
+  const host = fakeHost(dir, list, { failIds: new Set(['drawer_dan_conversations_c001']) })
+  for (let night = 0; night < 2; night++) {
+    await runDreamReport(host, { now: NOW + night * DAY, timeZone: 'Asia/Kolkata' })
+    const state = loadReportState(join(dir, 'report-state.json'))
+    assert.equal(state.promotionSince, new Date(first + 60_000).toISOString())
+    assert.equal(state.readFailures.drawer_dan_conversations_c001, night + 1)
+  }
+  const third = (await runDreamReport(host, { now: NOW + 2 * DAY, timeZone: 'Asia/Kolkata' })).report
+  assert.ok(third.skipped.some(item => /passed over/.test(item.reason)))
+  const state = loadReportState(join(dir, 'report-state.json'))
+  assert.equal(state.promotionSince, new Date(NOW + 2 * DAY).toISOString())
+  assert.equal(state.readFailures, undefined)
 })
