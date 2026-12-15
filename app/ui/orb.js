@@ -496,6 +496,9 @@ listen('jarvis-frame', ({ payload: f }) => {
     case 'tray.month':
       tray.onMonth(f);
       break;
+    case 'tray.archived':
+      tray.onArchived(f);
+      break;
     case 'actions': {
       // What Dan did in this reply besides artefacts: chips under it, kept with the message.
       const acts = DanChat.cleanActions(f.actions);

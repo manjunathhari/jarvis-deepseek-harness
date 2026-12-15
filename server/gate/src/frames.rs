@@ -352,7 +352,7 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         // The artefact tray (docs/conversations.md): what the user tapped. No delete of files,
         // only a mark the server keeps; ids are checked by shape here and by the relay again.
         "tray.do" => {
-            only_keys(obj, &["v", "type", "action", "conversationId", "artifactId", "title", "query", "kind", "month", "hours"])?;
+            only_keys(obj, &["v", "type", "action", "conversationId", "artifactId", "title", "query", "kind", "month", "hours", "topic", "topics"])?;
             let action = obj.get("action").and_then(Value::as_str).ok_or("tray.do needs an action")?;
             if !TRAY_ACTIONS.contains(&action) {
                 return Err("tray.do action is not allowed".into());
@@ -379,11 +379,20 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             if obj.get("hours").is_some_and(|h| !h.as_u64().is_some_and(|h| h <= 24)) {
                 return Err("hours must be a whole number up to 24".into());
             }
-            if action == "month" && !obj.contains_key("month") || action == "gap" && !obj.contains_key("hours") {
+            // A topic for one conversation ('' clears it), or the whole topic list.
+            if obj.get("topic").is_some_and(|t| !t.as_str().is_some_and(topic_ok)) {
+                return Err("topic is one plain line of up to 24 characters".into());
+            }
+            if obj.get("topics").is_some_and(|l| !l.as_array().is_some_and(|l| !l.is_empty() && l.len() <= MAX_TOPICS && l.iter().all(|t| t.as_str().is_some_and(|t| !t.trim().is_empty() && topic_ok(t))))) {
+                return Err("topics is a list of 1 to 12 names of up to 24 characters".into());
+            }
+            if action == "month" && !obj.contains_key("month") || action == "gap" && !obj.contains_key("hours")
+                || action == "topic" && !obj.contains_key("topic") || action == "topics" && !obj.contains_key("topics")
+            {
                 return Err(format!("tray.do {action} is missing its value"));
             }
-            let need_conv = matches!(action, "open" | "rename");
-            let need_art = matches!(action, "delete" | "restore" | "show");
+            let need_conv = matches!(action, "open" | "rename" | "pin" | "unpin" | "archive" | "unarchive" | "topic");
+            let need_art = matches!(action, "delete" | "restore" | "show" | "star" | "unstar");
             if need_conv && !obj.contains_key("conversationId") || need_art && !obj.contains_key("artifactId") || action == "rename" && !obj.contains_key("title") {
                 return Err(format!("tray.do {action} is missing its id"));
             }
@@ -898,7 +907,7 @@ const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "pc.call", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
-    "tray.found", "tray.month", "rail", "rail.opened", "actions", "voice.listen",
+    "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "actions", "voice.listen",
 ];
 
 /// Who changed a device's listening (`voice.state` by).
@@ -1001,7 +1010,29 @@ fn check_rail_opened(obj: &Map<String, Value>) -> Result<(), String> {
 }
 
 const MAX_HISTORY_LINES: u64 = 300;
-const TRAY_ACTIONS: &[&str] = &["get", "new", "open", "rename", "delete", "restore", "show", "search", "month", "gap"];
+const TRAY_ACTIONS: &[&str] = &[
+    "get", "new", "open", "rename", "delete", "restore", "show", "search", "month", "gap",
+    "pin", "unpin", "archive", "unarchive", "archived", "topic", "topics", "star", "unstar",
+];
+/// The user's topics (relay conversations.ts): at most 12, each one plain line of up to 24 characters.
+const MAX_TOPICS: usize = 12;
+const MAX_TOPIC_CHARS: usize = 24;
+/// The Archive's conversations (`tray.archived`), at most.
+const MAX_ARCHIVE_ROWS: usize = 500;
+
+fn topic_ok(t: &str) -> bool {
+    t.chars().count() <= MAX_TOPIC_CHARS && !t.chars().any(char::is_control)
+}
+
+/// An optional `true` flag.
+fn flag_ok(v: Option<&Value>) -> bool {
+    v.is_none_or(|v| v == &Value::Bool(true))
+}
+
+/// An optional topic name (never empty in a frame from the server).
+fn topic_field_ok(v: Option<&Value>) -> bool {
+    v.is_none_or(|t| t.as_str().is_some_and(|t| !t.is_empty() && topic_ok(t)))
+}
 const TRAY_KINDS: &[&str] = &["app", "document", "picture", "diagram", "code"];
 const MAX_TRAY_ITEMS: usize = 500;
 const MAX_TRAY_UPDATED_BY: usize = 5;
@@ -1027,7 +1058,7 @@ fn month_ok(s: &str) -> bool {
 /// One earlier conversation as the tray lists it: id, title, times, artefact count, and maybe a source.
 fn check_tray_conversation(item: &Value) -> Result<(), String> {
     let c = item.as_object().ok_or("a tray conversation must be an object")?;
-    only_keys(c, &["id", "title", "created", "updated", "count", "source"])?;
+    only_keys(c, &["id", "title", "created", "updated", "count", "source", "topic", "pinned", "archived"])?;
     if !c.get("id").and_then(Value::as_str).is_some_and(conversation_id_ok) || !short_title(c.get("title"))
         || !whole(c.get("created")) || !whole(c.get("updated")) || !whole(c.get("count"))
     {
@@ -1036,7 +1067,20 @@ fn check_tray_conversation(item: &Value) -> Result<(), String> {
     if c.get("source").is_some_and(|s| !s.as_str().is_some_and(|s| CONVERSATION_SOURCES.contains(&s))) {
         return Err("a tray conversation's source is not allowed".into());
     }
+    if !topic_field_ok(c.get("topic")) || !flag_ok(c.get("pinned")) || !flag_ok(c.get("archived")) {
+        return Err("a tray conversation's topic, pin or archive mark is not allowed".into());
+    }
     Ok(())
+}
+
+/// The Archive's conversations (`tray.archived`).
+fn check_tray_archived(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "conversations"])?;
+    let convs = obj.get("conversations").and_then(Value::as_array).ok_or("tray.archived conversations must be a list")?;
+    if convs.len() > MAX_ARCHIVE_ROWS {
+        return Err("tray.archived has too many conversations".into());
+    }
+    convs.iter().try_for_each(check_tray_conversation)
 }
 
 /// A short plain line of found text (a snippet): no control characters.
@@ -1059,7 +1103,7 @@ fn check_tray_found(obj: &Map<String, Value>) -> Result<(), String> {
     }
     for item in arts {
         let a = item.as_object().ok_or("a found artefact must be an object")?;
-        only_keys(a, &["artifactId", "title", "type", "kind", "version", "updated", "conversationId", "conversationTitle", "snippet", "deletedAt"])?;
+        only_keys(a, &["artifactId", "title", "type", "kind", "version", "updated", "conversationId", "conversationTitle", "snippet", "deletedAt", "starred"])?;
         let item_id = a.get("artifactId").and_then(Value::as_str).unwrap_or("");
         if !tray_item_id_ok(item_id) || !short_title(a.get("title")) || !whole(a.get("version")) || !whole(a.get("updated")) {
             return Err("a found artefact needs an id, a title, a version and a time".into());
@@ -1071,7 +1115,7 @@ fn check_tray_found(obj: &Map<String, Value>) -> Result<(), String> {
             return Err("a found artefact's type or kind is not allowed".into());
         }
         if a.get("conversationId").is_some_and(|c| !c.as_str().is_some_and(conversation_id_ok)) || a.get("conversationTitle").is_some_and(|t| !short_title(Some(t)))
-            || a.get("snippet").is_some_and(|t| !snippet_ok(t)) || a.get("deletedAt").is_some_and(|d| !whole(Some(d)))
+            || a.get("snippet").is_some_and(|t| !snippet_ok(t)) || a.get("deletedAt").is_some_and(|d| !whole(Some(d))) || !flag_ok(a.get("starred"))
         {
             return Err("a found artefact's conversation, snippet or deleted time is not allowed".into());
         }
@@ -1082,11 +1126,13 @@ fn check_tray_found(obj: &Map<String, Value>) -> Result<(), String> {
     }
     for item in convs {
         let c = item.as_object().ok_or("a found conversation must be an object")?;
-        only_keys(c, &["id", "title", "updated", "count", "source", "current"])?;
+        only_keys(c, &["id", "title", "updated", "count", "source", "current", "topic", "pinned", "archived"])?;
         if !c.get("id").and_then(Value::as_str).is_some_and(conversation_id_ok) || !short_title(c.get("title")) || !whole(c.get("updated")) || !whole(c.get("count")) {
             return Err("a found conversation needs an id, a title, a time and a count".into());
         }
-        if c.get("source").is_some_and(|s| !s.as_str().is_some_and(|s| CONVERSATION_SOURCES.contains(&s))) || c.get("current").is_some_and(|v| v != &Value::Bool(true)) {
+        if c.get("source").is_some_and(|s| !s.as_str().is_some_and(|s| CONVERSATION_SOURCES.contains(&s))) || !flag_ok(c.get("current"))
+            || !topic_field_ok(c.get("topic")) || !flag_ok(c.get("pinned")) || !flag_ok(c.get("archived"))
+        {
             return Err("a found conversation's source is not allowed".into());
         }
     }
@@ -1161,9 +1207,25 @@ fn whole(v: Option<&Value>) -> bool {
 
 /// The tray (`tray`): titles, kinds, versions and times only, never content.
 fn check_tray(obj: &Map<String, Value>) -> Result<(), String> {
-    only_keys(obj, &["v", "type", "conversation", "artifacts", "conversations", "older", "gapHours"])?;
+    only_keys(obj, &["v", "type", "conversation", "artifacts", "conversations", "older", "gapHours", "topic", "topics", "pinned", "archivedCount"])?;
     if obj.get("gapHours").is_some_and(|h| !h.as_u64().is_some_and(|h| h <= 24)) {
         return Err("tray gapHours must be a whole number up to 24".into());
+    }
+    if !topic_field_ok(obj.get("topic")) || obj.get("archivedCount").is_some_and(|n| !whole(Some(n))) {
+        return Err("tray topic or archive count is not allowed".into());
+    }
+    if let Some(topics) = obj.get("topics") {
+        let l = topics.as_array().ok_or("tray topics must be a list")?;
+        if l.len() > MAX_TOPICS || !l.iter().all(|t| t.as_str().is_some_and(|t| !t.is_empty() && topic_ok(t))) {
+            return Err("tray topics are up to 12 short names".into());
+        }
+    }
+    if let Some(pinned) = obj.get("pinned") {
+        let l = pinned.as_array().ok_or("tray pinned must be a list")?;
+        if l.len() > MAX_TRAY_CONVERSATIONS {
+            return Err("tray has too many pinned conversations".into());
+        }
+        l.iter().try_for_each(check_tray_conversation)?;
     }
     if let Some(older) = obj.get("older") {
         let months = older.as_array().ok_or("tray older must be a list")?;
@@ -1189,7 +1251,7 @@ fn check_tray(obj: &Map<String, Value>) -> Result<(), String> {
     }
     for item in items {
         let a = item.as_object().ok_or("a tray artefact must be an object")?;
-        only_keys(a, &["artifactId", "title", "type", "kind", "version", "versions", "created", "updated", "parentId", "deletedAt", "requestId", "request", "updatedBy"])?;
+        only_keys(a, &["artifactId", "title", "type", "kind", "version", "versions", "created", "updated", "parentId", "deletedAt", "requestId", "request", "updatedBy", "starred"])?;
         let item_id = a.get("artifactId").and_then(Value::as_str).unwrap_or("");
         if !tray_item_id_ok(item_id) || !short_title(a.get("title")) {
             return Err("a tray artefact needs an id and a title".into());
@@ -1204,7 +1266,7 @@ fn check_tray(obj: &Map<String, Value>) -> Result<(), String> {
         if !whole(a.get("version")) || !whole(a.get("versions")) || !whole(a.get("created")) || !whole(a.get("updated")) {
             return Err("a tray artefact needs its versions and times".into());
         }
-        if a.get("parentId").is_some_and(|p| !p.as_str().is_some_and(artifact_id_ok)) || a.get("deletedAt").is_some_and(|d| !whole(Some(d))) {
+        if a.get("parentId").is_some_and(|p| !p.as_str().is_some_and(artifact_id_ok)) || a.get("deletedAt").is_some_and(|d| !whole(Some(d))) || !flag_ok(a.get("starred")) {
             return Err("a tray artefact's parent or deleted time is not allowed".into());
         }
         // Which request made or changed it (chat ids), and that request's words, shortened.
@@ -1384,6 +1446,10 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         "tray.month" => {
             check_tray_month(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        "tray.archived" => {
+            check_tray_archived(obj)?;
             Ok(ServerFrame::Other)
         }
         "actions" => {
@@ -2147,6 +2213,23 @@ mod tests {
         // One month's rows.
         assert_eq!(check_server(r#"{"v":1,"type":"tray.month","month":"2026-10","conversations":[{"id":"c-20261010-aa","title":"Old","created":1,"updated":2,"count":1}]}"#), Ok(ServerFrame::Other));
         assert!(check_server(r#"{"v":1,"type":"tray.month","month":"x","conversations":[]}"#).is_err());
+        // Phase 2: topics, pins, stars, the Archive.
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"pin","conversationId":"c-20261215-aa"}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"topic","conversationId":"c-20261215-aa","topic":""}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"topics","topics":["Work","Home"]}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"star","artifactId":"art-abc"}"#), Ok(ClientFrame::TrayDo));
+        assert_eq!(check_client(r#"{"v":1,"type":"tray.do","action":"archived"}"#), Ok(ClientFrame::TrayDo));
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"pin"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"topic","conversationId":"c-20261215-aa"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"topics","topics":[]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"topics","topics":["a\nb"]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"topics","topics":["abcdefghijklmnopqrstuvwxyz"]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"tray.do","action":"star"}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"tray","conversation":{"id":"c-20261215-aa","title":"Now","created":1},"artifacts":[{"artifactId":"art-a1","title":"A","type":"markdown","kind":"document","version":1,"versions":1,"created":1,"updated":1,"starred":true}],"conversations":[{"id":"c-20261210-bb","title":"Old","created":1,"updated":2,"count":0,"topic":"Work"}],"older":[],"gapHours":3,"topic":"Home","topics":["Work","Home"],"pinned":[{"id":"c-20261210-cc","title":"Pinned","created":1,"updated":2,"count":1,"pinned":true}],"archivedCount":4}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"tray","conversation":{"id":"c-20261215-aa","title":"Now","created":1},"artifacts":[],"conversations":[{"id":"c-20261210-bb","title":"Old","created":1,"updated":2,"count":0,"pinned":false}]}"#).is_err());
+        assert!(check_server(r#"{"v":1,"type":"tray","conversation":{"id":"c-20261215-aa","title":"Now","created":1},"artifacts":[],"conversations":[],"topics":["a\u0007"]}"#).is_err());
+        assert_eq!(check_server(r#"{"v":1,"type":"tray.archived","conversations":[{"id":"c-20260910-bb","title":"Old","created":1,"updated":2,"count":0,"archived":true}]}"#), Ok(ServerFrame::Other));
+        assert!(check_server(r#"{"v":1,"type":"tray.archived","conversations":[{"id":"x","title":"Old","created":1,"updated":2,"count":0}]}"#).is_err());
         // What the search found: ids, titles, times and short snippets only.
         let found = r#"{"v":1,"type":"tray.found","query":"ev charg","artifacts":[{"artifactId":"art-1","title":"EV charger quotes","type":"markdown","kind":"document","version":3,"updated":2,"conversationId":"c-20261210-ff","conversationTitle":"EV charger quotes"},{"artifactId":"note-1","title":"Budget","type":"note","kind":"note","version":1,"updated":2,"snippet":"…the 7 kW EV charger adds…","deletedAt":3}],"conversations":[{"id":"c-20261210-ff","title":"EV charger quotes","updated":2,"count":1,"current":true}],"lines":[{"conversationId":"c-20261210-ff","conversationTitle":"EV charger quotes","lineId":"q1:me","who":"me","at":1,"snippet":"get three quotes for the EV charger"}],"counts":{"document":4,"note":2}}"#;
         assert_eq!(check_server(found), Ok(ServerFrame::Other));

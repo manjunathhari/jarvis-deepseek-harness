@@ -54,6 +54,18 @@ export const DEFAULT_GAP_HOURS = 3
 /** Who started a conversation that the user has not spoken in yet. */
 export const CONVERSATION_SOURCES = ['reminder', 'alfred', 'helper'] as const
 export type ConversationSource = typeof CONVERSATION_SOURCES[number]
+/** The topics a conversation can have until the user edits the list. */
+export const DEFAULT_TOPICS = ['Work', 'Health', 'Projects', 'Home', 'Research', 'People'] as const
+export const MAX_TOPICS = 12
+export const TOPIC_CHARS = 24
+/** A conversation started by one of Dan's announcements gets its source's topic (no model call). */
+export const SOURCE_TOPIC: Record<ConversationSource, string> = { reminder: 'Home', alfred: 'Projects', helper: 'Research' }
+/** Conversations untouched this long fold into the Archive (nothing is deleted). */
+export const ARCHIVE_AFTER_MS = 90 * 86_400_000
+/** Conversations sent when the user opens the Archive. */
+export const MAX_ARCHIVE_ROWS = 500
+/** Dan's title and topic suggestion is tried at most this many times per conversation. */
+export const MAX_SUGGEST_TRIES = 3
 
 export interface ConversationMeta {
   id: string
@@ -66,6 +78,18 @@ export interface ConversationMeta {
   migrated?: true
   /** Started by Dan's own announcement, and the user has said nothing in it yet. */
   source?: ConversationSource
+  /** Its topic (one of the user's topics), and who chose it: the user's choice is never overwritten. */
+  topic?: string
+  topicBy?: 'user' | 'dan' | 'source'
+  /** Dan suggested its title and topic (ms); `tries` counts failed attempts. */
+  suggested?: number
+  tries?: number
+  /** Pinned to the top of the tray by the user (ms). */
+  pinned?: number
+  /** Archived by the user (ms). Untouched for 90 days also archives it. */
+  archived?: number
+  /** Last reopened or taken out of the Archive (ms): resets the 90 days. */
+  opened?: number
 }
 
 export interface ArtifactLink {
@@ -79,6 +103,8 @@ export interface ArtifactLink {
   r?: string
   /** Later requests that made a new version of it, oldest first (the last few). */
   u?: string[]
+  /** Starred by the user (ms): heads the Artefacts tab. */
+  s?: number
 }
 
 /** What the tray needs to know of an artefact (artifacts.ts keeps these without the content). */
@@ -111,9 +137,13 @@ export interface TrayArtifact {
   request?: string
   /** Later requests that changed it, oldest first. */
   updatedBy?: string[]
+  starred?: true
 }
 
-export interface TrayConversation { id: string; title: string; created: number; updated: number; count: number; source?: ConversationSource }
+export interface TrayConversation {
+  id: string; title: string; created: number; updated: number; count: number; source?: ConversationSource
+  topic?: string; pinned?: true; archived?: true
+}
 
 /** Older conversations not in the frame: how many in each month ("YYYY-MM", the user's time zone). */
 export interface TrayMonth { month: string; count: number }
@@ -126,9 +156,24 @@ export interface Tray {
   older: TrayMonth[]
   /** Hours of quiet before a new conversation starts by itself (0: never). */
   gapHours: number
+  /** The current conversation's topic, if it has one. */
+  topic?: string
+  /** The user's topic list. */
+  topics: string[]
+  /** Pinned earlier conversations, most recently pinned first (not in `conversations`). */
+  pinned: TrayConversation[]
+  /** How many are in the Archive (not in `conversations`); `tray.do archived` lists them. */
+  archivedCount: number
 }
 
-interface IndexFile { v: 1; current: string; conversations: ConversationMeta[]; links: Record<string, ArtifactLink>; gapHours?: number }
+interface IndexFile { v: 1; current: string; conversations: ConversationMeta[]; links: Record<string, ArtifactLink>; gapHours?: number; topics?: string[] }
+
+/** A topic name the user typed: one line, 1 to 24 characters, or undefined. */
+export function cleanTopic(text: unknown): string | undefined {
+  if (typeof text !== 'string') return undefined
+  const one = text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
+  return one === '' ? undefined : one.slice(0, TOPIC_CHARS)
+}
 
 /** What the user sees an artefact as. An Archify page is a diagram even though it is html. */
 export function kindOf(type: string, source?: string): TrayKind {
@@ -300,13 +345,16 @@ export class ConversationStore {
     this.activeSince = Date.now()
     if (this.lines.length === 0 && !this.hasArtifacts(cur.id) && !cur.named) {
       cur.created = cur.updated = Date.now()
-      if (source !== undefined) cur.source = source
-      else delete cur.source
+      if (source !== undefined) this.sourced(cur, source)
+      else {
+        delete cur.source
+        if (cur.topicBy === 'source') { delete cur.topic; delete cur.topicBy }
+      }
       this.save()
       return cur
     }
     const c = this.fresh()
-    if (source !== undefined) c.source = source
+    if (source !== undefined) this.sourced(c, source)
     this.index.conversations.push(c)
     this.index.current = c.id
     this.lines = []
@@ -321,8 +369,133 @@ export class ConversationStore {
   markSource(source: ConversationSource): void {
     const cur = this.current()
     if (this.lines.length > 0 || this.hasArtifacts(cur.id) || cur.named || cur.source === source) return
-    cur.source = source
+    this.sourced(cur, source)
     this.save()
+  }
+
+  /** Mark a conversation as an announcement's, with that source's topic unless the user chose one. */
+  private sourced(m: ConversationMeta, source: ConversationSource): void {
+    m.source = source
+    const t = SOURCE_TOPIC[source]
+    if (m.topicBy !== 'user' && this.topics.includes(t)) { m.topic = t; m.topicBy = 'source' }
+  }
+
+  // ── topics, pins, the Archive (Phase 2) ───────────────────────────────
+
+  /** The user's topic list. */
+  get topics(): string[] {
+    const t = this.index.topics
+    return Array.isArray(t) ? [...t] : [...DEFAULT_TOPICS]
+  }
+
+  /** The user edited the topic list: 1 to 12 names, duplicates dropped. False when nothing is left. */
+  setTopics(raw: unknown): boolean {
+    if (!Array.isArray(raw)) return false
+    const out: string[] = []
+    for (const r of raw) {
+      const t = cleanTopic(r)
+      if (t !== undefined && !out.some(o => o.toLowerCase() === t.toLowerCase())) out.push(t)
+    }
+    if (out.length === 0) return false
+    const before = this.topics
+    const next = out.slice(0, MAX_TOPICS)
+    // The app saves one change at a time: a list of the same length is a rename (in place), so
+    // conversations follow the new name; a topic that left the list leaves its conversations.
+    const renamed = new Map<string, string>()
+    if (next.length === before.length) before.forEach((b, i) => { if (b !== next[i]) renamed.set(b.toLowerCase(), next[i]) })
+    for (const c of this.index.conversations) {
+      if (c.topic === undefined) continue
+      const to = renamed.get(c.topic.toLowerCase()) ?? next.find(t => t.toLowerCase() === c.topic!.toLowerCase())
+      if (to === undefined) delete c.topic
+      else c.topic = to
+    }
+    this.index.topics = next
+    this.save()
+    return true
+  }
+
+  /** The user set a conversation's topic ('' clears it). Never overwritten by Dan afterwards. */
+  setTopic(id: string, raw: unknown): ConversationMeta | undefined {
+    const m = this.meta(id)
+    if (!m || typeof raw !== 'string') return undefined
+    const t = raw === '' ? '' : this.topics.find(x => x.toLowerCase() === cleanTopic(raw)?.toLowerCase())
+    if (t === undefined) return undefined
+    if (t === '') delete m.topic
+    else m.topic = t
+    m.topicBy = 'user'
+    this.save()
+    return m
+  }
+
+  setPinned(id: string, on: boolean): ConversationMeta | undefined {
+    const m = this.meta(id)
+    if (!m) return undefined
+    if (on) { m.pinned ??= Date.now(); delete m.archived }
+    else delete m.pinned
+    this.save()
+    return m
+  }
+
+  /** The user archived a conversation, or took it out (which restarts its 90 days). */
+  setArchived(id: string, on: boolean, now = Date.now()): ConversationMeta | undefined {
+    const m = this.meta(id)
+    if (!m) return undefined
+    if (on) { m.archived ??= now; delete m.pinned }
+    else { delete m.archived; m.opened = now }
+    this.save()
+    return m
+  }
+
+  /** In the Archive: archived by the user, or untouched for 90 days (never a pinned one). */
+  isArchived(m: ConversationMeta, now = Date.now()): boolean {
+    if (m.pinned !== undefined) return false
+    if (m.archived !== undefined) return true
+    return now - Math.max(m.updated, m.opened ?? 0) >= ARCHIVE_AFTER_MS
+  }
+
+  /** The user starred or unstarred an artefact. */
+  setStarred(artifactId: string, on: boolean): ArtifactLink | undefined {
+    const l = this.index.links[artifactId]
+    if (!l) return undefined
+    if (on) l.s ??= Date.now()
+    else delete l.s
+    this.save()
+    return l
+  }
+
+  /**
+   * The next conversation Dan should suggest a title and topic for: one the user started (not an
+   * announcement's), with something said in it, not current unless quiet, not already suggested,
+   * and where the user has not both renamed it and chosen its topic. Newest first.
+   */
+  nextToSuggest(now = Date.now()): ConversationMeta | undefined {
+    const cur = this.index.current
+    const quietNow = this.quiet(now)
+    return [...this.index.conversations]
+      .filter(c => c.suggested === undefined && (c.tries ?? 0) < MAX_SUGGEST_TRIES && c.source === undefined
+        && !(c.named && c.topicBy === 'user') && (c.id !== cur || quietNow) && c.title !== NEW_TITLE && !c.title.startsWith('Earlier work · '))
+      .sort((a, b) => b.updated - a.updated)[0]
+  }
+
+  /**
+   * Dan's suggestion arrived: the title replaces the first-request title unless the user renamed
+   * it; the topic is set unless the user chose one. A topic not on the list is left out.
+   */
+  applySuggestion(id: string, s: { title?: string; topic?: string } | undefined, now = Date.now()): ConversationMeta | undefined {
+    const m = this.meta(id)
+    if (!m) return undefined
+    if (s === undefined) {
+      m.tries = (m.tries ?? 0) + 1
+      this.save()
+      return m
+    }
+    m.suggested = now
+    const title = cleanTitle(s.title)
+    if (title !== undefined && !m.named) m.title = title
+    const topic = s.topic === undefined ? undefined : this.topics.find(t => t.toLowerCase() === s.topic!.trim().toLowerCase())
+    if (topic !== undefined && m.topicBy !== 'user') { m.topic = topic; m.topicBy = 'dan' }
+    this.save()
+    return m
   }
 
   /** Hours of quiet before a new conversation starts by itself (0: never). */
@@ -364,6 +537,9 @@ export class ConversationStore {
     this.index.current = id
     this.lines = this.readLines(id)
     this.activeSince = Date.now()
+    // Reopened: out of the Archive, and its 90 days start again.
+    delete m.archived
+    m.opened = Date.now()
     this.save()
     return m
   }
@@ -428,13 +604,17 @@ export class ConversationStore {
         ...(l.r !== undefined ? { requestId: l.r } : {}),
         ...(l.r !== undefined && asked.has(l.r) ? { request: asked.get(l.r) } : {}),
         ...(l.u?.length ? { updatedBy: [...l.u] } : {}),
+        ...(l.s !== undefined ? { starred: true as const } : {}),
       })
     }
     artifacts.sort((x, y) => x.created - y.created)
     // A child whose parent is gone or deleted stands on its own.
     const shown = new Set(artifacts.filter(x => x.deletedAt === undefined).map(x => x.artifactId))
     for (const x of artifacts) if (x.parentId !== undefined && !shown.has(x.parentId)) delete x.parentId
-    const all = this.earlier(counts)
+    const now = Date.now()
+    const every = this.earlier(counts, now)
+    const pinned = every.filter(c => c.pinned).sort((x, y) => (this.meta(y.id)!.pinned ?? 0) - (this.meta(x.id)!.pinned ?? 0))
+    const all = every.filter(c => !c.pinned && !c.archived)
     const older = new Map<string, number>()
     for (const c of all.slice(RECENT_ROWS)) older.set(monthKey(c.updated), (older.get(monthKey(c.updated)) ?? 0) + 1)
     return {
@@ -443,7 +623,16 @@ export class ConversationStore {
       conversations: all.slice(0, RECENT_ROWS),
       older: [...older].map(([month, count]) => ({ month, count })),
       gapHours: this.gapHours,
+      ...(cur.topic !== undefined ? { topic: cur.topic } : {}),
+      topics: this.topics,
+      pinned,
+      archivedCount: every.filter(c => c.archived).length,
     }
+  }
+
+  /** The Archive's conversations, newest first (the app asks when the user opens it). */
+  archivedList(summary: (artifactId: string) => ArtifactSummary | undefined): TrayConversation[] {
+    return this.earlier(this.counts(summary)).filter(c => c.archived).slice(0, MAX_ARCHIVE_ROWS)
   }
 
   /**
@@ -451,16 +640,27 @@ export class ConversationStore {
    * asks when the user opens a month the tray frame only counted.
    */
   month(month: string, summary: (artifactId: string) => ArtifactSummary | undefined): TrayConversation[] {
-    return this.earlier(this.counts(summary)).filter(c => monthKey(c.updated) === month).slice(0, MAX_FOLD_ROWS)
+    return this.earlier(this.counts(summary)).filter(c => !c.pinned && !c.archived && monthKey(c.updated) === month).slice(0, MAX_FOLD_ROWS)
   }
 
   /** Every conversation but the current one, as the tray lists it, newest first. */
-  private earlier(counts: Map<string, number>): TrayConversation[] {
+  private earlier(counts: Map<string, number>, now = Date.now()): TrayConversation[] {
     const cur = this.index.current
     return this.index.conversations
       .filter(c => c.id !== cur && ((counts.get(c.id) ?? 0) > 0 || c.updated > c.created || c.named))
-      .map(c => ({ id: c.id, title: c.title, created: c.created, updated: c.updated, count: counts.get(c.id) ?? 0, ...(c.source === undefined ? {} : { source: c.source }) }))
+      .map(c => this.row(c, counts.get(c.id) ?? 0, now))
       .sort((x, y) => y.updated - x.updated)
+  }
+
+  /** One conversation as the tray lists it. */
+  row(c: ConversationMeta, count: number, now = Date.now()): TrayConversation {
+    return {
+      id: c.id, title: c.title, created: c.created, updated: c.updated, count,
+      ...(c.source === undefined ? {} : { source: c.source }),
+      ...(c.topic === undefined ? {} : { topic: c.topic }),
+      ...(c.pinned === undefined ? {} : { pinned: true as const }),
+      ...(this.isArchived(c, now) ? { archived: true as const } : {}),
+    }
   }
 
   /** Live (not deleted, file still there) artefacts per conversation. */

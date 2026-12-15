@@ -391,8 +391,14 @@ fn artifact_id_ok(s: &str) -> bool {
 fn tray_action(
     app: AppHandle, action: String, conversation_id: Option<String>, artifact_id: Option<String>, title: Option<String>,
     query: Option<String>, kind: Option<String>, month: Option<String>, hours: Option<u64>,
+    topic: Option<String>, topics: Option<Vec<String>>,
 ) -> Result<(), String> {
-    const ACTIONS: &[&str] = &["get", "new", "open", "rename", "delete", "restore", "show", "search", "month", "gap"];
+    const ACTIONS: &[&str] = &[
+        "get", "new", "open", "rename", "delete", "restore", "show", "search", "month", "gap",
+        "pin", "unpin", "archive", "unarchive", "archived", "topic", "topics", "star", "unstar",
+    ];
+    // A topic name: short, no control characters ('' clears a conversation's topic).
+    let topic_ok = |t: &str| t.chars().count() <= 24 && !t.chars().any(char::is_control);
     const KINDS: &[&str] = &["app", "document", "picture", "diagram", "code", "note"];
     if !ACTIONS.contains(&action.as_str()) {
         return Err("not a tray action".into());
@@ -425,6 +431,16 @@ fn tray_action(
     if let Some(h) = hours {
         if h > 24 { return Err("not a number of hours".into()); }
         frame["hours"] = json!(h);
+    }
+    if let Some(t) = topic {
+        let t = t.trim().to_string();
+        if !topic_ok(&t) { return Err("not a topic".into()); }
+        frame["topic"] = json!(t);
+    }
+    if let Some(list) = topics {
+        let list: Vec<String> = list.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+        if list.is_empty() || list.len() > 12 || !list.iter().all(|t| topic_ok(t)) { return Err("not a list of topics".into()); }
+        frame["topics"] = json!(list);
     }
     if !send_frame(&app, frame) {
         return Err("I can't reach the server right now.".into());
@@ -905,7 +921,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "tray.found", "tray.month", "rail", "rail.opened", "actions", "voice.listen"];
+const ORB_FRAMES: &[&str] = &["ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "actions", "voice.listen"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };

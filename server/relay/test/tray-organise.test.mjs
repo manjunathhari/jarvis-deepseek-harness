@@ -51,7 +51,8 @@ test('the tray frame: the newest rows, a count per month for the rest, and one m
   const s = setup()
   // Conversations a month apart, oldest first, more than the frame holds.
   const total = RECENT_ROWS + 40
-  const base = Date.UTC(2025, 0, 15)
+  // Within the last 90 days, so none of them is in the Archive.
+  const base = Date.now() - 80 * 24 * H
   for (let i = 0; i < total; i++) {
     s.say(`topic number ${i}`)
     const m = s.conv.current()

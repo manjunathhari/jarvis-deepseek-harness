@@ -48,6 +48,7 @@ export interface FoundArtifact {
   /** The words around the match inside it (not for a title match). */
   snippet?: string
   deletedAt?: number
+  starred?: true
 }
 
 export interface FoundConversation {
@@ -57,6 +58,9 @@ export interface FoundConversation {
   count: number
   source?: ConversationSource
   current?: true
+  topic?: string
+  pinned?: true
+  archived?: true
 }
 
 export interface FoundLine {
@@ -239,9 +243,11 @@ export interface FindSources {
   conversations: () => readonly ConversationMeta[]
   currentId: () => string
   /** Every tray item (artefact or note) with the conversation it belongs to. */
-  items: () => Iterable<{ artifactId: string; title: string; type: string; kind: TrayKind; version: number; updated: number; conversationId?: string; deletedAt?: number }>
+  items: () => Iterable<{ artifactId: string; title: string; type: string; kind: TrayKind; version: number; updated: number; conversationId?: string; deletedAt?: number; starred?: true }>
   /** Live artefacts per conversation, as the tray counts them. */
   count: (conversationId: string) => number
+  /** True when a conversation is in the Archive. */
+  archived?: (c: ConversationMeta) => boolean
 }
 
 /**
@@ -264,11 +270,13 @@ export function find(src: FindSources, rawQuery: string, kind?: TrayKind): TrayF
       ...(c === undefined ? {} : { conversationId: c.id, conversationTitle: c.title }),
       ...(snippet === undefined ? {} : { snippet }),
       ...(a.deletedAt === undefined ? {} : { deletedAt: a.deletedAt }),
+      ...(a.starred === undefined ? {} : { starred: true as const }),
     }
   }
   const base = { query, ...(kind === undefined ? {} : { kind }), counts }
   if (queryWords(query).length === 0) {
-    const artifacts = ofKind.filter(a => a.deletedAt === undefined).sort((x, y) => y.updated - x.updated).slice(0, MAX_LIBRARY).map(a => withConv(a))
+    // Starred ones first, then the newest.
+    const artifacts = ofKind.filter(a => a.deletedAt === undefined).sort((x, y) => Number(y.starred ?? 0) - Number(x.starred ?? 0) || y.updated - x.updated).slice(0, MAX_LIBRARY).map(a => withConv(a))
     return { ...base, artifacts, conversations: [], lines: [] }
   }
   // Artefacts: a title match first (newest first), then matches inside (best first).
@@ -297,6 +305,8 @@ export function find(src: FindSources, rawQuery: string, kind?: TrayKind): TrayF
   const asFound = (c: ConversationMeta): FoundConversation => ({
     id: c.id, title: c.title, updated: c.updated, count: src.count(c.id),
     ...(c.source === undefined ? {} : { source: c.source }), ...(c.id === cur ? { current: true as const } : {}),
+    ...(c.topic === undefined ? {} : { topic: c.topic }), ...(c.pinned === undefined ? {} : { pinned: true as const }),
+    ...(src.archived?.(c) ? { archived: true as const } : {}),
   })
   const titled = [...convs.values()].filter(c => titleMatches(c.title, query)).sort((x, y) => y.updated - x.updated)
   const said = [...lineConvs].map(id => convs.get(id)!).filter(c => !titleMatches(c.title, query)).sort((x, y) => y.updated - x.updated)
@@ -319,7 +329,7 @@ export function findText(f: TrayFound, zone?: string): string {
   }
   if (f.conversations.length > 0) {
     out.push(`Conversations (${f.conversations.length}):`)
-    for (const c of f.conversations.slice(0, 8)) out.push(`- "${c.title}" (${day(c.updated)}, ${c.count} artefact${c.count === 1 ? '' : 's'}${c.current ? ', the current one' : ''})`)
+    for (const c of f.conversations.slice(0, 8)) out.push(`- "${c.title}" (${day(c.updated)}, ${c.count} artefact${c.count === 1 ? '' : 's'}${c.topic ? `, ${c.topic}` : ''}${c.archived ? ', archived' : ''}${c.current ? ', the current one' : ''})`)
   }
   if (f.lines.length > 0) {
     out.push(`Said in chat (${f.lines.length}):`)

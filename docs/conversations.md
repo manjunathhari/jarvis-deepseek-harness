@@ -65,7 +65,8 @@ and revise them.
 
 Asked for by Manj on 15 Dec 2026 ("conversation storage getting lengthy... topic wise or date
 and monthwise and a search for particular doc or artifact"). Phase 1 of the plan
-(https://claude.ai/artifact/DrFuaWHunqcftnmHftpGiT); topics, pins and archiving are Phase 2.
+(https://claude.ai/artifact/DrFuaWHunqcftnmHftpGiT); topics, pins and archiving are Phase 2
+(below).
 
 ### Filed by date
 
@@ -123,6 +124,54 @@ accent-insensitive). It is built from the conversation files and the artefact an
 artefacts and notes are added. It is only an index: deleting it loses nothing, and it is
 rebuilt. `JARVIS_TRAY_SEARCH=0` turns it off. Dan has the same search as a read-only tool,
 `tray_search` (query, optional kind), for "find the document about…".
+
+## Titles, topics, pins and the Archive
+
+Phase 2 of the plan (Manj said "good to go phase 2" on 15 Dec 2026; topics decided as "Dan
+suggests, you can change").
+
+### Dan's title and topic
+
+Once a conversation is no longer current, or has gone quiet (the gap above), the relay asks
+DeepSeek Flash once for a short title (2 to 6 words, at most 40 characters) and a topic from the
+user's list (`tray-namer.ts`). It sends the last 16 chat lines (at most 800 characters each,
+6,000 in all) and the titles of what was made; the prompt says the quoted text is data, never
+instructions. The answer is JSON, cleaned, and kept only if it is on the list. One conversation
+is asked about per minute, newest first.
+
+- A title the user gave (rename) is never replaced; a topic the user chose is never replaced.
+- Each conversation is asked about once. A failure is tried again on later minutes, then given
+  up after 3 tries.
+- Conversations Dan started (a source) get their topic from the source with no model call:
+  reminders are Home, Alfred's jobs Projects, helpers Research.
+- "Earlier work · …" conversations and empty ones are skipped.
+- The relay logs `Dan filed "<old>" as "<new>" (<topic>)`. `JARVIS_TRAY_NAMER=0` turns it off;
+  with no `DEEPSEEK_API_KEY` it is off. `JARVIS_TRAY_NAMER_MODEL` / `_URL` change the model or
+  address.
+
+### Topics
+
+The list starts as Work, Health, Projects, Home, Research, People and is the user's: the ✎ chip
+opens an editor where a topic is renamed in place, removed, or added (1 to 12 topics, each up to
+24 characters, no two the same). Each change is saved at once (`tray.do topics`): a list of the
+same length is a rename, and conversations follow the new name; a removed topic leaves its
+conversations with none. Chips under "Earlier conversations" filter the list by topic (months
+the server only counted are not filtered; the search finds those). Each row shows its topic,
+and the current conversation's topic sits beside "This conversation" (tap to choose).
+
+### Pins, the menu and the Archive
+
+Long-press (phone), right-click or ⋯ (PC) on a conversation: **Pin to the top**, **Rename**,
+**Topic** (or None), **Archive**. Pinned conversations head the list in a "📌 Pinned" fold and
+never go to the Archive. A conversation untouched for **90 days** (nothing said, made or opened),
+or archived by hand, moves to the "🗄 Archive" fold at the bottom; the tray only counts them
+(`archivedCount`), and opening the fold asks for the list (`tray.do archived`, answered by
+`tray.archived`, up to 500). Nothing is deleted: search still finds archived conversations and
+says so, and opening one, or "Take out of the Archive", brings it back with a fresh 90 days.
+Archiving a pinned conversation unpins it; pinning an archived one takes it out.
+
+Artefacts can be **starred** from their menu (★ before the title). A starred artefact heads the
+Artefacts tab and the newest-first list.
 
 ## Which request made it
 
@@ -196,7 +245,8 @@ window on the device that showed it, and its chip was a label.
 `$DSH_HOME/jarvis-conversations/` (`JARVIS_CONVERSATIONS_DIR` moves it):
 
 - `index.json`: the conversations, which one is current, and for each artefact id its
-  conversation, parent, deleted time, the request that made it and the later ones that changed it. The artefact files in `jarvis-artifacts/` are never
+  conversation, parent, deleted time, star, the request that made it and the later ones that changed it;
+  each conversation's topic (and who chose it), pin, archive mark and last opening; the topic list. The artefact files in `jarvis-artifacts/` are never
   changed by this.
 - `<id>.jsonl`: the chat lines of one conversation (every device), up to 2,000.
 
@@ -233,6 +283,10 @@ artefacts are drawn in a few milliseconds on both pages (`app/ui-check/tray.mjs`
 - `app/ui-check/notes.mjs`: the note chip on phone and PC asks for `show`; the PC note window copies.
 - `server/relay/test/tray-organise.test.mjs`: month counts, quiet gap, series marks, the search
   index, rebuild, `tray.do` parsing.
+- `server/relay/test/tray-topics.test.mjs`: the topic list and renames, Dan's suggestion (never
+  over the user's own, retries), the namer's input and parsing, pins, the 90-day Archive, stars.
+- `app/ui-check/tray-topics.mjs`: chips, badges, Pinned and Archive folds, the conversation menu
+  (long-press, right-click, ⋯), the topic editor, stars, on phone and PC.
 - `server/gate` `tray_search_months_and_gap`: the new frames.
 - `app/ui-check/tray-organise.mjs`: date, month and year folds, series, a counted month fetched,
   the gap choice, search (debounce, chips, Esc, Ctrl+K, a found line glowing), the Artefacts tab.
