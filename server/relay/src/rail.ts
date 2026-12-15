@@ -13,7 +13,9 @@
  * Nothing here opens the board: the board is only ever opened by the user, in a browser.
  */
 
-export const RAIL_OPEN_PANELS = ['morning', 'jeeves'] as const
+import { adminRail, type AdminJob, type AdminRail } from './admin-monitor.ts'
+
+export const RAIL_OPEN_PANELS = ['morning', 'jeeves', 'admin'] as const
 export type RailOpenPanel = typeof RAIL_OPEN_PANELS[number]
 
 export interface RailFrame {
@@ -27,6 +29,8 @@ export interface RailFrame {
   errorClasses: string[]
   /** Jeeves, when he is on: ideas waiting on the user, and whether a brief exists to show. */
   jeeves?: { undecided: number; brief: boolean }
+  /** The admin monitor's job (admin-monitor.ts), when there has been one since the server started. */
+  admin?: AdminRail
 }
 
 export interface RailOpened {
@@ -43,6 +47,7 @@ export interface RailSources {
   errors(): string | undefined
   errorClasses(): string[]
   jeeves(): { undecided: number; briefArtifactId?: string } | undefined
+  admin?(): { job?: AdminJob; waiting: number } | undefined
 }
 
 const MAX_ADDRESS = 512
@@ -60,12 +65,15 @@ export function railFrame(src: RailSources): RailFrame {
   const errors = railAddress(safe(src.errors))
   const keys = (safe(src.errorClasses) ?? []).filter(k => typeof k === 'string' && /^[a-z0-9]{1,32}$/.test(k)).slice(0, 99)
   const j = safe(src.jeeves)
+  const a = src.admin === undefined ? undefined : safe(src.admin)
+  const admin = a === undefined ? undefined : adminRail(a.job, a.waiting)
   return {
     v: 1, type: 'rail',
     ...(board === undefined ? {} : { board }),
     ...(errors === undefined ? {} : { errors }),
     errorClasses: keys,
     ...(j === undefined ? {} : { jeeves: { undecided: Math.max(0, Math.min(999, Math.floor(j.undecided) || 0)), brief: j.briefArtifactId !== undefined } }),
+    ...(admin === undefined ? {} : { admin }),
   }
 }
 
@@ -75,14 +83,21 @@ export interface RailOpenHost {
   /** Show an artefact on the device that tapped; its window id, or undefined. */
   showArtifact(artifactId: string): Promise<string | undefined>
   jeeves(): { undecided: number; briefArtifactId?: string } | undefined
+  /** The admin job's answer file, shown on the device that tapped: its window id, or why not. */
+  adminAnswer?(): Promise<{ windowId?: string; message?: string }>
 }
 
-/** What a tap on Morning Room or Jeeves opens: what already exists, nothing new. */
+/** What a tap on Morning Room, Jeeves or the admin's answer opens: what already exists, nothing new. */
 export async function railOpen(panel: RailOpenPanel, host: RailOpenHost): Promise<RailOpened> {
   const answer = (ok: boolean, extra: { windowId?: string; message?: string } = {}): RailOpened => ({ v: 1, type: 'rail.opened', panel, ok, ...extra })
   if (panel === 'morning') {
     const r = await host.openRoom()
     return r.ok && r.windowId !== undefined ? answer(true, { windowId: r.windowId }) : answer(false, { message: `The Morning Room did not open${r.error ? ` (${r.error.slice(0, 160)})` : ''}.` })
+  }
+  if (panel === 'admin') {
+    if (host.adminAnswer === undefined) return answer(false, { message: 'The admin monitor is off on this server.' })
+    const r = await host.adminAnswer()
+    return r.windowId !== undefined ? answer(true, { windowId: r.windowId }) : answer(false, { message: (r.message ?? "The admin's answer could not be opened.").slice(0, 240) })
   }
   const j = host.jeeves()
   if (j === undefined) return answer(false, { message: 'Jeeves is switched off on this server.' })

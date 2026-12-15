@@ -292,6 +292,8 @@ window.danTray = tray;
 // ── the quick-access rail (rail.js, docs/quick-rail.md): places to go, on the right ──
 const rail = window.DanRail.create({
   host: app, invoke, longPress: true, gutter: app, edge: app, settingsBox: $('rail-shown'),
+  // The admin monitor's chip goes under the orb's status line.
+  chipAfter: () => $('status'),
   // Just under the header (the conversation's name), always above the message box.
   top: () => ($('conv-title').offsetHeight ? $('conv-title') : document.querySelector('.topbar')),
   bottom: $('chat-box'),

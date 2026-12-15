@@ -40,6 +40,8 @@ export interface AdminWakeOptions {
   retryMs?: number
   /** ...for this long, then leave it to the timer fallback (default 20 min). */
   retryForMs?: number
+  /** What each wake did, for the admin monitor (admin-monitor.ts): admitted, or held while the admin is busy. */
+  onWake?: (result: WakeResult, files: readonly string[]) => void
 }
 
 interface Snapshot {
@@ -82,7 +84,7 @@ async function head(path: string, bytes = 16_384): Promise<string> {
 }
 
 export class AdminQueueWake {
-  private readonly o: Required<AdminWakeOptions>
+  private readonly o: Required<Omit<AdminWakeOptions, 'onWake'>> & Pick<AdminWakeOptions, 'onWake'>
   private snapshot: Snapshot = { seen: {} }
   private watcher: FSWatcher | undefined
   private quietTimer: ReturnType<typeof setTimeout> | undefined
@@ -244,6 +246,7 @@ export class AdminQueueWake {
       this.wakes++
       this.pendingSince = undefined
       this.o.log(`admin-wake: woke the admin (${source}; ${files.length} newly approved: ${files.join(', ')})`)
+      try { this.o.onWake?.('admitted', files) } catch { /* the monitor's own problem */ }
       const left = (this.snapshot.pending ?? []).filter(f => !files.includes(f))
       const { pending: _, ...rest } = this.snapshot
       this.snapshot = left.length > 0 ? { ...rest, pending: left } : rest
@@ -253,6 +256,7 @@ export class AdminQueueWake {
       return
     }
     if (result === 'pending') {
+      try { this.o.onWake?.('pending', files) } catch { /* the monitor's own problem */ }
       this.pendingSince ??= Date.now()
       if (Date.now() - this.pendingSince >= this.o.retryForMs) {
         this.o.log('admin-wake: the admin stayed busy too long; leaving it to the timer fallback')

@@ -10,6 +10,10 @@
 //                 rail never does either: only the user opens it, in a browser.
 //   Errors        the Errors panel, read-only, opened by the app in the browser from the
 //                 address the server sent (the page never holds it).
+//   Admin         the admin monitor (docs/admin-monitor.md): the run the Admin Queue wake
+//                 started, as a job card (woken, working, answered or failed), with a chip under
+//                 the orb while it runs. Open answer shows the answer file (rail.open admin);
+//                 Open the admin chat opens the admin screen. It only watches the admin.
 // A fifth button is one more REGISTRY entry, not a new layout.
 (function (root) {
   const ICONS = {
@@ -17,6 +21,7 @@
     spark: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z"/>',
     eye: '<path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.6"/>',
     bolt: '<path d="M13.5 3L6 13.5h5l-.9 7.5L19 10.5h-5.2L13.5 3z"/>',
+    shield: '<path d="M12 3l7 3v5.5c0 4.3-2.9 8-7 9.5-4.1-1.5-7-5.2-7-9.5V6l7-3z"/>',
   };
 
   /**
@@ -34,7 +39,21 @@
       id: 'errors', name: 'Errors', icon: 'bolt', accent: '#d1736a', opener: (c) => c.browser('errors'),
       badge: (s, c) => c.newErrors(),
     },
+    {
+      id: 'admin', name: 'Admin', icon: 'shield', accent: '#38BDF8', opener: (c) => c.sheet('admin'),
+      badge: (s, c) => c.adminBadge(),
+    },
   ];
+  /** Panels shown in the rail's own sheet (beside the button), not in a window. */
+  const SHEETS = ['board', 'admin'];
+  const ADMIN_SEEN_KEY = 'dan.rail.adminSeen';
+  /** The chip fades this long after a run answered (the tick on the button stays until opened). */
+  const CHIP_FADE_MS = 60_000;
+
+  /** "1:40" from milliseconds. */
+  const clock = (ms) => { const t = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+  const hhmm = (ms, seconds = true) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}), hour12: false });
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
   const SEEN_KEY = 'dan.rail.errorsSeen';
   const SHOWN_KEY = 'dan.rail';
@@ -95,7 +114,7 @@
    */
   function create(opts) {
     // haveFrame: a rail frame has come from the server since the page started.
-    const state = { frame: { errorClasses: [] }, haveFrame: false, active: null, pending: null, covered: 'none', errorsAway: false, seenNext: 0 };
+    const state = { frame: { errorClasses: [] }, haveFrame: false, active: null, pending: null, covered: 'none', errorsAway: false, seenNext: 0, adminKey: '', adminSince: 0 };
     const nav = el('nav', 'rail');
     nav.setAttribute('aria-label', 'Quick access');
     nav.hidden = true;
@@ -108,6 +127,13 @@
     const tip = el('div', 'rail-tip');
     tip.hidden = true;
     opts.host.append(nav, note, sheet, tip);
+    // The admin chip, under the orb's status line (when the page gives a place for it).
+    const chip = el('button', 'rail-chip');
+    chip.type = 'button';
+    chip.hidden = true;
+    chip.setAttribute('aria-live', 'polite');
+    const chipAt = typeof opts.chipAfter === 'function' ? opts.chipAfter() : opts.chipAfter;
+    if (chipAt?.parentNode) chipAt.after(chip);
 
     const buttons = new Map();
     for (const entry of REGISTRY) {
@@ -180,6 +206,16 @@
         const seen = seenErrors();
         return (state.frame.errorClasses ?? []).filter((k) => !seen.has(k)).length;
       },
+      /** Woken: the requests in hand; working: those waiting; a finished run not yet opened: ✓ or !. */
+      adminBadge() {
+        const a = state.frame.admin;
+        if (!a) return 0;
+        const unseen = store.get(ADMIN_SEEN_KEY) !== `${a.id}:${a.state}`;
+        if (a.state === 'answered' && unseen) return '✓';
+        if (a.state === 'failed' && unseen) return '!';
+        if (a.state === 'woken') return 1 + (a.waiting ?? 0);
+        return a.waiting ?? 0;
+      },
     };
 
     function seenErrors() {
@@ -218,6 +254,7 @@
     }
 
     function openSheet(panel) {
+      if (panel === 'admin') { openAdmin(); return; }
       sheet.replaceChildren();
       const head = el('div', 'rail-sheet-head');
       const title = el('div', 'rail-sheet-title', panel === 'board' ? 'Board' : panel);
@@ -247,6 +284,106 @@
       place();
     }
 
+    // ── the admin job card ──
+    function adminStep(color, head, rest) {
+      const row = el('div', 'rail-step');
+      const dot = el('span', 'rail-step-dot');
+      dot.style.background = color;
+      const text = el('div', 'rail-step-text');
+      text.append(el('b', '', head), document.createTextNode(rest ? ` · ${rest}` : ''));
+      row.append(dot, text);
+      return row;
+    }
+    const GREY = '#3a4656', BLUE = '#38BDF8', AMBER = '#F5B544', GREEN = '#34D399', RED = '#F87171';
+    function openAdmin() {
+      const a = state.frame.admin;
+      sheet.replaceChildren();
+      sheet.classList.add('admin');
+      const head = el('div', 'rail-sheet-head');
+      const x = el('button', 'rail-sheet-x', '✕');
+      x.type = 'button';
+      x.setAttribute('aria-label', 'Close');
+      x.addEventListener('click', () => close());
+      head.append(el('div', 'rail-sheet-title', 'Admin job'), x);
+      sheet.append(head);
+      sheet.setAttribute('aria-label', 'Admin job');
+      if (!a) {
+        sheet.append(el('div', 'rail-address none', state.haveFrame
+          ? 'No admin job since the server last started. When Dan files an approved request, the run shows here.'
+          : 'Waiting for the server.'));
+      } else {
+        const now = Date.now();
+        sheet.append(el('div', 'rail-sheet-sub', `${a.title} · approved ${hhmm(a.wokenAt, false)}`));
+        sheet.append(adminStep(BLUE, 'Woken', `${hhmm(a.wokenAt)} · by an approved request`));
+        if (a.state === 'woken') sheet.append(adminStep(GREY, 'Working', 'not started yet'));
+        else {
+          const ran = clock((a.endedAt ?? now) - (a.startedAt ?? a.wokenAt));
+          const last = a.lastTool ? ` · last: ${a.lastTool}` : '';
+          sheet.append(adminStep(a.state === 'working' ? AMBER : a.state === 'failed' ? RED : GREEN,
+            a.state === 'working' ? 'Working' : 'Ran', `${ran} · ${plural(a.steps, 'step')}${last}`));
+        }
+        if (a.state === 'answered') sheet.append(adminStep(GREEN, 'Answer', a.answer ?? 'in Admin writes'));
+        else if (a.state === 'failed') sheet.append(adminStep(RED, 'Failed', a.reason ?? 'no reason given'));
+        else sheet.append(adminStep(a.answer ? GREEN : GREY, 'Answer', a.answer ?? 'not yet'));
+        if (a.waiting > 0) sheet.append(el('div', 'rail-sheet-note', `${plural(a.waiting, 'more approved request')} wait${a.waiting === 1 ? 's' : ''} for the admin to be free.`));
+        if (a.answer && a.state !== 'failed') {
+          const open = el('button', 'rail-copy', 'Open answer');
+          open.type = 'button';
+          open.addEventListener('click', () => ctx.server('admin'));
+          sheet.append(open);
+        }
+        // Seen now: the ✓ or ! on the button goes.
+        store.set(ADMIN_SEEN_KEY, `${a.id}:${a.state}`);
+        renderChip();
+      }
+      const chat = el('button', 'rail-copy quiet', 'Open the admin chat');
+      chat.type = 'button';
+      chat.addEventListener('click', () => {
+        Promise.resolve(opts.invoke('open_admin')).catch((e) => opts.toast?.(String(e)));
+      });
+      sheet.append(chat);
+      sheet.append(el('div', 'rail-sheet-note', 'Dan only watches the admin here; nothing on this card stops or changes its work.'));
+      sheet.hidden = false;
+      render();
+      place();
+    }
+
+    /** The chip under the orb: woken, working (live), answered (fades), failed (until opened). */
+    function renderChip() {
+      const a = state.frame.admin;
+      const key = a ? `${a.id}:${a.state}` : '';
+      if (key !== state.adminKey) { state.adminKey = key; state.adminSince = Date.now(); }
+      if (!a || !chipAt) { chip.hidden = true; return; }
+      const now = Date.now();
+      const more = a.waiting > 0 ? ` · +${a.waiting} waiting` : '';
+      let text = '', color = BLUE;
+      if (a.state === 'woken') text = `⛨ Admin woken · ${a.title}${more}`;
+      else if (a.state === 'working') { text = `⛨ Admin working · ${clock(now - (a.startedAt ?? a.wokenAt))} · ${plural(a.steps, 'step')}${more}`; color = AMBER; }
+      else if (a.state === 'answered') {
+        if (now - state.adminSince > CHIP_FADE_MS) { chip.hidden = true; return; }
+        text = `✓ Admin answered · ${clock((a.endedAt ?? now) - (a.startedAt ?? a.wokenAt))}`; color = GREEN;
+      } else {
+        if (store.get(ADMIN_SEEN_KEY) === key) { chip.hidden = true; return; }
+        text = '! Admin run failed'; color = RED;
+      }
+      chip.textContent = text;
+      chip.style.setProperty('--chip', color);
+      chip.dataset.state = a.state;
+      chip.hidden = false;
+    }
+    chip.addEventListener('click', () => {
+      const entry = REGISTRY.find((e) => e.id === 'admin');
+      if (state.active?.id === 'admin') { openAdmin(); return; }
+      if (entry) tap(entry);
+    });
+    // Live: the running time ticks, a card that is open follows, the answered chip fades.
+    setInterval(() => {
+      const a = state.frame.admin;
+      if (!a) return;
+      renderChip();
+      if (state.active?.id === 'admin' && !sheet.hidden && (a.state === 'woken' || a.state === 'working')) openAdmin();
+    }, 1000);
+
     // ── from the server ──
     function onFrame(f) {
       if (f.type === 'rail') {
@@ -259,6 +396,8 @@
         else if (state.seenNext && Date.now() - state.seenNext < 60_000) markErrorsSeen(true);
         state.seenNext = 0;
         if (state.active?.id === 'board' && !sheet.hidden) openSheet('board');
+        if (state.active?.id === 'admin' && !sheet.hidden) openAdmin();
+        renderChip();
         render();
         return;
       }
@@ -278,6 +417,8 @@
         opts.showWindow?.(f.windowId);
         if (state.active?.id !== f.panel) return;
         state.active.windowId = f.windowId;
+        // The answer opened in its own window: the card steps aside.
+        if (f.panel === 'admin') sheet.hidden = true;
         if (f.panel === 'jeeves') { note.textContent = ideas(state.frame.jeeves?.undecided ?? 0); note.hidden = false; }
         render();
       }
@@ -297,8 +438,9 @@
     function setCovered(how) {
       if (state.covered === how) return;
       state.covered = how;
-      // The Board sheet belongs to the conversation: anything covering it closes it.
-      if (how !== 'none' && state.active?.id === 'board') { close(true); return; }
+      // The Board and admin sheets belong to the conversation: anything covering them closes them
+      // (but not the admin answer's own window, which is what covers it).
+      if (how !== 'none' && SHEETS.includes(state.active?.id) && !state.active.windowId) { close(true); return; }
       render();
     }
 
@@ -312,16 +454,20 @@
         b.classList.toggle('on', sel);
         b.setAttribute('aria-pressed', String(sel));
         b.hidden = state.covered === 'panel' && !sel;
-        const n = entry.badge ? Math.max(0, Number(entry.badge(state.frame, ctx)) || 0) : 0;
-        badge.hidden = n === 0;
-        badge.textContent = n > 99 ? '99+' : String(n);
-        b.setAttribute('aria-label', n > 0 ? `${entry.name} (${n} new)` : entry.name);
+        const raw = entry.badge ? entry.badge(state.frame, ctx) : 0;
+        const mark = typeof raw === 'string' ? raw : '';
+        const n = mark ? 0 : Math.max(0, Number(raw) || 0);
+        badge.hidden = n === 0 && !mark;
+        badge.textContent = mark || (n > 99 ? '99+' : String(n));
+        b.setAttribute('aria-label', mark ? `${entry.name} (${mark === '!' ? 'failed' : 'answered'})` : n > 0 ? `${entry.name} (${n} new)` : entry.name);
+        if (entry.id === 'admin') b.dataset.state = state.frame.admin?.state ?? 'idle';
       }
       const visible = on && state.covered !== 'all' && !(state.covered === 'panel' && active === null);
       nav.hidden = !visible;
       if (!visible) { tip.hidden = true; }
       if (!on || state.covered === 'all') { sheet.hidden = true; note.hidden = true; }
-      else if (active === 'board' && sheet.hidden && state.covered === 'none') sheet.hidden = false;
+      else if (SHEETS.includes(active) && sheet.hidden && state.covered === 'none' && !state.active.windowId) sheet.hidden = false;
+      if (active !== 'admin') sheet.classList.remove('admin');
       if (active !== 'jeeves') note.hidden = true;
       nav.dataset.active = active ?? '';
       place();
@@ -363,7 +509,8 @@
     document.addEventListener('visibilitychange', back);
     root.addEventListener?.('blur', () => { if (state.active?.id === 'errors') state.errorsAway = true; });
     root.addEventListener?.('focus', back);
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.active?.id === 'board') close(); });
+    // Esc closes the sheet and only the sheet (the PC orb would otherwise shrink to the orb too).
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && SHEETS.includes(state.active?.id) && !sheet.hidden) { e.preventDefault(); close(); } });
     root.addEventListener?.('resize', place);
     root.visualViewport?.addEventListener('resize', place);
     if (typeof ResizeObserver !== 'undefined') {

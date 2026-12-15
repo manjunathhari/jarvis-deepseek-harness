@@ -41,6 +41,7 @@ import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, libraryRoots, registerDocumentTools } from './documents.js'
 import { dreamDir } from './memory-state.js'
 import { AdminQueueWake, wakeResultOf } from './admin-wake.js'
+import { AdminMonitor, adminStatusText, isAnswerFile } from './admin-monitor.js'
 import { PERFORMANCE_RULES, registerPerformanceTool, type ConversationNow } from './performance.js'
 import { VERIFY_RULES, prepareRoots, readVerdicts, registerVerifyTools } from './verify.js'
 import { qualityLoop, qualityLoopLine } from './quality-loop.js'
@@ -1864,20 +1865,65 @@ export function apply(ctx: Context): void {
   // wakes the DSH admin session at once, through DSH's schedule "Run now" on the task named by
   // JARVIS_ADMIN_WAKE_SCHEDULE (its target is the admin session). Off when unset or JARVIS_ADMIN_WAKE=0.
   const adminWakeTask = (process.env.JARVIS_ADMIN_WAKE_SCHEDULE ?? '').trim()
+  // The admin monitor (docs/admin-monitor.md): the run that wake started, step by step, on the
+  // apps' rail and through admin_status. Read-only; on with the wake, off with JARVIS_ADMIN_MONITOR=0.
+  let adminMonitor: AdminMonitor | undefined
+  let adminAnswersDir = ''
+  /** Set once the rail is up (further down): a new rail frame for every change of the job. */
+  let pushAdmin = (): void => {}
+  let adminEnded = (_job: import('./admin-monitor.js').AdminJob): void => {}
   if (process.env.JARVIS_ADMIN_WAKE !== '0' && adminWakeTask !== '') {
-    const queueDir = process.env.JARVIS_ADMIN_QUEUE_DIR
-      ?? join(process.env.JARVIS_DOCUMENTS_DIR ?? join(settings.dshHome, 'jarvis-documents', 'library'), 'Admin Queue')
+    const library = process.env.JARVIS_DOCUMENTS_DIR ?? join(settings.dshHome, 'jarvis-documents', 'library')
+    const queueDir = process.env.JARVIS_ADMIN_QUEUE_DIR ?? join(library, 'Admin Queue')
+    const schedule = () => (ctx as unknown as { get(name: string): unknown }).get('schedule') as
+      { run(request: { id: string }): Promise<unknown>; view(request: { id: string }): Promise<unknown> } | undefined
+    if (process.env.JARVIS_ADMIN_MONITOR !== '0') {
+      adminAnswersDir = process.env.JARVIS_ADMIN_WRITES_DIR ?? join(library, 'Admin writes')
+      const monitor = new AdminMonitor({
+        answersDir: adminAnswersDir,
+        onChange: () => pushAdmin(),
+        onEnd: job => adminEnded(job),
+        log: line => process.stdout.write(`jarvis-relay: ${line}\n`),
+      })
+      adminMonitor = monitor
+      // The worker session is the wake task's target: read from DSH (never configured twice),
+      // again every 10 minutes in case the admin retargets the task.
+      const follow = async (): Promise<void> => {
+        const s = schedule()
+        if (s === undefined) return
+        try {
+          const entry = await s.view({ id: adminWakeTask }) as { code?: unknown; target?: { kind?: unknown; sessionId?: unknown } }
+          const id = entry?.code === undefined && typeof entry?.target?.sessionId === 'string' ? entry.target.sessionId : undefined
+          monitor.setSession(id)
+        } catch (error) {
+          process.stdout.write(`jarvis-relay: admin-monitor: could not read the wake task (${errorText(error)})\n`)
+        }
+      }
+      void follow()
+      const followTimer = setInterval(() => void follow(), 10 * 60_000)
+      followTimer.unref()
+      const firstTimer = setTimeout(() => void follow(), 30_000)
+      firstTimer.unref()
+      // Every session's events reach this listener (global); only the admin worker's count.
+      ctx.on('session/event', (session: { id: unknown }, event: SessionEvent) => {
+        monitor.sessionEvent(String(session.id), event as { type: string; data?: unknown })
+      }, { global: true })
+      ctx.effect(() => () => { clearInterval(followTimer); clearTimeout(firstTimer); monitor.stop() })
+    }
     const adminWake = new AdminQueueWake({
       queueDir,
       stateFile: join(settings.dshHome, 'jarvis-admin-wake.json'),
       log: line => process.stdout.write(`jarvis-relay: ${line}\n`),
+      onWake: (result, files) => {
+        if (result === 'admitted') adminMonitor?.woke(files)
+        else if (result === 'pending') adminMonitor?.held(files)
+      },
       async wake() {
-        const schedule = (ctx as unknown as { get(name: string): unknown }).get('schedule') as
-          { run(request: { id: string }): Promise<unknown> } | undefined
+        const s = schedule()
         // Not up yet (the relay can start before DSH's schedule service): try again shortly.
-        if (schedule === undefined) return 'pending'
+        if (s === undefined) return 'pending'
         try {
-          return wakeResultOf(await schedule.run({ id: adminWakeTask }))
+          return wakeResultOf(await s.run({ id: adminWakeTask }))
         } catch (error) {
           process.stdout.write(`jarvis-relay: admin-wake: schedule run failed (${errorText(error)})\n`)
           return 'failed'
@@ -1885,12 +1931,33 @@ export function apply(ctx: Context): void {
       },
     })
     void adminWake.start().then(
-      () => process.stdout.write(`jarvis-relay: admin wake on (${queueDir} -> schedule ${adminWakeTask})\n`),
+      () => process.stdout.write(`jarvis-relay: admin wake on (${queueDir} -> schedule ${adminWakeTask})${adminMonitor ? ', monitor on' : ''}\n`),
       error => process.stdout.write(`jarvis-relay: admin wake did not start (${errorText(error)})\n`),
     )
     ctx.effect(() => () => adminWake.stop())
   } else {
     process.stdout.write('jarvis-relay: admin wake off\n')
+  }
+  if (adminMonitor !== undefined) {
+    const monitor = adminMonitor
+    const zone = () => jeeves?.settings.zone() ?? process.env.JARVIS_TIMEZONE?.trim() ?? 'Asia/Kolkata'
+    const timeOf = (ms: number) => {
+      try { return new Intl.DateTimeFormat('en-GB', { timeZone: zone(), hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(ms) } catch { return new Date(ms).toISOString().slice(11, 19) }
+    }
+    ctx.tools.register(defineTool({
+      name: 'admin_status',
+      description: 'What the DSH admin is doing with the requests you filed in Admin Queue: woken (when), working (how long, how many tool calls, the last one), answered (the answer file in Admin writes) or failed (why), and how many approved requests wait. '
+        + 'Use it when the user asks whether the admin is on it or done, or before you tell the user an admin request is finished. Read-only; it never wakes or interrupts the admin.',
+      parameters: {},
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true } } },
+        render: (_a: unknown, v: { message: string }) => [{ type: 'text' as const, text: v.message }],
+      },
+      async execute(_args, exec) {
+        if (!ownsAgent(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
+        return { ok: true, message: adminStatusText(monitor.status(), Date.now(), timeOf) }
+      },
+    }))
   }
 
   // verify (docs/verify.md): Dan checks a claim against his own folders or a public page, and
@@ -2320,6 +2387,7 @@ export function apply(ctx: Context): void {
     errors: () => errorsPanelAddress(),
     errorClasses: () => errorBook?.newClassKeys() ?? [],
     jeeves: () => jeeves?.rail(),
+    admin: () => adminMonitor === undefined ? undefined : { job: adminMonitor.job, waiting: adminMonitor.waiting },
   }
   let lastRail = ''
   /** The rail's addresses and badges: to one device as it connects, or to all when they change. */
@@ -2337,12 +2405,52 @@ export function apply(ctx: Context): void {
     timer.unref()
     ctx.effect(() => () => clearInterval(timer))
   }
+  // ── the admin monitor on the rail (docs/admin-monitor.md) ────────────────
+  // Every change of the job goes out at once (the 20 s rail timer only catches up).
+  pushAdmin = () => sendRail()
+  adminEnded = (job) => {
+    // One quiet line in the chat, no model turn; a failure also buzzes the phone.
+    const target = deskTarget()
+    const line = job.state === 'answered'
+      ? `Admin answered: ${job.answer ?? 'a file in Admin writes'}`
+      : `Admin run failed: ${job.reason ?? 'no reason given'}`
+    if (target !== undefined) lineTo(target.device, line)
+    if (job.state === 'failed') {
+      notifications.post({ kind: 'admin', key: `admin:${job.id}:failed`, title: 'Admin run failed', lines: [`${job.title}: ${job.reason ?? 'no reason given'}`] })
+      flushNotifications()
+    }
+  }
+  /** The answer artefact per job (a second tap shows the same one). */
+  const adminAnswerArtifacts = new Map<string, string>()
+  async function openAdminAnswer(client: Client): Promise<{ windowId?: string; message?: string }> {
+    const job = adminMonitor?.job
+    if (job?.answer === undefined) return { message: 'The admin has not written an answer yet.' }
+    if (!isAnswerFile(job.answer) || job.answer.includes('/') || job.answer.includes('\\')) return { message: "That answer file can't be opened." }
+    const key = `${job.id}:${job.answer}`
+    let artifactId = adminAnswerArtifacts.get(key)
+    if (artifactId === undefined || artifacts.get(artifactId) === undefined) {
+      let text: string
+      try {
+        text = readFileSync(join(adminAnswersDir, job.answer), 'utf8')
+      } catch {
+        return { message: `${job.answer} is not in Admin writes any more.` }
+      }
+      if (text.length > MAX_FILE_ARTIFACT_CHARS) return { message: `${job.answer} is too big to show here.` }
+      const md = /\.(md|markdown|txt)$/i.test(job.answer) ? text : `\`\`\`\n${text}\n\`\`\``
+      artifactId = artifacts.create('markdown', job.answer.slice(0, 120), md).artifactId
+      adminAnswerArtifacts.set(key, artifactId)
+      if (adminAnswerArtifacts.size > 20) adminAnswerArtifacts.delete(adminAnswerArtifacts.keys().next().value!)
+    }
+    const windowId = await showOnDevice(client, artifactId)
+    return windowId === undefined ? { message: "The admin's answer could not be opened." } : { windowId }
+  }
   async function onRailOpen(client: Client, panel: RailOpenPanel): Promise<void> {
     const answer = await railOpen(panel, {
       // The room opens on the device that tapped; only this one window.open is sent there.
       openRoom: () => roomOps.show(client.phone ? 'phone' : 'pc', undefined, { to: asTarget(client) }),
       showArtifact: id => showOnDevice(client, id),
       jeeves: () => jeeves?.rail(),
+      ...(adminMonitor === undefined ? {} : { adminAnswer: () => openAdminAnswer(client) }),
     })
     ctx.logger.info(`jarvis-relay: ${client.device} opened ${panel} from the rail${answer.ok ? '' : ` (failed: ${answer.message ?? ''})`}`)
     sendTo(client, answer)

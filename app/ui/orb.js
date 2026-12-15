@@ -340,6 +340,8 @@ window.danTray = tray;
 const rail = window.DanRail.create({
   host: app, invoke, gutter: $('chat'), edge: $('chat'), top: $('chat-head'), bottom: $('chat-box'),
   settingsBox: $('rail-shown'), focusAgain: true,
+  // The admin monitor's chip goes under the orb's status line.
+  chipAfter: () => $('status')?.parentElement,
   toast: (t) => note(t, true),
   copy: (t) => navigator.clipboard.writeText(t).then(() => note('Address copied'), () => note('Copy did not work: select the address instead', true)),
   // Morning Room and Jeeves open in their own windows: selected while the window is open.
