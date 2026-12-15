@@ -4387,8 +4387,11 @@ export function apply(ctx: Context): void {
         }
         dropPcWaiters(ws, 'the PC disconnected')
         dropPhoneWaiters(ws, 'the phone disconnected')
-        if (phoneDevice === device) { phoneHands?.detach('the phone disconnected'); phoneDevice = undefined }
-        if (pcDevice === device) { pcHands?.detach('the PC disconnected'); pcDevice = undefined }
+        // Only when no newer link of the same device is open: a phone that reconnects quickly
+        // sends phone.control on before this old link's close arrives.
+        const stillThere = [...clients.values()].some(c => c.ws !== ws && isOpen(c) && c.device === device)
+        if (phoneDevice === device && !stillThere) { phoneHands?.detach('the phone disconnected'); phoneDevice = undefined }
+        if (pcDevice === device && !stillThere) { pcHands?.detach('the PC disconnected'); pcDevice = undefined }
         ctx.logger.info(`jarvis-relay: ${device} disconnected`)
       }
     })

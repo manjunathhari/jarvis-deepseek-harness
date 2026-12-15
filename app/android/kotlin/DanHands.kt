@@ -159,7 +159,7 @@ class DanHands : AccessibilityService() {
             }
         }
 
-        private fun normal(s: String) = s.lowercase().replace(Regex("\\s+"), " ")
+        private fun normal(s: String) = s.trim().lowercase().replace(Regex("\\s+"), " ")
 
         /** The checks every look and open start with, or the refusal code. */
         private fun refusal(ctx: Context): String? {
@@ -175,6 +175,7 @@ class DanHands : AccessibilityService() {
             val tool = req.optString("tool")
             val app = req.optString("app", "").trim()
             if (tool == "apps") {
+                refusal(ctx)?.let { answer(fail(it)); return }
                 val list = folder(ctx).joinToString(",") { pkg ->
                     val name = label(ctx, pkg)
                     "{\"name\":${DanHandsRules.quote(name ?: pkg)},\"pkg\":${DanHandsRules.quote(pkg)},\"installed\":${name != null}}"

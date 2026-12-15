@@ -11,6 +11,8 @@ use crate::send_frame;
 
 /// Longest answer text (the gate allows 60 KB inside the 64 KB frame).
 const MAX_TEXT: usize = 60 * 1024;
+/// Largest frame the gate takes, less a little room.
+const MAX_FRAME: usize = 63 * 1024;
 
 fn request_id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -26,7 +28,12 @@ pub(crate) fn result_frame(request_id: &str, ok: bool, text: Option<String>, err
         if text.len() > MAX_TEXT {
             return Err("answer too long".into());
         }
-        Ok(json!({ "v": 1, "type": "phone.result", "requestId": request_id, "ok": true, "text": text }))
+        let frame = json!({ "v": 1, "type": "phone.result", "requestId": request_id, "ok": true, "text": text });
+        // The gate takes frames up to 64 KB, counted after the text's own escaping.
+        if frame.to_string().len() > MAX_FRAME {
+            return Ok(json!({ "v": 1, "type": "phone.result", "requestId": request_id, "ok": false, "error": "TOO_BIG" }));
+        }
+        Ok(frame)
     } else {
         let error: String = error.filter(|e| !e.is_empty()).unwrap_or_else(|| "BAD_CALL".into()).chars().take(200).collect();
         Ok(json!({ "v": 1, "type": "phone.result", "requestId": request_id, "ok": false, "error": error }))
@@ -73,6 +80,9 @@ mod tests {
         assert_eq!(result_frame("r-1", false, None, None).unwrap()["error"], "BAD_CALL");
         assert!(result_frame("bad id!", true, None, None).is_err());
         assert!(result_frame("r", true, Some("x".repeat(MAX_TEXT + 1)), None).is_err());
+        // Under 60 KB of text but over the gate's frame once its quotes are escaped again.
+        let quoted = "\"".repeat(40 * 1024);
+        assert_eq!(result_frame("r", true, Some(quoted), None).unwrap()["error"], "TOO_BIG");
     }
 
     #[test]

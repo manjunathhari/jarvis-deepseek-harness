@@ -461,7 +461,7 @@ export function parseClientFrame(raw: string): ClientFrame {
     case 'phone.control': {
       if (typeof f.on !== 'boolean') throw new Error('invalid phone.control')
       if (!f.on) return { v: 1, type: 'phone.control', on: false, ...(typeof f.reason === 'string' ? { reason: f.reason.slice(0, 200) } : {}) }
-      if (!Array.isArray(f.apps) || f.apps.length > 40 || !f.apps.every(a => typeof a === 'string' && a.trim() !== '' && a.length <= 60)) throw new Error('invalid phone.control')
+      if (!Array.isArray(f.apps) || f.apps.length > 40 || !f.apps.every(a => typeof a === 'string' && a.trim() !== '' && [...a].length <= 60)) throw new Error('invalid phone.control')
       return { v: 1, type: 'phone.control', on: true, apps: (f.apps as string[]).map(a => a.trim()) }
     }
     case 'phone.result': {
