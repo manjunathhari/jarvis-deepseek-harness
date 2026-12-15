@@ -39,6 +39,7 @@ interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?
 import { registerWindowTools, type DeskAnswer, type DeviceTarget, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, registerDocumentTools } from './documents.js'
+import { AdminQueueWake, wakeResultOf } from './admin-wake.js'
 import { PERFORMANCE_RULES, registerPerformanceTool, type ConversationNow } from './performance.js'
 import { VERIFY_RULES, prepareRoots, readVerdicts, registerVerifyTools } from './verify.js'
 import { qualityLoop, qualityLoopLine } from './quality-loop.js'
@@ -1789,6 +1790,39 @@ export function apply(ctx: Context): void {
     process.stdout.write(`jarvis-relay: documents on (${library.dir})\n`)
   } else {
     process.stdout.write('jarvis-relay: documents off\n')
+  }
+
+  // Admin Queue wake (docs/admin-wake.md): a newly approved request in the library's Admin Queue
+  // wakes the DSH admin session at once, through DSH's schedule "Run now" on the task named by
+  // JARVIS_ADMIN_WAKE_SCHEDULE (its target is the admin session). Off when unset or JARVIS_ADMIN_WAKE=0.
+  const adminWakeTask = (process.env.JARVIS_ADMIN_WAKE_SCHEDULE ?? '').trim()
+  if (process.env.JARVIS_ADMIN_WAKE !== '0' && adminWakeTask !== '') {
+    const queueDir = process.env.JARVIS_ADMIN_QUEUE_DIR
+      ?? join(process.env.JARVIS_DOCUMENTS_DIR ?? join(settings.dshHome, 'jarvis-documents', 'library'), 'Admin Queue')
+    const adminWake = new AdminQueueWake({
+      queueDir,
+      stateFile: join(settings.dshHome, 'jarvis-admin-wake.json'),
+      log: line => process.stdout.write(`jarvis-relay: ${line}\n`),
+      async wake() {
+        const schedule = (ctx as unknown as { get(name: string): unknown }).get('schedule') as
+          { run(request: { id: string }): Promise<unknown> } | undefined
+        // Not up yet (the relay can start before DSH's schedule service): try again shortly.
+        if (schedule === undefined) return 'pending'
+        try {
+          return wakeResultOf(await schedule.run({ id: adminWakeTask }))
+        } catch (error) {
+          process.stdout.write(`jarvis-relay: admin-wake: schedule run failed (${errorText(error)})\n`)
+          return 'failed'
+        }
+      },
+    })
+    void adminWake.start().then(
+      () => process.stdout.write(`jarvis-relay: admin wake on (${queueDir} -> schedule ${adminWakeTask})\n`),
+      error => process.stdout.write(`jarvis-relay: admin wake did not start (${errorText(error)})\n`),
+    )
+    ctx.effect(() => () => adminWake.stop())
+  } else {
+    process.stdout.write('jarvis-relay: admin wake off\n')
   }
 
   // verify (docs/verify.md): Dan checks a claim against his own folders or a public page, and

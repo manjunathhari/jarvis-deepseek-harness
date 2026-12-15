@@ -119,6 +119,8 @@ services:
       JARVIS_CONTEXT_RESET_TOKENS: ${JARVIS_CONTEXT_RESET_TOKENS:-400000}
       # Date relation tags on the dates todo/reminder/mission_status/recall return (docs/date-tags.md); 0 turns them off.
       JARVIS_DATE_TAGS: ${JARVIS_DATE_TAGS:-1}
+      # Admin Queue wake (docs/admin-wake.md): id of the paused DSH schedule task to run when a request is approved.
+      JARVIS_ADMIN_WAKE_SCHEDULE: ${JARVIS_ADMIN_WAKE_SCHEDULE:-}
       # PubMed Ai, the user's evidence researcher (docs/evidence.md). Off until the token is set.
       JARVIS_EVIDENCE_TOKEN: ${JARVIS_EVIDENCE_TOKEN:-}
       JARVIS_EVIDENCE_GEMINI_KEY: ${JARVIS_EVIDENCE_GEMINI_KEY:-}
