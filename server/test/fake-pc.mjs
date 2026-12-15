@@ -2534,6 +2534,85 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     return `${found.artifacts.length} artefact(s), ${found.conversations.length} conversation(s), ${found.lines.length} line(s)`
   })
 
+  // Titles, topics, pins and the Archive (docs/conversations.md#titles-topics-pins-and-the-archive).
+  await check('tray topics: a topic, a pin, the Archive and a star go through the gate and come back in the tray', async () => {
+    const p = makeClient(await connect(process.env.JARVIS_PHONE_TOKEN))
+    await p.next(x => x.type === 'ready')
+    p.drain()
+    p.send({ type: 'tray.do', action: 'get' })
+    let t = await p.next(x => x.type === 'tray', 5_000)
+    assert.deepEqual(t.topics, ['Work', 'Health', 'Projects', 'Home', 'Research', 'People'], 'the starting topics')
+    assert.ok(Array.isArray(t.pinned) && typeof t.archivedCount === 'number')
+    const every = [...t.pinned, ...t.conversations]
+    const c = every.find(x => x.title === 'Calculator work') ?? every[0]
+    assert.ok(c, 'an earlier conversation to work with')
+    const rowOf = (tr) => [...tr.pinned, ...tr.conversations].find(x => x.id === c.id)
+    // A topic of the user's own.
+    p.drain()
+    p.send({ type: 'tray.do', action: 'topic', conversationId: c.id, topic: 'research' })
+    t = await p.next(x => x.type === 'tray' && rowOf(x)?.topic === 'Research', 5_000)
+    // Pinned on top, then back.
+    p.drain()
+    p.send({ type: 'tray.do', action: 'pin', conversationId: c.id })
+    t = await p.next(x => x.type === 'tray' && x.pinned.some(r => r.id === c.id && r.pinned), 5_000)
+    assert.ok(!t.conversations.some(r => r.id === c.id), 'not listed twice')
+    p.drain()
+    p.send({ type: 'tray.do', action: 'unpin', conversationId: c.id })
+    await p.next(x => x.type === 'tray' && x.conversations.some(r => r.id === c.id), 5_000)
+    // The Archive: by hand, listed on request, and out again.
+    p.drain()
+    p.send({ type: 'tray.do', action: 'archive', conversationId: c.id })
+    t = await p.next(x => x.type === 'tray' && !rowOf(x), 5_000)
+    assert.ok(t.archivedCount >= 1)
+    p.drain()
+    p.send({ type: 'tray.do', action: 'archived' })
+    const arch = await p.next(x => x.type === 'tray.archived', 5_000)
+    assert.ok(arch.conversations.some(r => r.id === c.id && r.archived && r.topic === 'Research'), 'in the Archive, topic kept')
+    p.drain()
+    p.send({ type: 'tray.do', action: 'unarchive', conversationId: c.id })
+    await p.next(x => x.type === 'tray' && rowOf(x) && !rowOf(x).archived, 5_000)
+    // A star: the starred artefact heads the Artefacts tab.
+    p.drain()
+    p.send({ type: 'tray.do', action: 'search', query: '', kind: 'app' })
+    const apps = await p.next(x => x.type === 'tray.found', 5_000)
+    const last = apps.artifacts.at(-1)
+    assert.ok(last, 'an app artefact')
+    p.drain()
+    p.send({ type: 'tray.do', action: 'star', artifactId: last.artifactId })
+    await p.next(x => x.type === 'tray', 5_000)
+    p.drain()
+    p.send({ type: 'tray.do', action: 'search', query: '', kind: 'app' })
+    const starred = await p.next(x => x.type === 'tray.found', 5_000)
+    assert.equal(starred.artifacts[0].artifactId, last.artifactId)
+    assert.equal(starred.artifacts[0].starred, true)
+    p.drain()
+    p.send({ type: 'tray.do', action: 'unstar', artifactId: last.artifactId })
+    await p.next(x => x.type === 'tray', 5_000)
+    // The topic list: renamed in place, then back; the conversation follows the rename.
+    const renamed = ['Work', 'Health', 'Projects', 'Home', 'Reading', 'People']
+    p.drain()
+    p.send({ type: 'tray.do', action: 'topics', topics: renamed })
+    t = await p.next(x => x.type === 'tray' && x.topics?.includes('Reading'), 5_000)
+    assert.equal(rowOf(t).topic, 'Reading')
+    p.drain()
+    p.send({ type: 'tray.do', action: 'topics', topics: ['Work', 'Health', 'Projects', 'Home', 'Research', 'People'] })
+    t = await p.next(x => x.type === 'tray' && x.topics?.includes('Research'), 5_000)
+    p.drain()
+    p.send({ type: 'tray.do', action: 'topic', conversationId: c.id, topic: '' })
+    await p.next(x => x.type === 'tray' && rowOf(x) && !rowOf(x).topic, 5_000)
+    // The gate refuses a bad topic, a too-long list, and a pin with no conversation.
+    p.drain()
+    p.send({ type: 'tray.do', action: 'topic', conversationId: c.id, topic: 'a\u0007b' })
+    assert.match((await p.next(x => x.type === 'error', 5_000)).message, /topic/)
+    p.drain()
+    p.send({ type: 'tray.do', action: 'topics', topics: Array.from({ length: 13 }, (_, i) => `T${i}`) })
+    assert.match((await p.next(x => x.type === 'error', 5_000)).message, /topics/)
+    p.drain()
+    p.send({ type: 'tray.do', action: 'pin' })
+    assert.match((await p.next(x => x.type === 'error', 5_000)).message, /missing its id/)
+    return `topic, pin, archive and star on "${c.title}"`
+  })
+
   // The quick-access rail (docs/quick-rail.md): addresses and badges on connect; a tap opens what
   // exists on the device that tapped (not the PC); the board and the Errors panel are never asked of the server.
   await check('rail: the frame arrives on connect; Morning Room opens on the tapping phone only; Jeeves answers; board is refused', async () => {

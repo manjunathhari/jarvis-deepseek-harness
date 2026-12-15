@@ -123,6 +123,7 @@ import { WEEK_DAY, weekLines } from './quality-week.js'
 import { registerHistoryTools } from './history.js'
 import { TrayIndex, find as trayFind, plainText, type TrayFound } from './tray-search.js'
 import { registerTraySearchTool } from './tray-search-tool.js'
+import { namerFromEnv } from './tray-namer.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 import { LIST_OPEN_LINE, Listing, NOTED_MARK, VOICE_TURN_RULES, finishNow, readBackRequest } from './listing.js'
 import { railFrame, railOpen, type RailOpenPanel } from './rail.js'
@@ -787,7 +788,7 @@ export function apply(ctx: Context): void {
       if (s === undefined) continue
       yield {
         artifactId: id, title: s.title, type: s.type, kind: trayKindOf(s.type, s.source), version: s.versions[s.versions.length - 1] ?? 1,
-        updated: s.updated, conversationId: l.c, ...(l.d === undefined ? {} : { deletedAt: l.d }),
+        updated: s.updated, conversationId: l.c, ...(l.d === undefined ? {} : { deletedAt: l.d }), ...(l.s === undefined ? {} : { starred: true as const }),
       }
     }
   }
@@ -796,7 +797,7 @@ export function apply(ctx: Context): void {
     if (trayIndex === undefined || !trayIndex.ready) return undefined
     const counts = new Map<string, number>()
     for (const it of trayItems()) if (it.deletedAt === undefined) counts.set(it.conversationId, (counts.get(it.conversationId) ?? 0) + 1)
-    return trayFind({ index: trayIndex, conversations: () => conversations.all(), currentId: () => conversations.currentId, items: trayItems, count: id => counts.get(id) ?? 0 }, query, kind)
+    return trayFind({ index: trayIndex, conversations: () => conversations.all(), currentId: () => conversations.currentId, items: trayItems, count: id => counts.get(id) ?? 0, archived: c => conversations.isArchived(c) }, query, kind)
   }
   if (trayIndex !== undefined && !trayIndex.ready) {
     // Built once from the files (a new index, or a new layout), a little after start.
@@ -2400,7 +2401,66 @@ export function apply(ctx: Context): void {
         else ctx.logger.info(`jarvis-relay: ${client.device} set the quiet gap to ${frame.hours} h`)
         broadcast(trayFrame())
         return
+      case 'pin':
+      case 'unpin':
+        if (!conversations.setPinned(frame.conversationId!, frame.action === 'pin')) reply('That conversation is no longer here.')
+        broadcast(trayFrame())
+        return
+      case 'archive':
+      case 'unarchive':
+        if (!conversations.setArchived(frame.conversationId!, frame.action === 'archive')) reply('That conversation is no longer here.')
+        broadcast(trayFrame())
+        return
+      case 'archived':
+        sendTo(client, { v: 1, type: 'tray.archived', conversations: conversations.archivedList(id => isNoteId(id) ? notes.summary(id) : artifacts.summary(id)) })
+        return
+      case 'topic':
+        if (!conversations.setTopic(frame.conversationId!, frame.topic)) reply('That topic is not on your list, or the conversation is gone.')
+        broadcast(trayFrame())
+        return
+      case 'topics':
+        if (!conversations.setTopics(frame.topics)) reply('The topic list needs at least one name.')
+        else ctx.logger.info(`jarvis-relay: ${client.device} set the topics to ${conversations.topics.join(', ')}`)
+        broadcast(trayFrame())
+        return
+      case 'star':
+      case 'unstar':
+        if (!conversations.setStarred(frame.artifactId!, frame.action === 'star')) reply('That artefact is not in any conversation.')
+        broadcast(trayFrame())
+        return
     }
+  }
+
+  /**
+   * Dan suggests a title and topic for one conversation a minute (tray-namer.ts): the newest
+   * one the user started that is no longer current (or has gone quiet) and has none yet.
+   */
+  const namer = namerFromEnv(process.env)
+  let naming = false
+  async function suggestOne(): Promise<void> {
+    if (namer === undefined || naming) return
+    const c = conversations.nextToSuggest()
+    if (!c) return
+    naming = true
+    try {
+      const made = conversations.artifactsOf(c.id).map(id => (isNoteId(id) ? notes.summary(id) : artifacts.summary(id))?.title).filter((t): t is string => t !== undefined)
+      let s
+      try { s = await namer.suggest(conversations.linesOf(c.id), made, conversations.topics) } catch (e) { ctx.logger.warn(`jarvis-relay: title suggestion for ${c.id}: ${errorText(e)}`) }
+      const before = c.title
+      const m = conversations.applySuggestion(c.id, s)
+      if (s !== undefined && m) {
+        ctx.logger.info(`jarvis-relay: Dan filed "${before}" as "${m.title}"${m.topic ? ` (${m.topic})` : ''}`)
+        trayChanged()
+      }
+    } finally {
+      naming = false
+    }
+  }
+  if (namer !== undefined) {
+    ctx.logger.info(`jarvis-relay: tray titles and topics by ${namer.model}`)
+    const timer = setInterval(() => { void suggestOne() }, 60_000)
+    timer.unref()
+    ctx.effect(() => () => clearInterval(timer))
   }
 
   /**

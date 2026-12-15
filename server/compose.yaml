@@ -117,6 +117,8 @@ services:
       JARVIS_DAN_COMPACTION: ${JARVIS_DAN_COMPACTION:-1}
       # Fresh conversation past this many tokens (docs/context-budget.md); 0 turns the reset off.
       JARVIS_CONTEXT_RESET_TOKENS: ${JARVIS_CONTEXT_RESET_TOKENS:-400000}
+      # Dan's title + topic for a quiet conversation, one DeepSeek Flash call each (docs/conversations.md); 0 turns it off.
+      JARVIS_TRAY_NAMER: ${JARVIS_TRAY_NAMER:-1}
       # Date relation tags on the dates todo/reminder/mission_status/recall return (docs/date-tags.md); 0 turns them off.
       JARVIS_DATE_TAGS: ${JARVIS_DATE_TAGS:-1}
       # Admin Queue wake (docs/admin-wake.md): id of the paused DSH schedule task to run when a request is approved.

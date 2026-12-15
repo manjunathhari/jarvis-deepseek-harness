@@ -34,7 +34,7 @@ export type ClientFrame =
   /** The chat lines after `afterSeq` (or the newest `limit`), and what is waiting for the user. */
   | { v: 1; type: 'history.get'; afterSeq?: number; limit?: number; conversationId?: string }
   /** The artefact tray (docs/conversations.md): only the user's taps send these. */
-  | { v: 1; type: 'tray.do'; action: TrayAction; conversationId?: string; artifactId?: string; title?: string; query?: string; kind?: TrayKind; month?: string; hours?: number }
+  | { v: 1; type: 'tray.do'; action: TrayAction; conversationId?: string; artifactId?: string; title?: string; query?: string; kind?: TrayKind; month?: string; hours?: number; topic?: string; topics?: string[] }
   /** The quick-access rail (docs/quick-rail.md): the user tapped Morning Room or Jeeves. */
   | { v: 1; type: 'rail.open'; panel: RailOpenPanel }
   /** Errors the device kept (a crash, a page error, a refused link), sent when the link is up (docs/errors.md). */
@@ -47,7 +47,7 @@ export type ClientFrame =
   | ({ v: 1; type: 'voice.state' } & ListenReport)
   | RoomEventFrame
 
-export const TRAY_ACTIONS = ['get', 'new', 'open', 'rename', 'delete', 'restore', 'show', 'search', 'month', 'gap'] as const
+export const TRAY_ACTIONS = ['get', 'new', 'open', 'rename', 'delete', 'restore', 'show', 'search', 'month', 'gap', 'pin', 'unpin', 'archive', 'unarchive', 'archived', 'topic', 'topics', 'star', 'unstar'] as const
 /** What the tray's search can be narrowed to. */
 export const TRAY_FIND_KINDS = ['app', 'document', 'picture', 'diagram', 'code', 'note'] as const
 export type TrayAction = typeof TRAY_ACTIONS[number]
@@ -293,6 +293,8 @@ export type ServerFrame =
   | ({ v: 1; type: 'tray.found' } & TrayFound)
   /** Answer to tray.do month: that month's earlier conversations, newest first. */
   | { v: 1; type: 'tray.month'; month: string; conversations: TrayConversation[] }
+  /** Answer to tray.do archived: the Archive's conversations, newest first. */
+  | { v: 1; type: 'tray.archived'; conversations: TrayConversation[] }
   /** A reply's action chips so far (actions.ts): sent each time one is added. */
   | { v: 1; type: 'actions'; requestId: string; actions: ActionChip[] }
   /** The quick-access rail's addresses and badges, and the answer to a rail.open (rail.ts). */
@@ -518,11 +520,19 @@ export function parseClientFrame(raw: string): ClientFrame {
     }
     case 'tray.do': {
       const bad = () => { throw new Error('invalid tray.do') }
-      for (const k of Object.keys(f)) if (!['v', 'type', 'action', 'conversationId', 'artifactId', 'title', 'query', 'kind', 'month', 'hours'].includes(k)) bad()
+      for (const k of Object.keys(f)) if (!['v', 'type', 'action', 'conversationId', 'artifactId', 'title', 'query', 'kind', 'month', 'hours', 'topic', 'topics'].includes(k)) bad()
       if (!(TRAY_ACTIONS as readonly unknown[]).includes(f.action)) bad()
       const action = f.action as TrayAction
       const conv = f.conversationId, art = f.artifactId, title = f.title
-      const query = f.query, kind = f.kind, month = f.month, hours = f.hours
+      const query = f.query, kind = f.kind, month = f.month, hours = f.hours, topic = f.topic, topics = f.topics
+      // A topic name: one line of up to 24 characters ('' clears a conversation's topic).
+      const topicOk = (t: unknown) => typeof t === 'string' && [...t].length <= 24 && !/[\u0000-\u001f\u007f]/.test(t)
+      if (topic !== undefined && !topicOk(topic)) bad()
+      if (topics !== undefined && (!Array.isArray(topics) || topics.length < 1 || topics.length > 12 || !topics.every(t => topicOk(t) && (t as string).trim() !== ''))) bad()
+      if (action === 'topic' && topic === undefined) bad()
+      if (action === 'topics' && topics === undefined) bad()
+      if (['pin', 'unpin', 'archive', 'unarchive', 'topic'].includes(action) && f.conversationId === undefined) bad()
+      if ((action === 'star' || action === 'unstar') && f.artifactId === undefined) bad()
       if (query !== undefined && (typeof query !== 'string' || query.length > 200)) bad()
       if (kind !== undefined && !(TRAY_FIND_KINDS as readonly unknown[]).includes(kind)) bad()
       if (month !== undefined && (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))) bad()
@@ -545,6 +555,8 @@ export function parseClientFrame(raw: string): ClientFrame {
         ...(kind === undefined ? {} : { kind: kind as TrayKind }),
         ...(month === undefined ? {} : { month: month as string }),
         ...(hours === undefined ? {} : { hours: hours as number }),
+        ...(topic === undefined ? {} : { topic: topic as string }),
+        ...(topics === undefined ? {} : { topics: [...topics as string[]] }),
       }
     }
     case 'rail.open': {

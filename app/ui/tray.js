@@ -7,6 +7,12 @@
 // conversations that made nothing in a "Quick chats" fold of their own. Conversations Dan's
 // announcements started (reminders, Alfred, helpers) are one row per source. Then one
 // "+ New conversation" button, and how long a quiet gap starts a new one by itself.
+// Conversations carry a topic (Dan suggests one with a title when a conversation goes quiet; the
+// user's own choice always wins): chips filter the list by topic, and the topic list is the
+// user's to edit. Pinned conversations head the list; ones untouched for 90 days (or archived by
+// hand) wait in an Archive fold at the bottom, still found by the search. Long-press (phone),
+// right-click (PC) or ⋯ on a conversation: pin, rename, topic, archive. Artefacts can be starred:
+// starred ones head the Artefacts tab.
 // A search box at the top finds artefacts (by title and the words inside), conversations and
 // lines said, in all conversations; the Artefacts tab lists every artefact by kind.
 // Three layouts (setLayout):
@@ -174,6 +180,10 @@
     const monthRows = new Map();
     let pendingLine = null;
     let searchTimer = null;
+    // Topics, pins and the Archive.
+    let topicFilter = '';
+    let topicEdit = false;
+    let archivedRows = null;
 
     const backdrop = el('div', 'tray-backdrop');
     backdrop.hidden = true;
@@ -320,14 +330,98 @@
         add('Restore', '', () => act('restore', { artifactId: item.artifactId }));
       } else {
         add('Open', '', () => openItem(item));
+        add(item.starred ? '☆ Unstar' : '★ Star', '', () => act(item.starred ? 'unstar' : 'star', { artifactId: item.artifactId }));
         add('Delete', 'del', () => act('delete', { artifactId: item.artifactId }));
         menu.append(el('div', 'hint', 'Deleted things stay findable under "Deleted by you" in this conversation.'));
       }
+      placeMenu(row);
+    }
+    function placeMenu(row) {
       drawer.append(menu);
       const r = row.getBoundingClientRect();
       const d = drawer.getBoundingClientRect();
       const top = Math.min(r.bottom - d.top + 4, d.height - menu.offsetHeight - 8);
       menu.style.top = `${Math.max(8, top)}px`;
+    }
+
+    /** A conversation's menu: pin, rename, topic, archive. */
+    function showConvMenu(c, row) {
+      closeMenu();
+      menu = el('div', 'row-menu conv-menu');
+      menu.setAttribute('role', 'menu');
+      menu.dataset.conv = c.id;
+      menu.append(el('div', 'hint', c.title));
+      const add = (label, cls, fn, box = menu) => {
+        const b = el('button', cls, label);
+        b.type = 'button';
+        b.setAttribute('role', 'menuitem');
+        b.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); fn(); });
+        box.append(b);
+        return b;
+      };
+      add(c.pinned ? 'Unpin' : '📌 Pin to the top', 'pin', () => act(c.pinned ? 'unpin' : 'pin', { conversationId: c.id }));
+      add('Rename', 'ren', () => renameRow(c));
+      menu.append(el('div', 'hint', 'Topic'));
+      const chips = el('div', 'menu-topics');
+      for (const t of tray?.topics ?? []) {
+        const b = add(t, `chip${c.topic === t ? ' on' : ''}`, () => act('topic', { conversationId: c.id, topic: t }), chips);
+        b.dataset.topic = t;
+      }
+      const none = add('None', `chip${c.topic ? '' : ' on'}`, () => act('topic', { conversationId: c.id, topic: '' }), chips);
+      none.dataset.topic = '';
+      menu.append(chips);
+      if (!c.current) {
+        add(c.archived ? 'Take out of the Archive' : '🗄 Archive', 'arch', () => act(c.archived ? 'unarchive' : 'archive', { conversationId: c.id }));
+        if (!c.archived) menu.append(el('div', 'hint', 'Archived conversations wait at the bottom of the list; the search still finds them.'));
+      }
+      placeMenu(row);
+    }
+
+    /** Rename a conversation in its row (the current one is renamed at the title instead). */
+    function renameRow(c) {
+      if (c.current || c.id === tray?.conversation.id) { rename(); return; }
+      const row = body.querySelector(`.conv-row[data-conv="${c.id}"]`);
+      const ti = row?.querySelector('.ti');
+      if (!ti) return;
+      const inp = el('input', 'conv-rename');
+      inp.maxLength = 40;
+      inp.value = c.title;
+      inp.setAttribute('aria-label', 'Conversation name');
+      ti.replaceChildren(inp);
+      inp.focus();
+      inp.select();
+      let done = false;
+      const finish = (save) => {
+        if (done) return;
+        done = true;
+        const t = inp.value.trim();
+        if (save && t && t !== c.title) { c.title = t; act('rename', { conversationId: c.id, title: t }); }
+        ti.textContent = c.title;
+      };
+      inp.addEventListener('click', (e) => e.stopPropagation());
+      inp.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+        if (e.key === 'Escape') finish(false);
+      });
+      inp.addEventListener('blur', () => finish(true));
+    }
+
+    /** Long-press (touch) or right-click opens a menu; returns whether the last press opened it. */
+    function pressMenu(row, show) {
+      let timer = null;
+      const st = { pressed: false };
+      row.addEventListener('pointerdown', (e) => {
+        st.pressed = false;
+        if (e.pointerType !== 'touch') return;
+        timer = setTimeout(() => { st.pressed = true; navigator.vibrate?.(12); show(); }, 480);
+      });
+      const cancel = () => clearTimeout(timer);
+      row.addEventListener('pointerup', cancel);
+      row.addEventListener('pointercancel', cancel);
+      row.addEventListener('pointermove', (e) => { if (Math.abs(e.movementY) > 4) cancel(); });
+      row.addEventListener('contextmenu', (e) => { e.preventDefault(); show(); });
+      return st;
     }
 
     function openItem(item) {
@@ -343,7 +437,9 @@
       const ic = el('span', 'ic', KIND_ICON[item.kind] ?? '▣');
       ic.setAttribute('aria-hidden', 'true');
       const tx = el('span', 'tx');
-      tx.append(el('div', 'ti', item.title), el('div', 'sub', item.deletedAt
+      const ati = el('div', 'ti', item.title);
+      if (item.starred) ati.prepend(el('span', 'star', '★'));
+      tx.append(ati, el('div', 'sub', item.deletedAt
         ? `${item.kind} · ${when(item.created)} · deleted ${when(item.deletedAt)}`
         : `${item.kind} · ${when(item.created)}`));
       if (item.request && item.requestId) {
@@ -368,22 +464,11 @@
         more.setAttribute('aria-label', `More for ${item.title}`);
         more.addEventListener('click', (e) => { e.stopPropagation(); showMenu(item, row); });
         row.append(more);
-        row.addEventListener('click', () => { if (!pressed) openItem(item); });
+        row.addEventListener('click', () => { if (!press.pressed) openItem(item); });
         row.addEventListener('keydown', (e) => { if (e.key === 'Enter') openItem(item); if (e.key === 'Delete') act('delete', { artifactId: item.artifactId }); });
       }
       // Long-press (phone) or right-click (PC) for the menu.
-      let timer = null;
-      let pressed = false;
-      row.addEventListener('pointerdown', (e) => {
-        pressed = false;
-        if (e.pointerType !== 'touch') return;
-        timer = setTimeout(() => { pressed = true; navigator.vibrate?.(12); showMenu(item, row); }, 480);
-      });
-      const cancel = () => clearTimeout(timer);
-      row.addEventListener('pointerup', cancel);
-      row.addEventListener('pointercancel', cancel);
-      row.addEventListener('pointermove', (e) => { if (Math.abs(e.movementY) > 4) cancel(); });
-      row.addEventListener('contextmenu', (e) => { e.preventDefault(); showMenu(item, row); });
+      const press = pressMenu(row, () => showMenu(item, row));
       return row;
     }
 
@@ -394,10 +479,20 @@
       const sub = el('div', 'sub', `${when(c.updated)} · `);
       sub.append(el('b', null, String(c.count)), document.createTextNode(c.count === 1 ? ' artefact' : ' artefacts'));
       if (c.current) sub.append(document.createTextNode(' · open now'));
+      if (c.archived) sub.append(document.createTextNode(' · archived'));
+      if (c.topic) sub.append(el('span', 'topic', c.topic));
       const ti = el('div', 'ti');
       if (fromSearch) ti.append(highlight(c.title, query)); else ti.textContent = c.title;
-      b.append(ti, sub);
-      b.addEventListener('click', () => {
+      const more = el('span', 'more', '⋯');
+      more.setAttribute('role', 'button');
+      more.setAttribute('aria-label', `More for ${c.title}`);
+      more.title = 'Pin, rename, topic, archive';
+      b.append(ti, sub, more);
+      const press = pressMenu(b, () => showConvMenu(c, b));
+      b.addEventListener('click', (e) => {
+        if (press.pressed) return;
+        if (e.target.closest?.('.more')) { e.stopPropagation(); showConvMenu(c, b); return; }
+        if (e.target.closest?.('input')) return;
         if (!persistent()) close();
         if (c.id !== tray?.conversation.id) act('open', { conversationId: c.id });
       });
@@ -428,6 +523,15 @@
       const gone = (tray?.artifacts ?? []).filter((a) => a.deletedAt);
       const sec = el('div', 'tray-sec', 'This conversation ');
       sec.append(el('span', 'n', String(live.length)));
+      if (tray) {
+        // The current conversation's topic: tap to choose one.
+        const cur = { ...tray.conversation, topic: tray.topic, current: true, count: live.length };
+        const tb = el('button', `cur-topic${tray.topic ? '' : ' none'}`, tray.topic ?? '+ topic');
+        tb.type = 'button';
+        tb.title = 'Choose this conversation\'s topic';
+        tb.addEventListener('click', (e) => { e.stopPropagation(); showConvMenu(cur, sec); });
+        sec.append(tb);
+      }
       f.append(sec);
       if (!tray) {
         f.append(el('div', 'empty-tray', 'Loading…'));
@@ -443,10 +547,21 @@
         f.append(t);
         if (showDeleted) for (const a of gone) f.append(artRow(a, false));
       }
-      const earlier = tray?.conversations ?? [];
-      const older = tray?.older ?? [];
-      if (earlier.length > 0 || older.length > 0) {
+      const byTopic = (list) => (topicFilter ? list.filter((c) => c.topic === topicFilter) : list);
+      const pinned = byTopic(tray?.pinned ?? []);
+      const earlier = byTopic(tray?.conversations ?? []);
+      // Months the server only counted can't be filtered here; the search finds those.
+      const older = topicFilter ? [] : tray?.older ?? [];
+      const archivedCount = tray?.archivedCount ?? 0;
+      const any = (tray?.pinned ?? []).length + (tray?.conversations ?? []).length + (tray?.older ?? []).length + archivedCount > 0;
+      if (any) {
         f.append(el('div', 'tray-sec gap', 'Earlier conversations'));
+        f.append(topicEdit ? topicEditor() : topicChips());
+        if (topicFilter && pinned.length + earlier.length === 0) f.append(el('div', 'empty-tray', `No ${topicFilter} conversations in the list yet. The search finds older ones.`));
+        if (pinned.length) {
+          f.append(foldRow('pinned', '📌 Pinned', pinned.length, 'pinned', true));
+          if (!openFolds.has('shut:pinned')) for (const c of pinned) f.append(convRow(c));
+        }
         for (const sr of series(earlier)) {
           const key = `s:${sr.source}`;
           f.append(foldRow(key, `🔁 ${sr.label}`, sr.rows.length, 'series'));
@@ -461,6 +576,17 @@
           } else {
             f.append(foldRow(g.key, g.label, g.count, '', true));
             if (!openFolds.has(`shut:${g.key}`)) for (const c of g.rows) f.append(convRow(c));
+          }
+        }
+        if (archivedCount > 0) {
+          f.append(foldRow('archive', '🗄 Archive', archivedCount, 'archive'));
+          if (openFolds.has('archive')) {
+            if (!archivedRows) f.append(el('div', 'fold-wait', 'Loading…'));
+            else {
+              const rows = byTopic(archivedRows);
+              if (!rows.length) f.append(el('div', 'fold-wait', topicFilter ? `No ${topicFilter} conversations here.` : 'Nothing here.'));
+              for (const c of rows) f.append(convRow(c, true));
+            }
           }
         }
       }
@@ -502,12 +628,89 @@
         else if (openFolds.has(key)) openFolds.delete(key);
         else {
           openFolds.add(key);
+          if (key === 'archive') { archivedRows = null; act('archived'); }
           const month = key.startsWith('m:') ? key.slice(2) : null;
           if (month && (tray?.older ?? []).some((o) => o.month === month) && !monthRows.has(month)) act('month', { month });
         }
         render();
       });
       return b;
+    }
+
+    /** Chips under "Earlier conversations": All, each topic, and the pencil that edits the list. */
+    function topicChips() {
+      const box = el('div', 'chips topics');
+      const chip = (label, t) => {
+        const b = el('button', `chip${topicFilter === t ? ' on' : ''}`, label);
+        b.type = 'button';
+        b.dataset.topic = t;
+        b.addEventListener('click', () => { topicFilter = topicFilter === t ? '' : t; render(); });
+        box.append(b);
+      };
+      chip('All', '');
+      for (const t of tray?.topics ?? []) chip(t, t);
+      const ed = el('button', 'chip edit', '✎');
+      ed.type = 'button';
+      ed.title = 'Edit the topics';
+      ed.setAttribute('aria-label', 'Edit the topics');
+      ed.addEventListener('click', () => { topicEdit = true; render(); });
+      box.append(ed);
+      return box;
+    }
+
+    /** The topic list, the user's to change: each change is saved as it is made. */
+    function topicEditor() {
+      const list = [...(tray?.topics ?? [])];
+      const box = el('div', 'topic-edit');
+      box.append(el('div', 'hint', 'Your topics. Dan picks one of these for each conversation; your own choice is never changed.'));
+      const save = (next) => act('topics', { topics: next });
+      list.forEach((t, i) => {
+        const line = el('div', 'te-row');
+        const inp = el('input', 'te-name');
+        inp.maxLength = 24;
+        inp.value = t;
+        inp.setAttribute('aria-label', `Rename ${t}`);
+        const commit = () => {
+          const v = inp.value.trim();
+          if (!v || v === t) { inp.value = t; return; }
+          if (list.some((o, j) => j !== i && o.toLowerCase() === v.toLowerCase())) { opts.toast?.(`${v} is already a topic`); inp.value = t; return; }
+          const next = [...list];
+          next[i] = v;
+          save(next);
+        };
+        inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } if (e.key === 'Escape') { inp.value = t; inp.blur(); } });
+        inp.addEventListener('blur', commit);
+        const rm = el('button', 'te-rm');
+        rm.type = 'button';
+        rm.textContent = '✕';
+        rm.disabled = list.length <= 1;
+        rm.setAttribute('aria-label', `Remove ${t}`);
+        rm.title = 'Remove (its conversations keep no topic)';
+        rm.addEventListener('click', () => { if (topicFilter === t) topicFilter = ''; save(list.filter((_, j) => j !== i)); });
+        line.append(inp, rm);
+        box.append(line);
+      });
+      if (list.length < 12) {
+        const addIn = el('input', 'te-add');
+        addIn.maxLength = 24;
+        addIn.placeholder = '+ Add a topic';
+        addIn.setAttribute('aria-label', 'Add a topic');
+        addIn.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          const v = addIn.value.trim();
+          if (!v) return;
+          if (list.some((o) => o.toLowerCase() === v.toLowerCase())) { opts.toast?.(`${v} is already a topic`); return; }
+          save([...list, v]);
+        });
+        box.append(addIn);
+      }
+      const done = el('button', 'te-done', 'Done');
+      done.type = 'button';
+      done.addEventListener('click', () => { topicEdit = false; render(); });
+      box.append(done);
+      return box;
     }
 
     /** How long a quiet spell starts a new conversation by itself (the server keeps the choice). */
@@ -590,12 +793,16 @@
       ic.setAttribute('aria-hidden', 'true');
       const tx = el('span', 'tx');
       const ti = el('div', 'ti');
+      if (a.starred) ti.append(el('span', 'star', '★'));
       ti.append(highlight(a.title, query));
       const where = a.conversationTitle ? ` · ${a.conversationTitle}` : '';
       tx.append(ti, el('div', 'sub', `${a.kind} · ${when(a.updated)}${where}${a.deletedAt ? ' · deleted by you' : ''}`));
       if (a.snippet) { const sn = el('div', 'snip'); sn.append(highlight(a.snippet, query)); tx.append(sn); }
       row.append(ic, tx, el('span', 'ver', `v${a.version}`));
-      row.addEventListener('click', () => openItem({ ...a, versions: a.version, created: a.updated }));
+      const item = { ...a, versions: a.version, created: a.updated };
+      // Long-press or right-click: open, star, delete (as in the conversation's own list).
+      const press = a.deletedAt ? { pressed: false } : pressMenu(row, () => showMenu(item, row));
+      row.addEventListener('click', () => { if (!press.pressed) openItem(item); });
       return row;
     }
 
@@ -647,6 +854,10 @@
         if (f.query !== query || (f.kind ?? '') !== kind) return;
         found = f;
       }
+      render();
+    }
+    function onArchived(f) {
+      archivedRows = f.conversations ?? [];
       render();
     }
     function onMonth(f) {
@@ -763,6 +974,8 @@
       // Counts and lists changed: the Artefacts tab and an open month are fetched again when shown.
       lib = null;
       monthRows.clear();
+      if (topicFilter && !(f.topics ?? []).includes(topicFilter)) topicFilter = '';
+      if (openFolds.has('archive')) { archivedRows = null; act('archived'); } else archivedRows = null;
       if (isOpen && tab === 'art' && !query) act('search', { query: '', ...(kind ? { kind } : {}) });
       for (const k of openFolds) if (k.startsWith('m:') && (f.older ?? []).some((o) => o.month === k.slice(2))) act('month', { month: k.slice(2) });
       showTitle();
@@ -810,7 +1023,7 @@
     host.addEventListener('touchstart', start, { passive: true });
     host.addEventListener('touchend', end, { passive: true });
 
-    return { onFrame, onFound, onMonth, open, close, toggle, setLayout, decorate, setActions, jumpTo, get isOpen() { return isOpen; }, get layout() { return layout; }, get side() { return side; }, get tray() { return tray; } };
+    return { onFrame, onFound, onMonth, onArchived, open, close, toggle, setLayout, decorate, setActions, jumpTo, get isOpen() { return isOpen; }, get layout() { return layout; }, get side() { return side; }, get tray() { return tray; } };
   }
 
   root.DanTray = { create, when, nest, fileByDate, series, highlight, words, KIND_ICON };
