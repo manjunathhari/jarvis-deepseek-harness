@@ -79,8 +79,9 @@ fn open_file_menu(ad: &mut Ad) -> Option<String> {
     let wins = notepad_windows(ad);
     let main = wins.first()?["id"].as_str()?.to_string();
     let file = look(ad, &main, "file").into_iter().find(|(_, n)| n["name"] == "File" && n["ref_id"].is_string())?;
-    let r = ad.call("desktop_click", json!({ "ref_id": file.1["ref_id"] }));
-    println!("click File -> {}", r.to_string().chars().take(300).collect::<String>());
+    // A collapsed menu opens with Expand (the relay's clickTool does the same).
+    let r = ad.call("desktop_expand", json!({ "ref_id": file.1["ref_id"] }));
+    println!("expand File -> {}", r.to_string().chars().take(300).collect::<String>());
     std::thread::sleep(Duration::from_secs(1));
     Some(main)
 }
@@ -109,7 +110,11 @@ fn main() {
             println!("no Notepad window or File menu");
             continue;
         };
-        println!("windows with the menu open:");
+        println!("all windows with the menu open:");
+        let all = ad.call("desktop_list_windows", json!({}));
+        for w in all["data"].as_array().cloned().unwrap_or_default() {
+            println!("  any: {} {} {:?} {}", w["id"], w["app_name"], w["title"], w["bounds"]);
+        }
         let wins = notepad_windows(&mut ad);
         let mut copies = vec![];
         for w in &wins {
