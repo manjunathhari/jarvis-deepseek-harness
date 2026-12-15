@@ -153,6 +153,17 @@ fn status(app: &AppHandle) -> Value {
     })
 }
 
+/// The Dan folder as the user chose it, for Dan's hands on the PC: a name he sets in a Save As
+/// or Open box lands there (docs/pc-control.md). None while it is not available or paused.
+pub fn dan_root(app: &AppHandle) -> Option<String> {
+    let st = state(app);
+    if st.saved.lock().unwrap().paused {
+        return None;
+    }
+    let files = st.files.lock().unwrap();
+    files.as_ref()?.root().ok().map(|r| r.chosen.display().to_string())
+}
+
 /// An approval card for a file action: remember the action, and put the PC's own
 /// description of it on the card. Other cards pass through unchanged.
 pub fn on_approval_request(app: &AppHandle, frame: &mut Value) {

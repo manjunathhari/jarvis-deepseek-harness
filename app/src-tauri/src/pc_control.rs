@@ -195,8 +195,10 @@ pub fn on_call(app: &AppHandle, frame: &Value) {
                 refuse(app, r, "agent-desktop did not answer that step in time");
             }
         }
+        let root = crate::files::dan_root(app);
         let checked = {
             let mut guard = st.guard.lock().unwrap();
+            guard.set_dan_root(root);
             let c = guard.check(tool, &args);
             if c.is_ok() {
                 guard.sent(tool);

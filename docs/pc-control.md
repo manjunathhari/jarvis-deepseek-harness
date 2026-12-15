@@ -147,6 +147,15 @@ many characters go into which field, never the text itself. Save As and Open are
 side door to the rest of the disk, which is why they always ask. Files stay with the
 Dan folder tools.
 
+**Saves and opens go to the Dan folder (a PC wall, Manj 15 Dec):** in a Save As or Open box, the
+"File name" box (an edit or combo box with that label, in the same 13 languages,
+`FILE_NAME_LABELS` in app/dan-desk and `pc-policy.ts`, checked by a test) takes only a bare
+file name: no folder, drive, `..`, wildcard or reserved name. It is set whole, never typed
+into, and the PC puts the Dan folder in front of it (`C:\Users\<you>\Dan\notes.txt`),
+whatever folder the box is showing. With the Dan folder paused or unavailable, nothing is set.
+The card says "set the file name ... it goes in the Dan folder", never the name. Clicking
+Save or Open in the box still asks.
+
 **Cards go to the PC orb only** (like file cards): never mirrored to the phone, and a
 spoken yes counts only when said at the PC. With no PC connected the card is cancelled.
 

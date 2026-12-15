@@ -25,7 +25,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
-  actionCardReason, appOfProcess, clickTool, describeOthers, describeWindow, dialogIds, findElement, isDialogSnapshot, isDialogTitle, isMenuSnapshot, isPassword,
+  actionCardReason, appOfProcess, clickTool, describeOthers, describeWindow, dialogIds, findElement, isDialogSnapshot, isDialogTitle, isFileNameBox, fileNameProblem, isMenuSnapshot, isPassword,
   parseSnapshot, parseWindows, readReply, type Found, type PcApp, type PcReply, type PcSnapshot, type PcWindow,
 } from './pc-policy.ts'
 
@@ -358,9 +358,18 @@ export class PcHands {
     if (fail !== undefined) return fail
     const f = found!
     const hidden = isPassword(f.el)
+    // A Save As or Open box's file name: a bare name only, set whole; the PC puts the Dan folder in front.
+    const fileName = isFileNameBox(f.el)
+    if (fileName) {
+      const problem = fileNameProblem(text)
+      if (problem !== undefined) return { ok: false, message: `Not set: ${problem}. Give just the file name, like "notes.txt"; the PC saves and opens files only in the Dan folder.` }
+      replace = true
+    }
     const why = actionCardReason('type', f, dialogs!)
     // The card never shows the text: it can be private, and the orb can be seen by others.
-    const what = `type ${text.length} ${hidden ? 'hidden ' : ''}character${text.length === 1 ? '' : 's'} into ${f.el.role} "${f.el.name}" in ${f.window.title}`
+    const what = fileName
+      ? `set the file name in ${f.window.title} (${text.length} character${text.length === 1 ? '' : 's'}; it goes in the Dan folder)`
+      : `type ${text.length} ${hidden ? 'hidden ' : ''}character${text.length === 1 ? '' : 's'} into ${f.el.role} "${f.el.name}" in ${f.window.title}`
     const refused = await this.cardFor(why, what, ask, signal)
     const base = { tool: 'pc_type', app: appOfProcess(f.window.process, s.apps)?.name, window: f.window.title, element: f.el.name, textLen: text.length, replace, approval: why === undefined ? 'session' : 'card' }
     if (refused !== undefined) { this.deps.audit({ ...base, outcome: 'refused' }); return refused }
@@ -377,6 +386,7 @@ export class PcHands {
       : await this.call('desktop_type', { ref_id: g.el.ref!, text }, signal)
     this.deps.audit({ ...base, how: replace || !canInsert ? 'set_value' : 'type', outcome: r.ok ? 'ok' : `failed:${r.ok ? '' : r.code}`, ms: this.deps.now() - t0 })
     if (!r.ok) return { ok: false, message: `Could not type into "${field}": ${hidden ? 'the PC refused.' : r.message}` }
+    if (fileName) return await this.after('Set the file name; the PC put the Dan folder in front of it, so the file saves or opens there.', s, signal)
     return await this.after(`${replace || !canInsert ? 'Set' : 'Typed'} ${hidden ? 'the hidden text' : `${text.length} characters`} in "${g.el.name}".`, s, signal)
   }
 

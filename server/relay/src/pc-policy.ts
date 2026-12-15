@@ -414,6 +414,37 @@ export function opensADialog(el: PcElement): boolean {
 }
 
 /**
+ * The file name box's label in a Save As or Open dialog (lower case, no colon or access key).
+ * The PC (app/dan-desk FILE_NAME_LABELS, a test checks they match) lets only a bare name in
+ * that box and puts the Dan folder in front of it, so whatever Dan saves or opens is there.
+ */
+export const FILE_NAME_LABELS: readonly string[] = [
+  'file name', 'dateiname', 'nom du fichier', 'nom de fichier', 'nombre de archivo', 'nombre del archivo',
+  'nome file', 'nome del file', 'bestandsnaam', 'nome do arquivo', 'nome do ficheiro', 'nome de arquivo',
+  'имя файла', 'nazwa pliku', 'dosya adı', '文件名', '檔案名稱', 'ファイル名', '파일 이름',
+]
+
+/** Is this a file dialog's file name box (an edit or combo box labelled "File name")? */
+export function isFileNameBox(el: PcElement): boolean {
+  if (!/^(edit|text ?field|text ?box|combo ?box)$/i.test(el.role)) return false
+  const n = el.name.trim().toLowerCase()
+    .replace(/[(（]&?[a-z0-9][)）]\s*[:：]?\s*$/, '').replace(/&/g, '').trim().replace(/[:：]$/, '').trim()
+  return FILE_NAME_LABELS.includes(n)
+}
+
+/** Why a name cannot go in a file name box (the PC checks the same), or undefined for a plain file name. */
+export function fileNameProblem(name: string): string | undefined {
+  const n = name.trim()
+  if (n === '') return 'give a file name'
+  if ([...n].length > 200) return 'that file name is longer than 200 characters'
+  if (n !== name || n.startsWith('.') || n.endsWith('.')) return 'a file name may not start or end with a space or a dot'
+  if (/[\\/:*?"<>|\u0000-\u001f]/.test(n)) return 'only a file name, no folder: it always goes in the Dan folder'
+  const stem = n.split('.')[0]!.trim().toUpperCase()
+  if (['CON', 'PRN', 'AUX', 'NUL'].includes(stem) || /^(COM|LPT)\d$/.test(stem)) return 'that name is reserved by Windows'
+  return undefined
+}
+
+/**
  * Why this action needs a fresh card even inside a session, or undefined. A menu item that only
  * opens a dialog (Save as, Open, Print...) goes without a card when it sits in an open menu popup:
  * the dialog it opens is carded itself. "Save" and the rest still card.
