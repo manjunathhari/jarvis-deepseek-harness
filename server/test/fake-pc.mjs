@@ -2647,7 +2647,15 @@ if (process.env.JARVIS_PHONE_TOKEN) {
     p.drain()
     p.send({ type: 'rail.open', panel: 'board' })
     const refused = await p.next(f => f.type === 'error', 5_000)
-    assert.match(refused.message, /morning or jeeves/)
+    assert.match(refused.message, /morning, jeeves or admin/)
+    // The admin's answer: with the Admin Queue wake off here, the monitor is off too.
+    p.drain()
+    p.send({ type: 'rail.open', panel: 'admin' })
+    const a = await p.next(f => f.type === 'rail.opened', 5_000)
+    assert.equal(a.panel, 'admin')
+    assert.equal(a.ok, false)
+    assert.match(a.message, /admin monitor is off/)
+    notes.push('admin: monitor off')
     return notes.join(', ')
   })
 }
