@@ -47,7 +47,7 @@ export interface RailSources {
   errors(): string | undefined
   errorClasses(): string[]
   jeeves(): { undecided: number; briefArtifactId?: string } | undefined
-  admin?(): { job?: AdminJob; waiting: number } | undefined
+  admin?(): { job?: AdminJob; waiting: number; kept?: number } | undefined
 }
 
 const MAX_ADDRESS = 512
@@ -66,7 +66,7 @@ export function railFrame(src: RailSources): RailFrame {
   const keys = (safe(src.errorClasses) ?? []).filter(k => typeof k === 'string' && /^[a-z0-9]{1,32}$/.test(k)).slice(0, 99)
   const j = safe(src.jeeves)
   const a = src.admin === undefined ? undefined : safe(src.admin)
-  const admin = a === undefined ? undefined : adminRail(a.job, a.waiting)
+  const admin = a === undefined ? undefined : adminRail(a.job, a.waiting, a.kept)
   return {
     v: 1, type: 'rail',
     ...(board === undefined ? {} : { board }),
@@ -83,12 +83,12 @@ export interface RailOpenHost {
   /** Show an artefact on the device that tapped; its window id, or undefined. */
   showArtifact(artifactId: string): Promise<string | undefined>
   jeeves(): { undecided: number; briefArtifactId?: string } | undefined
-  /** The admin job's answer file, shown on the device that tapped: its window id, or why not. */
-  adminAnswer?(): Promise<{ windowId?: string; message?: string }>
+  /** The admin job's answer file (or its request), the current job's or a kept one's, shown on the device that tapped: its window id, or why not. */
+  adminAnswer?(job?: string, open?: 'answer' | 'request'): Promise<{ windowId?: string; message?: string }>
 }
 
 /** What a tap on Morning Room, Jeeves or the admin's answer opens: what already exists, nothing new. */
-export async function railOpen(panel: RailOpenPanel, host: RailOpenHost): Promise<RailOpened> {
+export async function railOpen(panel: RailOpenPanel, host: RailOpenHost, pick: { job?: string; open?: 'answer' | 'request' } = {}): Promise<RailOpened> {
   const answer = (ok: boolean, extra: { windowId?: string; message?: string } = {}): RailOpened => ({ v: 1, type: 'rail.opened', panel, ok, ...extra })
   if (panel === 'morning') {
     const r = await host.openRoom()
@@ -96,7 +96,7 @@ export async function railOpen(panel: RailOpenPanel, host: RailOpenHost): Promis
   }
   if (panel === 'admin') {
     if (host.adminAnswer === undefined) return answer(false, { message: 'The admin monitor is off on this server.' })
-    const r = await host.adminAnswer()
+    const r = await host.adminAnswer(pick.job, pick.open)
     return r.windowId !== undefined ? answer(true, { windowId: r.windowId }) : answer(false, { message: (r.message ?? "The admin's answer could not be opened.").slice(0, 240) })
   }
   const j = host.jeeves()

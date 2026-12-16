@@ -5,6 +5,7 @@ import type { Where } from './place.ts'
 import type { NotifyKind } from './notifications.ts'
 import type { Tray, TrayConversation, TrayKind } from './conversations.ts'
 import type { TrayFound } from './tray-search.ts'
+import type { KeptJob } from './admin-jobs.ts'
 import { RAIL_OPEN_PANELS, type RailFrame, type RailOpened, type RailOpenPanel } from './rail.ts'
 import { parseListenReport, type ListenReport } from './voice-listen.ts'
 
@@ -36,7 +37,9 @@ export type ClientFrame =
   /** The artefact tray (docs/conversations.md): only the user's taps send these. */
   | { v: 1; type: 'tray.do'; action: TrayAction; conversationId?: string; artifactId?: string; title?: string; query?: string; kind?: TrayKind; month?: string; hours?: number; topic?: string; topics?: string[] }
   /** The quick-access rail (docs/quick-rail.md): the user tapped Morning Room or Jeeves. */
-  | { v: 1; type: 'rail.open'; panel: RailOpenPanel }
+  | { v: 1; type: 'rail.open'; panel: RailOpenPanel; job?: string; open?: 'answer' | 'request' }
+  /** The admin's past jobs for the shield's Jobs tab (docs/admin-monitor.md): a search, a filter, how many. */
+  | { v: 1; type: 'admin.jobs'; query?: string; filter?: 'answered' | 'failed' | 'week'; limit?: number }
   /** Errors the device kept (a crash, a page error, a refused link), sent when the link is up (docs/errors.md). */
   | { v: 1; type: 'errors.report'; entries: DeviceError[] }
   /** The PC app turned agent-desktop on (with its version) or off (docs/pc-control.md). */
@@ -305,6 +308,8 @@ export type ServerFrame =
   /** The quick-access rail's addresses and badges, and the answer to a rail.open (rail.ts). */
   | RailFrame
   | RailOpened
+  /** The shield's Jobs tab (docs/admin-monitor.md): kept jobs, names, times and counts only. */
+  | { v: 1; type: 'admin.jobs'; query: string; filter?: 'answered' | 'failed' | 'week'; total: number; matched: number; jobs: KeptJob[] }
   | { v: 1; type: 'window.close'; windowId: string }
   /** Dan asks the device to sleep or wake its listening (voice_listen); it answers with voice.state and the same requestId. */
   | { v: 1; type: 'voice.listen'; requestId: string; action: 'sleep' | 'wake'; minutes?: number }
@@ -582,9 +587,29 @@ export function parseClientFrame(raw: string): ClientFrame {
       }
     }
     case 'rail.open': {
-      for (const k of Object.keys(f)) if (!['v', 'type', 'panel'].includes(k)) throw new Error('invalid rail.open')
+      for (const k of Object.keys(f)) if (!['v', 'type', 'panel', 'job', 'open'].includes(k)) throw new Error('invalid rail.open')
       if (!(RAIL_OPEN_PANELS as readonly unknown[]).includes(f.panel)) throw new Error('invalid rail.open')
-      return { v: 1, type: 'rail.open', panel: f.panel as RailOpenPanel }
+      // A past job's answer or request: the admin panel only.
+      if ((f.job !== undefined || f.open !== undefined) && f.panel !== 'admin') throw new Error('invalid rail.open')
+      if (f.job !== undefined && (typeof f.job !== 'string' || !/^aj-[a-z0-9-]{1,60}$/.test(f.job))) throw new Error('invalid rail.open')
+      if (f.open !== undefined && f.open !== 'answer' && f.open !== 'request') throw new Error('invalid rail.open')
+      return {
+        v: 1, type: 'rail.open', panel: f.panel as RailOpenPanel,
+        ...(typeof f.job === 'string' ? { job: f.job } : {}),
+        ...(f.open === 'answer' || f.open === 'request' ? { open: f.open } : {}),
+      }
+    }
+    case 'admin.jobs': {
+      for (const k of Object.keys(f)) if (!['v', 'type', 'query', 'filter', 'limit'].includes(k)) throw new Error('invalid admin.jobs')
+      if (f.query !== undefined && (typeof f.query !== 'string' || f.query.length > 80 || /[\u0000-\u001f]/.test(f.query))) throw new Error('invalid admin.jobs')
+      if (f.filter !== undefined && f.filter !== 'answered' && f.filter !== 'failed' && f.filter !== 'week') throw new Error('invalid admin.jobs')
+      if (f.limit !== undefined && (!Number.isInteger(f.limit) || (f.limit as number) < 1 || (f.limit as number) > 200)) throw new Error('invalid admin.jobs')
+      return {
+        v: 1, type: 'admin.jobs',
+        ...(typeof f.query === 'string' ? { query: f.query } : {}),
+        ...(f.filter === 'answered' || f.filter === 'failed' || f.filter === 'week' ? { filter: f.filter } : {}),
+        ...(typeof f.limit === 'number' ? { limit: f.limit } : {}),
+      }
     }
     case 'errors.report':
       return { v: 1, type: 'errors.report', entries: parseErrorEntries(f.entries) }

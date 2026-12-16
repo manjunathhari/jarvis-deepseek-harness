@@ -8,8 +8,8 @@
  *   failed    the turn ended in an error, ended with no answer file, or never started
  *
  * Read-only: it listens to the worker session's events (turn/start, tool/call, turn/end) and
- * lists the Admin writes folder (names and times only). It never sends the session anything,
- * never reads a request or an answer, and keeps nothing on disk: a restart starts idle.
+ * lists the Admin writes folder (names and times only). It never sends the session anything
+ * and never reads a request or an answer. Ended jobs are kept by admin-jobs.ts (the Jobs tab).
  */
 import { watch, type FSWatcher } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
@@ -414,9 +414,11 @@ export interface AdminRail {
   reason?: string
   /** Approved requests waiting for the admin to be free. */
   waiting: number
+  /** Past jobs kept on the server (admin-jobs.ts), for the Jobs tab's count. */
+  kept?: number
 }
 
-export function adminRail(job: AdminJob | undefined, waiting: number): AdminRail | undefined {
+export function adminRail(job: AdminJob | undefined, waiting: number, kept?: number): AdminRail | undefined {
   if (job === undefined) return undefined
   return {
     id: job.id, state: job.state, title: job.title, wokenAt: job.wokenAt,
@@ -427,6 +429,7 @@ export function adminRail(job: AdminJob | undefined, waiting: number): AdminRail
     ...(job.answer === undefined ? {} : { answer: job.answer }),
     ...(job.reason === undefined ? {} : { reason: job.reason }),
     waiting: Math.min(waiting, 99),
+    ...(kept === undefined ? {} : { kept: Math.max(0, Math.min(kept, 999)) }),
   }
 }
 

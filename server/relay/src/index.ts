@@ -42,7 +42,8 @@ import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, libraryRoots, registerDocumentTools } from './documents.js'
 import { dreamDir } from './memory-state.js'
 import { AdminQueueWake, wakeResultOf } from './admin-wake.js'
-import { AdminMonitor, adminStatusText, isAnswerFile } from './admin-monitor.js'
+import { AdminMonitor, adminStatusText, isAnswerFile, type AdminJob } from './admin-monitor.js'
+import { AdminJobBook, answerHits, jobLines, type KeptJob } from './admin-jobs.js'
 import { PERFORMANCE_RULES, registerPerformanceTool, type ConversationNow } from './performance.js'
 import { VERIFY_RULES, prepareRoots, readVerdicts, registerVerifyTools } from './verify.js'
 import { qualityLoop, qualityLoopLine } from './quality-loop.js'
@@ -1926,12 +1927,16 @@ export function apply(ctx: Context): void {
   // apps' rail and through admin_status. Read-only; on with the wake, off with JARVIS_ADMIN_MONITOR=0.
   let adminMonitor: AdminMonitor | undefined
   let adminAnswersDir = ''
+  let adminQueueDir = ''
+  /** The admin's past jobs, kept on /data (admin-jobs.ts): the Jobs tab and admin_status recent. */
+  let adminJobs: AdminJobBook | undefined
   /** Set once the rail is up (further down): a new rail frame for every change of the job. */
   let pushAdmin = (): void => {}
   let adminEnded = (_job: import('./admin-monitor.js').AdminJob): void => {}
   if (process.env.JARVIS_ADMIN_WAKE !== '0' && adminWakeTask !== '') {
     const library = process.env.JARVIS_DOCUMENTS_DIR ?? join(settings.dshHome, 'jarvis-documents', 'library')
     const queueDir = process.env.JARVIS_ADMIN_QUEUE_DIR ?? join(library, 'Admin Queue')
+    adminQueueDir = queueDir
     const schedule = () => (ctx as unknown as { get(name: string): unknown }).get('schedule') as
       { run(request: { id: string }): Promise<unknown>; view(request: { id: string }): Promise<unknown> } | undefined
     if (process.env.JARVIS_ADMIN_MONITOR !== '0') {
@@ -1943,6 +1948,12 @@ export function apply(ctx: Context): void {
         log: line => process.stdout.write(`jarvis-relay: ${line}\n`),
       })
       adminMonitor = monitor
+      const book = new AdminJobBook(join(settings.dshHome, 'jarvis-admin-jobs.json'), line => process.stdout.write(`jarvis-relay: ${line}\n`))
+      adminJobs = book
+      void book.load().then(() => {
+        process.stdout.write(`jarvis-relay: admin jobs: ${book.size} kept\n`)
+        pushAdmin()
+      })
       // The worker session is the wake task's target: read from DSH (never configured twice),
       // again every 10 minutes in case the admin retargets the task.
       const follow = async (): Promise<void> => {
@@ -2001,19 +2012,35 @@ export function apply(ctx: Context): void {
     const timeOf = (ms: number) => {
       try { return new Intl.DateTimeFormat('en-GB', { timeZone: zone(), hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(ms) } catch { return new Date(ms).toISOString().slice(11, 19) }
     }
+    const dateOf = (ms: number) => {
+      try { return new Intl.DateTimeFormat('en-GB', { timeZone: zone(), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(ms) } catch { return new Date(ms).toISOString().slice(0, 16).replace('T', ' ') }
+    }
     ctx.tools.register(defineTool({
       name: 'admin_status',
       description: 'What the DSH admin is doing with the requests you filed in Admin Queue: woken (when), working (how long, how many tool calls, the last one), answered (the answer file in Admin writes) or failed (why), and how many approved requests wait. '
         + 'Use it when the user asks whether the admin is on it or done, or before you tell the user an admin request is finished. Read-only; it never wakes or interrupts the admin. '
         + 'To file or approve a request, use documents_save with folder "Admin Queue" (see the Documents rules).',
-      parameters: {},
+      parameters: {
+        recent: { type: 'boolean', description: 'true: list the admin\'s past jobs (kept across restarts), newest first, instead of the job now.' },
+        query: { type: 'string', description: 'With recent: only jobs whose title, file names or answer words contain all these words (e.g. "disk").' },
+      },
       output: {
         schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true } } },
         render: (_a: unknown, v: { message: string }) => [{ type: 'text' as const, text: v.message }],
       },
-      async execute(_args, exec) {
+      async execute(args, exec) {
         if (!ownsAgent(exec.agent)) return { ok: false, message: 'Only Dan can use this.' }
-        return { ok: true, message: adminStatusText(monitor.status(), Date.now(), timeOf) }
+        const book = adminJobs
+        if (args.recent === true || (typeof args.query === 'string' && args.query.trim() !== '')) {
+          if (book === undefined) return { ok: true, message: 'No admin jobs are kept on this server.' }
+          const query = typeof args.query === 'string' ? args.query.trim().slice(0, 80) : ''
+          const hits = await answerHits(query, book.all(), { answers: adminAnswersDir, queue: adminQueueDir })
+          return { ok: true, message: jobLines(book.list({ query, contentHits: hits, limit: 10 }), dateOf) }
+        }
+        const status = monitor.status()
+        const last = status.job === undefined ? book?.latest() : undefined
+        const before = last === undefined ? '' : ` The last kept job: "${last.title}" (${last.id}), ${last.state} ${dateOf(last.endedAt)}${last.answer ? `, answer ${last.answer} in Admin writes` : last.reason ? `: ${last.reason}` : ''}. admin_status with recent lists more.`
+        return { ok: true, message: `${adminStatusText(status, Date.now(), timeOf)}${before}` }
       },
     }))
   }
@@ -2445,7 +2472,8 @@ export function apply(ctx: Context): void {
     errors: () => errorsPanelAddress(),
     errorClasses: () => errorBook?.newClassKeys() ?? [],
     jeeves: () => jeeves?.rail(),
-    admin: () => adminMonitor === undefined ? undefined : { job: adminMonitor.job, waiting: adminMonitor.waiting },
+    // The job now; after a restart, the newest kept one, so the shield still shows how it ended.
+    admin: () => adminMonitor === undefined ? undefined : { job: adminMonitor.job ?? jobOfKept(adminJobs?.latest()), waiting: adminMonitor.waiting, ...(adminJobs === undefined ? {} : { kept: adminJobs.size }) },
   }
   let lastRail = ''
   /** The rail's addresses and badges: to one device as it connects, or to all when they change. */
@@ -2467,6 +2495,8 @@ export function apply(ctx: Context): void {
   // Every change of the job goes out at once (the 20 s rail timer only catches up).
   pushAdmin = () => sendRail()
   adminEnded = (job) => {
+    // Kept on /data at once: the Jobs tab and admin_status recent read it.
+    void adminJobs?.add(job).then(() => sendRail())
     // One quiet line in the chat, no model turn; a failure also buzzes the phone.
     const target = deskTarget()
     const line = job.state === 'answered'
@@ -2480,38 +2510,59 @@ export function apply(ctx: Context): void {
   }
   /** The answer artefact per job (a second tap shows the same one). */
   const adminAnswerArtifacts = new Map<string, string>()
-  async function openAdminAnswer(client: Client): Promise<{ windowId?: string; message?: string }> {
-    const job = adminMonitor?.job
-    if (job?.answer === undefined) return { message: 'The admin has not written an answer yet.' }
-    if (!isAnswerFile(job.answer) || job.answer.includes('/') || job.answer.includes('\\')) return { message: "That answer file can't be opened." }
-    const key = `${job.id}:${job.answer}`
+  async function openAdminAnswer(client: Client, jobId?: string, open: 'answer' | 'request' = 'answer'): Promise<{ windowId?: string; message?: string }> {
+    // The job asked for (the one now, or a kept one), else the one now, else the newest kept one.
+    const now = adminMonitor?.job
+    const kept = jobId === undefined ? undefined : adminJobs?.get(jobId)
+    const job: { id: string; answer?: string; files: string[] } | undefined = jobId !== undefined
+      ? (now?.id === jobId ? now : kept === undefined ? undefined : { id: kept.id, answer: kept.answer, files: kept.requests })
+      : now ?? (() => { const k = adminJobs?.latest(); return k === undefined ? undefined : { id: k.id, answer: k.answer, files: k.requests } })()
+    if (job === undefined) return { message: 'That admin job is not kept any more.' }
+    const file = open === 'request' ? job.files[0] : job.answer
+    if (file === undefined) return { message: open === 'request' ? 'That job has no request file name.' : 'The admin has not written an answer yet.' }
+    if (!isAnswerFile(file) || file.includes('/') || file.includes('\\')) return { message: "That file can't be opened." }
+    const dir = open === 'request' ? adminQueueDir : adminAnswersDir
+    const where = open === 'request' ? 'Admin Queue' : 'Admin writes'
+    const key = `${job.id}:${open}:${file}`
     let artifactId = adminAnswerArtifacts.get(key)
     if (artifactId === undefined || artifacts.get(artifactId) === undefined) {
       let text: string
       try {
-        text = readFileSync(join(adminAnswersDir, job.answer), 'utf8')
+        text = readFileSync(join(dir, file), 'utf8')
       } catch {
-        return { message: `${job.answer} is not in Admin writes any more.` }
+        return { message: `${file} is not in ${where} any more.` }
       }
-      if (text.length > MAX_FILE_ARTIFACT_CHARS) return { message: `${job.answer} is too big to show here.` }
-      const md = /\.(md|markdown|txt)$/i.test(job.answer) ? text : `\`\`\`\n${text}\n\`\`\``
-      artifactId = artifacts.create('markdown', job.answer.slice(0, 120), md).artifactId
+      if (text.length > MAX_FILE_ARTIFACT_CHARS) return { message: `${file} is too big to show here.` }
+      const md = /\.(md|markdown|txt)$/i.test(file) ? text : `\`\`\`\n${text}\n\`\`\``
+      artifactId = artifacts.create('markdown', file.slice(0, 120), md).artifactId
       adminAnswerArtifacts.set(key, artifactId)
       if (adminAnswerArtifacts.size > 20) adminAnswerArtifacts.delete(adminAnswerArtifacts.keys().next().value!)
     }
     const windowId = await showOnDevice(client, artifactId)
     return windowId === undefined ? { message: "The admin's answer could not be opened." } : { windowId }
   }
-  async function onRailOpen(client: Client, panel: RailOpenPanel): Promise<void> {
+  async function onRailOpen(client: Client, panel: RailOpenPanel, pick: { job?: string; open?: 'answer' | 'request' } = {}): Promise<void> {
     const answer = await railOpen(panel, {
       // The room opens on the device that tapped; only this one window.open is sent there.
       openRoom: () => roomOps.show(client.phone ? 'phone' : 'pc', undefined, { to: asTarget(client) }),
       showArtifact: id => showOnDevice(client, id),
       jeeves: () => jeeves?.rail(),
-      ...(adminMonitor === undefined ? {} : { adminAnswer: () => openAdminAnswer(client) }),
-    })
+      ...(adminMonitor === undefined ? {} : { adminAnswer: (job, open) => openAdminAnswer(client, job, open) }),
+    }, pick)
     ctx.logger.info(`jarvis-relay: ${client.device} opened ${panel} from the rail${answer.ok ? '' : ` (failed: ${answer.message ?? ''})`}`)
     sendTo(client, answer)
+  }
+  /** The shield's Jobs tab: the kept jobs, searched (titles, file names, the files' words) and filtered. */
+  async function onAdminJobs(client: Client, frame: Extract<ClientFrame, { type: 'admin.jobs' }>): Promise<void> {
+    const book = adminJobs
+    const query = (frame.query ?? '').trim()
+    if (book === undefined) {
+      sendTo(client, { v: 1, type: 'admin.jobs', query, ...(frame.filter ? { filter: frame.filter } : {}), total: 0, matched: 0, jobs: [] })
+      return
+    }
+    const hits = query === '' ? undefined : await answerHits(query, book.all(), { answers: adminAnswersDir, queue: adminQueueDir })
+    const list = book.list({ query, filter: frame.filter, limit: frame.limit ?? 6, contentHits: hits })
+    sendTo(client, { v: 1, type: 'admin.jobs', query, ...(frame.filter ? { filter: frame.filter } : {}), total: list.total, matched: list.matched, jobs: list.jobs })
   }
   async function onTray(client: Client, frame: Extract<ClientFrame, { type: 'tray.do' }>): Promise<void> {
     // Whatever changes is broadcast at once below; a change already waiting goes out with it.
@@ -4211,10 +4262,14 @@ export function apply(ctx: Context): void {
           return
         }
         case 'rail.open': {
-          void onRailOpen(client, frame.panel).catch((error) => {
+          void onRailOpen(client, frame.panel, { job: frame.job, open: frame.open }).catch((error) => {
             ctx.logger.warn(`jarvis-relay: rail ${frame.panel}: ${errorText(error)}`)
             sendTo(client, { v: 1, type: 'rail.opened', panel: frame.panel, ok: false, message: 'That did not open.' })
           })
+          return
+        }
+        case 'admin.jobs': {
+          void onAdminJobs(client, frame).catch((error) => ctx.logger.warn(`jarvis-relay: admin jobs: ${errorText(error)}`))
           return
         }
         case 'history.get': {
@@ -4425,4 +4480,15 @@ export function apply(ctx: Context): void {
     void handle?.dispose().catch(() => undefined)
     handle = undefined
   })
+}
+
+/** A kept job as the rail shows it (the shield after a restart). */
+function jobOfKept(k: KeptJob | undefined): AdminJob | undefined {
+  if (k === undefined) return undefined
+  return {
+    id: k.id, state: k.state, title: k.title, files: [...k.requests], wokenAt: k.wokenAt,
+    ...(k.startedAt === undefined ? {} : { startedAt: k.startedAt }), endedAt: k.endedAt, steps: k.steps,
+    ...(k.lastTool === undefined ? {} : { lastTool: k.lastTool }), ...(k.answer === undefined ? {} : { answer: k.answer }),
+    ...(k.reason === undefined ? {} : { reason: k.reason }),
+  }
 }

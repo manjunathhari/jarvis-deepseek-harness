@@ -531,13 +531,49 @@ fn is_rail_url(url: &str) -> bool {
 /// what already exists on this device (answered by `rail.opened`); Errors opens the Errors
 /// panel's address in the browser, the address the server last sent, never one from the page.
 /// There is no Board here: the board is only ever opened by the user, from its address.
+///
+/// The admin shield's Jobs tab (docs/admin-monitor.md) uses the same command: `job` + `open`
+/// opens a kept job's answer or request; `list` asks for the kept jobs (`admin.jobs`), with an
+/// optional search, filter and count. Names and counts come back; never a file's words.
 #[tauri::command]
-fn rail_open(app: AppHandle, panel: String) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn rail_open(
+    app: AppHandle, panel: String, job: Option<String>, open: Option<String>,
+    list: Option<bool>, query: Option<String>, filter: Option<String>, limit: Option<u64>,
+) -> Result<(), String> {
+    let unreachable = || Err("I can't reach the server right now.".to_string());
+    if list == Some(true) {
+        if panel != "admin" { return Err("not a list".into()); }
+        let mut frame = json!({ "v": 1, "type": "admin.jobs" });
+        if let Some(q) = query {
+            let q: String = q.chars().filter(|c| !c.is_control()).take(80).collect();
+            if !q.trim().is_empty() { frame["query"] = json!(q.trim()); }
+        }
+        if let Some(f) = filter {
+            if !["answered", "failed", "week"].contains(&f.as_str()) { return Err("not a filter".into()); }
+            frame["filter"] = json!(f);
+        }
+        if let Some(n) = limit { frame["limit"] = json!(n.clamp(1, 200)); }
+        return if send_frame(&app, frame) { Ok(()) } else { unreachable() };
+    }
     match panel.as_str() {
         // admin: the admin job's answer file, opened by the server as an artefact here.
         "morning" | "jeeves" | "admin" => {
-            if !send_frame(&app, json!({ "v": 1, "type": "rail.open", "panel": panel })) {
-                return Err("I can't reach the server right now.".into());
+            let mut frame = json!({ "v": 1, "type": "rail.open", "panel": panel });
+            if panel == "admin" {
+                if let Some(j) = job {
+                    if !(j.len() <= 64 && j.starts_with("aj-") && j.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+                        return Err("not an admin job".into());
+                    }
+                    frame["job"] = json!(j);
+                }
+                if let Some(o) = open {
+                    if o != "answer" && o != "request" { return Err("open must be answer or request".into()); }
+                    frame["open"] = json!(o);
+                }
+            }
+            if !send_frame(&app, frame) {
+                return unreachable();
             }
             Ok(())
         }
@@ -923,7 +959,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["phone.call", "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "actions", "voice.listen", "hold"];
+const ORB_FRAMES: &[&str] = &["phone.call", "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "admin.jobs", "actions", "voice.listen", "hold"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };

@@ -91,7 +91,7 @@ async function adminChecks(t, label, shots, opener) {
   assert.match(card, /1 more approved request waits/);
   assert.ok(!/Open answer/.test(card), `${label}: no answer to open yet`);
   if (shots) await p.screenshot({ path: `${shots}/${label}-admin-working.png` });
-  let sent = await after(() => p.click('.rail-sheet .rail-copy.quiet'));
+  let sent = await after(() => p.click('.rail-sheet [data-act="chat"]'));
   assert.deepEqual(sent, [{ cmd: 'open_admin', args: undefined }], `${label}: Open the admin chat opens the admin screen`);
   // Answered: green, ✓ until the card is opened, Open answer asks the server.
   await emit(railFrame({ admin: adminJob({ state: 'answered', endedAt: Date.now(), answer: '2026-12-15-wake-test.md' }) }));
@@ -101,8 +101,14 @@ async function adminChecks(t, label, shots, opener) {
   assert.match(done, /Ran · 1:40 · 14 steps/);
   assert.equal(await p.textContent('.rail-chip'), '✓ Admin answered · 1:40');
   if (shots) await p.screenshot({ path: `${shots}/${label}-admin-answered.png` });
-  sent = await after(() => p.click('.rail-sheet .rail-copy:not(.quiet)'));
+  sent = await after(() => p.click('.rail-sheet [data-act="answer"]'));
   assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'admin' } }], `${label}: Open answer asks the server`);
+  sent = await after(() => p.click('.rail-sheet .rail-copy[data-act="request"]'));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'admin', job: 'aj-mj3k-1', open: 'request' } }], `${label}: Open request asks the server for this job's request`);
+  // Seen: the shield settles to grey with a green dot (no ✓).
+  assert.equal(await p.$eval(btn('admin'), (b) => b.dataset.state), 'settled', `${label}: seen, settled`);
+  assert.equal(await p.$eval(btn('admin'), (b) => b.dataset.last), 'answered');
+  assert.equal(await badge('admin'), null);
   await p.click('.rail-sheet-x');
   await p.waitForTimeout(40);
   // Failed, not yet opened: red, ! on the button, chip until opened.
@@ -117,8 +123,85 @@ async function adminChecks(t, label, shots, opener) {
   if (shots) await p.screenshot({ path: `${shots}/${label}-admin-failed.png` });
   assert.equal(await badge('admin'), null, `${label}: opened, the ! goes`);
   assert.equal(await shown('.rail-chip'), false, `${label}: opened, the chip goes`);
+  assert.equal(await p.$eval(btn('admin'), (b) => b.dataset.last), 'failed', `${label}: settled with a red dot`);
   await p.click('.rail-sheet-x');
   await p.waitForTimeout(40);
+  // Not opened, but 15 minutes on: settled too.
+  await emit(railFrame({ admin: adminJob({ id: 'aj-mj3k-3', state: 'answered', wokenAt: Date.now() - 17 * 60_000, startedAt: Date.now() - 17 * 60_000, endedAt: Date.now() - 16 * 60_000, answer: 'old.md', kept: 23 }) }));
+  await p.waitForTimeout(60);
+  assert.equal(await p.$eval(btn('admin'), (b) => b.dataset.state), 'settled', `${label}: 15 minutes on, settled`);
+  assert.equal(await badge('admin'), null, `${label}: no ✓ once settled`);
+  if (shots) await p.screenshot({ path: `${shots}/${label}-admin-settled.png`, clip: await railClip(t) });
+  // The Jobs tab: a tab, a search box, filters, the 6 newest by day; a row opens in place.
+  await opener(btn('admin'));
+  await p.waitForTimeout(80);
+  assert.match(await p.textContent('.rail-sheet .rail-tabs'), /Now\s*Jobs · 23/);
+  sent = await after(() => p.click('.rail-tab[data-tab="jobs"]'));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'admin', list: true, limit: 6 } }], `${label}: the Jobs tab asks for the 6 newest`);
+  await emit(jobsFrame(''));
+  await p.waitForTimeout(60);
+  const list = await p.textContent('.rail-jobs');
+  assert.match(list, /Today/);
+  assert.match(list, /Yesterday/);
+  assert.match(list, /Review PR 212 \(phone apps phase 3\)/);
+  assert.match(list, /Wake test 2.*failed: no run started/);
+  assert.match(list, /Show all 23 jobs/);
+  assert.equal(await p.$$eval('.rail-job', (r) => r.length), 6);
+  await p.click('.rail-job[data-job="aj-k1-1"]');
+  await p.waitForTimeout(40);
+  sent = await after(() => p.click('.rail-job.open [data-act="answer"]'));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'admin', job: 'aj-k1-1', open: 'answer' } }], `${label}: a kept job's answer`);
+  sent = await after(() => p.click('.rail-job.open [data-act="request"]'));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'admin', job: 'aj-k1-1', open: 'request' } }], `${label}: a kept job's request`);
+  // A rail frame while the Jobs tab is open keeps the search box (no rebuild).
+  await p.fill('.rail-search', 'disk');
+  await p.waitForTimeout(350);
+  assert.deepEqual((await t.calls('rail_open')).at(-1), { panel: 'admin', list: true, limit: 6, query: 'disk' }, `${label}: search asks the server`);
+  await emit(railFrame({ admin: adminJob({ id: 'aj-mj3k-3', state: 'answered', endedAt: Date.now() - 16 * 60_000, answer: 'old.md', kept: 23 }) }));
+  await emit(jobsFrame('disk'));
+  await p.waitForTimeout(60);
+  assert.equal(await p.$eval('.rail-search', (i) => i.value), 'disk');
+  assert.match(await p.textContent('.rail-jobs'), /Server disk check/);
+  assert.match(await p.textContent('.rail-jobs'), /1 of 23 jobs match "disk"/);
+  if (shots) await p.screenshot({ path: `${shots}/${label}-admin-jobs-search.png` });
+  await p.fill('.rail-search', '');
+  await p.waitForTimeout(350);
+  await emit(jobsFrame(''));
+  await p.waitForTimeout(60);
+  assert.equal(await p.$eval('.rail-job.open', (r) => r.dataset.job), 'aj-k1-1', `${label}: the open row stays open`);
+  assert.equal(await shown('.rail-chip'), false, `${label}: no chip for a job that ended long ago`);
+  if (shots) await p.screenshot({ path: `${shots}/${label}-admin-jobs.png` });
+  sent = await after(() => p.click('.rail-filter[data-filter="failed"]'));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'admin', list: true, limit: 6, filter: 'failed' } }], `${label}: a filter asks the server`);
+  await p.click('.rail-filter[data-filter="all"]');
+  await emit(jobsFrame(''));
+  await p.waitForTimeout(60);
+  sent = await after(() => p.click('.rail-more'));
+  assert.deepEqual(sent, [{ cmd: 'rail_open', args: { panel: 'admin', list: true, limit: 200 } }], `${label}: Show all asks for all`);
+  await p.click('.rail-sheet-x');
+  await p.waitForTimeout(40);
+}
+
+/** A rectangle around the rail, for a small picture of the shield. */
+async function railClip(t) {
+  const r = await t.box('.rail');
+  return { x: Math.max(0, r.left - 40), y: Math.max(0, r.top - 10), width: r.width + 50, height: r.height + 20 };
+}
+
+/** The server's answer to the Jobs tab: 23 kept jobs, the 6 newest (or the one about the disk). */
+function jobsFrame(query) {
+  const now = Date.now(), day = 86_400_000;
+  const j = (n, title, ago, over = {}) => ({ id: `aj-k${n}-1`, state: 'answered', title, requests: [`2026-12-16-${n}.md`], wokenAt: now - ago - 400_000, startedAt: now - ago - 412_000 + 12_000, endedAt: now - ago, steps: 31 - n, lastTool: 'documents_find', answer: `answer-${n}.md`, ...over });
+  const all = [
+    j(1, 'Review PR 212 (phone apps phase 3)', 60_000),
+    j(2, 'Server disk check', 2 * 3_600_000),
+    j(3, 'Council prompt paths', day + 60_000),
+    j(4, 'Schedule tasks read-only check', day + 3_600_000),
+    j(5, 'Wake test 2', day + 2 * 3_600_000, { state: 'failed', answer: undefined, reason: 'no run started', steps: 0 }),
+    j(6, 'Wake test', day + 3 * 3_600_000),
+  ];
+  const jobs = query ? all.filter((x) => /disk/i.test(x.title)) : all;
+  return { v: 1, type: 'admin.jobs', query, total: 23, matched: query ? 1 : 23, jobs };
 }
 
 // ── the phone ──────────────────────────────────────────────────────────────
@@ -268,6 +351,19 @@ async function adminChecks(t, label, shots, opener) {
   await p.evaluate(() => { const c = document.getElementById('rail-shown'); c.checked = true; c.dispatchEvent(new Event('change')); });
   assert.ok(await shown('.rail'), 'phone: back on');
   await adminChecks(t, 'phone', shots, (sel) => p.click(sel));
+  // A long press on the shield goes straight to the Jobs tab.
+  {
+    const b = t.btn('admin');
+    await p.dispatchEvent(b, 'pointerdown');
+    await p.waitForTimeout(520);
+    await p.dispatchEvent(b, 'pointerup');
+    await p.click(b);
+    await p.waitForTimeout(60);
+    assert.equal(await p.$eval('.rail-tab.on', (x) => x.dataset.tab), 'jobs', 'phone: long press opens Jobs');
+    assert.equal(await t.shown('.rail-search'), true);
+    await p.click('.rail-sheet-x');
+    await p.waitForTimeout(40);
+  }
   assert.deepEqual(t.errors, [], 'phone: no page errors');
   await t.context.close();
 }
@@ -402,6 +498,13 @@ for (const [w, h] of [[360, 640], [412, 915]]) {
   assert.deepEqual(await pressed(), []);
   assert.ok(await p.evaluate(() => document.getElementById('app').classList.contains('mode-max')), 'pc: Esc closed the sheet only, the full view stays');
   await adminChecks(t, 'pc', shots, (sel) => p.click(sel));
+  // A double click on the shield goes straight to the Jobs tab (and does not close the sheet).
+  await p.dblclick(t.btn('admin'));
+  await p.waitForTimeout(60);
+  assert.equal(await t.shown('.rail-sheet'), true, 'pc: double click keeps the sheet open');
+  assert.equal(await p.$eval('.rail-tab.on', (x) => x.dataset.tab), 'jobs', 'pc: double click opens Jobs');
+  await p.click('.rail-sheet-x');
+  await p.waitForTimeout(40);
   // The normal view has no chat column: no strip.
   await p.evaluate(() => window.__emit('orb-state', { mode: 'normal', sideTray: null, alwaysOnTop: true, closeAction: null, userName: 'Manj', replyExtra: 0, windows: [], chat: { dock: 'right', sideSize: 420, bottomSize: 300, state: 'open' } }));
   await p.waitForTimeout(500);

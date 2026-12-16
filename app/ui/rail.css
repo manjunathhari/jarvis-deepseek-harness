@@ -143,3 +143,52 @@ body .rail-on .waiting { margin-right: 58px; }
 .rail-step-text b { color: #dbe4ee; font-weight: 600; }
 .rail-sheet.admin .rail-copy { border-color: #38BDF8; background: #38BDF81f; }
 .rail-sheet.admin .rail-copy.quiet { border-color: #2c3a4f; background: transparent; }
+
+/* A finished job you've seen (or 15 minutes on): grey again, with a dot for how it ended. */
+.rail-btn[data-id="admin"][data-state="settled"]::after {
+  content: '';
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34D399;
+}
+.rail-btn[data-id="admin"][data-state="settled"][data-last="failed"]::after { background: #F87171; }
+
+/* The shield's tabs: Now (the job) and Jobs (the kept jobs, searched). */
+.rail-tabs { display: flex; gap: 4px; padding: 3px; margin: 0 0 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); }
+.rail-tab { flex: 1; padding: 5px 6px; border: 0; border-radius: 8px; background: transparent; color: #8ea0b5; font: inherit; font-size: 12px; cursor: pointer; }
+.rail-tab.on { background: #38BDF82e; color: #dbe4ee; font-weight: 600; }
+.rail-sheet.admin.jobs { width: min(380px, calc(100vw - 80px)); max-height: calc(100vh - 120px); display: flex; flex-direction: column; }
+.rail-sheet.admin.jobs:not([hidden]) { display: flex; }
+.rail-search {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid #2c3a4f;
+  background: #0b0e13;
+  color: #dbe4ee;
+  font: inherit;
+  font-size: 12.5px;
+  margin-bottom: 8px;
+}
+.rail-search:focus { outline: none; border-color: #38BDF8; }
+.rail-filters { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.rail-filter { padding: 3px 9px; border-radius: 999px; border: 1px solid #2c3a4f; background: transparent; color: #8ea0b5; font: inherit; font-size: 11.5px; cursor: pointer; }
+.rail-filter.on { border-color: #38BDF8; color: #dbe4ee; }
+.rail-jobs { overflow-y: auto; min-height: 0; flex: 1; }
+.rail-day { font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: #8ea0b5; margin: 8px 0 2px; }
+.rail-job { display: flex; gap: 9px; align-items: flex-start; padding: 7px 5px; border-top: 1px solid #1e2632; font-size: 12.5px; cursor: pointer; border-radius: 0; }
+.rail-job:focus-visible { outline: 1px solid #38BDF8; }
+.rail-job.open { background: #38BDF812; border-radius: 10px; border-top-color: transparent; }
+.rail-job .rail-step-dot { margin-top: 4px; }
+.rail-job-text { flex: 1; min-width: 0; }
+.rail-job-text b { display: block; font-weight: 600; color: #dbe4ee; overflow-wrap: anywhere; }
+.rail-job-text span { color: #8ea0b5; font-size: 11.5px; overflow-wrap: anywhere; }
+.rail-job-mark { color: #8ea0b5; font-size: 11px; padding-top: 2px; }
+.rail-job-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px; }
+.rail-mini { padding: 3px 9px; border-radius: 8px; border: 1px solid #38BDF8; background: #38BDF81f; color: #dbe4ee; font: inherit; font-size: 11.5px; cursor: pointer; }
+.rail-job-file { color: #8ea0b5; font-size: 11px; overflow-wrap: anywhere; }
+.rail-more { width: 100%; margin-top: 4px; padding: 8px 0 2px; border: 0; border-top: 1px solid #1e2632; background: transparent; color: #38BDF8; font: inherit; font-size: 12.5px; cursor: pointer; }
