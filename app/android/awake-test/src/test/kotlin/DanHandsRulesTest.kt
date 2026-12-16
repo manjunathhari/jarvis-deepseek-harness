@@ -177,4 +177,79 @@ class DanHandsRulesTest {
         assertNotEquals(asked, asked.copy(viewId = "com.rapido:id/btn_cancel"))
         assertEquals(60, DanHandsRules.prices((1..60).map { "₹$it" }).size)
     }
+
+    // ── Short plans (phone_run) ───────────────────────────────────────────────
+
+    private fun el(text: String = "", hint: String = "", id: String = "", flags: List<String> = listOf("tap"), desc: String = "") =
+        DanHandsRules.Element("View", text, desc, hint, id, flags)
+
+    @Test fun planShape() {
+        val ok = listOf(
+            DanHandsRules.PlanStep("type", ref = 1, text = "MG Road", expect = "MG Road Metro"),
+            DanHandsRules.PlanStep("tap", find = "MG Road Metro Station"),
+            DanHandsRules.PlanStep("scroll", dir = "down"),
+            DanHandsRules.PlanStep("back"),
+        )
+        assertNull(DanHandsRules.planRefusal(ok))
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(emptyList()))
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(List(6) { DanHandsRules.PlanStep("back") }))
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("press", ref = 1))))
+        // A number only on the first step; tap and type name their item; back names none.
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("back"), DanHandsRules.PlanStep("tap", ref = 2))))
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("tap"))))
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("tap", ref = 2, find = "x"))))
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("back", find = "x"))))
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("tap", find = "a\nb"))))
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("tap", find = "x".repeat(81)))))
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("tap", find = "x", text = "y"))))
+        assertEquals("BAD_PLAN", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("scroll", dir = "left"))))
+    }
+
+    @Test fun planNeverNamesAFinalButtonOrBreaksTypingRules() {
+        assertEquals("FINAL_BUTTON", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("back"), DanHandsRules.PlanStep("tap", find = "Book Bike"))))
+        assertEquals("FINAL_BUTTON", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("tap", find = "Confirm pickup"))))
+        assertEquals("SECRET_TEXT", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("type", find = "Card", text = "4111 1111 1111 1111"))))
+        assertEquals("BAD_TEXT", DanHandsRules.planRefusal(listOf(DanHandsRules.PlanStep("type", find = "Where to?", text = ""))))
+    }
+
+    @Test fun findIsExactAndNeverGuesses() {
+        val screen = listOf(
+            el(hint = "Where to?", flags = listOf("edit")),
+            el(text = "MG Road Metro Station"),
+            el(text = "MG Road"),
+            el(text = "Bike"), el(desc = "bike"),
+            el(id = "drop_box", flags = listOf("edit")),
+        )
+        assertEquals(listOf(0), DanHandsRules.findMatches(screen, "where  to?", editable = true))
+        // Exact words only: "MG Road" is not "MG Road Metro Station".
+        assertEquals(listOf(2), DanHandsRules.findMatches(screen, "MG Road", editable = false))
+        assertEquals(emptyList(), DanHandsRules.findMatches(screen, "MG", editable = false))
+        // Two items say it: the phone stops (AMBIGUOUS) rather than pick one.
+        assertEquals(2, DanHandsRules.findMatches(screen, "Bike", editable = false).size)
+        // Typing finds only boxes.
+        assertEquals(emptyList(), DanHandsRules.findMatches(screen, "MG Road", editable = true))
+        assertEquals(listOf(5), DanHandsRules.findMatches(screen, "drop_box", editable = true))
+        assertEquals(emptyList(), DanHandsRules.findMatches(screen, "  ", editable = false))
+    }
+
+    @Test fun expectedWordsAndSettling() {
+        val screen = listOf(el(text = "Choose a ride"), el(text = "Bike  ₹62"))
+        assertTrue(DanHandsRules.expectMet(screen, ""))
+        assertTrue(DanHandsRules.expectMet(screen, "bike"))
+        assertTrue(DanHandsRules.expectMet(screen, "choose a ride"))
+        assertFalse(DanHandsRules.expectMet(screen, "Auto"))
+        // Settled: not before the minimum, then after a quiet spell, and always at the cap.
+        assertFalse(DanHandsRules.settled(now = 1100, start = 1000, lastEvent = 0))
+        assertTrue(DanHandsRules.settled(now = 1300, start = 1000, lastEvent = 0))
+        assertFalse(DanHandsRules.settled(now = 1300, start = 1000, lastEvent = 1200))
+        assertTrue(DanHandsRules.settled(now = 1500, start = 1000, lastEvent = 1200))
+        assertTrue(DanHandsRules.settled(now = 3500, start = 1000, lastEvent = 3490))
+    }
+
+    @Test fun runLogAndScreen() {
+        val log = DanHandsRules.ranJson(listOf(Triple(1, "type", null), Triple(2, "tap", "NOT_FOUND")))
+        assertEquals("[{\"i\":1,\"do\":\"type\",\"ok\":true},{\"i\":2,\"do\":\"tap\",\"error\":\"NOT_FOUND\"}]", log)
+        val json = DanHandsRules.screenJson("Rapido", listOf(el(text = "Bike")), pkg = "com.rapido.passenger", did = "run", ran = log)
+        assertTrue(json.startsWith("{\"app\":\"Rapido\",\"pkg\":\"com.rapido.passenger\",\"did\":\"run\",\"ran\":[{"))
+    }
 }

@@ -220,6 +220,90 @@ object DanHandsRules {
         return "{${parts.joinToString(",")}}"
     }
 
+    /**
+     * One step of a short plan (`phone_run`, docs/phone-hands.md "Short plans"): what to do, which
+     * element (by its number in the last look, first step only, or by its exact words on the
+     * screen), what to type or which way to scroll, and words that must be on the screen after it.
+     */
+    data class PlanStep(
+        val action: String,
+        val ref: Int = 0,
+        val find: String = "",
+        val text: String = "",
+        val dir: String = "",
+        val expect: String = "",
+    )
+
+    /** Most steps in one plan, and the longest find or expect words. */
+    const val MAX_PLAN_STEPS = 5
+    const val MAX_FIND = 80
+
+    private fun oneLine(s: String, max: Int): Boolean =
+        s.isNotEmpty() && s.length <= max && s.none { it < ' ' || it == '\u2028' || it == '\u2029' }
+
+    /**
+     * Why this plan may not run, or null: 1 to 5 steps of tap, type, scroll or back; a number
+     * only on the first step (numbers end with the first step); tap and type name their element;
+     * typing follows [typeRefusal]; a step never names a final button's words.
+     */
+    fun planRefusal(steps: List<PlanStep>): String? {
+        if (steps.isEmpty() || steps.size > MAX_PLAN_STEPS) return "BAD_PLAN"
+        for ((i, s) in steps.withIndex()) {
+            if (s.action !in setOf("tap", "type", "scroll", "back")) return "BAD_PLAN"
+            if (s.ref < 0 || s.ref > MAX_ELEMENTS) return "BAD_PLAN"
+            if (s.ref > 0 && i > 0) return "BAD_PLAN"
+            if (s.ref > 0 && s.find.isNotEmpty()) return "BAD_PLAN"
+            if (s.find.isNotEmpty() && !oneLine(s.find, MAX_FIND)) return "BAD_PLAN"
+            if (s.expect.isNotEmpty() && !oneLine(s.expect, MAX_FIND)) return "BAD_PLAN"
+            if ((s.action == "tap" || s.action == "type") && s.ref == 0 && s.find.isEmpty()) return "BAD_PLAN"
+            if (s.action == "back" && (s.ref > 0 || s.find.isNotEmpty())) return "BAD_PLAN"
+            if (s.action == "scroll" && s.dir !in setOf("", "up", "down")) return "BAD_PLAN"
+            if (s.action != "scroll" && s.dir.isNotEmpty()) return "BAD_PLAN"
+            if (s.action == "type") typeRefusal(s.text)?.let { return it }
+            if (s.action != "type" && s.text.isNotEmpty()) return "BAD_PLAN"
+            if (s.action == "tap" && isFinal(listOf(s.find))) return "FINAL_BUTTON"
+        }
+        return null
+    }
+
+    private fun norm(s: String): String = s.replace(Regex("\\s+"), " ").trim().lowercase()
+
+    /**
+     * The elements whose own words are exactly [find] (case and spacing forgiven, never "contains"):
+     * its text, label, hint or view id. Only boxes to type in when [editable]. Their indexes.
+     */
+    fun findMatches(elements: List<Element>, find: String, editable: Boolean): List<Int> {
+        val want = norm(find)
+        if (want.isEmpty()) return emptyList()
+        return elements.indices.filter { i ->
+            val e = elements[i]
+            (!editable || "edit" in e.flags) && listOf(e.text, e.desc, e.hint, e.id).any { it.isNotEmpty() && norm(it) == want }
+        }
+    }
+
+    /** True when [expect] is empty or some element's words hold it (case and spacing forgiven). */
+    fun expectMet(elements: List<Element>, expect: String): Boolean {
+        val want = norm(expect)
+        if (want.isEmpty()) return true
+        return elements.any { e -> listOf(e.text, e.desc, e.hint).any { norm(it).contains(want) } }
+    }
+
+    /**
+     * Whether the app has settled after a step: at least [minMs] since the step, and either no
+     * event from it for [quietMs], or [capMs] reached (then it is read as it is).
+     */
+    fun settled(now: Long, start: Long, lastEvent: Long, minMs: Long = 150, quietMs: Long = 250, capMs: Long = 2500): Boolean {
+        if (now - start >= capMs) return true
+        if (now - start < minMs) return false
+        return now - maxOf(lastEvent, start) >= quietMs
+    }
+
+    /** The run's step log as JSON: [{"i":1,"do":"tap","ok":true},{"i":2,"do":"type","error":"NOT_FOUND"}]. */
+    fun ranJson(log: List<Triple<Int, String, String?>>): String =
+        log.joinToString(",", "[", "]") { (i, action, error) ->
+            "{\"i\":$i,\"do\":${quote(action)}," + (if (error == null) "\"ok\":true}" else "\"error\":${quote(error)}}")
+        }
+
     /** Most elements one look sends (the relay shows Dan at most 200). */
     const val MAX_ELEMENTS = 300
 
@@ -233,9 +317,9 @@ object DanHandsRules {
      * The screen as the look answer: {"app","pkg"?,"did"?,"elements","more"}, each element numbered
      * ("n", from 1) so Dan can name it in a tap; cut so it still fits [maxBytes] on the wire.
      */
-    fun screenJson(app: String, elements: List<Element>, maxBytes: Int = 56 * 1024, pkg: String = "", did: String = ""): String {
+    fun screenJson(app: String, elements: List<Element>, maxBytes: Int = 56 * 1024, pkg: String = "", did: String = "", ran: String = ""): String {
         val head = "{\"app\":${quote(app.take(60))}," + (if (pkg.isEmpty()) "" else "\"pkg\":${quote(pkg.take(120))},") +
-            (if (did.isEmpty()) "" else "\"did\":${quote(did)},") + "\"elements\":["
+            (if (did.isEmpty()) "" else "\"did\":${quote(did)},") + (if (ran.isEmpty()) "" else "\"ran\":$ran,") + "\"elements\":["
         val out = StringBuilder(head)
         var bytes = wireBytes(head) + 40
         var kept = 0

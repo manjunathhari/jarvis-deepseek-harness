@@ -318,11 +318,13 @@ res = gen / "app" / "src" / "main" / "res"
     '<?xml version="1.0" encoding="utf-8"?>\n'
     '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"\n'
     '    android:description="@string/dan_hands_description"\n'
-    '    android:accessibilityEventTypes="typeWindowStateChanged"\n'
+    # Window and content changes from the folder's apps only (DanHands.limitEvents), so a step
+    # reads the screen as soon as the app goes quiet instead of after a fixed wait.
+    '    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled|typeViewTextChanged"\n'
     '    android:accessibilityFeedbackType="feedbackGeneric"\n'
     '    android:accessibilityFlags="flagReportViewIds"\n'
     '    android:canRetrieveWindowContent="true"\n'
-    '    android:notificationTimeout="500" />\n'
+    '    android:notificationTimeout="100" />\n'
 )
 (res / "values").mkdir(parents=True, exist_ok=True)
 (res / "values" / "dan_hands_strings.xml").write_text(

@@ -77,7 +77,67 @@ const MAX_PC_TEXT: usize = 60 * 1024;
 /// Dan's apps, read the screen of the app in front, bring a folder app to the front (phase 1),
 /// and one step in it: tap, type, scroll, back (phase 2). The phone checks each again
 /// (DanHands.kt: never a final button, a password or a code); this list is the same.
-pub const PHONE_TOOLS: &[&str] = &["apps", "look", "open", "tap", "type", "scroll", "back", "press"];
+pub const PHONE_TOOLS: &[&str] = &["apps", "look", "open", "tap", "type", "scroll", "back", "press", "run"];
+/// Most steps in one short plan (`run`); each counts as a call against the per-minute limit.
+pub const MAX_PLAN_STEPS: usize = 5;
+
+/// How many calls one `phone.call` counts for: a plan counts each of its steps, anything else one.
+pub fn phone_call_weight(raw: &str) -> usize {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| v.get("args").and_then(|a| a.get("steps")).and_then(Value::as_array).map(|s| s.len().max(1)))
+        .unwrap_or(1)
+}
+
+/// One line of plain words, 1 to `max` characters.
+fn one_line(v: &Value, max: usize) -> bool {
+    v.as_str().is_some_and(|t| !t.is_empty() && t.chars().count() <= max && !t.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}'))
+}
+
+/// A short plan's steps: 1 to 5, each tap/type/scroll/back with only its own fields; a number
+/// only on the first step; tap and type name their element; type carries one short line.
+fn check_plan(steps: &Value) -> Result<(), String> {
+    let Some(steps) = steps.as_array() else { return Err("phone.call run steps must be a list".into()) };
+    if steps.is_empty() || steps.len() > MAX_PLAN_STEPS {
+        return Err("phone.call run takes 1 to 5 steps".into());
+    }
+    for (i, step) in steps.iter().enumerate() {
+        let Some(step) = step.as_object() else { return Err("phone.call run step must be an object".into()) };
+        let action = step.get("do").and_then(Value::as_str).unwrap_or_default();
+        let allowed: &[&str] = match action {
+            "tap" => &["do", "ref", "find", "expect"],
+            "type" => &["do", "ref", "find", "text", "expect"],
+            "scroll" => &["do", "ref", "find", "dir", "expect"],
+            "back" => &["do", "expect"],
+            _ => return Err("phone.call run step does tap, type, scroll or back".into()),
+        };
+        only_keys(step, allowed)?;
+        if let Some(r) = step.get("ref") {
+            if i > 0 || !r.as_u64().is_some_and(|n| (1..=300).contains(&n)) || step.contains_key("find") {
+                return Err("phone.call run ref is an item number on the first step only".into());
+            }
+        }
+        for k in ["find", "expect"] {
+            if let Some(v) = step.get(k) {
+                if !one_line(v, 80) {
+                    return Err("phone.call run find and expect are one short line".into());
+                }
+            }
+        }
+        if matches!(action, "tap" | "type") && !step.contains_key("ref") && !step.contains_key("find") {
+            return Err("phone.call run tap and type name their item".into());
+        }
+        if action == "type" && !step.get("text").is_some_and(|t| one_line(t, 200)) {
+            return Err("phone.call run type needs one short line of text".into());
+        }
+        if let Some(d) = step.get("dir") {
+            if !d.as_str().is_some_and(|d| d == "up" || d == "down") {
+                return Err("phone.call dir must be up or down".into());
+            }
+        }
+    }
+    Ok(())
+}
 /// Most `phone.call`s the brain may send one phone in a minute. The relay stops at 50.
 pub const PHONE_CALLS_PER_MINUTE: usize = 60;
 
@@ -1535,9 +1595,13 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
                 "type" => &["ref", "text"],
                 "scroll" => &["ref", "dir"],
                 "press" => &["ref", "note"],
+                "run" => &["steps"],
                 _ => &[],
             };
             only_keys(args, allowed)?;
+            if tool == "run" {
+                check_plan(args.get("steps").unwrap_or(&Value::Null))?;
+            }
             if let Some(app) = args.get("app") {
                 if !app.as_str().is_some_and(|s| !s.is_empty() && s.chars().count() <= 60) {
                     return Err("phone.call app must be a short name".into());
@@ -2081,6 +2145,28 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"phone.result","requestId":"p1","ok":false,"error":"x","text":"{}"}"#).is_err());
         // phone.call: known tools, each with only its own args.
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"look","args":{}}"#), Ok(ServerFrame::PhoneCall));
+        // run: a short plan of 1 to 5 steps, each with only its own fields.
+        let plan = r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"tap","ref":3,"expect":"Drop"},{"do":"type","find":"Where to?","text":"MG Road Metro"},{"do":"tap","find":"MG Road Metro Station"},{"do":"scroll","dir":"down"},{"do":"back"}]}}"#;
+        assert_eq!(check_server(plan), Ok(ServerFrame::PhoneCall));
+        assert_eq!(phone_call_weight(plan), 5);
+        assert_eq!(phone_call_weight(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"look","args":{}}"#), 1);
+        for bad in [
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[]}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"press","ref":1}]}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"tap"}]}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"back"},{"do":"tap","ref":2}]}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"tap","ref":2,"find":"x"}]}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"type","find":"x"}]}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"tap","find":"x","text":"y"}]}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"tap","find":"x\ny"}]}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"back","x":1}]}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"back"}],"ref":1}}"#,
+        ] {
+            assert!(check_server(bad).is_err(), "{bad}");
+        }
+        let six = format!(r#"{{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{{"steps":[{}]}}}}"#, vec![r#"{"do":"back"}"#; 6].join(","));
+        assert!(check_server(&six).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"open","args":{"app":"Rapido"}}"#), Ok(ServerFrame::PhoneCall));
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":3}}"#), Ok(ServerFrame::PhoneCall));
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"type","args":{"ref":1,"text":"MG Road"}}"#), Ok(ServerFrame::PhoneCall));
