@@ -661,7 +661,7 @@ createServer((req, res) => {
         const pictures = parts.filter(p => p.type === 'image_url' || p.type === 'image').length
         const note = /\[The user attached[^\]]*\]/.exec(said)?.[0] ?? 'none'
         const text = /<<<file \d+\n([^\n]{0,40})/.exec(said)?.[1] ?? 'none'
-        const pic = /picture is attached|cannot see pictures/.exec(said)?.[0] ?? 'no picture line'
+        const pic = /picture is attached|cannot see pictures/.exec(said)?.[0] ?? `no picture line (${/^1\. .*$/m.exec(said)?.[0] ?? '?'})`
         await streamText(res, `Pictures sent: ${pictures}, ${pic}. Note: ${note}\nText: ${text}`)
       } else if (lower.includes('find my receipt picture')) {
         streamToolCall(res, 'documents_find', { query: 'receipt' })

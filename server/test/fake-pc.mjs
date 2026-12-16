@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import WebSocket from 'ws'
 
 const url = process.env.JARVIS_URL ?? 'ws://127.0.0.1:8790/v1'
@@ -200,6 +201,17 @@ async function turn(c, text, { cancelAfterMs, via, screen, clock, where, waitMs,
     if (f.type === 'turn.end') return { ...f, reply, actions, holds, firstWordMs: firstWordAt && firstWordAt - sentAt }
     if (f.type === 'busy' || f.type === 'error') throw new Error(`${f.type}: ${f.message ?? ''}`)
   }
+}
+
+/** A real w x h RGB PNG (a gradient), for the upload check. */
+function testPng(w, h) {
+  const table = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })
+  const crc = (buf) => { let c = 0xffffffff; for (const b of buf) c = table[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]) }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2
+  const rows = []
+  for (let y = 0; y < h; y++) { const row = Buffer.alloc(1 + w * 3); for (let x = 0; x < w; x++) { row[1 + x * 3] = (x * 4) & 255; row[2 + x * 3] = (y * 5) & 255; row[3 + x * 3] = 180 } rows.push(row) }
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))])
 }
 
 /** Send one file as the apps do (docs/uploads.md): start, base64 chunks, the last marked; wait for upload.done. */
@@ -830,7 +842,7 @@ await check('documents: indexes the library, finds a bill, and never indexes the
 
 await check('uploads: a picture and a document from the message box reach Dan with the message, through the gate', async () => {
   // A 1x1 PNG and a text file big enough to need several chunks.
-  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8cfc0f01f0005000201a5f8b7e40000000049454e44ae426082', 'hex')
+  const png = testPng(64, 48)
   const pic = await upload(c, 'receipt.png', png)
   assert.equal(pic.ok, true, pic.error)
   assert.equal(pic.kind, 'image')
