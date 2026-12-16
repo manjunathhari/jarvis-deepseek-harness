@@ -329,7 +329,7 @@ res = gen / "app" / "src" / "main" / "res"
     '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
     '    <string name="dan_hands_label">Dan\\\'s apps</string>\n'
     '    <string name="dan_hands_description">Lets Dan read the screen of the apps you put in Dan\\\'s apps '
-    '(Settings in the Dan app), and only those, and tap, type and scroll in them when you ask. Dan never presses Book, Pay, Order, Cancel or Sign in, and never types passwords or codes. Never banking, UPI, '
+    '(Settings in the Dan app), and only those, and tap, type and scroll in them when you ask. Dan presses Book, Pay, Order or Cancel only after you tap Yes in the phone\\\'s own box, never Sign in, Send or Delete, and never types passwords or codes. Never banking, UPI, '
     'Settings, the Play Store or messaging. A bar shows when Dan looks or acts; tap it to stop.</string>\n'
     '</resources>\n'
 )

@@ -77,7 +77,7 @@ const MAX_PC_TEXT: usize = 60 * 1024;
 /// Dan's apps, read the screen of the app in front, bring a folder app to the front (phase 1),
 /// and one step in it: tap, type, scroll, back (phase 2). The phone checks each again
 /// (DanHands.kt: never a final button, a password or a code); this list is the same.
-pub const PHONE_TOOLS: &[&str] = &["apps", "look", "open", "tap", "type", "scroll", "back"];
+pub const PHONE_TOOLS: &[&str] = &["apps", "look", "open", "tap", "type", "scroll", "back", "press"];
 /// Most `phone.call`s the brain may send one phone in a minute. The relay stops at 50.
 pub const PHONE_CALLS_PER_MINUTE: usize = 60;
 
@@ -1527,12 +1527,14 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             };
             let tool = obj.get("tool").and_then(Value::as_str).unwrap_or_default();
             // Each tool takes only its own args: an app name (look, open), an item number from
-            // the last look (tap, type, scroll), one short line to type, a scroll direction.
+            // the last look (tap, type, scroll, press), one short line to type, a scroll direction,
+            // and for press one short line of Dan's for the phone's own yes box.
             let allowed: &[&str] = match tool {
                 "look" | "open" => &["app"],
                 "tap" => &["ref"],
                 "type" => &["ref", "text"],
                 "scroll" => &["ref", "dir"],
+                "press" => &["ref", "note"],
                 _ => &[],
             };
             only_keys(args, allowed)?;
@@ -1545,8 +1547,13 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
                 if !r.as_u64().is_some_and(|n| (1..=300).contains(&n)) {
                     return Err("phone.call ref must be an item number from 1 to 300".into());
                 }
-            } else if matches!(tool, "tap" | "type") {
-                return Err("phone.call tap and type need ref".into());
+            } else if matches!(tool, "tap" | "type" | "press") {
+                return Err("phone.call tap, type and press need ref".into());
+            }
+            if let Some(n) = args.get("note") {
+                if !n.as_str().is_some_and(|t| t.chars().count() <= 160 && !t.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')) {
+                    return Err("phone.call note must be one short line".into());
+                }
             }
             if tool == "type" {
                 let ok = args.get("text").and_then(Value::as_str).is_some_and(|t| {
@@ -2080,6 +2087,20 @@ mod tests {
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"scroll","args":{"dir":"down"}}"#), Ok(ServerFrame::PhoneCall));
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"scroll","args":{"ref":4,"dir":"up"}}"#), Ok(ServerFrame::PhoneCall));
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"back","args":{}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{"ref":7}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{"ref":7,"note":"Bike to MG Road, ₹62"}}"#), Ok(ServerFrame::PhoneCall));
+        for bad in [
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{"note":"x"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{"ref":7,"note":"a\nb"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{"ref":7,"note":7}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{"ref":7,"text":"x"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":7,"note":"x"}}"#,
+        ] {
+            assert!(check_server(bad).is_err(), "{bad}");
+        }
+        let long_note = format!(r#"{{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{{"ref":1,"note":"{}"}}}}"#, "a".repeat(161));
+        assert!(check_server(&long_note).is_err());
         for bad in [
             r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{}}"#,
             r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":0}}"#,

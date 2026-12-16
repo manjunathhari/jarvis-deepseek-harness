@@ -164,6 +164,42 @@ object DanHandsRules {
     fun isFinal(texts: Collection<String?>): Boolean =
         texts.any { it != null && it.isNotBlank() && FINAL_WORDS.containsMatchIn(words(it.substringAfter(":id/"))) }
 
+    /**
+     * Final buttons that stay the user's even with a yes (phase 3): signing in or out, codes,
+     * deleting, sending, moving money out of a wallet, and agreeing to terms. Dan presses only
+     * booking, ordering, paying and cancelling buttons, each after the phone's own yes box.
+     */
+    private val USER_ONLY_WORDS = Regex(
+        "(?iu)(^|[^\\p{L}\\p{M}])(send|donate|add money|recharge|transfer|delete|sign ?out|log ?out|log ?in|sign ?in|" +
+            "sign ?up|register|verify|otp|submit|accept|agree)(?=$|[^\\p{L}\\p{M}])",
+    )
+
+    fun isUserOnly(texts: Collection<String?>): Boolean =
+        texts.any { it != null && it.isNotBlank() && USER_ONLY_WORDS.containsMatchIn(words(it.substringAfter(":id/"))) }
+
+    private val PRICE = Regex("(₹|(?<![A-Za-z])Rs\\.?|(?<![A-Za-z])INR|\\$|€|£)\\s?[0-9][0-9,]*(\\.[0-9]{1,2})?", RegexOption.IGNORE_CASE)
+
+    /** The prices in these texts, as written ("₹62", "Rs 1,180"), spaces dropped, in order, all of them. */
+    fun prices(texts: Collection<String?>): List<String> =
+        texts.filterNotNull().flatMap { t -> PRICE.findAll(t).map { it.value.replace(" ", "") } }
+
+    /** A button as the yes box named it: every word in it (its own and its children's), its view id and class. */
+    data class ButtonId(val words: List<String>, val viewId: String, val role: String)
+
+    /**
+     * The yes box's one decision: the first of Yes, No or the timeout wins and the others do
+     * nothing, so a late Yes can't tap after the box answered NO_ANSWER (or the other way round).
+     */
+    class Decision {
+        enum class Kind { YES, NO, TIMEOUT }
+        private val first = java.util.concurrent.atomic.AtomicReference<Kind?>(null)
+        fun take(kind: Kind): Boolean = first.compareAndSet(null, kind)
+        val taken: Kind? get() = first.get()
+    }
+
+    /** One line of Dan's note for the yes box: plain, short. */
+    fun note(s: String): String = s.replace(Regex("[\\p{Cc}\\u2028\\u2029]"), " ").replace(Regex("\\s+"), " ").trim().take(160)
+
     private val LONG_DIGITS = Regex("[0-9][0-9 -]{10,}[0-9]")
 
     /** Why Dan may not type [text], or null when he may: short plain words, no card numbers. */

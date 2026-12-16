@@ -174,7 +174,7 @@ class DanHands : AccessibilityService() {
         private fun done(text: String) = "{\"ok\":true,\"text\":${DanHandsRules.quote(text)}}"
 
         /**
-         * One call from the relay: {"tool":"apps"|"look"|"open"|"tap"|"type"|"scroll"|"back",
+         * One call from the relay: {"tool":"apps"|"look"|"open"|"tap"|"type"|"scroll"|"back"|"press",
          * "app"?,"ref"?,"text"?,"dir"?}. Runs off the page's thread; [answer] gets {"ok",text|error}.
          */
         fun call(ctx: Context, json: String, answer: (String) -> Unit) {
@@ -205,6 +205,8 @@ class DanHands : AccessibilityService() {
             val req = try { org.json.JSONObject(json) } catch (e: Exception) { answer(fail("BAD_CALL")); return }
             val tool = req.optString("tool")
             val app = req.optString("app", "").trim()
+            // While the phone's own yes box is up, nothing else moves on the screen under it.
+            if (asking.get()) { answer(fail("ASKING")); return }
             if (tool == "apps") {
                 refusal(ctx)?.let { answer(fail(it)); return }
                 val list = folder(ctx).joinToString(",") { pkg ->
@@ -215,6 +217,7 @@ class DanHands : AccessibilityService() {
                 return
             }
             if (tool in ACTIONS) { act(ctx, tool, req, answer); return }
+            if (tool == "press") { press(ctx, req, answer); return }
             if (tool != "look" && tool != "open") { answer(fail("BAD_CALL")); return }
             refusal(ctx)?.let { answer(fail(it)); return }
             // The app Dan named, matched by its name as the phone shows it.
@@ -291,6 +294,130 @@ class DanHands : AccessibilityService() {
             val ringAt = if (tool == "tap") tappedAt else null
             main.post { hands.showBar("Dan is using $name · Tap to stop", DanEdge.Mode.ACT, ring = ringAt) }
             work.schedule(Runnable { guarded(answer) { answer(after(ctx, tool)) } }, SETTLE_MS, TimeUnit.MILLISECONDS)
+        }
+
+        /** How long the phone's own yes box waits before it counts as a no. */
+        private const val YES_MS = 60_000L
+        /** True while the yes box is on screen (one at a time). */
+        private val asking = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /**
+         * Phase 3: a final button (book, order, pay, cancel) in the app Dan last looked at, only on
+         * the user's yes in a box the phone itself shows (Dan's server cannot answer it). The box
+         * names the app, the button and the prices on screen; after the yes the button must still
+         * say the same and the prices must not have changed, or nothing is tapped. Sign-in, codes,
+         * deleting, sending and wallet top-ups stay the user's even with a yes (USER_ONLY).
+         */
+        private fun press(ctx: Context, req: org.json.JSONObject, answer: (String) -> Unit) {
+            refusal(ctx)?.let { answer(fail(it)); return }
+            val hands = live ?: run { answer(fail("OFF")); return }
+            val pkg = seenPkg
+            if (pkg == null || System.currentTimeMillis() - seenAt > REF_FRESH_MS) { answer(fail("LOOK_FIRST")); return }
+            val front = hands.rootInActiveWindow?.packageName?.toString()
+            if (front == null || front !in folder(ctx) ||
+                DanHandsRules.blockReason(front, label(ctx, front) ?: "", ctx.packageName) != null) {
+                answer(fail("NOT_IN_FOLDER")); return
+            }
+            if (front != pkg) { answer(fail("LOOK_FIRST")); return }
+            val ref = req.optInt("ref", 0)
+            val (node, why) = seen(ref)
+            if (node == null) { answer(fail(why ?: "GONE")); return }
+            val target = up(node) { it.isClickable } ?: run { answer(fail("NOT_TAPPABLE")); return }
+            if (target.packageName?.toString() != pkg) { answer(fail("NOT_IN_FOLDER")); return }
+            val words = wordsIn(node) + wordsIn(target)
+            if (!DanHandsRules.isFinal(words)) { answer(fail("NOT_FINAL")); return }
+            if (DanHandsRules.isUserOnly(words)) { answer(fail("USER_ONLY")); return }
+            if (!target.isEnabled) { answer(fail("TURNED_OFF")); return }
+            val button = (wordsIn(target).firstOrNull { !it.isNullOrBlank() && !it.contains(":id/") } ?: "that button")
+                .replace(Regex("\\s+"), " ").trim().take(60)
+            val onButton = DanHandsRules.prices(wordsIn(target))
+            val shown = DanHandsRules.prices(seenElements.flatMap { listOf(it.text, it.desc) })
+            val name = label(ctx, pkg) ?: pkg
+            val note = DanHandsRules.note(req.optString("note", ""))
+            val bounds = Rect().also { target.getBoundsInScreen(it) }
+            // The button exactly as the user is asked about it: all its words, its view id and kind.
+            val asked = DanHandsRules.ButtonId(wordsIn(target).map { it ?: "" }, target.viewIdResourceName ?: "", target.className?.toString() ?: "")
+            if (!asking.compareAndSet(false, true)) { answer(fail("ASKING")); return }
+            // One decision only: Yes, No or the minute running out, whichever comes first; the
+            // answer goes out once, after the tap when it was Yes (DanHandsRules.Decision).
+            val decision = DanHandsRules.Decision()
+            val once = java.util.concurrent.atomic.AtomicBoolean(false)
+            val reply = { out: String -> if (once.compareAndSet(false, true)) { asking.set(false); answer(out) } }
+            main.post {
+                try {
+                    hands.showBar("Dan is asking you · Tap to stop", DanEdge.Mode.ACT, money = bounds)
+                    val lines = mutableListOf("Tap \u201c$button\u201d in $name?")
+                    if (onButton.isNotEmpty()) lines.add("On the button: ${onButton.joinToString(", ")}")
+                    val others = shown.filter { it !in onButton }.distinct().take(6)
+                    if (others.isNotEmpty()) lines.add("Other prices on screen: ${others.joinToString(", ")}")
+                    if (note.isNotEmpty()) lines.add("Dan says: $note")
+                    val dialog = AlertDialog.Builder(hands, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Dan wants to tap a final button")
+                        .setMessage(lines.joinToString("\n"))
+                        .setCancelable(true)
+                        .create()
+                    val timeout = Runnable {
+                        if (decision.take(DanHandsRules.Decision.Kind.TIMEOUT)) {
+                            try { dialog.dismiss() } catch (e: Exception) { Log.w(TAG, "yes box: $e") }
+                            reply(fail("NO_ANSWER"))
+                        }
+                    }
+                    dialog.setButton(android.content.DialogInterface.BUTTON_POSITIVE, "Yes, tap it") { _, _ ->
+                        if (decision.take(DanHandsRules.Decision.Kind.YES)) {
+                            main.removeCallbacks(timeout)
+                            work.execute { guarded(reply) { reply(pressNow(ctx, pkg, ref, shown, asked)) } }
+                        }
+                    }
+                    dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "No") { _, _ ->
+                        if (decision.take(DanHandsRules.Decision.Kind.NO)) { main.removeCallbacks(timeout); reply(fail("DECLINED")) }
+                    }
+                    dialog.setOnCancelListener {
+                        if (decision.take(DanHandsRules.Decision.Kind.NO)) { main.removeCallbacks(timeout); reply(fail("DECLINED")) }
+                    }
+                    dialog.window?.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+                    dialog.show()
+                    main.postDelayed(timeout, YES_MS)
+                } catch (e: Exception) {
+                    Log.w(TAG, "yes box: $e")
+                    reply(fail("NOT_DONE"))
+                }
+            }
+        }
+
+        /** After the yes: the same app, the same button saying the same, the same prices; then tap. */
+        private fun pressNow(ctx: Context, pkg: String, ref: Int, shown: List<String>, asked: DanHandsRules.ButtonId): String {
+            refusal(ctx)?.let { return fail(it) }
+            val hands = live ?: return fail("OFF")
+            // The yes box was ours and has just closed: give the app's window a moment to be in front again.
+            var root = hands.rootInActiveWindow
+            var tries = 0
+            while ((root == null || root.packageName?.toString() == ctx.packageName) && tries++ < 6) {
+                Thread.sleep(150)
+                root = hands.rootInActiveWindow
+            }
+            if (root == null) return fail("GONE")
+            if (root.packageName?.toString() != pkg || pkg !in folder(ctx)) return fail("NOT_IN_FOLDER")
+            val (node, why) = seen(ref)
+            if (node == null) return fail(why ?: "GONE")
+            val target = up(node) { it.isClickable } ?: return fail("NOT_TAPPABLE")
+            if (target.packageName?.toString() != pkg) return fail("NOT_IN_FOLDER")
+            // The whole button, not only the numbered item, must be the one the box named.
+            val now = DanHandsRules.ButtonId(wordsIn(target).map { it ?: "" }, target.viewIdResourceName ?: "", target.className?.toString() ?: "")
+            if (now != asked) return fail("CHANGED")
+            val words = wordsIn(node) + wordsIn(target)
+            if (!DanHandsRules.isFinal(words) || DanHandsRules.isUserOnly(words)) return fail("CHANGED")
+            // The fare check: every price on the screen now, against the ones the user saw.
+            val els = mutableListOf<DanHandsRules.Element>()
+            hands.walkScreen(root, els)
+            if (DanHandsRules.prices(els.flatMap { listOf(it.text, it.desc) }) != shown) return fail("PRICE_CHANGED")
+            if (!target.isEnabled) return fail("TURNED_OFF")
+            tappedAt = Rect().also { target.getBoundsInScreen(it) }
+            if (!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return fail("NOT_DONE")
+            forget()
+            val name = label(ctx, pkg) ?: pkg
+            main.post { hands.showBar("Dan is using $name · Tap to stop", DanEdge.Mode.ACT, ring = tappedAt) }
+            Thread.sleep(SETTLE_MS)
+            return after(ctx, "press")
         }
 
         /** The screen after a step; when it can't be read the step still happened, so say that. */
@@ -460,6 +587,9 @@ class DanHands : AccessibilityService() {
         if (did.isEmpty()) main.post { showBar("Dan is looking at $name · Tap to stop") }
         return done(DanHandsRules.screenJson(name, elements, pkg = pkg, did = did))
     }
+
+    /** The screen's elements now, without remembering them (the fare check after a yes). */
+    private fun walkScreen(root: AccessibilityNodeInfo, out: MutableList<DanHandsRules.Element>) = walk(root, 0, out, mutableListOf())
 
     private fun walk(node: AccessibilityNodeInfo?, depth: Int, out: MutableList<DanHandsRules.Element>, nodes: MutableList<AccessibilityNodeInfo>) {
         if (node == null || depth > MAX_DEPTH || out.size >= DanHandsRules.MAX_ELEMENTS) return
