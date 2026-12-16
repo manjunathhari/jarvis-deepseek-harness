@@ -41,7 +41,9 @@ export function registerPhoneTools(ctx: Context, phone: PhoneHands): void {
     name: 'phone_look',
     description: 'Read the screen of the app in front on the user\'s phone: its buttons, fields and text, '
       + 'only when that app is in Dan\'s apps. The phone must be unlocked. Free, no card. '
-      + 'Looking only for now: Dan cannot tap, type or pay on the phone yet.',
+      + 'Looking only for now: Dan cannot tap, type or pay on the phone yet. '
+      + 'Use it only when the user asks about what an app on their phone shows or names one of Dan\'s apps. '
+      + 'Not for questions about Dan himself or the Dan app (what is new, settings, how Dan works): answer those from what Dan knows.',
     parameters: { app: { type: 'string', description: 'Only if this app (from Dan\'s apps) is in front.' } },
     output,
     async execute(args, exec) { return await one(() => phone.look(args.app, exec.signal)) },
