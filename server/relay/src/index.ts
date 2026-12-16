@@ -1382,8 +1382,10 @@ export function apply(ctx: Context): void {
       if (device === undefined) return { ok: false, error: 'the phone is offline' }
       const now = Date.now()
       while (phoneSent.length > 0 && now - phoneSent[0]! > 60_000) phoneSent.shift()
-      if (phoneSent.length >= PHONE_CALLS_PER_MINUTE) return { ok: false, error: 'too many phone steps in one minute; this one was not sent. Wait a moment' }
-      phoneSent.push(now)
+      // A short plan counts each of its steps.
+      const weight = Math.max(1, args.steps?.length ?? 1)
+      if (phoneSent.length + weight > PHONE_CALLS_PER_MINUTE) return { ok: false, error: 'too many phone steps in one minute; this one was not sent. Wait a moment' }
+      for (let i = 0; i < weight; i++) phoneSent.push(now)
       const requestId = randomUUID()
       const answer = new Promise<{ ok: boolean; text?: string; error?: string }>((resolve) => {
         const done = (a: { ok: boolean; text?: string; error?: string }) => { clearTimeout(timer); signal?.removeEventListener('abort', giveUp); resolve(a) }

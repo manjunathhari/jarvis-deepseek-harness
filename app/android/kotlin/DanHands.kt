@@ -57,9 +57,41 @@ class DanHands : AccessibilityService() {
         private const val OPEN_WAIT_MS = 3000L
         /** How long the numbers from one look may be used. */
         private const val REF_FRESH_MS = 60_000L
-        /** How long a step waits for the app to change before reading the screen again. */
+        /** How long a press waits for the app to change before reading the screen again. */
         private const val SETTLE_MS = 900L
+        /** A step reads the screen once the app has been quiet this long (DanHandsRules.settled), at most [STEP_CAP_MS]. */
+        private const val QUIET_MS = 250L
+        private const val STEP_CAP_MS = 2500L
+        /** A plan step waits at most this long for its expected words. */
+        private const val EXPECT_CAP_MS = 4000L
+        /** A whole plan stops after this long, whatever is left. */
+        private const val RUN_MS = 20_000L
+        /** Most steps (single or in plans) the phone takes in a minute, whatever the server sends. */
+        private const val STEPS_PER_MINUTE = 60
         private val ACTIONS = setOf("tap", "type", "scroll", "back")
+
+        /** When the folder app in front last told the helper it changed (onAccessibilityEvent). */
+        @Volatile private var lastEventAt = 0L
+        /** When each recent step was taken, for [STEPS_PER_MINUTE]. Only touched on [work]. */
+        private val recentSteps = ArrayDeque<Long>()
+
+        /** Room for [n] more steps this minute (and counts them), or false. */
+        private fun budget(n: Int): Boolean {
+            val now = System.currentTimeMillis()
+            while (recentSteps.isNotEmpty() && now - recentSteps.first() > 60_000) recentSteps.removeFirst()
+            if (recentSteps.size + n > STEPS_PER_MINUTE) return false
+            repeat(n) { recentSteps.addLast(now) }
+            return true
+        }
+
+        /** Waits on [work] until the app has settled after a step that started at [start] (or the cap). */
+        private fun waitSettled(start: Long, capMs: Long = STEP_CAP_MS) {
+            while (true) {
+                val now = System.currentTimeMillis()
+                if (DanHandsRules.settled(now, start, lastEventAt, quietMs = QUIET_MS, capMs = capMs)) return
+                Thread.sleep(60)
+            }
+        }
 
         // Dan's last look, so a step can name an element by its number. Only touched on [work].
         private var seenPkg: String? = null
@@ -217,6 +249,7 @@ class DanHands : AccessibilityService() {
                 return
             }
             if (tool in ACTIONS) { act(ctx, tool, req, answer); return }
+            if (tool == "run") { runPlan(ctx, req, answer); return }
             if (tool == "press") { press(ctx, req, answer); return }
             if (tool != "look" && tool != "open") { answer(fail("BAD_CALL")); return }
             refusal(ctx)?.let { answer(fail(it)); return }
@@ -275,6 +308,8 @@ class DanHands : AccessibilityService() {
                 answer(fail("NOT_IN_FOLDER")); return
             }
             if (front != pkg) { answer(fail("LOOK_FIRST")); return }
+            if (!budget(1)) { answer(fail("TOO_FAST")); return }
+            val started = System.currentTimeMillis()
             val refused: String? = when (tool) {
                 "back" -> if (hands.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) null else "NOT_DONE"
                 "scroll" -> scroll(req)
@@ -293,7 +328,120 @@ class DanHands : AccessibilityService() {
             val name = label(ctx, pkg) ?: pkg
             val ringAt = if (tool == "tap") tappedAt else null
             main.post { hands.showBar("Dan is using $name · Tap to stop", DanEdge.Mode.ACT, ring = ringAt) }
-            work.schedule(Runnable { guarded(answer) { answer(after(ctx, tool)) } }, SETTLE_MS, TimeUnit.MILLISECONDS)
+            // Read the screen once the app has gone quiet, not after a fixed wait.
+            waitSettled(started)
+            answer(after(ctx, tool))
+        }
+
+        /**
+         * A short plan (`phone_run`, docs/phone-hands.md "Short plans"): up to five steps in the app
+         * Dan last looked at, run here without asking the server between them. Before every step the
+         * phone checks everything a single step checks (helper on, not stopped, unlocked, the same
+         * folder app in front, not a final button, typing rules) on a fresh read of the whole screen,
+         * finds the step's element by its number (first step) or its exact words (exactly one match),
+         * and after it waits for the app to go quiet and, when the step names them, for its expected
+         * words. The first thing that does not hold stops the run; the answer is the screen as it is
+         * then, with a log of each step's outcome. Final buttons stop the run like a single tap:
+         * those go through phone_confirm_tap and the user's yes.
+         */
+        private fun runPlan(ctx: Context, req: org.json.JSONObject, answer: (String) -> Unit) {
+            refusal(ctx)?.let { answer(fail(it)); return }
+            val hands = live ?: run { answer(fail("OFF")); return }
+            val pkg = seenPkg
+            if (pkg == null || System.currentTimeMillis() - seenAt > REF_FRESH_MS) { answer(fail("LOOK_FIRST")); return }
+            val arr = req.optJSONArray("steps") ?: run { answer(fail("BAD_PLAN")); return }
+            val steps = (0 until arr.length()).map { i ->
+                val o = arr.optJSONObject(i) ?: run { answer(fail("BAD_PLAN")); return }
+                DanHandsRules.PlanStep(
+                    action = o.optString("do"), ref = o.optInt("ref", 0), find = o.optString("find", ""),
+                    text = o.optString("text", ""), dir = o.optString("dir", ""), expect = o.optString("expect", ""),
+                )
+            }
+            DanHandsRules.planRefusal(steps)?.let { answer(fail(it)); return }
+            if (!budget(steps.size)) { answer(fail("TOO_FAST")); return }
+            val name = label(ctx, pkg) ?: pkg
+            val began = System.currentTimeMillis()
+            val log = mutableListOf<Triple<Int, String, String?>>()
+            for ((i, step) in steps.withIndex()) {
+                val stop = stepOfPlan(ctx, hands, pkg, step, i == 0, began)
+                log.add(Triple(i + 1, step.action, stop))
+                if (stop != null) {
+                    if (stop == "FINAL_BUTTON") {
+                        val at = stoppedAt
+                        val what = stoppedLabel.ifEmpty { "that button" }
+                        main.post { hands.showBar("Your turn: tap \u201c$what\u201d · Tap here to stop Dan", DanEdge.Mode.ACT, money = at) }
+                    }
+                    break
+                }
+                main.post { hands.showBar("Dan is using $name · Tap to stop", DanEdge.Mode.ACT, ring = if (step.action == "tap") tappedAt else null) }
+            }
+            answer(afterRun(ctx, DanHandsRules.ranJson(log)))
+        }
+
+        /** One step of a plan, every wall checked again on a fresh read; null when it went as planned, else why it stopped. */
+        private fun stepOfPlan(ctx: Context, hands: DanHands, pkg: String, step: DanHandsRules.PlanStep, first: Boolean, began: Long): String? {
+            if (System.currentTimeMillis() - began > RUN_MS) return "RUN_TIMEOUT"
+            refusal(ctx)?.let { return it }
+            val front = hands.rootInActiveWindow?.packageName?.toString()
+            if (front == null || front !in folder(ctx) ||
+                DanHandsRules.blockReason(front, label(ctx, front) ?: "", ctx.packageName) != null) return "NOT_IN_FOLDER"
+            if (front != pkg) return "NOT_IN_FRONT"
+            // The first step may use a number from Dan's last look; every other step reads the screen afresh.
+            val usesSeen = first && step.ref > 0 && seenPkg == pkg && System.currentTimeMillis() - seenAt <= REF_FRESH_MS
+            if (!usesSeen) hands.refresh(ctx, pkg)?.let { return it }
+            val ref = when {
+                step.action == "back" -> 0
+                step.ref > 0 -> if (usesSeen) step.ref else return "LOOK_FIRST"
+                step.find.isNotEmpty() -> {
+                    val hits = DanHandsRules.findMatches(seenElements, step.find, editable = step.action == "type")
+                    when (hits.size) {
+                        0 -> return "NOT_FOUND"
+                        1 -> hits[0] + 1
+                        else -> return "AMBIGUOUS"
+                    }
+                }
+                else -> 0
+            }
+            val args = org.json.JSONObject()
+            if (ref > 0) args.put("ref", ref)
+            if (step.text.isNotEmpty()) args.put("text", step.text)
+            if (step.dir.isNotEmpty()) args.put("dir", step.dir)
+            val started = System.currentTimeMillis()
+            val refused: String? = when (step.action) {
+                "back" -> if (hands.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) null else "NOT_DONE"
+                "scroll" -> scroll(args)
+                "tap" -> tap(args)
+                "type" -> type(args)
+                else -> "BAD_PLAN"
+            }
+            if (refused != null) return refused
+            forget()
+            waitSettled(started)
+            if (step.expect.isEmpty()) return null
+            // The screen this step should lead to: its words must show, read afresh, before the cap.
+            while (true) {
+                val now = System.currentTimeMillis()
+                if (hands.refresh(ctx, pkg) == null && DanHandsRules.expectMet(seenElements, step.expect)) {
+                    forget()
+                    return null
+                }
+                forget()
+                if (now - started >= EXPECT_CAP_MS || now - began > RUN_MS) return "UNEXPECTED"
+                Thread.sleep(200)
+            }
+        }
+
+        /** The screen after a plan, with its step log; when the screen can't be read, the log and why. */
+        private fun afterRun(ctx: Context, ran: String): String {
+            refusal(ctx)?.let { return done("{\"did\":\"run\",\"ran\":$ran,\"after\":${DanHandsRules.quote(it)}}") }
+            val hands = live ?: return done("{\"did\":\"run\",\"ran\":$ran,\"after\":\"OFF\"}")
+            val out = hands.look(ctx, null, "run", ran)
+            val code = try {
+                val o = org.json.JSONObject(out)
+                if (o.optBoolean("ok")) return out
+                o.optString("error", "BAD_CALL")
+            } catch (e: Exception) { "BAD_CALL" }
+            return done("{\"did\":\"run\",\"ran\":$ran,\"after\":${DanHandsRules.quote(code)}}")
         }
 
         /** How long the phone's own yes box waits before it counts as a no. */
@@ -533,7 +681,10 @@ class DanHands : AccessibilityService() {
         DanService.tellPage("hands")
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    /** Only notes when a folder app last changed, so a step can read the screen as soon as it settles. */
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        lastEventAt = System.currentTimeMillis()
+    }
 
     override fun onInterrupt() {}
 
@@ -564,7 +715,28 @@ class DanHands : AccessibilityService() {
     }
 
     /** The screen of the app in front, if it is in the folder (and is [named], when given); remembered for steps. */
-    private fun look(ctx: Context, named: String?, did: String = ""): String {
+    /**
+     * Reads the whole screen of [pkg] afresh and remembers it for the next step, with no bar
+     * (a plan's safety read); null when it worked, else why not.
+     */
+    private fun refresh(ctx: Context, pkg: String): String? {
+        forget()
+        if (pkg !in folder(ctx)) return "NOT_IN_FOLDER"
+        val root = rootInActiveWindow ?: return "NOTHING_ON_SCREEN"
+        if (root.packageName?.toString() != pkg) return "NOT_IN_FRONT"
+        val elements = mutableListOf<DanHandsRules.Element>()
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        walk(root, 0, elements, nodes)
+        if (elements.isEmpty()) return "NOTHING_ON_SCREEN"
+        seenPkg = pkg
+        seenAt = System.currentTimeMillis()
+        seenNodes = nodes
+        seenElements = elements
+        seenSecret = elements.any { "password" in it.flags }
+        return null
+    }
+
+    private fun look(ctx: Context, named: String?, did: String = "", ran: String = ""): String {
         forget()
         // The folder as it is now, not as it was when the call came in.
         val inFolder = folder(ctx)
@@ -585,7 +757,7 @@ class DanHands : AccessibilityService() {
         seenSecret = elements.any { "password" in it.flags }
         val name = label(ctx, pkg) ?: pkg
         if (did.isEmpty()) main.post { showBar("Dan is looking at $name · Tap to stop") }
-        return done(DanHandsRules.screenJson(name, elements, pkg = pkg, did = did))
+        return done(DanHandsRules.screenJson(name, elements, pkg = pkg, did = did, ran = ran))
     }
 
     /** The screen's elements now, without remembering them (the fare check after a yes). */

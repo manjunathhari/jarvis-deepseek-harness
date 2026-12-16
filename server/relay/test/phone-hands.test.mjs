@@ -1,7 +1,7 @@
 // Dan's hands on the phone, phase 1 (phone-hands.ts) against a fake phone: folder, looking only, audit.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PhoneHands, PRESS_WAIT_MS, describeScreen, isFinal, isUserOnly, pressNote, typeRefusal } from '../src/phone-hands.ts'
+import { PhoneHands, PRESS_WAIT_MS, RUN_WAIT_MS, describeScreen, isFinal, isUserOnly, pressNote, typeRefusal } from '../src/phone-hands.ts'
 import { parseClientFrame } from '../src/protocol.ts'
 import { MANIFEST } from '../src/sightglass-capabilities.ts'
 import { PHONE_TOOL_NAMES } from '../src/phone-tools.ts'
@@ -352,4 +352,62 @@ test('user-only words and the note match the phone\'s', () => {
 
 test('the phone tools include phone_confirm_tap', () => {
   assert.equal(PHONE_TOOL_NAMES.includes('phone_confirm_tap'), true)
+})
+
+test('phone_run: a short plan goes to the phone in one call, checked like single steps', async () => {
+  const ran = [{ i: 1, do: 'type', ok: true }, { i: 2, do: 'tap', error: 'NOT_FOUND' }]
+  const r = timed({ look: { ok: true, text: booking() }, run: { ok: true, text: booking({ did: 'run', ran }) } })
+  r.hands.attach(r.link, ['Rapido'])
+  // Nothing goes before a look.
+  assert.match((await r.hands.runPlan([{ do: 'back' }])).message, /look again with phone_look/)
+  await r.hands.look()
+  const a = await r.hands.runPlan([
+    { do: 'type', ref: 1, text: 'MG Road', expect: 'MG Road Metro' },
+    { do: 'tap', find: 'MG Road Metro Station' },
+  ])
+  assert.equal(a.ok, true)
+  assert.deepEqual(r.calls.at(-1), {
+    tool: 'run', timeoutMs: RUN_WAIT_MS,
+    args: { steps: [{ do: 'type', ref: 1, text: 'MG Road', expect: 'MG Road Metro' }, { do: 'tap', find: 'MG Road Metro Station' }] },
+  })
+  // Dan reads each step's outcome, then the screen where it stopped.
+  assert.match(a.message, /^Plan steps: 1 type done; 2 tap stopped: no item on the screen says exactly those words\./)
+  assert.match(a.message, /On the phone, Rapido/)
+  // The audit keeps the steps' kinds, numbers, typed lengths and outcomes, never the words.
+  const line = r.audit.at(-1)
+  assert.deepEqual(line.steps, [{ do: 'type', ref: 1, typed: 7 }, { do: 'tap' }])
+  assert.deepEqual(line.ran, ['ok', 'NOT_FOUND'])
+  assert.equal(JSON.stringify(r.audit).includes('MG Road'), false)
+})
+
+test('phone_run: refused here before anything is sent', async () => {
+  const r = timed({ look: { ok: true, text: booking() } })
+  r.hands.attach(r.link, ['Rapido'])
+  await r.hands.look()
+  const refused = async (steps, re) => {
+    const a = await r.hands.runPlan(steps)
+    assert.equal(a.ok, false, JSON.stringify(steps))
+    assert.match(a.message, re)
+  }
+  await refused([], /1 to 5 steps/)
+  await refused(Array(6).fill({ do: 'back' }), /1 to 5 steps/)
+  await refused([{ do: 'press', ref: 3 }], /1 to 5 steps/)
+  // A final button, by number or by its words, anywhere in the plan.
+  await refused([{ do: 'tap', ref: 3 }], /phone_do never taps it/)
+  await refused([{ do: 'back' }, { do: 'tap', find: 'Book Bike' }], /phone_do never taps it/)
+  // Numbers only on the first step; tap and type name their item.
+  await refused([{ do: 'back' }, { do: 'tap', ref: 2 }], /a number only on the first step/)
+  await refused([{ do: 'tap' }], /a number only on the first step/)
+  await refused([{ do: 'tap', ref: 2, find: 'x' }], /a number only on the first step/)
+  // Typing rules: codes, card numbers, one line.
+  await refused([{ do: 'type', ref: 4, text: '1234' }], /PIN or one-time code/)
+  await refused([{ do: 'type', find: 'Where to?', text: '4111 1111 1111 1111' }], /card number/)
+  await refused([{ do: 'tap', find: 'a\nb' }], /a number only on the first step/)
+  assert.equal(r.calls.filter(c => c.tool === 'run').length, 0)
+})
+
+test('phone_run: a plan the phone could not finish reading still says what ran', () => {
+  const text = JSON.stringify({ did: 'run', ran: [{ i: 1, do: 'back', ok: true }], after: 'NOT_IN_FOLDER' })
+  assert.match(describeScreen(text), /^Plan steps: 1 back done\. Dan cannot read the phone's screen now: the app in front/)
+  assert.equal(PHONE_TOOL_NAMES.includes('phone_run'), true)
 })

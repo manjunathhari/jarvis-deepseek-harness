@@ -358,11 +358,15 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                             while recent_phone_calls.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) {
                                 recent_phone_calls.pop_front();
                             }
-                            if recent_phone_calls.len() >= frames::PHONE_CALLS_PER_MINUTE {
+                            // A short plan counts each of its steps.
+                            let weight = frames::phone_call_weight(&text);
+                            if recent_phone_calls.len() + weight > frames::PHONE_CALLS_PER_MINUTE {
                                 warn!("dropped a phone.call: over the per-minute limit");
                                 continue;
                             }
-                            recent_phone_calls.push_back(now);
+                            for _ in 0..weight {
+                                recent_phone_calls.push_back(now);
+                            }
                         }
                         Ok(ServerFrame::Other) => {}
                         Err(reason) => {

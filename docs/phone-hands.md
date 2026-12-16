@@ -11,6 +11,7 @@ Plan (phases, mock, walkthrough): the plan doc "Dan uses your phone apps from a 
 | 1 | List Dan's apps, read the screen of a folder app, bring a folder app to the front | live |
 | 2 | Tap, type, scroll, back in folder apps; never a final button (Book, Pay, Place order, Cancel) | live |
 | 3 | Book, order, pay or cancel buttons, each on the user's yes in the phone's own box, prices re-checked (`phone_confirm_tap`) | **this change** |
+| 3b | Short plans: 2 to 5 steps in one call (`phone_run`), steps read the screen as soon as the app goes quiet | **this change** |
 | 4 | Per-app hints, saved places | later |
 
 ## How it works (phase 1)
@@ -98,6 +99,39 @@ UPI apps can't be reached anyway: those apps are never in the folder.
 
 If Dan's turn is stopped while the box is up, the box stays: the user's own yes there still taps
 (it names the app, the button and the prices), and Dan is not told.
+
+## Short plans (`phone_run`)
+
+Every `phone_do` is a full round trip (Dan thinks, the phone acts, the screen comes back), so a
+ride quote of 6 to 12 steps took 30 to 60 s. `phone_run {steps:[...]}` sends up to five steps at
+once and the phone runs them without asking the server in between. Reviewed by the admin chat
+(prompt `jarvis-dsh/reviews/deepseek-prompt-phone-app-map.md` in project files): one generic tool,
+the phone re-checks every wall on every step, the plan is untrusted data.
+
+A step: `{do: tap|type|scroll|back, item? (first step only), find?, text?, dir?, expect?}`.
+
+- **Which item.** The first step may use a number from the last look. Every later step names its
+  item by its **exact words** (text, label, hint or view id; case and spacing forgiven, never
+  "contains"), because numbers change with every step. No match is `NOT_FOUND`; more than one is
+  `AMBIGUOUS`. The phone never guesses.
+- **Before every step**, on a fresh read of the whole screen (never a pruned one): helper on, not
+  stopped, unlocked, the same folder app in front (`NOT_IN_FRONT`), and then exactly the checks of
+  a single `phone_do` (final buttons by the words of the item, the thing tapped and everything in
+  it; typing rules; login screens). A final button stops the plan with the money outline, like a
+  single tap: Book/Pay/Order/Cancel only through `phone_confirm_tap`.
+- **After every step** the phone waits until the app has been quiet for 250 ms (accessibility
+  events from folder apps only; at least 150 ms, at most 2.5 s), not a fixed 900 ms. Single
+  `phone_do` steps use the same wait now. A step with `expect` also waits (up to 4 s) for those
+  words to show on the screen, else the plan stops (`UNEXPECTED`).
+- **Caps**: 5 steps, 20 s per plan (`RUN_TIMEOUT`), 60 steps a minute on the phone whatever the
+  server sends (`TOO_FAST`); the gate and the relay count each step of a plan as one call.
+- **Answer**: the step log (`ran: [{i, do, ok|error}]`) and the screen where the plan stopped or
+  ended, numbered as a new look. The audit keeps each step's kind, number, typed length and outcome,
+  never its words.
+- Checked three times: the relay (shape, final words, typing rules, number known), the gate
+  (`run` takes only `steps`, 1 to 5, each with only its own fields), and the phone.
+
+Next (not built): a map per app learned from these runs and checked before replay (see the plan doc).
 
 ## Walls
 

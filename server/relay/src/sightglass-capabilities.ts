@@ -33,7 +33,7 @@ export const MANIFEST: Manifest = {
   groups: {
     sightglass: ['sightglass_status', 'sightglass_ask', 'sightglass_propose'],
     pc: ['pc_look', 'pc_start', 'pc_open', 'pc_click', 'pc_type', 'pc_scroll', 'pc_done'],
-    phone: ['phone_apps', 'phone_look', 'phone_open', 'phone_do', 'phone_confirm_tap'],
+    phone: ['phone_apps', 'phone_look', 'phone_open', 'phone_do', 'phone_run', 'phone_confirm_tap'],
     files: ['fs_read', 'fs_list', 'fs_info', 'fs_search', 'fs_write', 'fs_append', 'fs_copy', 'fs_move', 'fs_mkdir', 'fs_delete'],
     system: ['device_info', 'memory_info', 'network_info', 'disk_info', 'process_info', 'server_board'],
     errors: ['errors_find', 'errors_summary', 'errors_report', 'errors_forget', 'errors_panel'],

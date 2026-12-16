@@ -59,6 +59,18 @@
     if (typeof a.text === 'string') call.text = a.text;
     if (a.dir === 'up' || a.dir === 'down') call.dir = a.dir;
     if (typeof a.note === 'string') call.note = a.note;
+    // A short plan (phone_run): at most five steps, each with only its own plain fields.
+    if (Array.isArray(a.steps)) {
+      call.steps = a.steps.slice(0, 5).map((st) => {
+        const one = {};
+        if (st === null || typeof st !== 'object') return one;
+        if (typeof st.do === 'string') one.do = st.do;
+        if (Number.isInteger(st.ref)) one.ref = st.ref;
+        for (const k of ['find', 'text', 'expect']) if (typeof st[k] === 'string') one[k] = st[k];
+        if (st.dir === 'up' || st.dir === 'down') one.dir = st.dir;
+        return one;
+      });
+    }
     pending.add(id);
     try {
       native.handsCall(id, JSON.stringify(call));

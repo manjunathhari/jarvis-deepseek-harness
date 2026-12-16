@@ -7,7 +7,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type { PhoneHands } from './phone-hands.ts'
+import type { PhoneHands, PlanStep } from './phone-hands.ts'
 
 const output = {
   schema: {
@@ -20,7 +20,7 @@ const output = {
   render: (_args: unknown, value: { ok: boolean; message: string }) => [{ type: 'text' as const, text: value.message }],
 } as const
 
-export const PHONE_TOOL_NAMES = ['phone_apps', 'phone_look', 'phone_open', 'phone_do', 'phone_confirm_tap'] as const
+export const PHONE_TOOL_NAMES = ['phone_apps', 'phone_look', 'phone_open', 'phone_do', 'phone_run', 'phone_confirm_tap'] as const
 
 export function registerPhoneTools(ctx: Context, phone: PhoneHands): void {
   // One phone job at a time: an open and the look after it must not interleave with another.
@@ -77,6 +77,43 @@ export function registerPhoneTools(ctx: Context, phone: PhoneHands): void {
     output,
     async execute(args, exec) {
       return await one(() => phone.act(args.action, { item: args.item, text: args.text, dir: args.dir }, exec.signal))
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'phone_run',
+    description: 'A short plan of 2 to 5 steps in the app Dan last looked at on the user\'s phone, run by the phone in one go '
+      + '(much faster than one phone_do per step). The first step may name an item by its number (#n) from that look; '
+      + 'every later step names its item by the exact words it shows (text, label or hint, e.g. "Where to?"), because the numbers change after each step. '
+      + 'Give a step "expect": words its next screen must show (e.g. "Bike"), so the phone stops if the app went somewhere else. '
+      + 'The phone checks every step like phone_do (never a final button, never a password or code box) on a fresh read of the screen, '
+      + 'and stops at the first thing that is not as planned: no item with those exact words, more than one, the expected words missing, another app in front. '
+      + 'It answers with each step\'s outcome and the screen where it stopped or ended; carry on from there. '
+      + 'Plan only what the user asked for; stop before book, pay, order or cancel (that is phone_confirm_tap). Free, no card.',
+    parameters: {
+      steps: {
+        type: 'array', required: true, description: '1 to 5 steps, in order.',
+        items: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            do: { type: 'string', required: true, enum: ['tap', 'type', 'scroll', 'back'] },
+            item: { type: 'number', description: 'First step only: the item\'s number (#n) from the last look.' },
+            find: { type: 'string', description: 'The item\'s exact words on the screen (one line, at most 80 characters). For tap and type when there is no item number.' },
+            text: { type: 'string', description: 'For type: the words, one line, at most 200 characters.' },
+            dir: { type: 'string', enum: ['up', 'down'], description: 'For scroll.' },
+            expect: { type: 'string', description: 'Words the screen must show after this step (one line, at most 80 characters).' },
+          },
+        },
+      },
+    },
+    output,
+    async execute(args, exec) {
+      const raw = Array.isArray(args.steps) ? args.steps as Record<string, unknown>[] : []
+      const steps = raw.map(s => {
+        const { item, ...rest } = (s ?? {}) as Record<string, unknown>
+        return (item === undefined ? rest : { ...rest, ref: item }) as unknown as PlanStep
+      })
+      return await one(() => phone.runPlan(steps, exec.signal))
     },
   }))
 
