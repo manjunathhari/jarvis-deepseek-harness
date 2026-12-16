@@ -1376,7 +1376,7 @@ export function apply(ctx: Context): void {
   const phoneSent: number[] = []
   const PHONE_CALLS_PER_MINUTE = 50
   const phoneLink: PhoneLink = {
-    async call(tool, args, signal) {
+    async call(tool, args, signal, timeoutMs = 20_000) {
       if (signal?.aborted === true) return { ok: false, error: 'the reply was stopped, so nothing was sent to the phone' }
       const device = [...clients.values()].find(c => isOpen(c) && c.phone && c.device === phoneDevice)
       if (device === undefined) return { ok: false, error: 'the phone is offline' }
@@ -1387,8 +1387,8 @@ export function apply(ctx: Context): void {
       const requestId = randomUUID()
       const answer = new Promise<{ ok: boolean; text?: string; error?: string }>((resolve) => {
         const done = (a: { ok: boolean; text?: string; error?: string }) => { clearTimeout(timer); signal?.removeEventListener('abort', giveUp); resolve(a) }
-        const giveUp = () => { if (phoneWaiters.delete(requestId)) done({ ok: false, error: 'the phone did not answer in 20 seconds' }) }
-        const timer = setTimeout(giveUp, 20_000)
+        const giveUp = () => { if (phoneWaiters.delete(requestId)) done({ ok: false, error: `the phone did not answer in ${Math.round(timeoutMs / 1000)} seconds` }) }
+        const timer = setTimeout(giveUp, timeoutMs)
         timer.unref()
         signal?.addEventListener('abort', giveUp, { once: true })
         phoneWaiters.set(requestId, { ws: device.ws, resolve: done })
@@ -1406,7 +1406,7 @@ export function apply(ctx: Context): void {
       report: e => { try { errorBook?.add([{ source: 'relay', device: phoneDevice ?? 'phone', ...e }]) } catch (error) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(error)}`) } },
     })
     registerPhoneTools(ctx, phoneHands)
-    process.stdout.write('jarvis-relay: phone app helper ready (look, tap, type, scroll; no final buttons); waiting for the phone to turn it on\n')
+    process.stdout.write('jarvis-relay: phone app helper ready (look, tap, type, scroll; final buttons only after a yes on the phone); waiting for the phone to turn it on\n')
   }
   // A daily check that YouTube still takes the server's cookies (cookie-check.ts, docs/video-tools.md).
   /** Dan's video tools running now: the cookie check waits for them (they share the cookies file). */

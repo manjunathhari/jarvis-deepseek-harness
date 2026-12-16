@@ -135,4 +135,25 @@ class DanHandsRulesTest {
         assertTrue(json.contains("{\"n\":1,\"r\":\"Button\""))
         assertTrue(json.contains("{\"n\":2,\"r\":\"TextView\""))
     }
+
+    @Test fun userOnlyButtonsStayTheUsersEvenWithAYes() {
+        for (b in listOf("Sign in", "Log out", "Verify", "Enter OTP", "Send", "Delete account", "Add money", "Recharge", "I agree", "Accept", "Submit", "btn_sign_up")) {
+            assertTrue(DanHandsRules.isUserOnly(listOf(b)), b)
+            assertTrue(DanHandsRules.isFinal(listOf(b)), b)
+        }
+        for (b in listOf("Book Bike", "Confirm ride", "Pay ₹62", "Place order", "Cancel ride", "Proceed to pay", "Sender name", "Deleted items")) {
+            assertFalse(DanHandsRules.isUserOnly(listOf(b)), b)
+        }
+    }
+
+    @Test fun pricesAreReadAsWritten() {
+        assertEquals(listOf("₹62", "Rs1,180", "₹99.50"), DanHandsRules.prices(listOf("Bike ₹62", null, "Auto Rs 1,180 · Cab ₹99.50")))
+        assertEquals(listOf("INR450", "$12"), DanHandsRules.prices(listOf("INR 450", "about $12")))
+        assertEquals(emptyList<String>(), DanHandsRules.prices(listOf("5 min away", "hours 5", "Mrs 12 Street")))
+    }
+
+    @Test fun noteIsOneShortLine() {
+        assertEquals("Bike to MG Road", DanHandsRules.note("  Bike\nto \u2028MG   Road "))
+        assertEquals(160, DanHandsRules.note("a".repeat(400)).length)
+    }
 }

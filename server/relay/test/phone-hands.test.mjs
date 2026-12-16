@@ -1,7 +1,7 @@
 // Dan's hands on the phone, phase 1 (phone-hands.ts) against a fake phone: folder, looking only, audit.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PhoneHands, describeScreen, isFinal, typeRefusal } from '../src/phone-hands.ts'
+import { PhoneHands, PRESS_WAIT_MS, describeScreen, isFinal, isUserOnly, pressNote, typeRefusal } from '../src/phone-hands.ts'
 import { parseClientFrame } from '../src/protocol.ts'
 import { MANIFEST } from '../src/sightglass-capabilities.ts'
 import { PHONE_TOOL_NAMES } from '../src/phone-tools.ts'
@@ -22,8 +22,8 @@ function rig(answers = {}) {
   const audit = []
   const reports = []
   const link = {
-    async call(tool, args) {
-      calls.push({ tool, args })
+    async call(tool, args, _signal, timeoutMs) {
+      calls.push(timeoutMs === undefined ? { tool, args } : { tool, args, timeoutMs })
       const a = answers[tool]
       if (typeof a === 'function') return a(args)
       return a ?? { ok: true, text: rapido }
@@ -55,7 +55,8 @@ test('look reads the app in front and says it is the app\'s text', async () => {
   assert.match(a.message, /imageview \("Menu"\) \[tap\]/)
   assert.match(a.message, /3 more items not shown/)
   assert.match(a.message, /#2 button "Bike ₹62" \[tap\]/)
-  assert.match(a.message, /Never a button that books, pays/)
+  assert.match(a.message, /books, pays, orders or cancels: only with phone_confirm_tap after the user asked/)
+  assert.match(a.message, /Never sign-in, verify, send or delete buttons/)
   assert.deepEqual(r.calls, [{ tool: 'look', args: {} }])
 })
 
@@ -223,7 +224,7 @@ test('a final button is never sent to the phone', async () => {
   await r.hands.look()
   const a = await r.hands.act('tap', { item: 3 })
   assert.equal(a.ok, false)
-  assert.match(a.message, /Dan never presses those/)
+  assert.match(a.message, /phone_do never taps it\. If the user asked for exactly this.*phone_confirm_tap/)
   assert.equal(r.calls.filter(c => c.tool === 'tap').length, 0)
   assert.deepEqual(r.audit.at(-1), { tool: 'tap', ref: 3, ok: false, error: 'FINAL_BUTTON', refusedBy: 'relay' })
 })
@@ -287,4 +288,68 @@ test('final words and typing rules match the phone\'s', () => {
   assert.equal(typeRefusal('98450 12345'), undefined)
   assert.equal(typeRefusal('card 4111-1111-1111-1111'), 'SECRET_TEXT')
   assert.equal(typeRefusal('x'.repeat(201)), 'BAD_TEXT')
+})
+
+// ── Phase 3: a final button on the phone's own yes ──────────────────────────
+
+test('press: only a final button from a fresh look, sent with a long wait and Dan\'s note', async () => {
+  const r = timed({ look: { ok: true, text: booking() }, press: { ok: true, text: booking({ did: 'press' }) } })
+  r.hands.attach(r.link, ['Rapido'])
+  assert.match((await r.hands.press(3, 'x')).message, /look again with phone_look/)
+  await r.hands.look()
+  assert.match((await r.hands.press(2)).message, /not a final button; use phone_do tap/)
+  assert.match((await r.hands.press(9)).message, /no item with that number/)
+  assert.match((await r.hands.press(undefined)).message, /needs the button's number/)
+  assert.equal(r.calls.filter(c => c.tool === 'press').length, 0)
+  const ok = await r.hands.press(3, '  Bike to\nMG Road  ')
+  assert.equal(ok.ok, true)
+  assert.match(ok.message, /^Done \(press\)\./)
+  assert.deepEqual(r.calls.at(-1), { tool: 'press', args: { ref: 3, note: 'Bike to MG Road' }, timeoutMs: PRESS_WAIT_MS })
+  // The audit keeps the step and the outcome, not the note or the screen.
+  assert.deepEqual(r.audit.at(-1), { tool: 'press', ref: 3, ok: true })
+  // A tap uses the numbers up.
+  r.tick(61_000)
+  assert.match((await r.hands.press(3)).message, /last minute/)
+})
+
+test('press: sign-in, verify, send, delete and wallet buttons stay the user\'s', async () => {
+  const screen = JSON.stringify({ app: 'Rapido', elements: [
+    { n: 1, r: 'Button', t: 'Verify OTP', f: ['tap'] }, { n: 2, r: 'Button', t: 'Add money', f: ['tap'] }, { n: 3, r: 'Button', d: 'Log in', f: ['tap'] },
+  ], more: 0 })
+  const r = timed({ look: { ok: true, text: screen } })
+  r.hands.attach(r.link, ['Rapido'])
+  await r.hands.look()
+  for (const n of [1, 2, 3]) assert.match((await r.hands.press(n)).message, /only the user taps those, even with a yes/)
+  assert.equal(r.calls.filter(c => c.tool === 'press').length, 0)
+  assert.deepEqual(r.audit.at(-1), { tool: 'press', ref: 3, ok: false, error: 'USER_ONLY', refusedBy: 'relay' })
+})
+
+test('press: the phone\'s no, silence, a changed price or a box already up tap nothing, in words', async () => {
+  for (const [code, words] of [['DECLINED', /said no on the phone/], ['NO_ANSWER', /within a minute/], ['PRICE_CHANGED', /tell the user the new price/], ['ASKING', /yes box right now/], ['USER_ONLY', /only the user taps those/]]) {
+    const r = timed({ look: { ok: true, text: booking() }, press: { ok: false, error: code } })
+    r.hands.attach(r.link, ['Rapido'])
+    await r.hands.look()
+    const a = await r.hands.press(3)
+    assert.equal(a.ok, false)
+    assert.match(a.message, words)
+    // Nothing was tapped, so the look's numbers still hold for the next step.
+    assert.equal((await r.hands.act('tap', { item: 2 })).ok, true, code)
+  }
+})
+
+test('user-only words and the note match the phone\'s', () => {
+  for (const w of ['Sign in', 'Log out', 'Verify', 'Enter OTP', 'Send', 'Delete account', 'Add money', 'Recharge', 'I agree', 'Accept', 'Submit', 'btn_sign_up']) {
+    assert.equal(isUserOnly([w]), true, w)
+    assert.equal(isFinal([w]), true, w)
+  }
+  for (const w of ['Book Bike', 'Confirm ride', 'Pay ₹62', 'Place order', 'Cancel ride', 'Proceed to pay', 'Sender name', 'Deleted items']) {
+    assert.equal(isUserOnly([w]), false, w)
+  }
+  assert.equal(pressNote(undefined), '')
+  assert.equal(pressNote('a'.repeat(400)).length, 160)
+  assert.equal(pressNote('x\u2028y\u0007z'), 'x y z')
+})
+
+test('the phone tools include phone_confirm_tap', () => {
+  assert.equal(PHONE_TOOL_NAMES.includes('phone_confirm_tap'), true)
 })

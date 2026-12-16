@@ -1,7 +1,8 @@
 /**
  * Dan's phone_* tools (docs/phone-hands.md): thin DSH wrappers around PhoneHands
  * (phone-hands.ts). Phase 2: look, open, and phone_do (tap, type, scroll, back), never a final
- * button (book, pay, order, cancel, send, sign in) and never a password or code.
+ * button and never a password or code. Phase 3: phone_confirm_tap presses a book, order, pay or
+ * cancel button only on the user's yes in the phone's own box, prices checked again first.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -19,7 +20,7 @@ const output = {
   render: (_args: unknown, value: { ok: boolean; message: string }) => [{ type: 'text' as const, text: value.message }],
 } as const
 
-export const PHONE_TOOL_NAMES = ['phone_apps', 'phone_look', 'phone_open', 'phone_do'] as const
+export const PHONE_TOOL_NAMES = ['phone_apps', 'phone_look', 'phone_open', 'phone_do', 'phone_confirm_tap'] as const
 
 export function registerPhoneTools(ctx: Context, phone: PhoneHands): void {
   // One phone job at a time: an open and the look after it must not interleave with another.
@@ -65,8 +66,8 @@ export function registerPhoneTools(ctx: Context, phone: PhoneHands): void {
       + 'tap an item, type into a box, scroll, or go back. Name the item by its number (#n) from that look; '
       + 'every step answers with the new screen and new numbers. Only for what the user asked for in that app. '
       + 'Type only words the user gave or that plainly follow from the ask (a place, a search). '
-      + 'Never a button that books, pays, orders, cancels, sends, signs in or verifies: the phone refuses those, '
-      + 'so tell the user what it says (and the price) and ask them to tap it. Never type passwords, PINs, codes or card numbers. Free, no card.',
+      + 'Never a button that books, pays, orders, cancels, sends, signs in or verifies: the phone refuses those '
+      + '(for book, order, pay or cancel see phone_confirm_tap). Never type passwords, PINs, codes or card numbers. Free, no card.',
     parameters: {
       action: { type: 'string', required: true, enum: ['tap', 'type', 'scroll', 'back'] },
       item: { type: 'number', description: 'The item\'s number (#n) from the last look. Needed for tap and type; for scroll, the list to scroll (default: the first one).' },
@@ -77,5 +78,21 @@ export function registerPhoneTools(ctx: Context, phone: PhoneHands): void {
     async execute(args, exec) {
       return await one(() => phone.act(args.action, { item: args.item, text: args.text, dir: args.dir }, exec.signal))
     },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'phone_confirm_tap',
+    description: 'Press a final button (book, order, pay, cancel) in the app Dan last looked at on the user\'s phone, by its number (#n) from that look. '
+      + 'Only when the user asked for exactly this in this conversation (e.g. "book the Rapido bike"), and only after telling them the price and what the button does. '
+      + 'The phone itself then shows the user a yes box with the app, the button and the prices; nothing is tapped unless they tap yes there, '
+      + 'and the phone checks the button and every price again after the yes (a changed price taps nothing). '
+      + 'Never for sign-in, verify, send, delete, wallet top-up or agree buttons: those stay the user\'s. '
+      + 'If the user says no on the phone, do not ask again unless they bring it up. Answers with the screen after the tap.',
+    parameters: {
+      item: { type: 'number', required: true, description: 'The button\'s number (#n) from the last look, at most a minute old.' },
+      note: { type: 'string', description: 'One short line shown in the phone\'s yes box, e.g. "Bike to MG Road, about 12 min" (at most 160 characters).' },
+    },
+    output,
+    async execute(args, exec) { return await one(() => phone.press(args.item, args.note, exec.signal)) },
   }))
 }

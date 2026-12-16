@@ -9,8 +9,8 @@ Plan (phases, mock, walkthrough): the plan doc "Dan uses your phone apps from a 
 | Phase | What Dan can do | State |
 |---|---|---|
 | 1 | List Dan's apps, read the screen of a folder app, bring a folder app to the front | live |
-| 2 | Tap, type, scroll, back in folder apps; never a final button (Book, Pay, Place order, Cancel) | **this change** |
-| 3 | Final buttons, each after a card with the price re-checked; `ride_quote` / `ride_book` | later |
+| 2 | Tap, type, scroll, back in folder apps; never a final button (Book, Pay, Place order, Cancel) | live |
+| 3 | Book, order, pay or cancel buttons, each on the user's yes in the phone's own box, prices re-checked (`phone_confirm_tap`) | **this change** |
 | 4 | Per-app hints, saved places | later |
 
 ## How it works (phase 1)
@@ -70,6 +70,33 @@ for 10 s after the last step. At a money button: the band stays, the button gets
 outline and the pill says "Your turn: tap “Book Bike”" for 20 s. The pill at the top (dark glass,
 amber rim) is the stop button in every state.
 
+## Phase 3: final buttons on the user's yes (`phone_confirm_tap`)
+
+`phone_confirm_tap {item, note?}`. Only when the user asked for exactly this in the conversation,
+and Dan tells them the price first. The server can't say yes: the phone asks the user itself.
+
+1. Relay: a fresh look (a minute), the item known, its words a final button's (`NOT_FINAL`: use
+   phone_do), and not a user-only button (`USER_ONLY`). Sent as `phone.call press {ref, note?}`;
+   the relay waits 90 s for it (other calls 20 s).
+2. Phone: the same checks as a tap (front app in the folder, the same app as the look, the item
+   unchanged, not greyed out), plus final and not user-only on the words of the item, the thing
+   tapped and everything inside it.
+3. Phone: a native yes box over the app (an accessibility overlay, so only a real touch answers
+   it): "Dan wants to tap a final button. Tap “Book Bike” in Rapido? On the button: ₹62. Other
+   prices on screen: … Dan says: <note>". **Yes, tap it** / **No**. Back or outside counts as no
+   (`DECLINED`); a minute with no answer is `NO_ANSWER`. The amber band shows with the button
+   outlined. While the box is up every other call answers `ASKING`, so nothing moves under it.
+4. After the yes: the app is still in front and in the folder, the button still says the same and
+   is still final, and **every price on the screen** (₹, Rs, INR, $, €, £, as written) is the same
+   list as at the look the user saw (`PRICE_CHANGED`, `CHANGED`). Then one tap, and the new screen.
+
+**User-only** even with a yes: sign in/out, log in/out, sign up, register, verify, OTP, submit,
+send, donate, add money, recharge, transfer, delete, accept, agree. Payment screens of banks and
+UPI apps can't be reached anyway: those apps are never in the folder.
+
+If Dan's turn is stopped while the box is up, the box stays: the user's own yes there still taps
+(it names the app, the button and the prices), and Dan is not told.
+
 ## Walls
 
 On the phone (`app/android/kotlin/DanHands.kt`, rules in `DanHandsRules.kt`, unit-tested in
@@ -104,9 +131,10 @@ On the phone (`app/android/kotlin/DanHands.kt`, rules in `DanHandsRules.kt`, uni
 On the server:
 
 - Gate (`server/gate`): `phone.control` / `phone.result` only from a phone; `phone.call` only to a
-  phone, tools `apps|look|open|tap|type|scroll|back`, each with only its own args; 60 calls a minute per phone.
+  phone, tools `apps|look|open|tap|type|scroll|back|press`, each with only its own args (press:
+  `ref` and an optional `note`, one line of 160); 60 calls a minute per phone.
 - Relay (`server/relay/src/phone-hands.ts`): checks the app name against the folder the phone
-  reported; 50 calls a minute; 20 s per answer; waiters answered when the phone goes away.
+  reported; 50 calls a minute; 20 s per answer (90 s for a press); waiters answered when the phone goes away.
 - Audit: `$DSH_HOME/jarvis-phone/audit.jsonl` (or `JARVIS_PHONE_AUDIT`): tool, app, ok, error code.
   **Never** what was on the screen.
 - A phone that does not answer is reported to the error book (`phone-unreachable`).
@@ -118,3 +146,5 @@ On the server:
 3. Ask Dan: "what's on Rapido right now?" or "open Uber and tell me what you see".
 4. Phase 2: "open Rapido, set the drop to MG Road Metro and tell me the bike fare". Dan stops
    before Book and tells you the fare; you tap Book.
+5. Phase 3: "book it". Dan says the fare, then your phone shows "Dan wants to tap a final
+   button" with the button and the prices; tap **Yes, tap it**. Try **No** too: nothing is tapped.

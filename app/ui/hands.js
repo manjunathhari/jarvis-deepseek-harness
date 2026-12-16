@@ -58,6 +58,7 @@
     if (Number.isInteger(a.ref)) call.ref = a.ref;
     if (typeof a.text === 'string') call.text = a.text;
     if (a.dir === 'up' || a.dir === 'down') call.dir = a.dir;
+    if (typeof a.note === 'string') call.note = a.note;
     pending.add(id);
     try {
       native.handsCall(id, JSON.stringify(call));

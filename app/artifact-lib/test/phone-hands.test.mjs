@@ -131,6 +131,11 @@ test('phone.call goes to the helper; its answer comes back as phone_result, once
     await page.evaluate(() => window.__frame({ type: 'phone.call', requestId: 'r-4', tool: 'scroll', args: { dir: 'sideways', ref: 1.5 } }))
     const steps = await page.evaluate(() => window.__native.filter(n => typeof n === 'object').slice(-2))
     assert.deepEqual(steps, [{ id: 'r-3', req: { tool: 'type', ref: 2, text: 'MG Road' } }, { id: 'r-4', req: { tool: 'scroll' } }])
+    // Phase 3: a press carries its item number and Dan's note for the phone's yes box.
+    await page.evaluate(() => window.__frame({ type: 'phone.call', requestId: 'r-5', tool: 'press', args: { ref: 3, note: 'Bike to MG Road', text: 'x' } }))
+    await page.evaluate(() => window.__frame({ type: 'phone.call', requestId: 'r-6', tool: 'press', args: { ref: 3, note: 7 } }))
+    const presses = await page.evaluate(() => window.__native.filter(n => typeof n === 'object').slice(-2))
+    assert.deepEqual(presses, [{ id: 'r-5', req: { tool: 'press', ref: 3, note: 'Bike to MG Road', text: 'x' } }, { id: 'r-6', req: { tool: 'press', ref: 3 } }])
     assert.deepEqual(errors, [])
   } finally { await context.close() }
 })

@@ -287,7 +287,7 @@ export type ServerFrame =
   | { v: 1; type: 'fs.command'; requestId: string; op: FsOp; args: Record<string, unknown>; approvalId?: string; actor?: string }
   /** One step for agent-desktop on the PC (pc-control.ts); the PC's guard checks it again. */
   | { v: 1; type: 'pc.call'; requestId: string; tool: string; args: Record<string, unknown> }
-  | { v: 1; type: 'phone.call'; requestId: string; tool: 'apps' | 'look' | 'open' | 'tap' | 'type' | 'scroll' | 'back'; args: { app?: string; ref?: number; text?: string; dir?: 'up' | 'down' } }
+  | { v: 1; type: 'phone.call'; requestId: string; tool: 'apps' | 'look' | 'open' | 'tap' | 'type' | 'scroll' | 'back' | 'press'; args: { app?: string; ref?: number; text?: string; dir?: 'up' | 'down'; note?: string } }
   /** Dan's helpers for the orb's badges: the ones working, and those that finished in the last minute. */
   | { v: 1; type: 'helpers'; helpers: HelperBadge[] }
   /** Answer to history.get: lines in order; reset when the device's afterSeq was unknown here. */
