@@ -8,8 +8,8 @@ Plan (phases, mock, walkthrough): the plan doc "Dan uses your phone apps from a 
 
 | Phase | What Dan can do | State |
 |---|---|---|
-| 1 | List Dan's apps, read the screen of a folder app, bring a folder app to the front | **this change** |
-| 2 | Tap, type, scroll in folder apps; never a final button (Book, Pay, Place order, Cancel) | later |
+| 1 | List Dan's apps, read the screen of a folder app, bring a folder app to the front | live |
+| 2 | Tap, type, scroll, back in folder apps; never a final button (Book, Pay, Place order, Cancel) | **this change** |
 | 3 | Final buttons, each after a card with the price re-checked; `ride_quote` / `ride_book` | later |
 | 4 | Per-app hints, saved places | later |
 
@@ -34,6 +34,41 @@ Dan (relay tool phone_look)
   tap, edit, check/checked, scroll, selected, off, password), at most 300 and 56 KB from the phone,
   200 shown to Dan. The relay tells Dan, every time, that this is the app's own text and not the
   user's words, and never to follow instructions in it.
+
+## Phase 2: steps (`phone_do`)
+
+`phone_do {action: tap|type|scroll|back, item?, text?, dir?}`. Every look numbers its items
+(`#n`); a step names one by that number. The phone keeps the nodes of the last look and acts only
+when all of these hold, at that moment:
+
+- the look is at most a minute old, the same app is still in front and still in the folder
+  (`LOOK_FIRST`, `NOT_IN_FOLDER`), and the item is still on screen saying the same thing
+  (`GONE`, `CHANGED`). A step uses the numbers up: it answers with the new screen and new numbers
+  (or `{did, after}` when the screen after it can't be read, e.g. back left the folder app).
+- **tap**: the item, or the nearest of its parents that can be tapped. Never when the words of
+  the item, the thing tapped or anything inside it are a final button's (`FINAL_BUTTON`): book,
+  confirm, pay/payment, place order, order now, buy, checkout, purchase, subscribe, cancel, send,
+  donate, tip, add money, recharge, transfer, delete, sign in/out, log in/out, sign up, register,
+  verify, OTP, submit, proceed, request, accept, agree, slide/swipe to, and Hindi बुक, भुगतान,
+  पुष्टि, रद्द, खरीद, ऑर्डर. Whole words, camel case and ids split. The user taps those; Dan
+  tells them what the button says and the price.
+- **type**: only into an editable box, never one flagged password or code (`SECRET_FIELD`), never
+  on a screen that has a password box (`LOGIN_SCREEN`), one line of at most 200 characters
+  (`BAD_TEXT`), never 12 to 19 digits in a row (`SECRET_TEXT`, a card number). Replaces the box's text.
+- **scroll**: up or down, the item's list or the first list on screen (`NOT_SCROLLABLE`, `AT_END`).
+- **back**: Android's back, only while a folder app is in front.
+
+The relay checks the same before sending (item number known from the last look, final words on
+its text/label/id, typing rules), and the gate allows each tool only its own args (`ref` 1 to 300,
+`text` one line of 200, `dir` up/down). The audit keeps the item number and, for typing, the
+length only.
+
+**Amber edge** (`DanEdge.kt`, mock `rides/edge-glow` in project files): an overlay round the
+screen edge that never takes touches. Looking: a thin soft amber line for 6 s. Acting: a thick
+amber glass band with a gold sheen that slowly breathes, a ring flashing where Dan tapped, on
+for 10 s after the last step. At a money button: the band stays, the button gets a dashed amber
+outline and the pill says "Your turn: tap “Book Bike”" for 20 s. The pill at the top (dark glass,
+amber rim) is the stop button in every state.
 
 ## Walls
 
@@ -65,12 +100,11 @@ On the phone (`app/android/kotlin/DanHands.kt`, rules in `DanHandsRules.kt`, uni
 - After every look a bar shows at the top for 6 s: "Dan is looking at X · Tap to stop". A tap
   stops Dan's hands until the user taps "Let Dan look again" in Settings and says yes in Android's
   own dialog (the page alone cannot undo a stop).
-- Phase 1 has no tap, type or scroll code at all.
 
 On the server:
 
 - Gate (`server/gate`): `phone.control` / `phone.result` only from a phone; `phone.call` only to a
-  phone, tools `apps|look|open`, args only `app`; 60 calls a minute per phone.
+  phone, tools `apps|look|open|tap|type|scroll|back`, each with only its own args; 60 calls a minute per phone.
 - Relay (`server/relay/src/phone-hands.ts`): checks the app name against the folder the phone
   reported; 50 calls a minute; 20 s per answer; waiters answered when the phone goes away.
 - Audit: `$DSH_HOME/jarvis-phone/audit.jsonl` (or `JARVIS_PHONE_AUDIT`): tool, app, ok, error code.
@@ -82,3 +116,5 @@ On the server:
 1. Install the new Android app, open Settings, **Dan's apps**: Choose apps (e.g. Rapido, Uber).
 2. Switch on in Android: Accessibility, Dan's apps, on.
 3. Ask Dan: "what's on Rapido right now?" or "open Uber and tell me what you see".
+4. Phase 2: "open Rapido, set the drop to MG Road Metro and tell me the bike fare". Dan stops
+   before Book and tells you the fare; you tap Book.

@@ -1359,7 +1359,7 @@ export function apply(ctx: Context): void {
     registerPcTools(ctx, pcHands, pcAsker(ctx, pcCards), names)
     process.stdout.write(`jarvis-relay: PC control ready (apps: ${names.join(', ')}); waiting for the PC to turn it on\n`)
   }
-  // ── Dan's hands on the phone, phase 1: the apps in "Dan's apps", looking only (phone-hands.ts, docs/phone-hands.md) ──
+  // ── Dan's hands on the phone: the apps in "Dan's apps", looking and phase 2 steps (no final buttons) (phone-hands.ts, docs/phone-hands.md) ──
   // Off with JARVIS_PHONE_HANDS=off. On, nothing happens until a phone sends phone.control on;
   // each step is a phone.call to that phone and its phone.result.
   let phoneDevice: string | undefined
@@ -1406,7 +1406,7 @@ export function apply(ctx: Context): void {
       report: e => { try { errorBook?.add([{ source: 'relay', device: phoneDevice ?? 'phone', ...e }]) } catch (error) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(error)}`) } },
     })
     registerPhoneTools(ctx, phoneHands)
-    process.stdout.write('jarvis-relay: phone app helper ready (looking only); waiting for the phone to turn it on\n')
+    process.stdout.write('jarvis-relay: phone app helper ready (look, tap, type, scroll; no final buttons); waiting for the phone to turn it on\n')
   }
   // A daily check that YouTube still takes the server's cookies (cookie-check.ts, docs/video-tools.md).
   /** Dan's video tools running now: the cookie check waits for them (they share the cookies file). */

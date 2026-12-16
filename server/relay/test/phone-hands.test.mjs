@@ -1,7 +1,7 @@
 // Dan's hands on the phone, phase 1 (phone-hands.ts) against a fake phone: folder, looking only, audit.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PhoneHands, describeScreen } from '../src/phone-hands.ts'
+import { PhoneHands, describeScreen, isFinal, typeRefusal } from '../src/phone-hands.ts'
 import { parseClientFrame } from '../src/protocol.ts'
 import { MANIFEST } from '../src/sightglass-capabilities.ts'
 import { PHONE_TOOL_NAMES } from '../src/phone-tools.ts'
@@ -54,7 +54,8 @@ test('look reads the app in front and says it is the app\'s text', async () => {
   assert.match(a.message, /button "Bike ₹62" \[tap\]/)
   assert.match(a.message, /imageview \("Menu"\) \[tap\]/)
   assert.match(a.message, /3 more items not shown/)
-  assert.match(a.message, /cannot tap, type or scroll/)
+  assert.match(a.message, /#2 button "Bike ₹62" \[tap\]/)
+  assert.match(a.message, /Never a button that books, pays/)
   assert.deepEqual(r.calls, [{ tool: 'look', args: {} }])
 })
 
@@ -174,4 +175,116 @@ test('a screen too big to send says what to do; a long emoji name passes like th
   assert.match((await r.hands.look()).message, /scroll/)
   const name = '🚕'.repeat(40)
   assert.deepEqual(parseClientFrame(JSON.stringify({ v: 1, type: 'phone.control', on: true, apps: [name] })).apps, [name])
+})
+
+// ── Phase 2: steps ──────────────────────────────────────────────────────────
+
+const booking = (extra = {}) => JSON.stringify({
+  app: 'Rapido', pkg: 'com.rapido.passenger',
+  elements: [
+    { n: 1, r: 'EditText', h: 'Where to?', f: ['edit'] },
+    { n: 2, r: 'Button', t: 'Bike ₹62', f: ['tap'] },
+    { n: 3, r: 'Button', t: 'Book Bike', id: 'btn_book', f: ['tap'] },
+    { n: 4, r: 'EditText', f: ['edit', 'code'] },
+    { n: 5, r: 'RecyclerView', f: ['scroll'] },
+    { n: 6, r: 'TextView', t: 'Pickup' },
+  ],
+  more: 0, ...extra,
+})
+
+function timed(answers) {
+  let now = 1_000_000
+  const r = rig(answers)
+  const hands = new PhoneHands({ audit: l => r.audit.push(l), report: e => r.reports.push(e) }, () => now)
+  return { ...r, hands, tick: ms => { now += ms } }
+}
+
+test('a step needs a look in the last minute, and the numbers from it', async () => {
+  const r = timed({ look: { ok: true, text: booking() }, tap: { ok: true, text: booking({ did: 'tap' }) } })
+  r.hands.attach(r.link, ['Rapido'])
+  const none = await r.hands.act('tap', { item: 2 })
+  assert.equal(none.ok, false)
+  assert.match(none.message, /look again with phone_look/)
+  await r.hands.look()
+  const done = await r.hands.act('tap', { item: 2 })
+  assert.equal(done.ok, true)
+  assert.match(done.message, /^Done \(tap\)\./)
+  assert.deepEqual(r.calls.at(-1), { tool: 'tap', args: { ref: 2 } })
+  assert.equal((await r.hands.act('tap', { item: 9 })).ok, false)
+  assert.match((await r.hands.act('tap', {})).message, /needs the item's number/)
+  r.tick(61_000)
+  assert.match((await r.hands.act('tap', { item: 2 })).message, /last minute/)
+  assert.equal(r.calls.filter(c => c.tool === 'tap').length, 1)
+})
+
+test('a final button is never sent to the phone', async () => {
+  const r = timed({ look: { ok: true, text: booking() } })
+  r.hands.attach(r.link, ['Rapido'])
+  await r.hands.look()
+  const a = await r.hands.act('tap', { item: 3 })
+  assert.equal(a.ok, false)
+  assert.match(a.message, /Dan never presses those/)
+  assert.equal(r.calls.filter(c => c.tool === 'tap').length, 0)
+  assert.deepEqual(r.audit.at(-1), { tool: 'tap', ref: 3, ok: false, error: 'FINAL_BUTTON', refusedBy: 'relay' })
+})
+
+test('typing: only into plain boxes, never codes, card numbers or on sign-in screens', async () => {
+  const r = timed({ look: { ok: true, text: booking() }, type: { ok: true, text: booking({ did: 'type' }) } })
+  r.hands.attach(r.link, ['Rapido'])
+  await r.hands.look()
+  assert.match((await r.hands.act('type', { item: 4, text: '123456' })).message, /PIN or one-time code/)
+  assert.match((await r.hands.act('type', { item: 6, text: 'x' })).message, /not a box/)
+  assert.match((await r.hands.act('type', { item: 1, text: '4111 1111 1111 1111' })).message, /card number/)
+  assert.match((await r.hands.act('type', { item: 1, text: 'a\nb' })).message, /one short line/)
+  const ok = await r.hands.act('type', { item: 1, text: 'MG Road' })
+  assert.equal(ok.ok, true)
+  assert.deepEqual(r.calls.at(-1), { tool: 'type', args: { ref: 1, text: 'MG Road' } })
+  // The audit keeps how long the text was, never the text.
+  const line = r.audit.at(-1)
+  assert.equal(line.typed, 7)
+  assert.equal(JSON.stringify(r.audit).includes('MG Road'), false)
+  // A screen with a password box is a sign-in: no typing anywhere on it.
+  const login = JSON.stringify({ app: 'Rapido', elements: [{ n: 1, r: 'EditText', h: 'Phone', f: ['edit'] }, { n: 2, r: 'EditText', f: ['edit', 'password'] }], more: 0 })
+  const s = timed({ look: { ok: true, text: login } })
+  s.hands.attach(s.link, ['Rapido'])
+  await s.hands.look()
+  assert.match((await s.hands.act('type', { item: 1, text: 'abc' })).message, /asks for a password/)
+  assert.equal(s.calls.filter(c => c.tool === 'type').length, 0)
+})
+
+test('scroll, back, and what the phone says after a step', async () => {
+  const r = timed({
+    look: { ok: true, text: booking() },
+    scroll: { ok: true, text: booking({ did: 'scroll' }) },
+    back: { ok: true, text: JSON.stringify({ did: 'back', after: 'NOT_IN_FOLDER' }) },
+    tap: { ok: false, error: 'CHANGED' },
+  })
+  r.hands.attach(r.link, ['Rapido'])
+  await r.hands.look()
+  assert.match((await r.hands.act('scroll', { dir: 'left' })).message, /"up" or "down"/)
+  assert.equal((await r.hands.act('scroll', {})).ok, true)
+  assert.deepEqual(r.calls.at(-1), { tool: 'scroll', args: { dir: 'down' } })
+  // The phone refusing a step changes nothing there, so the numbers still hold.
+  assert.match((await r.hands.act('tap', { item: 2 })).message, /says something different now/)
+  assert.match((await r.hands.act('tap', { item: 2 })).message, /says something different now/)
+  const back = await r.hands.act('back', {})
+  assert.equal(back.ok, true)
+  assert.match(back.message, /Done \(back\)\. Dan cannot read the phone's screen now: the app in front/)
+  // Nothing to number after that: the next step needs a look.
+  assert.match((await r.hands.act('tap', { item: 2 })).message, /look again/)
+})
+
+test('final words and typing rules match the phone\'s', () => {
+  for (const w of ['Book', 'BookNow', 'Confirm booking', 'Pay ₹62', 'Pay45', 'Place order', 'Buy now', 'Cancel ride', 'Cancellation',
+    'Sign in', 'Login', 'Verify', 'Get OTP', 'Request UberGo', 'Swipe to book', 'btn_confirm_ride', 'Payments', 'बुक करें', 'भुगतान करें']) {
+    assert.equal(isFinal([w]), true, w)
+  }
+  for (const w of ['Bike ₹62', 'Auto', 'Where to?', 'My bookings', 'Facebook', 'Paytm', 'Orders', 'Add to cart', 'Repay', 'Booker', 'Sender']) {
+    assert.equal(isFinal([w]), false, w)
+  }
+  assert.equal(isFinal([undefined, 7, '  ']), false)
+  assert.equal(typeRefusal('560001'), undefined)
+  assert.equal(typeRefusal('98450 12345'), undefined)
+  assert.equal(typeRefusal('card 4111-1111-1111-1111'), 'SECRET_TEXT')
+  assert.equal(typeRefusal('x'.repeat(201)), 'BAD_TEXT')
 })

@@ -126,6 +126,11 @@ test('phone.call goes to the helper; its answer comes back as phone_result, once
     await page.evaluate(() => window.__frame({ type: 'phone.call', requestId: 'bad id!', tool: 'look', args: {} }))
     await page.evaluate(() => window.danHandsDone('r-9', '{"ok":true,"text":"x"}'))
     assert.equal((await calls(page, 'phone_result')).length, 2)
+    // Phase 2 steps carry their item number, text and direction, and nothing else.
+    await page.evaluate(() => window.__frame({ type: 'phone.call', requestId: 'r-3', tool: 'type', args: { ref: 2, text: 'MG Road', extra: 'x' } }))
+    await page.evaluate(() => window.__frame({ type: 'phone.call', requestId: 'r-4', tool: 'scroll', args: { dir: 'sideways', ref: 1.5 } }))
+    const steps = await page.evaluate(() => window.__native.filter(n => typeof n === 'object').slice(-2))
+    assert.deepEqual(steps, [{ id: 'r-3', req: { tool: 'type', ref: 2, text: 'MG Road' } }, { id: 'r-4', req: { tool: 'scroll' } }])
     assert.deepEqual(errors, [])
   } finally { await context.close() }
 })

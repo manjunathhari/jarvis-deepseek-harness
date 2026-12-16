@@ -72,7 +72,7 @@ activity = activities[0]
 src = activity.read_text()
 package = re.search(r"^package\s+([\w.]+)", src, re.M).group(1)
 for name in ("DanAwake.kt", "DanService.kt", "DanReminders.kt", "DanNotifications.kt", "DanWake.kt",
-             "DanHandsRules.kt", "DanHands.kt"):
+             "DanHandsRules.kt", "DanHands.kt", "DanEdge.kt"):
     code = (here / "kotlin" / name).read_text()
     code = re.sub(r"^package\s+[\w.]+", f"package {package}", code, count=1, flags=re.M)
     (activity.parent / name).write_text(code)
@@ -329,8 +329,8 @@ res = gen / "app" / "src" / "main" / "res"
     '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
     '    <string name="dan_hands_label">Dan\\\'s apps</string>\n'
     '    <string name="dan_hands_description">Lets Dan read the screen of the apps you put in Dan\\\'s apps '
-    '(Settings in the Dan app), and only those. Dan cannot tap or type yet. Never banking, UPI, '
-    'Settings, the Play Store or messaging. A bar shows when Dan looks; tap it to stop.</string>\n'
+    '(Settings in the Dan app), and only those, and tap, type and scroll in them when you ask. Dan never presses Book, Pay, Order, Cancel or Sign in, and never types passwords or codes. Never banking, UPI, '
+    'Settings, the Play Store or messaging. A bar shows when Dan looks or acts; tap it to stop.</string>\n'
     '</resources>\n'
 )
 print("--- DanHands: manifest service, queries, res/xml/dan_hands.xml ---")

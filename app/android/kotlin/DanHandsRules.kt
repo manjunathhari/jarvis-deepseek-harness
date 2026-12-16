@@ -12,6 +12,10 @@ package com.manjunathhari.dan
  *   packages by name, the rest by words in the package or the app's name. This is a best effort:
  *   the user choosing the apps is the first wall; this catches a slip.
  * - A password field's text never leaves the phone.
+ * - Phase 2: Dan may tap, type and scroll, but never a final button: one whose words (its own,
+ *   or any inside the thing that would be tapped) book, pay, order, buy, cancel, send, sign in,
+ *   verify or delete ([isFinal]). The user taps those. Nothing is typed on a login screen, in a
+ *   password box or in a box that takes a code ([typeRefusal] and DanHands).
  */
 object DanHandsRules {
     /** Packages that never go in the folder, whatever they are called. */
@@ -144,8 +148,34 @@ object DanHandsRules {
         return b.append('"').toString()
     }
 
-    private fun elementJson(e: Element): String {
-        val parts = mutableListOf("\"r\":${quote(e.role)}")
+    /**
+     * Words on a button that spends money, can't be undone, or signs in (phase 2 never taps these;
+     * the relay keeps the same list). Whole words, case and camel case forgiven ("BookNow",
+     * "btn_confirm_ride"), a few in Hindi too.
+     */
+    private val FINAL_WORDS = Regex(
+        "(?iu)(^|[^\\p{L}\\p{M}])(book|book now|confirm\\p{L}*|pay|payment|payments|pay now|place order|order now|" +
+            "buy|buy now|checkout|check out|purchase|subscribe|cancel\\p{L}*|send|donate|tip|add money|recharge|transfer|" +
+            "delete|sign ?out|log ?out|log ?in|sign ?in|sign ?up|register|verify|otp|submit|proceed|request|accept|agree|" +
+            "slide to|swipe to|बुक|भुगतान|पुष्टि|रद्द|खरीद\\p{L}*|ऑर्डर)(?=$|[^\\p{L}\\p{M}])",
+    )
+
+    /** True when any of these words (a button's text, label, id, or the text inside it) is a final button's. */
+    fun isFinal(texts: Collection<String?>): Boolean =
+        texts.any { it != null && it.isNotBlank() && FINAL_WORDS.containsMatchIn(words(it.substringAfter(":id/"))) }
+
+    private val LONG_DIGITS = Regex("[0-9][0-9 -]{10,}[0-9]")
+
+    /** Why Dan may not type [text], or null when he may: short plain words, no card numbers. */
+    fun typeRefusal(text: String): String? {
+        if (text.isEmpty() || text.length > 200) return "BAD_TEXT"
+        if (text.any { it < ' ' || it == '\u2028' || it == '\u2029' }) return "BAD_TEXT"
+        if (LONG_DIGITS.findAll(text).any { m -> m.value.count { it.isDigit() } in 12..19 }) return "SECRET_TEXT"
+        return null
+    }
+
+    private fun elementJson(e: Element, n: Int): String {
+        val parts = mutableListOf("\"n\":$n", "\"r\":${quote(e.role)}")
         if (e.text.isNotEmpty()) parts.add("\"t\":${quote(e.text)}")
         if (e.desc.isNotEmpty()) parts.add("\"d\":${quote(e.desc)}")
         if (e.hint.isNotEmpty()) parts.add("\"h\":${quote(e.hint)}")
@@ -163,14 +193,18 @@ object DanHandsRules {
      */
     fun wireBytes(s: String): Int = s.toByteArray(Charsets.UTF_8).size + s.count { it == '"' || it == '\\' }
 
-    /** The screen as the look answer: {"app","pkg"?,"elements","more"}, cut so it still fits [maxBytes] on the wire. */
-    fun screenJson(app: String, elements: List<Element>, maxBytes: Int = 56 * 1024, pkg: String = ""): String {
-        val head = "{\"app\":${quote(app.take(60))}," + (if (pkg.isEmpty()) "" else "\"pkg\":${quote(pkg.take(120))},") + "\"elements\":["
+    /**
+     * The screen as the look answer: {"app","pkg"?,"did"?,"elements","more"}, each element numbered
+     * ("n", from 1) so Dan can name it in a tap; cut so it still fits [maxBytes] on the wire.
+     */
+    fun screenJson(app: String, elements: List<Element>, maxBytes: Int = 56 * 1024, pkg: String = "", did: String = ""): String {
+        val head = "{\"app\":${quote(app.take(60))}," + (if (pkg.isEmpty()) "" else "\"pkg\":${quote(pkg.take(120))},") +
+            (if (did.isEmpty()) "" else "\"did\":${quote(did)},") + "\"elements\":["
         val out = StringBuilder(head)
         var bytes = wireBytes(head) + 40
         var kept = 0
-        for (e in elements.take(MAX_ELEMENTS)) {
-            val one = elementJson(e)
+        for ((i, e) in elements.take(MAX_ELEMENTS).withIndex()) {
+            val one = elementJson(e, i + 1)
             val size = wireBytes(one) + 1
             if (bytes + size > maxBytes) break
             if (kept > 0) out.append(',')
