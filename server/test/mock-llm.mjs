@@ -654,6 +654,17 @@ createServer((req, res) => {
         streamToolCall(res, 'browse_look', {})
       } else if (lower.includes('give me the live view')) {
         streamToolCall(res, 'browse_live', {})
+      } else if (lower.includes('what is in these files') || lower.startsWith('(the user sent the files below with no words')) {
+        // Files from the message box (docs/uploads.md): say what came with the message.
+        const last = messages.findLast(m => m.role === 'user')
+        const parts = Array.isArray(last?.content) ? last.content : []
+        const pictures = parts.filter(p => p.type === 'image_url' || p.type === 'image').length
+        const note = /\[The user attached[^\]]*\]/.exec(said)?.[0] ?? 'none'
+        const text = /<<<file \d+\n([^\n]{0,40})/.exec(said)?.[1] ?? 'none'
+        const pic = /picture is attached|cannot see pictures/.exec(said)?.[0] ?? 'no picture line'
+        await streamText(res, `Pictures sent: ${pictures}, ${pic}. Note: ${note}\nText: ${text}`)
+      } else if (lower.includes('find my receipt picture')) {
+        streamToolCall(res, 'documents_find', { query: 'receipt' })
       } else if (lower.includes('index my document library')) {
         streamToolCall(res, 'documents_scan', {})
       } else if (lower.includes('index the server root')) {

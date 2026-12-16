@@ -60,7 +60,8 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 
 | type | fields | meaning |
 |---|---|---|
-| `say` | `requestId`, `text`, `sentAt`, `via?` (`voice` \| `text`), `screen?`, `clock?`, `where?` | A typed or spoken request. Starts a turn. `via` picks the brain model (see Brain settings); missing means `text`. `screen` is the phone's screen (see above). |
+| `say` | `requestId`, `text`, `sentAt`, `via?` (`voice` \| `text`), `screen?`, `clock?`, `where?`, `files?` | A typed or spoken request. Starts a turn. `via` picks the brain model (see Brain settings); missing means `text`. `screen` is the phone's screen (see above). `files` names 1 to 10 files already sent with `upload.*` ([uploads.md](uploads.md)); with files, `text` may be empty. |
+| `upload.start`, `upload.chunk`, `upload.cancel` | `uploadId`, ... | A file from the message box, sent before the `say` that names it ([uploads.md](uploads.md)). |
 | `settings.set` | `voiceModel?`, `textModel?`, `persona?` | Change the brain settings. An empty `persona` means back to the default. Answered with `settings` (and `error` code `BAD_SETTINGS` if refused). |
 | `cancel` | `requestId` | Stop the turn now (talk-over, Esc, "stop"). |
 | `approval.answer` | `approvalId`, `outcome` (`allowed-once` \| `rejected`) | The user's answer on the orb's approval card. |
@@ -90,6 +91,7 @@ Every frame is one JSON object with `"v": 1` and a `"type"`.
 | type | fields | meaning |
 |---|---|---|
 | `ready` | `relayVersion`, `dshVersion`, `sessionId`, `model` | Sent once after connect. |
+| `upload.done` | `uploadId`, `ok`, `error?`, `kind?`, `docId?` | The server kept (or refused) a file ([uploads.md](uploads.md)). |
 | `turn.start` | `requestId`, `origin?` | The brain accepted the request. `origin: "helper"` marks a turn the device did not ask for: Dan speaking up because a helper finished ([helpers.md](helpers.md)); show and speak it like a reply. A `say` during such a turn stops it and is answered next. `origin: "room"` is a line of the morning review: speak it, but do not show it in the chat (the room's review bar shows it); when its sound has played, answer with `spoken`. |
 | `text` | `requestId`, `delta` | Streamed words of the reply, in order. |
 | `turn.end` | `requestId`, `status` (`completed` \| `cancelled` \| `failed`), `error?`, `timings` | The turn is over. |

@@ -30,6 +30,47 @@ const TILE_TYPES: &[&str] = &["weather", "top-story", "headlines", "ticker", "pl
 const ARTIFACT_TYPES: &[&str] = &["html", "react", "markdown", "svg", "mermaid", "code"];
 const MAX_ARTIFACT_VERSIONS: usize = 100;
 
+/// Files the user attaches in the message box (docs/uploads.md). The relay checks them again.
+pub const MAX_UPLOAD_BYTES: u64 = 25 * 1024 * 1024;
+/// Files one message may carry.
+pub const MAX_UPLOAD_FILES: usize = 10;
+/// One chunk's base64 text, inside the 64 KB frame.
+const MAX_UPLOAD_CHUNK: usize = 60_000;
+/// Chunks one file may take (25 MB at 45,000 bytes a chunk is 583).
+const MAX_UPLOAD_SEQ: u64 = 1_000;
+const UPLOAD_KINDS: &[&str] = &["image", "pdf", "office", "text", "other"];
+
+/// An upload id: "up-" and 32 lowercase hex digits, made by the app.
+pub fn upload_id_ok(s: &str) -> bool {
+    s.len() == 35 && s.starts_with("up-") && s[3..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn upload_id(obj: &Map<String, Value>) -> Result<(), String> {
+    if obj.get("uploadId").and_then(Value::as_str).is_some_and(upload_id_ok) { Ok(()) } else { Err("uploadId must be up- and 32 hex digits".into()) }
+}
+
+/// A file's name as the user's device gave it: no folders, no control characters.
+fn upload_name_ok(s: &str) -> bool {
+    let n = s.chars().count();
+    (1..=200).contains(&n) && s.trim() == s && !s.chars().any(|c| c.is_control() || c == '/' || c == '\\') && s != "." && s != ".."
+}
+
+fn base64_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() % 4 == 0 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+}
+
+/// Bytes a base64 text decodes to.
+fn base64_len(s: &str) -> usize {
+    s.len() / 4 * 3 - s.bytes().rev().take_while(|b| *b == b'=').count()
+}
+
+fn check_upload_files(list: &[Value]) -> Result<(), String> {
+    if list.is_empty() || list.len() > MAX_UPLOAD_FILES {
+        return Err(format!("files must hold 1 to {MAX_UPLOAD_FILES} uploads"));
+    }
+    Ok(())
+}
+
 /// A client frame that passed validation, with the facts the gate acts on.
 #[derive(Debug, PartialEq)]
 pub enum ClientFrame {
@@ -60,6 +101,10 @@ pub enum ClientFrame {
     PhoneControl,
     PhoneResult,
     VoiceState,
+    /// A file from the message box (docs/uploads.md): its name and size, then its bytes in chunks.
+    UploadStart,
+    UploadChunk { bytes: usize },
+    UploadCancel,
 }
 
 /// The agent-desktop tools the brain may ask the PC to run (`pc.call`). The PC checks
@@ -186,10 +231,26 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
     let kind = obj.get("type").and_then(Value::as_str).ok_or("missing type")?;
     match kind {
         "say" => {
-            only_keys(obj, &["v", "type", "requestId", "text", "sentAt", "via", "screen", "clock", "where"])?;
+            only_keys(obj, &["v", "type", "requestId", "text", "sentAt", "via", "screen", "clock", "where", "files"])?;
             id(obj, "requestId")?;
+            // Files the user attached (uploads already sent); with files the words may be empty.
+            let files = match obj.get("files") {
+                None => 0,
+                Some(Value::Array(list)) => {
+                    check_upload_files(list)?;
+                    let mut seen = std::collections::HashSet::new();
+                    for f in list {
+                        match f.as_str() {
+                            Some(u) if upload_id_ok(u) && seen.insert(u) => {}
+                            _ => return Err("files must be distinct upload ids".into()),
+                        }
+                    }
+                    list.len()
+                }
+                Some(_) => return Err("files must be a list of upload ids".into()),
+            };
             match obj.get("text") {
-                Some(Value::String(t)) if !t.trim().is_empty() && t.chars().count() <= MAX_TEXT => {}
+                Some(Value::String(t)) if (files > 0 || !t.trim().is_empty()) && t.chars().count() <= MAX_TEXT => {}
                 _ => return Err(format!("text must be 1 to {MAX_TEXT} characters")),
             }
             if let Some(sent) = obj.get("sentAt") {
@@ -553,6 +614,41 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
             only_keys(obj, &["v", "type", "windowId"])?;
             id(obj, "windowId")?;
             Ok(ClientFrame::WindowClosed)
+        }
+        // A file attached in the message box (docs/uploads.md): start, then chunks, the last one marked.
+        "upload.start" => {
+            only_keys(obj, &["v", "type", "uploadId", "name", "mime", "size"])?;
+            upload_id(obj)?;
+            if !obj.get("name").and_then(Value::as_str).is_some_and(upload_name_ok) {
+                return Err("name must be 1 to 200 characters with no folders".into());
+            }
+            if !obj.get("mime").and_then(Value::as_str).is_some_and(|m| m.len() <= 100 && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"/.+-_".contains(&b))) {
+                return Err("mime must be a short media type".into());
+            }
+            if !obj.get("size").and_then(Value::as_u64).is_some_and(|n| (1..=MAX_UPLOAD_BYTES).contains(&n)) {
+                return Err("size must be 1 byte to 25 MB".into());
+            }
+            Ok(ClientFrame::UploadStart)
+        }
+        "upload.chunk" => {
+            only_keys(obj, &["v", "type", "uploadId", "seq", "data", "last"])?;
+            upload_id(obj)?;
+            if !obj.get("seq").and_then(Value::as_u64).is_some_and(|n| n < MAX_UPLOAD_SEQ) {
+                return Err("seq must be 0 to 999".into());
+            }
+            if obj.get("last").is_some_and(|l| !l.is_boolean()) {
+                return Err("last must be true or false".into());
+            }
+            let data = obj.get("data").and_then(Value::as_str).unwrap_or("");
+            if data.len() > MAX_UPLOAD_CHUNK || !base64_ok(data) {
+                return Err("data must be base64 of at most 60,000 characters".into());
+            }
+            Ok(ClientFrame::UploadChunk { bytes: base64_len(data) })
+        }
+        "upload.cancel" => {
+            only_keys(obj, &["v", "type", "uploadId"])?;
+            upload_id(obj)?;
+            Ok(ClientFrame::UploadCancel)
         }
         // The phone app received a notification (docs/notifications.md).
         "notify.ack" => {
@@ -1057,7 +1153,7 @@ const SERVER_TYPES: &[&str] = &[
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "pc.call", "phone.call", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
     "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "admin.jobs", "actions", "voice.listen",
-    "hold",
+    "hold", "upload.done",
 ];
 
 /// The most holding lines in one request (relay hold-line.ts HOLD_DEFAULTS.max, with room).
@@ -1570,6 +1666,26 @@ fn check_actions(v: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// The files a chat line carries (the user's attachments): id, name and kind, no bytes.
+fn check_file_chips(files: &Value) -> Result<(), String> {
+    let list = files.as_array().ok_or("a history line's files must be a list")?;
+    check_upload_files(list)?;
+    for f in list {
+        let f = f.as_object().ok_or("a file chip must be an object")?;
+        only_keys(f, &["id", "name", "kind"])?;
+        if !f.get("id").and_then(Value::as_str).is_some_and(upload_id_ok) {
+            return Err("a file chip's id is an upload id".into());
+        }
+        if !f.get("name").and_then(Value::as_str).is_some_and(upload_name_ok) {
+            return Err("a file chip's name is 1 to 200 characters".into());
+        }
+        if !f.get("kind").and_then(Value::as_str).is_some_and(|k| UPLOAD_KINDS.contains(&k)) {
+            return Err("a file chip's kind is image, pdf, office, text or other".into());
+        }
+    }
+    Ok(())
+}
+
 fn check_history(obj: &Map<String, Value>) -> Result<(), String> {
     only_keys(obj, &["v", "type", "lines", "latestSeq", "reset", "pending", "conversationId"])?;
     if obj.get("conversationId").is_some_and(|c| !c.as_str().is_some_and(conversation_id_ok)) {
@@ -1587,9 +1703,12 @@ fn check_history(obj: &Map<String, Value>) -> Result<(), String> {
     }
     for line in lines {
         let l = line.as_object().ok_or("a history line must be an object")?;
-        only_keys(l, &["seq", "id", "who", "text", "at", "device", "status", "origin", "actions"])?;
+        only_keys(l, &["seq", "id", "who", "text", "at", "device", "status", "origin", "actions", "files"])?;
         if l.contains_key("actions") {
             check_actions(l.get("actions"))?;
+        }
+        if let Some(files) = l.get("files") {
+            check_file_chips(files)?;
         }
         id(l, "id")?;
         if !l.get("seq").and_then(Value::as_u64).is_some_and(|n| n <= MAX_SAFE_INTEGER) || !l.get("at").is_some_and(|n| n.as_u64().is_some()) {
@@ -1745,6 +1864,24 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
                 && (obj.contains_key("approvalId") || obj.contains_key("actor"))
             {
                 return Err("fs.command sync steps carry no approval or actor".into());
+            }
+            Ok(ServerFrame::Other)
+        }
+        // The relay kept (or refused) a file the device sent (docs/uploads.md).
+        "upload.done" => {
+            only_keys(obj, &["v", "type", "uploadId", "ok", "error", "kind", "docId"])?;
+            upload_id(obj)?;
+            if !obj.get("ok").is_some_and(Value::is_boolean) {
+                return Err("ok must be true or false".into());
+            }
+            if obj.get("error").is_some_and(|e| !e.as_str().is_some_and(|e| e.chars().count() <= 300)) {
+                return Err("error must be at most 300 characters".into());
+            }
+            if obj.get("kind").is_some_and(|k| !k.as_str().is_some_and(|k| UPLOAD_KINDS.contains(&k))) {
+                return Err("kind must be image, pdf, office, text or other".into());
+            }
+            if obj.get("docId").is_some_and(|d| !d.as_str().is_some_and(|d| d.len() == 16 && d.bytes().all(|b| b.is_ascii_hexdigit()))) {
+                return Err("docId must be 16 hex digits".into());
             }
             Ok(ServerFrame::Other)
         }
@@ -2024,6 +2161,55 @@ fn check_window_extras(obj: &Map<String, Value>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const UP: &str = "up-0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn say_carries_upload_ids_and_may_be_wordless() {
+        let ok = format!(r#"{{"v":1,"type":"say","requestId":"r1","text":"","files":["{UP}"]}}"#);
+        assert_eq!(check_client(&ok), Ok(ClientFrame::Say));
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":" "}"#).is_err());
+        let twice = format!(r#"{{"v":1,"type":"say","requestId":"r1","text":"hi","files":["{UP}","{UP}"]}}"#);
+        assert!(check_client(&twice).is_err());
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","files":["../etc"]}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"say","requestId":"r1","text":"hi","files":[]}"#).is_err());
+        let many: Vec<String> = (0..11).map(|i| format!("\"up-{i:032x}\"")).collect();
+        let eleven = format!(r#"{{"v":1,"type":"say","requestId":"r1","text":"hi","files":[{}]}}"#, many.join(","));
+        assert!(check_client(&eleven).is_err());
+    }
+
+    #[test]
+    fn upload_frames_are_checked() {
+        let start = format!(r#"{{"v":1,"type":"upload.start","uploadId":"{UP}","name":"bill march.pdf","mime":"application/pdf","size":1234}}"#);
+        assert_eq!(check_client(&start), Ok(ClientFrame::UploadStart));
+        for bad in [
+            format!(r#"{{"v":1,"type":"upload.start","uploadId":"{UP}","name":"../x.pdf","mime":"application/pdf","size":1}}"#),
+            format!(r#"{{"v":1,"type":"upload.start","uploadId":"{UP}","name":"x.pdf","mime":"application/pdf","size":0}}"#),
+            format!(r#"{{"v":1,"type":"upload.start","uploadId":"{UP}","name":"x.pdf","mime":"application/pdf","size":26214401}}"#),
+            r#"{"v":1,"type":"upload.start","uploadId":"up-XYZ","name":"x.pdf","mime":"a/b","size":1}"#.to_string(),
+        ] {
+            assert!(check_client(&bad).is_err(), "{bad}");
+        }
+        let chunk = format!(r#"{{"v":1,"type":"upload.chunk","uploadId":"{UP}","seq":0,"data":"aGVsbG8=","last":true}}"#);
+        assert_eq!(check_client(&chunk), Ok(ClientFrame::UploadChunk { bytes: 5 }));
+        let not64 = format!(r#"{{"v":1,"type":"upload.chunk","uploadId":"{UP}","seq":0,"data":"<script>"}}"#);
+        assert!(check_client(&not64).is_err());
+        let late = format!(r#"{{"v":1,"type":"upload.chunk","uploadId":"{UP}","seq":1000,"data":"aGVsbG8="}}"#);
+        assert!(check_client(&late).is_err());
+        let cancel = format!(r#"{{"v":1,"type":"upload.cancel","uploadId":"{UP}"}}"#);
+        assert_eq!(check_client(&cancel), Ok(ClientFrame::UploadCancel));
+    }
+
+    #[test]
+    fn upload_done_and_history_file_chips() {
+        let done = format!(r#"{{"v":1,"type":"upload.done","uploadId":"{UP}","ok":true,"kind":"pdf","docId":"0123456789abcdef"}}"#);
+        assert!(check_server(&done).is_ok());
+        let bad = format!(r#"{{"v":1,"type":"upload.done","uploadId":"{UP}","ok":true,"kind":"exe"}}"#);
+        assert!(check_server(&bad).is_err());
+        let line = |files: &str| format!(r#"{{"v":1,"type":"history","lines":[{{"seq":1,"id":"r:me","who":"me","text":"","at":1,"device":"pc","files":{files}}}],"latestSeq":1,"reset":true,"pending":[]}}"#);
+        assert!(check_server(&line(&format!(r#"[{{"id":"{UP}","name":"a.png","kind":"image"}}]"#))).is_ok());
+        assert!(check_server(&line(&format!(r#"[{{"id":"{UP}","name":"a.png","kind":"image","data":"x"}}]"#))).is_err());
+    }
 
     #[test]
     fn accepts_a_valid_say() {

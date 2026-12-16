@@ -51,6 +51,15 @@
     return out.length ? out : null;
   }
 
+  const FILE_KINDS = ['image', 'pdf', 'office', 'text', 'other'];
+  /** The user's attached files on a line (docs/uploads.md): upload id, short name, kind; at most 10. */
+  function cleanFiles(list) {
+    if (!Array.isArray(list)) return null;
+    const out = list.filter((f) => f && /^up-[0-9a-f]{32}$/.test(f.id) && typeof f.name === 'string' && f.name && FILE_KINDS.includes(f.kind))
+      .slice(0, 10).map((f) => ({ id: f.id, name: f.name.slice(0, 200), kind: f.kind }));
+    return out.length ? out : null;
+  }
+
   /** One message as kept: only these fields, text capped. */
   function clean(m) {
     if (!m || typeof m.id !== 'string' || !m.id || (m.who !== 'me' && m.who !== 'dan')) return null;
@@ -60,6 +69,8 @@
     if (m.origin === 'helper') out.origin = 'helper';
     const acts = cleanActions(m.actions);
     if (acts) out.actions = acts;
+    const files = cleanFiles(m.files);
+    if (files) out.files = files;
     return out;
   }
 
@@ -130,7 +141,8 @@
     return lines.filter((l) => {
       const was = before.get(l.id);
       return !was || was.text !== l.text || was.status !== l.status || was.seq !== l.seq
-        || JSON.stringify(was.actions ?? null) !== JSON.stringify(l.actions ?? null);
+        || JSON.stringify(was.actions ?? null) !== JSON.stringify(l.actions ?? null)
+        || JSON.stringify(was.files ?? null) !== JSON.stringify(l.files ?? null);
     });
   }
 

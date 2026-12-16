@@ -82,16 +82,16 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { cle
 /** Keep a message in the phone's copy of the chat (only messages with an id; never notices). */
 function remember(m) {
   if (!m.keep || !m.id || (m.who === 'jarvis' && !m.text && !m.status)) return;
-  const kept = { id: m.id, who: m.who === 'me' ? 'me' : 'dan', text: m.text, at: m.at, ...(m.status ? { status: m.status } : {}), ...(m.origin ? { origin: m.origin } : {}), ...(m.actions ? { actions: m.actions } : {}) };
+  const kept = { id: m.id, who: m.who === 'me' ? 'me' : 'dan', text: m.text, at: m.at, ...(m.status ? { status: m.status } : {}), ...(m.origin ? { origin: m.origin } : {}), ...(m.actions ? { actions: m.actions } : {}), ...(m.files ? { files: m.files } : {}) };
   const had = chat.messages.find((x) => x.id === m.id);
   if (had) Object.assign(had, kept);
   else chat.messages = DanChat.merge(chat.messages, [kept]);
   saveSoon();
 }
 
-function addMessage(who, text, { requestId = null, pending = false, id = null, at = Date.now(), keep = true, status, origin } = {}) {
+function addMessage(who, text, { requestId = null, pending = false, id = null, at = Date.now(), keep = true, status, origin, files } = {}) {
   const wasNear = nearBottom();
-  const m = { id, who, text, at, requestId, keep: keep && !!id, ...(status ? { status } : {}), ...(origin ? { origin } : {}) };
+  const m = { id, who, text, at, requestId, keep: keep && !!id, ...(status ? { status } : {}), ...(origin ? { origin } : {}), ...(files?.length ? { files } : {}) };
   const li = document.createElement('li');
   li.className = `msg ${who}` + (pending ? ' pending' : '');
   const meta = document.createElement('div');
@@ -105,6 +105,8 @@ function addMessage(who, text, { requestId = null, pending = false, id = null, a
   bubble.className = 'bubble';
   bubble.textContent = text;
   li.append(meta, bubble);
+  // The files the user attached (attach.js): chips under the words.
+  if (m.files && window.DanAttach) li.append(window.DanAttach.chips(m.files));
   log.append(li);
   m.el = li;
   messages.push(m);
@@ -150,7 +152,7 @@ function renderChat() {
     const requestId = s.who === 'dan' && s.id.endsWith(':dan') ? s.id.slice(0, -4) : null;
     const streaming = requestId !== null && requestId === live;
     const m = addMessage(s.who === 'me' ? 'me' : 'jarvis', s.text, {
-      id: s.id, at: s.at, status: s.status, origin: s.origin, pending: streaming && !s.text,
+      id: s.id, at: s.at, status: s.status, origin: s.origin, files: s.files, pending: streaming && !s.text,
       requestId: streaming ? requestId : null,
     });
     if (s.status) finishMessage(m, STATUS_NOTE[s.status], s.status === 'failed');
@@ -336,7 +338,12 @@ function screenNow() {
   };
 }
 async function send(text, { via = 'text' } = {}) {
-  if (!text.trim()) return null;
+  // Files in the box go with whatever is sent next, typed or spoken (attach.js, docs/uploads.md).
+  if (!text.trim() && !(attach && attach.count() > 0)) return null;
+  const att = attach && attach.count() > 0 ? await attach.take() : { ids: [], files: [], failed: [] };
+  if (att.failed.length > 0) finishMessage(addMessage('jarvis', `Not sent: ${att.failed.join('; ')}`, { keep: false }), null, true);
+  if (!text.trim() && att.ids.length === 0) return null;
+  if (att.ids.length > 0) return sendWithFiles(text, via, att);
   // Cards waiting: a yes or a no answers them here ("the second one, no", "yes to both"; a file
   // change needs this device's own yes), and nothing said stops the reply a card came up in
   // (docs/approval-cards.md). A yes that does not say which of several cards goes to the
@@ -373,7 +380,27 @@ async function send(text, { via = 'text' } = {}) {
   }
 }
 
+/** A message with files: no card answers or quick replies, just the request and its files. */
+async function sendWithFiles(text, via, att) {
+  if (currentRequest && !turnHasCard) await invoke('cancel', { requestId: currentRequest });
+  const mine = addMessage('me', text.trim(), { files: att.files });
+  try {
+    turnHasCard = false;
+    currentRequest = await invoke('say', { text: text.trim(), via, files: att.ids, screen: screenNow(), ...(await contextNow()) });
+    mine.id = `${currentRequest}:me`; mine.keep = true; remember(mine);
+    textStreaming = false;
+    addMessage('jarvis', '', { requestId: currentRequest, id: `${currentRequest}:dan`, pending: true });
+    refreshActivity();
+    return currentRequest;
+  } catch (error) {
+    finishMessage(addMessage('jarvis', String(error)), null, true);
+    return null;
+  }
+}
+
 const chatInput = $('chat-input');
+// Files in the message box: the paperclip opens Android's picker (photos, camera, files).
+const attach = window.DanAttach?.create({ form: $('chat-box'), input: chatInput, invoke });
 function growInput() {
   chatInput.style.height = 'auto';
   chatInput.style.height = Math.min(chatInput.scrollHeight + 2, 120) + 'px';
@@ -465,6 +492,9 @@ listen('jarvis-frame', ({ payload: f }) => {
       break;
     case 'history':
       onHistory(f);
+      break;
+    case 'upload.done':
+      attach?.onFrame(f);
       break;
     case 'tray':
       tray.onFrame(f);

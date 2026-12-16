@@ -16,6 +16,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { ActionChip } from './actions.ts'
+import type { FileChip } from './uploads.ts'
 import { redact } from './activity.ts'
 
 export type ChatWho = 'me' | 'dan'
@@ -36,6 +37,8 @@ export interface ChatLine {
   origin?: 'helper'
   /** Dan's lines only: what he did in that reply besides artefacts (actions.ts). */
   actions?: ActionChip[]
+  /** The user's lines only: the files they attached (uploads.ts), names and kinds. */
+  files?: FileChip[]
 }
 
 /** Lines kept on the server. */
@@ -96,6 +99,7 @@ export class ChatLog {
       ...(line.status === undefined ? {} : { status: line.status }),
       ...(line.origin === undefined ? {} : { origin: line.origin }),
       ...(line.actions === undefined || line.actions.length === 0 ? {} : { actions: line.actions }),
+      ...(line.files === undefined || line.files.length === 0 ? {} : { files: line.files }),
     }
     this.lines.push(entry)
     if (this.lines.length > KEEP_LINES) this.lines.splice(0, this.lines.length - KEEP_LINES)

@@ -8,13 +8,19 @@ import type { TrayFound } from './tray-search.ts'
 import type { KeptJob } from './admin-jobs.ts'
 import { RAIL_OPEN_PANELS, type RailFrame, type RailOpened, type RailOpenPanel } from './rail.ts'
 import { parseListenReport, type ListenReport } from './voice-listen.ts'
+import type { DocKind } from './documents.ts'
+import type { FileChip } from './uploads.ts'
 
 export const PROTOCOL_VERSION = 1 as const
 
 export type ApprovalAnswer = 'allowed-once' | 'rejected'
 
 export type ClientFrame =
-  | { v: 1; type: 'say'; requestId: string; text: string; sentAt?: number; via?: 'voice' | 'text'; screen?: Screen; clock?: Clock; where?: Where }
+  | { v: 1; type: 'say'; requestId: string; text: string; sentAt?: number; via?: 'voice' | 'text'; screen?: Screen; clock?: Clock; where?: Where; files?: string[] }
+  /** A file from the message box (docs/uploads.md): its name and size, then its bytes in chunks. */
+  | { v: 1; type: 'upload.start'; uploadId: string; name: string; mime: string; size: number }
+  | { v: 1; type: 'upload.chunk'; uploadId: string; seq: number; data: string; last?: boolean }
+  | { v: 1; type: 'upload.cancel'; uploadId: string }
   | { v: 1; type: 'settings.set'; voiceModel?: string; textModel?: string; persona?: string }
   | { v: 1; type: 'cancel'; requestId: string }
   | { v: 1; type: 'approval.answer'; approvalId: string; outcome: ApprovalAnswer }
@@ -182,6 +188,8 @@ export interface HistoryLine {
   status?: 'cancelled' | 'failed'; origin?: 'helper'
   /** What Dan did in that reply besides artefacts (actions.ts), for its chips. */
   actions?: ActionChip[]
+  /** The user's lines only: the files they attached (names, no bytes). */
+  files?: FileChip[]
 }
 
 /**
@@ -315,6 +323,8 @@ export type ServerFrame =
   | { v: 1; type: 'voice.listen'; requestId: string; action: 'sleep' | 'wake'; minutes?: number }
   /** A holding line is due on this request's device (hold-line.ts): its number only, the device has the words. */
   | { v: 1; type: 'hold'; requestId: string; n: number }
+  /** A file the device sent was kept in the library (or refused, with why). */
+  | { v: 1; type: 'upload.done'; uploadId: string; ok: boolean; error?: string; kind?: DocKind; docId?: string }
   /** The error book kept these entries of an errors.report: the device may forget them. */
   | { v: 1; type: 'errors.ack'; ids: string[] }
   /** activeRequestId: the reply Dan is busy with, so any device can stop it (cancel with that id). */
@@ -380,16 +390,31 @@ export function parseClientFrame(raw: string): ClientFrame {
   const f = value as Record<string, unknown>
   if (f.v !== 1) throw new Error('unsupported protocol version')
   switch (f.type) {
-    case 'say':
-      if (!str(f.requestId) || !str(f.text, MAX_TEXT) || f.text.trim() === '') throw new Error('invalid say')
+    case 'say': {
+      const files = f.files === undefined ? undefined : f.files
+      if (files !== undefined && (!Array.isArray(files) || files.length === 0 || files.length > 10 || !files.every(x => typeof x === 'string' && /^up-[0-9a-f]{32}$/.test(x)) || new Set(files).size !== files.length)) throw new Error('invalid say files')
+      if (!str(f.requestId) || typeof f.text !== 'string' || f.text.length > MAX_TEXT || (f.text.trim() === '' && files === undefined)) throw new Error('invalid say')
       return {
         v: 1, type: 'say', requestId: f.requestId, text: f.text,
+        ...(files === undefined ? {} : { files: files as string[] }),
         ...(typeof f.sentAt === 'number' ? { sentAt: f.sentAt } : {}),
         ...(f.via === 'voice' || f.via === 'text' ? { via: f.via } : {}),
         ...(parseScreen(f.screen) === undefined ? {} : { screen: parseScreen(f.screen) }),
         ...(parseClock(f.clock) === undefined ? {} : { clock: parseClock(f.clock) }),
         ...(parseWhere(f.where) === undefined ? {} : { where: parseWhere(f.where) }),
       }
+    }
+    case 'upload.start':
+      if (typeof f.uploadId !== 'string' || !/^up-[0-9a-f]{32}$/.test(f.uploadId) || !str(f.name, 200) || typeof f.mime !== 'string' || f.mime.length > 100
+        || typeof f.size !== 'number' || !Number.isInteger(f.size) || f.size < 1 || f.size > 25 * 1024 * 1024) throw new Error('invalid upload.start')
+      return { v: 1, type: 'upload.start', uploadId: f.uploadId, name: f.name, mime: f.mime, size: f.size }
+    case 'upload.chunk':
+      if (typeof f.uploadId !== 'string' || !/^up-[0-9a-f]{32}$/.test(f.uploadId) || typeof f.seq !== 'number' || !Number.isInteger(f.seq) || f.seq < 0 || f.seq >= 1000
+        || typeof f.data !== 'string' || f.data.length > 60_000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(f.data) || (f.last !== undefined && typeof f.last !== 'boolean')) throw new Error('invalid upload.chunk')
+      return { v: 1, type: 'upload.chunk', uploadId: f.uploadId, seq: f.seq, data: f.data, ...(f.last === true ? { last: true } : {}) }
+    case 'upload.cancel':
+      if (typeof f.uploadId !== 'string' || !/^up-[0-9a-f]{32}$/.test(f.uploadId)) throw new Error('invalid upload.cancel')
+      return { v: 1, type: 'upload.cancel', uploadId: f.uploadId }
     case 'settings.set': {
       const out: { v: 1; type: 'settings.set'; voiceModel?: string; textModel?: string; persona?: string } = { v: 1, type: 'settings.set' }
       for (const key of ['voiceModel', 'textModel'] as const) {
