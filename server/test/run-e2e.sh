@@ -50,7 +50,7 @@ fi
 # (MEMORY_E2E=0 skips it; MEMPALACE reuses an installed `mempalace` command).
 if [ "${MEMORY_E2E:-1}" = 1 ]; then
   if [ -z "${MEMPALACE:-}" ]; then
-    python3 -m venv "$WORK/mempalace" && "$WORK/mempalace/bin/pip" install -q mempalace==3.12.0
+    python3 -m venv "$WORK/mempalace" && "$WORK/mempalace/bin/pip" install -q mempalace==3.12.0 "tokenizers<1"
     MEMPALACE="$WORK/mempalace/bin/mempalace"
   fi
   mkdir -p "$WORK/memhome"
