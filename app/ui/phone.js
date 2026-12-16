@@ -488,6 +488,7 @@ listen('jarvis-frame', ({ payload: f }) => {
     }
     case 'rail':
     case 'rail.opened':
+    case 'admin.jobs':
       rail.onFrame(f);
       break;
     case 'settings':

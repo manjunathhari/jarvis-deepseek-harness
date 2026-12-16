@@ -51,6 +51,7 @@ pub enum ClientFrame {
     HistoryGet,
     TrayDo,
     RailOpen,
+    AdminJobs,
     ErrorsReport,
     NotifyAck,
     ClientHello,
@@ -471,9 +472,33 @@ pub fn check_client(raw: &str) -> Result<ClientFrame, String> {
         // The quick-access rail (docs/quick-rail.md): the user tapped Morning Room or Jeeves.
         // The board and the Errors panel are never opened by the server, so they are not here.
         "rail.open" => {
-            only_keys(obj, &["v", "type", "panel"])?;
-            obj.get("panel").and_then(Value::as_str).filter(|p| RAIL_OPEN_PANELS.contains(p)).ok_or("rail.open panel must be morning, jeeves or admin")?;
+            only_keys(obj, &["v", "type", "panel", "job", "open"])?;
+            let panel = obj.get("panel").and_then(Value::as_str).filter(|p| RAIL_OPEN_PANELS.contains(p)).ok_or("rail.open panel must be morning, jeeves or admin")?;
+            // A past admin job's answer or request (docs/admin-monitor.md, Jobs): the admin panel only.
+            if (obj.contains_key("job") || obj.contains_key("open")) && panel != "admin" {
+                return Err("rail.open job and open are for the admin panel only".into());
+            }
+            if obj.get("job").is_some_and(|j| !is_job_id(j)) {
+                return Err("rail.open job is not a job id".into());
+            }
+            if obj.get("open").is_some_and(|o| !o.as_str().is_some_and(|o| o == "answer" || o == "request")) {
+                return Err("rail.open open must be answer or request".into());
+            }
             Ok(ClientFrame::RailOpen)
+        }
+        // The shield's Jobs tab: the admin's kept jobs, searched and filtered (names and counts back).
+        "admin.jobs" => {
+            only_keys(obj, &["v", "type", "query", "filter", "limit"])?;
+            if obj.get("query").is_some_and(|q| !q.as_str().is_some_and(|q| q.chars().count() <= 80 && !q.chars().any(char::is_control))) {
+                return Err("admin.jobs query must be one short line".into());
+            }
+            if obj.get("filter").is_some_and(|f| !f.as_str().is_some_and(|f| JOB_FILTERS.contains(&f))) {
+                return Err("admin.jobs filter must be answered, failed or week".into());
+            }
+            if obj.get("limit").is_some_and(|n| !n.as_u64().is_some_and(|n| (1..=200).contains(&n))) {
+                return Err("admin.jobs limit must be 1-200".into());
+            }
+            Ok(ClientFrame::AdminJobs)
         }
         // Errors the device kept (a crash, a failed page, a lost link), sent when the link is up.
         "errors.report" => {
@@ -1031,7 +1056,7 @@ const SERVER_TYPES: &[&str] = &[
     "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed",
     "window.open", "window.update", "window.close", "desk.command", "fs.command", "pc.call", "phone.call", "busy", "error", "pong", "settings",
     "helpers", "jeeves", "room.cmd", "morning", "history", "work.cmd", "reminders", "reminder", "notify", "errors.ack", "tray",
-    "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "actions", "voice.listen",
+    "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "admin.jobs", "actions", "voice.listen",
     "hold",
 ];
 
@@ -1105,38 +1130,98 @@ fn short_text(v: Option<&Value>, max: usize) -> bool {
     v.and_then(Value::as_str).is_some_and(|t| !t.is_empty() && t.chars().count() <= max && !t.chars().any(char::is_control))
 }
 
+/// The Jobs tab's filters (docs/admin-monitor.md).
+const JOB_FILTERS: &[&str] = &["answered", "failed", "week"];
+
+/// An admin job's id: aj- and letters, digits or dashes.
+fn is_job_id(v: &Value) -> bool {
+    v.as_str().is_some_and(|i| i.len() <= 64 && i.starts_with("aj-") && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+/// A file name in the admin's folders: short, no path, no dotfile.
+fn is_admin_file(f: &Value) -> bool {
+    short_text(Some(f), 160) && f.as_str().is_some_and(|f| !f.contains('/') && !f.contains('\\') && !f.starts_with('.'))
+}
+
 /// The admin monitor's job on the rail (docs/admin-monitor.md): names, times and counts only.
 fn check_rail_admin(a: &Value) -> Result<(), String> {
     let a = a.as_object().ok_or("rail admin must be an object")?;
-    only_keys(a, &["id", "state", "title", "wokenAt", "startedAt", "endedAt", "steps", "lastTool", "answer", "reason", "waiting"])?;
-    if !a.get("id").and_then(Value::as_str).is_some_and(|i| i.len() <= 64 && i.starts_with("aj-") && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
-        return Err("rail admin id is not a job id".into());
+    only_keys(a, &["id", "state", "title", "wokenAt", "startedAt", "endedAt", "steps", "lastTool", "answer", "reason", "waiting", "kept"])?;
+    if a.get("kept").is_some_and(|n| !n.as_u64().is_some_and(|n| n <= 999)) {
+        return Err("rail admin kept must be 0-999".into());
+    }
+    check_admin_job_fields(a, "rail admin")?;
+    if !a.get("waiting").and_then(Value::as_u64).is_some_and(|n| n <= 99) {
+        return Err("rail admin needs steps (0-9999) and waiting (0-99)".into());
+    }
+    Ok(())
+}
+
+/// One kept job in an `admin.jobs` list: the rail's fields (ended only) and its request files' names.
+fn check_kept_job(j: &Value) -> Result<(), String> {
+    let j = j.as_object().ok_or("admin.jobs job must be an object")?;
+    only_keys(j, &["id", "state", "title", "requests", "wokenAt", "startedAt", "endedAt", "steps", "lastTool", "answer", "reason"])?;
+    check_admin_job_fields(j, "admin.jobs job")?;
+    if !j.get("state").and_then(Value::as_str).is_some_and(|s| s == "answered" || s == "failed") || !j.get("endedAt").is_some_and(|t| t.as_u64().is_some()) {
+        return Err("admin.jobs job must have ended".into());
+    }
+    if !j.get("requests").and_then(Value::as_array).is_some_and(|r| r.len() <= 10 && r.iter().all(is_admin_file)) {
+        return Err("admin.jobs job requests must be up to 10 file names".into());
+    }
+    Ok(())
+}
+
+/// The shield's Jobs tab (`admin.jobs`): the query echoed, counts, and up to 200 kept jobs.
+fn check_admin_jobs(obj: &Map<String, Value>) -> Result<(), String> {
+    only_keys(obj, &["v", "type", "query", "filter", "total", "matched", "jobs"])?;
+    if !obj.get("query").and_then(Value::as_str).is_some_and(|q| q.chars().count() <= 80 && !q.chars().any(char::is_control)) {
+        return Err("admin.jobs query must be one short line".into());
+    }
+    if obj.get("filter").is_some_and(|f| !f.as_str().is_some_and(|f| JOB_FILTERS.contains(&f))) {
+        return Err("admin.jobs filter must be answered, failed or week".into());
+    }
+    for key in ["total", "matched"] {
+        if !obj.get(key).and_then(Value::as_u64).is_some_and(|n| n <= 9999) {
+            return Err(format!("admin.jobs {key} must be 0-9999"));
+        }
+    }
+    let jobs = obj.get("jobs").and_then(Value::as_array).ok_or("admin.jobs needs jobs")?;
+    if jobs.len() > 200 {
+        return Err("admin.jobs carries at most 200 jobs".into());
+    }
+    jobs.iter().try_for_each(check_kept_job)
+}
+
+/// The fields a job on the rail and a kept job share.
+fn check_admin_job_fields(a: &Map<String, Value>, what: &str) -> Result<(), String> {
+    if !a.get("id").is_some_and(is_job_id) {
+        return Err(format!("{what} id is not a job id"));
     }
     if !a.get("state").and_then(Value::as_str).is_some_and(|s| ADMIN_STATES.contains(&s)) {
-        return Err("rail admin state is not known".into());
+        return Err(format!("{what} state is not known"));
     }
     if !short_text(a.get("title"), 80) {
-        return Err("rail admin title must be short text".into());
+        return Err(format!("{what} title must be short text"));
     }
     if !a.get("wokenAt").is_some_and(|t| t.as_u64().is_some()) {
-        return Err("rail admin wokenAt must be a time in ms".into());
+        return Err(format!("{what} wokenAt must be a time in ms"));
     }
     for key in ["startedAt", "endedAt"] {
         if a.get(key).is_some_and(|t| t.as_u64().is_none()) {
-            return Err(format!("rail admin {key} must be a time in ms"));
+            return Err(format!("{what} {key} must be a time in ms"));
         }
     }
-    if !a.get("steps").and_then(Value::as_u64).is_some_and(|n| n <= 9999) || !a.get("waiting").and_then(Value::as_u64).is_some_and(|n| n <= 99) {
-        return Err("rail admin needs steps (0-9999) and waiting (0-99)".into());
+    if !a.get("steps").and_then(Value::as_u64).is_some_and(|n| n <= 9999) {
+        return Err(format!("{what} needs steps (0-9999)"));
     }
     if a.get("lastTool").is_some_and(|t| !t.as_str().is_some_and(|t| !t.is_empty() && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)))) {
-        return Err("rail admin lastTool is not a tool name".into());
+        return Err(format!("{what} lastTool is not a tool name"));
     }
-    if a.get("answer").is_some_and(|f| !short_text(Some(f), 160) || f.as_str().is_some_and(|f| f.contains('/') || f.contains('\\') || f.starts_with('.'))) {
-        return Err("rail admin answer must be a file name".into());
+    if a.get("answer").is_some_and(|f| !is_admin_file(f)) {
+        return Err(format!("{what} answer must be a file name"));
     }
     if a.get("reason").is_some_and(|r| !short_text(Some(r), 200)) {
-        return Err("rail admin reason must be short text".into());
+        return Err(format!("{what} reason must be short text"));
     }
     Ok(())
 }
@@ -1695,6 +1780,10 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
         }
         "rail.opened" => {
             check_rail_opened(obj)?;
+            Ok(ServerFrame::Other)
+        }
+        "admin.jobs" => {
+            check_admin_jobs(obj)?;
             Ok(ServerFrame::Other)
         }
         "voice.listen" => {
@@ -2489,6 +2578,25 @@ mod tests {
         assert!(check_server(&admin.replace("\"waiting\":0", "\"waiting\":0,\"body\":\"x\"")).is_err());
         assert!(check_server(&admin.replace("documents_find", "rm -rf")).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"rail.opened","panel":"admin","ok":false,"message":"The admin has not written an answer yet."}"#), Ok(ServerFrame::Other));
+        // The shield's Jobs tab (docs/admin-monitor.md): a kept job's answer or request, and the list.
+        assert!(check_server(&admin.replace("\"waiting\":0", "\"waiting\":0,\"kept\":12")).is_ok());
+        assert!(check_server(&admin.replace("\"waiting\":0", "\"waiting\":0,\"kept\":1000")).is_err());
+        assert_eq!(check_client(r#"{"v":1,"type":"rail.open","panel":"admin","job":"aj-mj3k-1","open":"request"}"#), Ok(ClientFrame::RailOpen));
+        assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"jeeves","job":"aj-mj3k-1"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"admin","job":"../x"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"rail.open","panel":"admin","open":"delete"}"#).is_err());
+        assert_eq!(check_client(r#"{"v":1,"type":"admin.jobs","query":"disk","filter":"week","limit":200}"#), Ok(ClientFrame::AdminJobs));
+        assert_eq!(check_client(r#"{"v":1,"type":"admin.jobs"}"#), Ok(ClientFrame::AdminJobs));
+        assert!(check_client(r#"{"v":1,"type":"admin.jobs","limit":0}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"admin.jobs","filter":"all"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"admin.jobs","query":"a\nb"}"#).is_err());
+        assert!(check_client(r#"{"v":1,"type":"admin.jobs","delete":true}"#).is_err());
+        let jobs = r#"{"v":1,"type":"admin.jobs","query":"","total":2,"matched":2,"jobs":[{"id":"aj-mj3k-1","state":"answered","title":"Wake test","requests":["2026-12-15-wake-test.md"],"wokenAt":1765800000000,"startedAt":1765800001000,"endedAt":1765800100000,"steps":14,"lastTool":"documents_find","answer":"answer.md"},{"id":"aj-mj3k-2","state":"failed","title":"Wake test 2","requests":[],"wokenAt":1765800000000,"endedAt":1765800100000,"steps":0,"reason":"no run started"}]}"#;
+        assert_eq!(check_server(jobs), Ok(ServerFrame::Other));
+        assert!(check_server(&jobs.replace("\"answered\"", "\"working\"")).is_err(), "only ended jobs");
+        assert!(check_server(&jobs.replace("2026-12-15-wake-test.md", "../secret.md")).is_err());
+        assert!(check_server(&jobs.replace("\"steps\":0", "\"steps\":0,\"text\":\"the answer\"")).is_err(), "no words of a file");
+        assert!(check_server(&jobs.replace("\"query\":\"\"", "\"query\":\"\",\"body\":1")).is_err());
         assert_eq!(check_server(r#"{"v":1,"type":"rail.opened","panel":"jeeves","ok":true,"windowId":"w-ab12cd34"}"#), Ok(ServerFrame::Other));
         assert_eq!(check_server(r#"{"v":1,"type":"rail.opened","panel":"morning","ok":false,"message":"The Morning Room did not open."}"#), Ok(ServerFrame::Other));
         assert!(check_server(r#"{"v":1,"type":"rail.opened","panel":"board","ok":true}"#).is_err());

@@ -280,7 +280,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                         continue;
                     }
                 }
-                ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::RemindersSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet | ClientFrame::TrayDo | ClientFrame::RailOpen | ClientFrame::NotifyAck | ClientFrame::ClientHello | ClientFrame::VoiceState => {}
+                ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::RemindersSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet | ClientFrame::TrayDo | ClientFrame::RailOpen | ClientFrame::AdminJobs | ClientFrame::NotifyAck | ClientFrame::ClientHello | ClientFrame::VoiceState => {}
                 ClientFrame::PcControl | ClientFrame::PcResult => {
                     // Desktop control is the PC's own switch; a phone never sends it.
                     if device_name.starts_with("phone") {

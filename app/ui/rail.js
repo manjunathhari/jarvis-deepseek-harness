@@ -14,6 +14,11 @@
 //                 started, as a job card (woken, working, answered or failed), with a chip under
 //                 the orb while it runs. Open answer shows the answer file (rail.open admin);
 //                 Open the admin chat opens the admin screen. It only watches the admin.
+//                 After you've seen the answer (or 15 minutes on) the shield settles to grey
+//                 with a small dot for how the last job ended. The sheet has two tabs: Now
+//                 (the job above) and Jobs (the admin's kept jobs: search, filters, the 6
+//                 newest by day, Show all). Long-press (phone) or double-click (PC) the shield
+//                 to go straight to Jobs.
 // A fifth button is one more REGISTRY entry, not a new layout.
 (function (root) {
   const ICONS = {
@@ -49,6 +54,12 @@
   const ADMIN_SEEN_KEY = 'dan.rail.adminSeen';
   /** The chip fades this long after a run answered (the tick on the button stays until opened). */
   const CHIP_FADE_MS = 60_000;
+  /** A finished job's colour settles to grey (with a dot) this long after it ended, seen or not. */
+  const SETTLE_MS = 15 * 60_000;
+  /** Jobs listed before Show all. */
+  const JOBS_FIRST = 6;
+  /** Two clicks on the shield within this long (the PC) open the Jobs tab. */
+  const DOUBLE_MS = 400;
 
   /** "1:40" from milliseconds. */
   const clock = (ms) => { const t = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
@@ -114,7 +125,9 @@
    */
   function create(opts) {
     // haveFrame: a rail frame has come from the server since the page started.
-    const state = { frame: { errorClasses: [] }, haveFrame: false, active: null, pending: null, covered: 'none', errorsAway: false, seenNext: 0, adminKey: '', adminSince: 0 };
+    const state = { frame: { errorClasses: [] }, haveFrame: false, active: null, pending: null, covered: 'none', errorsAway: false, seenNext: 0, adminKey: '', adminSince: 0,
+      // The admin sheet's tab, and the Jobs tab's search, filter, list (from the server) and open row.
+      adminTab: 'now', jobs: { query: '', filter: '', all: false, list: null, open: null, asked: '' }, lastAdminClick: 0 };
     const nav = el('nav', 'rail');
     nav.setAttribute('aria-label', 'Quick access');
     nav.hidden = true;
@@ -151,6 +164,12 @@
       b.append(badge);
       b.addEventListener('click', () => {
         if (b.dataset.pressed === 'long') { delete b.dataset.pressed; return; }
+        // The PC: a second click on the shield soon after the first opens the Jobs tab.
+        if (entry.id === 'admin' && !opts.longPress) {
+          const t = Date.now();
+          if (state.active?.id === 'admin' && t - state.lastAdminClick < DOUBLE_MS) { state.lastAdminClick = 0; openAdmin('jobs'); return; }
+          state.lastAdminClick = t;
+        }
         tap(entry);
       });
       if (opts.longPress) longPress(b, entry);
@@ -164,7 +183,13 @@
       const cancel = () => { clearTimeout(t); t = null; };
       b.addEventListener('pointerdown', () => {
         cancel();
-        t = setTimeout(() => { b.dataset.pressed = 'long'; showTip(b, entry.name); t = null; }, 450);
+        t = setTimeout(() => {
+          b.dataset.pressed = 'long';
+          t = null;
+          // The shield: a long press goes straight to the admin's past jobs.
+          if (entry.id === 'admin') { openJobs(); return; }
+          showTip(b, entry.name);
+        }, 450);
       });
       for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, cancel);
       b.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -210,7 +235,8 @@
       adminBadge() {
         const a = state.frame.admin;
         if (!a) return 0;
-        const unseen = store.get(ADMIN_SEEN_KEY) !== `${a.id}:${a.state}`;
+        // Until you open it (or it settles 15 minutes on): ✓ or !.
+        const unseen = adminShown().state !== 'settled';
         if (a.state === 'answered' && unseen) return '✓';
         if (a.state === 'failed' && unseen) return '!';
         if (a.state === 'woken') return 1 + (a.waiting ?? 0);
@@ -229,12 +255,27 @@
       store.set(SEEN_KEY, JSON.stringify([...keys].slice(-200)));
     }
 
+    /**
+     * The shield's look: woken / working as they come; a finished job stays green or red until
+     * you have opened it, or for 15 minutes, then settles to grey with a dot for how it ended.
+     */
+    function adminShown() {
+      const a = state.frame.admin;
+      if (!a) return { state: 'idle' };
+      if (a.state !== 'answered' && a.state !== 'failed') return { state: a.state };
+      const seen = store.get(ADMIN_SEEN_KEY) === `${a.id}:${a.state}`;
+      const old = Date.now() - (a.endedAt ?? a.wokenAt) > SETTLE_MS;
+      return seen || old ? { state: 'settled', last: a.state } : { state: a.state };
+    }
+
     function tap(entry) {
       // The PC: a window already open comes to the front again and stays selected.
       if (state.active?.id === entry.id && opts.focusAgain && state.active.windowId) { opts.showWindow?.(state.active.windowId); return; }
       if (state.active?.id === entry.id) { close(); return; }
       close(true);
       state.active = { id: entry.id };
+      // A tap on the shield opens on Now; the Jobs tab is one tap (or a long press) away.
+      if (entry.id === 'admin') state.adminTab = 'now';
       entry.opener(ctx);
       render();
       // The rail reports what it opened (the page's tests listen for it).
@@ -295,25 +336,23 @@
       return row;
     }
     const GREY = '#3a4656', BLUE = '#38BDF8', AMBER = '#F5B544', GREEN = '#34D399', RED = '#F87171';
-    function openAdmin() {
+    /** The shield's sheet on a tab: 'now' (the job now or last) or 'jobs' (the kept jobs). */
+    function openAdmin(tab) {
+      if (tab) state.adminTab = tab;
+      if (state.adminTab === 'jobs') { openJobsTab(); return; }
       const a = state.frame.admin;
       sheet.replaceChildren();
       sheet.classList.add('admin');
-      const head = el('div', 'rail-sheet-head');
-      const x = el('button', 'rail-sheet-x', '✕');
-      x.type = 'button';
-      x.setAttribute('aria-label', 'Close');
-      x.addEventListener('click', () => close());
-      head.append(el('div', 'rail-sheet-title', 'Admin job'), x);
-      sheet.append(head);
+      sheet.classList.remove('jobs');
+      sheet.append(adminHead('Admin job'), adminTabs());
       sheet.setAttribute('aria-label', 'Admin job');
       if (!a) {
         sheet.append(el('div', 'rail-address none', state.haveFrame
-          ? 'No admin job since the server last started. When Dan files an approved request, the run shows here.'
+          ? 'No admin job yet. When Dan files an approved request, the run shows here.'
           : 'Waiting for the server.'));
       } else {
         const now = Date.now();
-        sheet.append(el('div', 'rail-sheet-sub', `${a.title} · approved ${hhmm(a.wokenAt, false)}`));
+        sheet.append(el('div', 'rail-sheet-sub', `${a.title} · approved ${dayTime(a.wokenAt)}`));
         sheet.append(adminStep(BLUE, 'Woken', `${hhmm(a.wokenAt)} · by an approved request`));
         if (a.state === 'woken') sheet.append(adminStep(GREY, 'Working', 'not started yet'));
         else {
@@ -329,15 +368,22 @@
         if (a.answer && a.state !== 'failed') {
           const open = el('button', 'rail-copy', 'Open answer');
           open.type = 'button';
+          open.dataset.act = 'answer';
           open.addEventListener('click', () => ctx.server('admin'));
           sheet.append(open);
         }
-        // Seen now: the ✓ or ! on the button goes.
+        const req = el('button', 'rail-copy quiet', 'Open request');
+        req.type = 'button';
+        req.dataset.act = 'request';
+        req.addEventListener('click', () => openKept(a.id, 'request'));
+        sheet.append(req);
+        // Seen now: the ✓ or ! on the button goes, and the shield settles.
         store.set(ADMIN_SEEN_KEY, `${a.id}:${a.state}`);
         renderChip();
       }
       const chat = el('button', 'rail-copy quiet', 'Open the admin chat');
       chat.type = 'button';
+      chat.dataset.act = 'chat';
       chat.addEventListener('click', () => {
         Promise.resolve(opts.invoke('open_admin')).catch((e) => opts.toast?.(String(e)));
       });
@@ -346,6 +392,170 @@
       sheet.hidden = false;
       render();
       place();
+    }
+
+    function adminHead(title) {
+      const head = el('div', 'rail-sheet-head');
+      const x = el('button', 'rail-sheet-x', '✕');
+      x.type = 'button';
+      x.setAttribute('aria-label', 'Close');
+      x.addEventListener('click', () => close());
+      head.append(el('div', 'rail-sheet-title', title), x);
+      return head;
+    }
+    function adminTabs() {
+      const bar = el('div', 'rail-tabs');
+      bar.setAttribute('role', 'tablist');
+      const kept = state.frame.admin?.kept;
+      for (const [id, label] of [['now', 'Now'], ['jobs', kept ? `Jobs · ${kept}` : 'Jobs']]) {
+        const t = el('button', `rail-tab${state.adminTab === id ? ' on' : ''}`, label);
+        t.type = 'button';
+        t.dataset.tab = id;
+        t.setAttribute('role', 'tab');
+        t.setAttribute('aria-selected', String(state.adminTab === id));
+        t.addEventListener('click', () => { if (state.adminTab !== id) openAdmin(id); });
+        bar.append(t);
+      }
+      return bar;
+    }
+
+    /** Straight to the Jobs tab (a long press or a double click on the shield). */
+    function openJobs() {
+      if (state.active?.id !== 'admin') {
+        close(true);
+        state.active = { id: 'admin' };
+      }
+      openAdmin('jobs');
+      document.dispatchEvent(new CustomEvent('dan-rail', { detail: { panel: 'admin' } }));
+    }
+
+    /** A kept job's answer or request, shown by the server on this device (answered by rail.opened). */
+    function openKept(job, open) {
+      state.pending = 'admin';
+      opts.invoke('rail_open', { panel: 'admin', job, open }).catch((e) => { state.pending = null; opts.toast?.(String(e)); render(); });
+    }
+
+    /** Ask the server for the list as the tab shows it now. */
+    function askJobs() {
+      const j = state.jobs;
+      const args = { panel: 'admin', list: true, limit: j.all ? 200 : JOBS_FIRST };
+      if (j.query.trim()) args.query = j.query.trim();
+      if (j.filter) args.filter = j.filter;
+      j.asked = `${args.query ?? ''}|${args.filter ?? ''}`;
+      opts.invoke('rail_open', args).catch((e) => opts.toast?.(String(e)));
+    }
+
+    let jobsBox = null, jobsInput = null, searchTimer = null;
+    function openJobsTab() {
+      sheet.replaceChildren();
+      sheet.classList.add('admin', 'jobs');
+      sheet.setAttribute('aria-label', 'Admin jobs');
+      sheet.append(adminHead('Admin jobs'), adminTabs());
+      jobsInput = el('input', 'rail-search');
+      jobsInput.type = 'search';
+      jobsInput.placeholder = 'Search titles and answers';
+      jobsInput.setAttribute('aria-label', 'Search the admin\'s jobs');
+      jobsInput.value = state.jobs.query;
+      jobsInput.addEventListener('input', () => {
+        state.jobs.query = jobsInput.value.slice(0, 80);
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(askJobs, 250);
+      });
+      const filters = el('div', 'rail-filters');
+      for (const [id, label] of [['', 'All'], ['answered', 'Answered'], ['failed', 'Failed'], ['week', 'This week']]) {
+        const f = el('button', `rail-filter${state.jobs.filter === id ? ' on' : ''}`, label);
+        f.type = 'button';
+        f.dataset.filter = id || 'all';
+        f.addEventListener('click', () => {
+          state.jobs.filter = id;
+          for (const o of filters.children) o.classList.toggle('on', o === f);
+          askJobs();
+        });
+        filters.append(f);
+      }
+      jobsBox = el('div', 'rail-jobs');
+      sheet.append(jobsInput, filters, jobsBox);
+      sheet.hidden = false;
+      renderJobs();
+      askJobs();
+      render();
+      place();
+    }
+
+    const startOfDay = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
+    function dayName(ms) {
+      const today = startOfDay(Date.now());
+      const day = startOfDay(ms);
+      if (day === today) return 'Today';
+      if (day === today - 86_400_000) return 'Yesterday';
+      return new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short' });
+    }
+    function dayTime(ms) {
+      const d = dayName(ms);
+      return d === 'Today' ? hhmm(ms, false) : `${d} ${hhmm(ms, false)}`;
+    }
+
+    /** The list part only (the search box keeps its focus while results arrive). */
+    function renderJobs() {
+      if (!jobsBox) return;
+      const l = state.jobs.list;
+      jobsBox.replaceChildren();
+      if (!l) { jobsBox.append(el('div', 'rail-sheet-note', 'Asking the server…')); return; }
+      if (l.matched === 0) {
+        jobsBox.append(el('div', 'rail-address none', l.total === 0
+          ? 'No admin jobs kept yet. Each run the admin finishes is kept here.'
+          : 'No job matches.'));
+        return;
+      }
+      let day = '';
+      for (const j of l.jobs) {
+        const d = dayName(j.endedAt);
+        if (d !== day) { day = d; jobsBox.append(el('div', 'rail-day', d)); }
+        const row = el('div', `rail-job${state.jobs.open === j.id ? ' open' : ''}`);
+        row.dataset.job = j.id;
+        row.tabIndex = 0;
+        row.setAttribute('role', 'button');
+        const dot = el('span', 'rail-step-dot');
+        dot.style.background = j.state === 'failed' ? RED : GREEN;
+        const text = el('div', 'rail-job-text');
+        const ran = clock(j.endedAt - (j.startedAt ?? j.wokenAt));
+        const sub = j.state === 'failed'
+          ? `${hhmm(j.endedAt, false)} · failed: ${j.reason ?? 'no reason given'}`
+          : `${hhmm(j.endedAt, false)} · ${ran} · ${plural(j.steps, 'step')}`;
+        text.append(el('b', '', j.title), el('span', '', sub));
+        if (state.jobs.open === j.id) {
+          const acts = el('div', 'rail-job-acts');
+          if (j.answer) {
+            const a = el('button', 'rail-mini', 'Open answer');
+            a.type = 'button';
+            a.dataset.act = 'answer';
+            a.addEventListener('click', (e) => { e.stopPropagation(); openKept(j.id, 'answer'); });
+            acts.append(a);
+          }
+          if (j.requests?.length) {
+            const r = el('button', 'rail-mini', 'Request');
+            r.type = 'button';
+            r.dataset.act = 'request';
+            r.addEventListener('click', (e) => { e.stopPropagation(); openKept(j.id, 'request'); });
+            acts.append(r);
+          }
+          if (j.answer) acts.append(el('span', 'rail-job-file', j.answer));
+          text.append(acts);
+        }
+        row.append(dot, text, el('span', 'rail-job-mark', j.state === 'failed' ? '!' : '✓'));
+        const toggle = () => { state.jobs.open = state.jobs.open === j.id ? null : j.id; renderJobs(); place(); };
+        row.addEventListener('click', toggle);
+        row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+        jobsBox.append(row);
+      }
+      if (l.matched > l.jobs.length) {
+        const more = el('button', 'rail-more', `Show all ${l.matched} jobs`);
+        more.type = 'button';
+        more.addEventListener('click', () => { state.jobs.all = true; askJobs(); });
+        jobsBox.append(more);
+      } else if (state.jobs.query.trim()) {
+        jobsBox.append(el('div', 'rail-sheet-note', `${l.matched} of ${l.total} jobs match "${state.jobs.query.trim()}"`));
+      }
     }
 
     /** The chip under the orb: woken, working (live), answered (fades), failed (until opened). */
@@ -360,7 +570,8 @@
       if (a.state === 'woken') text = `⛨ Admin woken · ${a.title}${more}`;
       else if (a.state === 'working') { text = `⛨ Admin working · ${clock(now - (a.startedAt ?? a.wokenAt))} · ${plural(a.steps, 'step')}${more}`; color = AMBER; }
       else if (a.state === 'answered') {
-        if (now - state.adminSince > CHIP_FADE_MS) { chip.hidden = true; return; }
+        // A minute after it ended (or after this device first saw it): gone. An old job from a restart never shows it.
+        if (now - state.adminSince > CHIP_FADE_MS || now - (a.endedAt ?? now) > CHIP_FADE_MS) { chip.hidden = true; return; }
         text = `✓ Admin answered · ${clock((a.endedAt ?? now) - (a.startedAt ?? a.wokenAt))}`; color = GREEN;
       } else {
         if (store.get(ADMIN_SEEN_KEY) === key) { chip.hidden = true; return; }
@@ -381,7 +592,9 @@
       const a = state.frame.admin;
       if (!a) return;
       renderChip();
-      if (state.active?.id === 'admin' && !sheet.hidden && (a.state === 'woken' || a.state === 'working')) openAdmin();
+      if (state.active?.id === 'admin' && !sheet.hidden && state.adminTab === 'now' && (a.state === 'woken' || a.state === 'working')) openAdmin();
+      // A finished job settles (grey with a dot) 15 minutes on, without a new frame.
+      if (a.state === 'answered' || a.state === 'failed') render();
     }, 1000);
 
     // ── from the server ──
@@ -396,9 +609,26 @@
         else if (state.seenNext && Date.now() - state.seenNext < 60_000) markErrorsSeen(true);
         state.seenNext = 0;
         if (state.active?.id === 'board' && !sheet.hidden) openSheet('board');
-        if (state.active?.id === 'admin' && !sheet.hidden) openAdmin();
+        if (state.active?.id === 'admin' && !sheet.hidden) {
+          if (state.adminTab === 'now') openAdmin();
+          else {
+            // The Jobs tab keeps its search box; only the count on its tab and the list follow.
+            const tab = sheet.querySelector('.rail-tab[data-tab="jobs"]');
+            if (tab) tab.textContent = f.admin?.kept ? `Jobs · ${f.admin.kept}` : 'Jobs';
+            const n = f.admin?.kept ?? 0;
+            if (n !== state.jobs.lastKept) { state.jobs.lastKept = n; askJobs(); }
+          }
+        }
         renderChip();
         render();
+        return;
+      }
+      if (f.type === 'admin.jobs') {
+        // Only the answer to the search the tab shows now (an older one may arrive late).
+        if (`${f.query ?? ''}|${f.filter ?? ''}` !== state.jobs.asked) return;
+        state.jobs.list = { total: f.total ?? 0, matched: f.matched ?? 0, jobs: Array.isArray(f.jobs) ? f.jobs : [] };
+        renderJobs();
+        place();
         return;
       }
       if (f.type === 'rail.opened') {
@@ -460,14 +690,18 @@
         badge.hidden = n === 0 && !mark;
         badge.textContent = mark || (n > 99 ? '99+' : String(n));
         b.setAttribute('aria-label', mark ? `${entry.name} (${mark === '!' ? 'failed' : 'answered'})` : n > 0 ? `${entry.name} (${n} new)` : entry.name);
-        if (entry.id === 'admin') b.dataset.state = state.frame.admin?.state ?? 'idle';
+        if (entry.id === 'admin') {
+          const s = adminShown();
+          b.dataset.state = s.state;
+          if (s.last) b.dataset.last = s.last; else delete b.dataset.last;
+        }
       }
       const visible = on && state.covered !== 'all' && !(state.covered === 'panel' && active === null);
       nav.hidden = !visible;
       if (!visible) { tip.hidden = true; }
       if (!on || state.covered === 'all') { sheet.hidden = true; note.hidden = true; }
       else if (SHEETS.includes(active) && sheet.hidden && state.covered === 'none' && !state.active.windowId) sheet.hidden = false;
-      if (active !== 'admin') sheet.classList.remove('admin');
+      if (active !== 'admin') sheet.classList.remove('admin', 'jobs');
       if (active !== 'jeeves') note.hidden = true;
       nav.dataset.active = active ?? '';
       place();
