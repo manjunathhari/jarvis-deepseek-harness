@@ -179,9 +179,23 @@ object DanHandsRules {
 
     private val PRICE = Regex("(₹|(?<![A-Za-z])Rs\\.?|(?<![A-Za-z])INR|\\$|€|£)\\s?[0-9][0-9,]*(\\.[0-9]{1,2})?", RegexOption.IGNORE_CASE)
 
-    /** The prices in these texts, as written ("₹62", "Rs 1,180"), spaces dropped, in order. */
+    /** The prices in these texts, as written ("₹62", "Rs 1,180"), spaces dropped, in order, all of them. */
     fun prices(texts: Collection<String?>): List<String> =
-        texts.filterNotNull().flatMap { t -> PRICE.findAll(t).map { it.value.replace(" ", "") } }.take(40)
+        texts.filterNotNull().flatMap { t -> PRICE.findAll(t).map { it.value.replace(" ", "") } }
+
+    /** A button as the yes box named it: every word in it (its own and its children's), its view id and class. */
+    data class ButtonId(val words: List<String>, val viewId: String, val role: String)
+
+    /**
+     * The yes box's one decision: the first of Yes, No or the timeout wins and the others do
+     * nothing, so a late Yes can't tap after the box answered NO_ANSWER (or the other way round).
+     */
+    class Decision {
+        enum class Kind { YES, NO, TIMEOUT }
+        private val first = java.util.concurrent.atomic.AtomicReference<Kind?>(null)
+        fun take(kind: Kind): Boolean = first.compareAndSet(null, kind)
+        val taken: Kind? get() = first.get()
+    }
 
     /** One line of Dan's note for the yes box: plain, short. */
     fun note(s: String): String = s.replace(Regex("[\\p{Cc}\\u2028\\u2029]"), " ").replace(Regex("\\s+"), " ").trim().take(160)

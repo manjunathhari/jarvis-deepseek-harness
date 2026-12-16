@@ -205,6 +205,8 @@ class DanHands : AccessibilityService() {
             val req = try { org.json.JSONObject(json) } catch (e: Exception) { answer(fail("BAD_CALL")); return }
             val tool = req.optString("tool")
             val app = req.optString("app", "").trim()
+            // While the phone's own yes box is up, nothing else moves on the screen under it.
+            if (asking.get()) { answer(fail("ASKING")); return }
             if (tool == "apps") {
                 refusal(ctx)?.let { answer(fail(it)); return }
                 val list = folder(ctx).joinToString(",") { pkg ->
@@ -214,8 +216,6 @@ class DanHands : AccessibilityService() {
                 answer(done("[$list]"))
                 return
             }
-            // While the phone's own yes box is up, nothing else moves on the screen under it.
-            if (asking.get()) { answer(fail("ASKING")); return }
             if (tool in ACTIONS) { act(ctx, tool, req, answer); return }
             if (tool == "press") { press(ctx, req, answer); return }
             if (tool != "look" && tool != "open") { answer(fail("BAD_CALL")); return }
@@ -335,7 +335,12 @@ class DanHands : AccessibilityService() {
             val name = label(ctx, pkg) ?: pkg
             val note = DanHandsRules.note(req.optString("note", ""))
             val bounds = Rect().also { target.getBoundsInScreen(it) }
+            // The button exactly as the user is asked about it: all its words, its view id and kind.
+            val asked = DanHandsRules.ButtonId(wordsIn(target).map { it ?: "" }, target.viewIdResourceName ?: "", target.className?.toString() ?: "")
             if (!asking.compareAndSet(false, true)) { answer(fail("ASKING")); return }
+            // One decision only: Yes, No or the minute running out, whichever comes first; the
+            // answer goes out once, after the tap when it was Yes (DanHandsRules.Decision).
+            val decision = DanHandsRules.Decision()
             val once = java.util.concurrent.atomic.AtomicBoolean(false)
             val reply = { out: String -> if (once.compareAndSet(false, true)) { asking.set(false); answer(out) } }
             main.post {
@@ -349,20 +354,29 @@ class DanHands : AccessibilityService() {
                     val dialog = AlertDialog.Builder(hands, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                         .setTitle("Dan wants to tap a final button")
                         .setMessage(lines.joinToString("\n"))
-                        .setPositiveButton("Yes, tap it") { _, _ ->
-                            work.execute { guarded(reply) { reply(pressNow(ctx, pkg, ref, shown)) } }
-                        }
-                        .setNegativeButton("No") { _, _ -> reply(fail("DECLINED")) }
-                        .setOnCancelListener { reply(fail("DECLINED")) }
+                        .setCancelable(true)
                         .create()
-                    dialog.window?.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
-                    dialog.show()
-                    main.postDelayed({
-                        if (!once.get()) {
+                    val timeout = Runnable {
+                        if (decision.take(DanHandsRules.Decision.Kind.TIMEOUT)) {
                             try { dialog.dismiss() } catch (e: Exception) { Log.w(TAG, "yes box: $e") }
                             reply(fail("NO_ANSWER"))
                         }
-                    }, YES_MS)
+                    }
+                    dialog.setButton(android.content.DialogInterface.BUTTON_POSITIVE, "Yes, tap it") { _, _ ->
+                        if (decision.take(DanHandsRules.Decision.Kind.YES)) {
+                            main.removeCallbacks(timeout)
+                            work.execute { guarded(reply) { reply(pressNow(ctx, pkg, ref, shown, asked)) } }
+                        }
+                    }
+                    dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "No") { _, _ ->
+                        if (decision.take(DanHandsRules.Decision.Kind.NO)) { main.removeCallbacks(timeout); reply(fail("DECLINED")) }
+                    }
+                    dialog.setOnCancelListener {
+                        if (decision.take(DanHandsRules.Decision.Kind.NO)) { main.removeCallbacks(timeout); reply(fail("DECLINED")) }
+                    }
+                    dialog.window?.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+                    dialog.show()
+                    main.postDelayed(timeout, YES_MS)
                 } catch (e: Exception) {
                     Log.w(TAG, "yes box: $e")
                     reply(fail("NOT_DONE"))
@@ -371,7 +385,7 @@ class DanHands : AccessibilityService() {
         }
 
         /** After the yes: the same app, the same button saying the same, the same prices; then tap. */
-        private fun pressNow(ctx: Context, pkg: String, ref: Int, shown: List<String>): String {
+        private fun pressNow(ctx: Context, pkg: String, ref: Int, shown: List<String>, asked: DanHandsRules.ButtonId): String {
             refusal(ctx)?.let { return fail(it) }
             val hands = live ?: return fail("OFF")
             // The yes box was ours and has just closed: give the app's window a moment to be in front again.
@@ -386,6 +400,10 @@ class DanHands : AccessibilityService() {
             val (node, why) = seen(ref)
             if (node == null) return fail(why ?: "GONE")
             val target = up(node) { it.isClickable } ?: return fail("NOT_TAPPABLE")
+            if (target.packageName?.toString() != pkg) return fail("NOT_IN_FOLDER")
+            // The whole button, not only the numbered item, must be the one the box named.
+            val now = DanHandsRules.ButtonId(wordsIn(target).map { it ?: "" }, target.viewIdResourceName ?: "", target.className?.toString() ?: "")
+            if (now != asked) return fail("CHANGED")
             val words = wordsIn(node) + wordsIn(target)
             if (!DanHandsRules.isFinal(words) || DanHandsRules.isUserOnly(words)) return fail("CHANGED")
             // The fare check: every price on the screen now, against the ones the user saw.

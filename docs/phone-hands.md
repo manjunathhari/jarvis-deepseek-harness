@@ -84,10 +84,12 @@ and Dan tells them the price first. The server can't say yes: the phone asks the
 3. Phone: a native yes box over the app (an accessibility overlay, so only a real touch answers
    it): "Dan wants to tap a final button. Tap “Book Bike” in Rapido? On the button: ₹62. Other
    prices on screen: … Dan says: <note>". **Yes, tap it** / **No**. Back or outside counts as no
-   (`DECLINED`); a minute with no answer is `NO_ANSWER`. The amber band shows with the button
+   (`DECLINED`); a minute with no answer is `NO_ANSWER`. Only the first of Yes, No and the minute
+   counts (`DanHandsRules.Decision`): a Yes cancels the timeout, and a late Yes after `NO_ANSWER` taps nothing. The amber band shows with the button
    outlined. While the box is up every other call answers `ASKING`, so nothing moves under it.
 4. After the yes: the app is still in front and in the folder, the button still says the same and
-   is still final, and **every price on the screen** (₹, Rs, INR, $, €, £, as written) is the same
+   is still final, the **whole button** (every word in it, its view id and class) is exactly the one the
+   box named, and **every price on the screen** (₹, Rs, INR, $, €, £, as written) is the same
    list as at the look the user saw (`PRICE_CHANGED`, `CHANGED`). Then one tap, and the new screen.
 
 **User-only** even with a yes: sign in/out, log in/out, sign up, register, verify, OTP, submit,

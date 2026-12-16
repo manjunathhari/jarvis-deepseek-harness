@@ -3,6 +3,7 @@ package com.manjunathhari.dan
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -155,5 +156,25 @@ class DanHandsRulesTest {
     @Test fun noteIsOneShortLine() {
         assertEquals("Bike to MG Road", DanHandsRules.note("  Bike\nto \u2028MG   Road "))
         assertEquals(160, DanHandsRules.note("a".repeat(400)).length)
+    }
+
+    @Test fun theYesBoxDecidesOnceWhicheverComesFirst() {
+        val late = DanHandsRules.Decision()
+        assertTrue(late.take(DanHandsRules.Decision.Kind.TIMEOUT))
+        assertFalse(late.take(DanHandsRules.Decision.Kind.YES), "a Yes after the minute ran out taps nothing")
+        assertEquals(DanHandsRules.Decision.Kind.TIMEOUT, late.taken)
+        val yes = DanHandsRules.Decision()
+        assertTrue(yes.take(DanHandsRules.Decision.Kind.YES))
+        assertFalse(yes.take(DanHandsRules.Decision.Kind.TIMEOUT), "the timeout after a Yes says nothing")
+        assertFalse(yes.take(DanHandsRules.Decision.Kind.NO))
+        assertEquals(DanHandsRules.Decision.Kind.YES, yes.taken)
+    }
+
+    @Test fun theButtonMustBeTheOneTheBoxNamed() {
+        val asked = DanHandsRules.ButtonId(listOf("Book Bike", "₹62"), "com.rapido:id/btn", "android.widget.Button")
+        assertEquals(asked, DanHandsRules.ButtonId(listOf("Book Bike", "₹62"), "com.rapido:id/btn", "android.widget.Button"))
+        assertNotEquals(asked, asked.copy(words = listOf("Cancel ride", "₹62")))
+        assertNotEquals(asked, asked.copy(viewId = "com.rapido:id/btn_cancel"))
+        assertEquals(60, DanHandsRules.prices((1..60).map { "₹$it" }).size)
     }
 }
