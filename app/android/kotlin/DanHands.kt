@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -22,9 +23,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Dan's hands on the phone, phase 1 (docs/phone-hands.md): an accessibility service that reads
- * the screen of the apps the user put in "Dan's apps", and nothing else. It never taps, types
- * or scrolls in this phase.
+ * Dan's hands on the phone (docs/phone-hands.md): an accessibility service that reads the screen
+ * of the apps the user put in "Dan's apps", and nothing else. Phase 2: it also taps, types,
+ * scrolls and goes back in them, but never presses a final button (book, pay, order, cancel,
+ * send, sign in: DanHandsRules.isFinal) and never types on a login screen or in a password or
+ * code box. Each step names an element by its number in Dan's last look of the same app, at
+ * most a minute old, and the element must still say what it said then.
  *
  * Walls, all on the phone (the relay checks the folder again on its side):
  * - Android's own switch: the service does nothing until the user turns it on in
@@ -47,6 +51,25 @@ class DanHands : AccessibilityService() {
         private const val BAR_MS = 6000L
         private const val OPEN_POLL_MS = 250L
         private const val OPEN_WAIT_MS = 3000L
+        /** How long the numbers from one look may be used. */
+        private const val REF_FRESH_MS = 60_000L
+        /** How long a step waits for the app to change before reading the screen again. */
+        private const val SETTLE_MS = 900L
+        private val ACTIONS = setOf("tap", "type", "scroll", "back")
+
+        // Dan's last look, so a step can name an element by its number. Only touched on [work].
+        private var seenPkg: String? = null
+        private var seenAt = 0L
+        private var seenNodes: List<AccessibilityNodeInfo> = emptyList()
+        private var seenElements: List<DanHandsRules.Element> = emptyList()
+        private var seenSecret = false
+
+        private fun forget() {
+            seenPkg = null
+            seenNodes = emptyList()
+            seenElements = emptyList()
+            seenSecret = false
+        }
 
         @Volatile var live: DanHands? = null
         private val work = Executors.newSingleThreadScheduledExecutor()
@@ -143,8 +166,8 @@ class DanHands : AccessibilityService() {
         private fun done(text: String) = "{\"ok\":true,\"text\":${DanHandsRules.quote(text)}}"
 
         /**
-         * One call from the relay: {"tool":"apps"|"look"|"open","app"?}. Runs off the page's thread;
-         * [answer] gets {"ok",text|error}.
+         * One call from the relay: {"tool":"apps"|"look"|"open"|"tap"|"type"|"scroll"|"back",
+         * "app"?,"ref"?,"text"?,"dir"?}. Runs off the page's thread; [answer] gets {"ok",text|error}.
          */
         fun call(ctx: Context, json: String, answer: (String) -> Unit) {
             val app = ctx.applicationContext
@@ -183,6 +206,7 @@ class DanHands : AccessibilityService() {
                 answer(done("[$list]"))
                 return
             }
+            if (tool in ACTIONS) { act(ctx, tool, req, answer); return }
             if (tool != "look" && tool != "open") { answer(fail("BAD_CALL")); return }
             refusal(ctx)?.let { answer(fail(it)); return }
             // The app Dan named, matched by its name as the phone shows it.
@@ -221,11 +245,134 @@ class DanHands : AccessibilityService() {
             }, OPEN_POLL_MS, TimeUnit.MILLISECONDS)
         }
 
-        private fun lookNow(ctx: Context, named: String?): String {
+        private fun lookNow(ctx: Context, named: String?, did: String = ""): String {
             refusal(ctx)?.let { return fail(it) }
             val hands = live ?: return fail("OFF")
-            return hands.look(ctx, named)
+            return hands.look(ctx, named, did)
         }
+
+        /** One step in the app Dan last looked at; answers with the screen after it. */
+        private fun act(ctx: Context, tool: String, req: org.json.JSONObject, answer: (String) -> Unit) {
+            refusal(ctx)?.let { answer(fail(it)); return }
+            val hands = live ?: run { answer(fail("OFF")); return }
+            val pkg = seenPkg
+            if (pkg == null || System.currentTimeMillis() - seenAt > REF_FRESH_MS) { answer(fail("LOOK_FIRST")); return }
+            // The app in front, checked against the folder as it is now.
+            val front = hands.rootInActiveWindow?.packageName?.toString()
+            if (front == null || front !in folder(ctx) ||
+                DanHandsRules.blockReason(front, label(ctx, front) ?: "", ctx.packageName) != null) {
+                answer(fail("NOT_IN_FOLDER")); return
+            }
+            if (front != pkg) { answer(fail("LOOK_FIRST")); return }
+            val refused: String? = when (tool) {
+                "back" -> if (hands.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) null else "NOT_DONE"
+                "scroll" -> scroll(req)
+                "tap" -> tap(req)
+                "type" -> type(req)
+                else -> "BAD_CALL"
+            }
+            if (refused != null) { answer(fail(refused)); return }
+            // The numbers from that look are used up: the screen has moved.
+            forget()
+            val name = label(ctx, pkg) ?: pkg
+            main.post { hands.showBar("Dan is using $name · Tap to stop") }
+            work.schedule(Runnable { guarded(answer) { answer(after(ctx, tool)) } }, SETTLE_MS, TimeUnit.MILLISECONDS)
+        }
+
+        /** The screen after a step; when it can't be read the step still happened, so say that. */
+        private fun after(ctx: Context, tool: String): String {
+            val out = lookNow(ctx, null, tool)
+            val code = try {
+                val o = org.json.JSONObject(out)
+                if (o.optBoolean("ok")) return out
+                o.optString("error", "BAD_CALL")
+            } catch (e: Exception) { "BAD_CALL" }
+            return done("{\"did\":${DanHandsRules.quote(tool)},\"after\":${DanHandsRules.quote(code)}}")
+        }
+
+        /** The element numbered [ref] in the last look, still on screen and saying the same, or why not. */
+        private fun seen(ref: Int): Pair<AccessibilityNodeInfo?, String?> {
+            val i = ref - 1
+            if (i !in seenNodes.indices) return null to "NO_SUCH_ITEM"
+            val node = seenNodes[i]
+            if (!node.refresh() || !node.isVisibleToUser) return null to "GONE"
+            val was = seenElements[i]
+            val now = elementOf(node)
+            if (now == null || now.role != was.role || now.text != was.text || now.desc != was.desc) return null to "CHANGED"
+            return node to null
+        }
+
+        /** [node] or the nearest of its parents that does [test] (a label inside a button taps the button). */
+        private fun up(node: AccessibilityNodeInfo, test: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+            var n: AccessibilityNodeInfo? = node
+            repeat(6) {
+                val cur = n ?: return null
+                if (test(cur)) return cur
+                n = cur.parent
+            }
+            return null
+        }
+
+        /** The words of [node] and everything inside it, for the final-button check. */
+        private fun wordsIn(node: AccessibilityNodeInfo, out: MutableList<String?> = mutableListOf(), depth: Int = 0): MutableList<String?> {
+            if (depth > 8 || out.size > 120) return out
+            out.add(node.text?.toString())
+            out.add(node.contentDescription?.toString())
+            out.add(node.viewIdResourceName)
+            for (i in 0 until node.childCount) node.getChild(i)?.let { wordsIn(it, out, depth + 1) }
+            return out
+        }
+
+        private fun tap(req: org.json.JSONObject): String? {
+            val (node, why) = seen(req.optInt("ref", 0))
+            if (node == null) return why
+            val target = up(node) { it.isClickable } ?: return "NOT_TAPPABLE"
+            if (target.packageName?.toString() != seenPkg) return "NOT_IN_FOLDER"
+            if (DanHandsRules.isFinal(wordsIn(node) + wordsIn(target))) return "FINAL_BUTTON"
+            if (!target.isEnabled) return "TURNED_OFF"
+            return if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) null else "NOT_DONE"
+        }
+
+        private fun type(req: org.json.JSONObject): String? {
+            val text = req.optString("text", "")
+            DanHandsRules.typeRefusal(text)?.let { return it }
+            // Nothing is typed on a screen that asks for a password: that is a sign-in.
+            if (seenSecret) return "LOGIN_SCREEN"
+            val (node, why) = seen(req.optInt("ref", 0))
+            if (node == null) return why
+            if (!node.isEditable) return "NOT_A_FIELD"
+            val hint = if (android.os.Build.VERSION.SDK_INT >= 26) node.hintText else null
+            if (node.isPassword || DanHandsRules.looksLikeCode(node.text, node.contentDescription, hint, node.viewIdResourceName)) return "SECRET_FIELD"
+            val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            return if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) null else "NOT_DONE"
+        }
+
+        private fun scroll(req: org.json.JSONObject): String? {
+            val action = when (req.optString("dir", "down")) {
+                "down" -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                "up" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                else -> return "BAD_CALL"
+            }
+            val ref = req.optInt("ref", 0)
+            val target = if (ref > 0) {
+                val (node, why) = seen(ref)
+                if (node == null) return why
+                up(node) { it.isScrollable } ?: return "NOT_SCROLLABLE"
+            } else {
+                seenNodes.firstOrNull { it.refresh() && it.isVisibleToUser && it.isScrollable } ?: return "NOT_SCROLLABLE"
+            }
+            if (target.packageName?.toString() != seenPkg) return "NOT_IN_FOLDER"
+            return if (target.performAction(action)) null else "AT_END"
+        }
+
+        /** How the phone describes [node] to Dan (DanHandsRules.element). */
+        private fun elementOf(node: AccessibilityNodeInfo): DanHandsRules.Element? = DanHandsRules.element(
+            node.className?.toString(), node.text, node.contentDescription,
+            if (android.os.Build.VERSION.SDK_INT >= 26) node.hintText else null,
+            node.viewIdResourceName, node.isClickable, node.isEditable, node.isCheckable, node.isChecked,
+            node.isScrollable, node.isSelected, node.isEnabled, node.isPassword,
+        )
     }
 
     private var bar: TextView? = null
@@ -268,8 +415,9 @@ class DanHands : AccessibilityService() {
         }
     }
 
-    /** The screen of the app in front, if it is in the folder (and is [named], when given). */
-    private fun look(ctx: Context, named: String?): String {
+    /** The screen of the app in front, if it is in the folder (and is [named], when given); remembered for steps. */
+    private fun look(ctx: Context, named: String?, did: String = ""): String {
+        forget()
         // The folder as it is now, not as it was when the call came in.
         val inFolder = folder(ctx)
         if (named != null && named !in inFolder) return fail("UNKNOWN_APP")
@@ -279,28 +427,29 @@ class DanHands : AccessibilityService() {
         if (named != null && pkg != named) return fail("NOT_IN_FRONT")
         if (DanHandsRules.blockReason(pkg, label(ctx, pkg) ?: "", ctx.packageName) != null) return fail("NOT_IN_FOLDER")
         val elements = mutableListOf<DanHandsRules.Element>()
-        walk(root, 0, elements)
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        walk(root, 0, elements, nodes)
         if (elements.isEmpty()) return fail("NOTHING_ON_SCREEN")
+        seenPkg = pkg
+        seenAt = System.currentTimeMillis()
+        seenNodes = nodes
+        seenElements = elements
+        seenSecret = elements.any { "password" in it.flags }
         val name = label(ctx, pkg) ?: pkg
-        main.post { showBar(name) }
-        return done(DanHandsRules.screenJson(name, elements, pkg = pkg))
+        if (did.isEmpty()) main.post { showBar("Dan is looking at $name · Tap to stop") }
+        return done(DanHandsRules.screenJson(name, elements, pkg = pkg, did = did))
     }
 
-    private fun walk(node: AccessibilityNodeInfo?, depth: Int, out: MutableList<DanHandsRules.Element>) {
+    private fun walk(node: AccessibilityNodeInfo?, depth: Int, out: MutableList<DanHandsRules.Element>, nodes: MutableList<AccessibilityNodeInfo>) {
         if (node == null || depth > MAX_DEPTH || out.size >= DanHandsRules.MAX_ELEMENTS) return
         if (node.isVisibleToUser) {
-            DanHandsRules.element(
-                node.className?.toString(), node.text, node.contentDescription,
-                if (android.os.Build.VERSION.SDK_INT >= 26) node.hintText else null,
-                node.viewIdResourceName, node.isClickable, node.isEditable, node.isCheckable, node.isChecked,
-                node.isScrollable, node.isSelected, node.isEnabled, node.isPassword,
-            )?.let { out.add(it) }
+            elementOf(node)?.let { out.add(it); nodes.add(node) }
         }
-        for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1, out)
+        for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1, out, nodes)
     }
 
-    /** "Dan is looking at X · Tap to stop", over everything, for a few seconds. */
-    private fun showBar(app: String) {
+    /** "Dan is looking at X · Tap to stop" (or "using"), over everything, for a few seconds. */
+    private fun showBar(words: String) {
         try {
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val view = bar ?: TextView(this).also { v ->
@@ -323,7 +472,7 @@ class DanHands : AccessibilityService() {
                 wm.addView(v, lp)
                 bar = v
             }
-            view.text = "Dan is looking at $app · Tap to stop"
+            view.text = words
             main.removeCallbacks(hideBar)
             main.postDelayed(hideBar, BAR_MS)
         } catch (e: Exception) {

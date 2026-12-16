@@ -33,7 +33,7 @@ export const MANIFEST: Manifest = {
   groups: {
     sightglass: ['sightglass_status', 'sightglass_ask', 'sightglass_propose'],
     pc: ['pc_look', 'pc_start', 'pc_open', 'pc_click', 'pc_type', 'pc_scroll', 'pc_done'],
-    phone: ['phone_apps', 'phone_look', 'phone_open'],
+    phone: ['phone_apps', 'phone_look', 'phone_open', 'phone_do'],
     files: ['fs_read', 'fs_list', 'fs_info', 'fs_search', 'fs_write', 'fs_append', 'fs_copy', 'fs_move', 'fs_mkdir', 'fs_delete'],
     system: ['device_info', 'memory_info', 'network_info', 'disk_info', 'process_info', 'server_board'],
     errors: ['errors_find', 'errors_summary', 'errors_report', 'errors_forget', 'errors_panel'],
@@ -59,7 +59,7 @@ export const MANIFEST: Manifest = {
     { id: 'pc.folder.read', label: 'Read files in the Dan folder on the PC or phone', present: 'derived', evidence: 'tool:fs_read' },
     { id: 'pc.folder.write', label: 'Write into the Dan folder on the PC or phone', present: 'derived', evidence: 'tool:fs_write' },
     { id: 'pc.desktop', label: 'Use apps on the PC (agent-desktop), when the user turns it on there', present: 'derived', evidence: 'tool:pc_look' },
-    { id: 'phone.apps', label: 'Read the screens of the apps the user put in Dan\'s apps on the phone (looking only, phase 1)', present: 'derived', evidence: 'tool:phone_look' },
+    { id: 'phone.apps', label: 'Read the screens of the apps the user put in Dan\'s apps on the phone, and tap, type and scroll in them (never a final button: book, pay, order, cancel, sign in)', present: 'derived', evidence: 'tool:phone_look' },
     { id: 'web.search', label: 'Search the web', present: 'derived', evidence: 'tool:lookout_search' },
     { id: 'web.weather', label: 'Look up the weather', present: 'derived', evidence: 'tool:lookout_weather' },
     { id: 'web.browser', label: 'Use a web browser on the server', present: 'derived', evidence: 'tool:browse_open' },

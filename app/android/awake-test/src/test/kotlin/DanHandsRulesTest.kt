@@ -2,6 +2,7 @@ package com.manjunathhari.dan
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -98,5 +99,40 @@ class DanHandsRulesTest {
         val kept = Regex("\"r\":").findAll(json).count()
         assertTrue(json.endsWith("],\"more\":${500 - kept}}"))
         assertTrue(json.contains("\\\"1\\\"") && json.contains("\\\\") && json.contains("\\u2028"))
+    }
+
+    @Test fun finalButtonsAreNeverTapped() {
+        for (w in listOf("Book", "Book Bike", "BookNow", "Confirm booking", "CONFIRM PICKUP", "Pay ₹62", "Pay45",
+            "Place order", "Buy now", "Proceed to checkout", "Cancel ride", "Cancellation", "Send", "Sign in", "Login",
+            "Log out", "Verify", "Get OTP", "Request UberGo", "Swipe to book", "Add money", "Subscribe", "Delete account",
+            "com.rapido:id/btn_confirm_ride", "बुक करें", "भुगतान करें")) {
+            assertTrue(DanHandsRules.isFinal(listOf(w)), w)
+        }
+        for (w in listOf("Bike ₹62", "Auto", "Where to?", "My bookings", "Facebook", "Paytm", "Orders",
+            "Add to cart", "Search", "Home", "Repay", "Booker", "Tipsy", "Sender")) {
+            assertFalse(DanHandsRules.isFinal(listOf(w)), w)
+        }
+        assertTrue(DanHandsRules.isFinal(listOf("Payments")))
+        assertTrue(DanHandsRules.isFinal(listOf(null, "₹62", "Book Mini")))
+        assertFalse(DanHandsRules.isFinal(listOf(null, "", "  ")))
+    }
+
+    @Test fun typingIsShortPlainAndNeverACardNumber() {
+        assertNull(DanHandsRules.typeRefusal("MG Road, Bengaluru"))
+        assertNull(DanHandsRules.typeRefusal("560001"))
+        assertNull(DanHandsRules.typeRefusal("98450 12345"))
+        assertEquals("BAD_TEXT", DanHandsRules.typeRefusal(""))
+        assertEquals("BAD_TEXT", DanHandsRules.typeRefusal("x".repeat(201)))
+        assertEquals("BAD_TEXT", DanHandsRules.typeRefusal("a\nb"))
+        assertEquals("SECRET_TEXT", DanHandsRules.typeRefusal("4111 1111 1111 1111"))
+        assertEquals("SECRET_TEXT", DanHandsRules.typeRefusal("card 4111-1111-1111-1111"))
+    }
+
+    @Test fun lookNumbersEveryElementAndSaysWhatWasDone() {
+        val els = listOf(DanHandsRules.Element("Button", "Bike", "", "", "", listOf("tap")), DanHandsRules.Element("TextView", "₹62", "", "", "", emptyList()))
+        val json = DanHandsRules.screenJson("Rapido", els, did = "tap")
+        assertTrue(json.contains("\"did\":\"tap\""))
+        assertTrue(json.contains("{\"n\":1,\"r\":\"Button\""))
+        assertTrue(json.contains("{\"n\":2,\"r\":\"TextView\""))
     }
 }

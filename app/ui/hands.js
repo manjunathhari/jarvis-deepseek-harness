@@ -1,5 +1,5 @@
-// Dan's hands on the phone, phase 1 (docs/phone-hands.md). The relay sends a `phone.call`
-// (apps / look / open); this hands it to the Android helper (DanHands.kt, through
+// Dan's hands on the phone (docs/phone-hands.md). The relay sends a `phone.call`
+// (apps / look / open, and phase 2's tap / type / scroll / back); this hands it to the Android helper (DanHands.kt, through
 // window.DanAndroid.handsCall) and sends the answer back as `phone.result`. It also tells the
 // relay when the helper is on, with the folder's app names (`phone.control`), and owns the
 // "Dan's apps" rows in Settings.
@@ -52,10 +52,15 @@
     if (f.type !== 'phone.call') return;
     const id = String(f.requestId ?? '');
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return;
-    const app = typeof f.args?.app === 'string' ? f.args.app : undefined;
+    const a = f.args ?? {};
+    const call = { tool: String(f.tool ?? '') };
+    if (typeof a.app === 'string') call.app = a.app;
+    if (Number.isInteger(a.ref)) call.ref = a.ref;
+    if (typeof a.text === 'string') call.text = a.text;
+    if (a.dir === 'up' || a.dir === 'down') call.dir = a.dir;
     pending.add(id);
     try {
-      native.handsCall(id, JSON.stringify({ tool: String(f.tool ?? ''), ...(app === undefined ? {} : { app }) }));
+      native.handsCall(id, JSON.stringify(call));
     } catch {
       pending.delete(id);
       invoke('phone_result', { requestId: id, ok: false, text: null, error: 'BAD_CALL' }).catch(() => {});
@@ -72,8 +77,8 @@
     $('hands-status').textContent = !s.enabled
       ? 'The helper is off. Switch "Dan\'s apps" on in Android\'s Accessibility settings.'
       : s.stopped ? 'Stopped from the bar. Dan cannot look until you let him again.'
-      : installed.length === 0 ? 'On. Choose the apps Dan may look at.'
-      : '✓ On. Dan may look at the apps below when you ask.';
+      : installed.length === 0 ? 'On. Choose the apps Dan may use.'
+      : '✓ On. Dan may look, tap and type in the apps below when you ask. You press Book, Pay and Order yourself.';
     $('hands-apps').textContent = (s.apps ?? []).length === 0 ? 'No apps yet.'
       : 'Apps: ' + s.apps.map((a) => a.installed ? a.name : `${a.name} (not installed)`).join(', ');
     $('hands-android').textContent = s.enabled ? 'Switch off in Android' : 'Switch on in Android';

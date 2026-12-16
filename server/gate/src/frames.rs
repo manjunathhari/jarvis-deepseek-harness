@@ -73,10 +73,11 @@ pub const PC_CALLS_PER_MINUTE: usize = 120;
 /// Longest answer text from the PC (`pc.result`), inside the 64 KB frame.
 const MAX_PC_TEXT: usize = 60 * 1024;
 
-/// What the brain may ask the phone's helper to do (`phone.call`, docs/phone-hands.md). Phase 1
-/// only looks: list Dan's apps, read the screen of the app in front, bring a folder app to the
-/// front. The phone checks each again (DanHands.kt); this list is the same.
-pub const PHONE_TOOLS: &[&str] = &["apps", "look", "open"];
+/// What the brain may ask the phone's helper to do (`phone.call`, docs/phone-hands.md): list
+/// Dan's apps, read the screen of the app in front, bring a folder app to the front (phase 1),
+/// and one step in it: tap, type, scroll, back (phase 2). The phone checks each again
+/// (DanHands.kt: never a final button, a password or a code); this list is the same.
+pub const PHONE_TOOLS: &[&str] = &["apps", "look", "open", "tap", "type", "scroll", "back"];
 /// Most `phone.call`s the brain may send one phone in a minute. The relay stops at 50.
 pub const PHONE_CALLS_PER_MINUTE: usize = 60;
 
@@ -1524,11 +1525,40 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             let Some(args) = obj.get("args").and_then(Value::as_object) else {
                 return Err("phone.call args must be an object".into());
             };
-            // Only an app name, and only for look and open.
-            only_keys(args, &["app"])?;
+            let tool = obj.get("tool").and_then(Value::as_str).unwrap_or_default();
+            // Each tool takes only its own args: an app name (look, open), an item number from
+            // the last look (tap, type, scroll), one short line to type, a scroll direction.
+            let allowed: &[&str] = match tool {
+                "look" | "open" => &["app"],
+                "tap" => &["ref"],
+                "type" => &["ref", "text"],
+                "scroll" => &["ref", "dir"],
+                _ => &[],
+            };
+            only_keys(args, allowed)?;
             if let Some(app) = args.get("app") {
                 if !app.as_str().is_some_and(|s| !s.is_empty() && s.chars().count() <= 60) {
                     return Err("phone.call app must be a short name".into());
+                }
+            }
+            if let Some(r) = args.get("ref") {
+                if !r.as_u64().is_some_and(|n| (1..=300).contains(&n)) {
+                    return Err("phone.call ref must be an item number from 1 to 300".into());
+                }
+            } else if matches!(tool, "tap" | "type") {
+                return Err("phone.call tap and type need ref".into());
+            }
+            if tool == "type" {
+                let ok = args.get("text").and_then(Value::as_str).is_some_and(|t| {
+                    !t.is_empty() && t.chars().count() <= 200 && !t.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+                });
+                if !ok {
+                    return Err("phone.call type needs one short line of text".into());
+                }
+            }
+            if let Some(d) = args.get("dir") {
+                if !d.as_str().is_some_and(|d| d == "up" || d == "down") {
+                    return Err("phone.call dir must be up or down".into());
                 }
             }
             Ok(ServerFrame::PhoneCall)
@@ -2042,11 +2072,35 @@ mod tests {
         assert!(check_client(r#"{"v":1,"type":"phone.result","requestId":"p1","ok":false}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"phone.result","requestId":"p1","ok":true,"error":"x"}"#).is_err());
         assert!(check_client(r#"{"v":1,"type":"phone.result","requestId":"p1","ok":false,"error":"x","text":"{}"}"#).is_err());
-        // phone.call: only look/open/apps, args holding at most an app name.
+        // phone.call: known tools, each with only its own args.
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"look","args":{}}"#), Ok(ServerFrame::PhoneCall));
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"open","args":{"app":"Rapido"}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":3}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"type","args":{"ref":1,"text":"MG Road"}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"scroll","args":{"dir":"down"}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"scroll","args":{"ref":4,"dir":"up"}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"back","args":{}}"#), Ok(ServerFrame::PhoneCall));
         for bad in [
             r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":0}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":301}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":"3"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":3,"text":"x"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":3,"app":"Rapido"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"type","args":{"ref":1}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"type","args":{"ref":1,"text":""}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"type","args":{"ref":1,"text":"a\nb"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"scroll","args":{"dir":"left"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"back","args":{"ref":1}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"apps","args":{"app":"Rapido"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"swipe","args":{}}"#,
+        ] {
+            assert!(check_server(bad).is_err(), "{bad}");
+        }
+        let long = format!(r#"{{"v":1,"type":"phone.call","requestId":"p1","tool":"type","args":{{"ref":1,"text":"{}"}}}}"#, "a".repeat(201));
+        assert!(check_server(&long).is_err());
+        for bad in [
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"pay","args":{}}"#,
             r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"look","args":{"package":"com.x"}}"#,
             r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"open","args":{"app":7}}"#,
             r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"look"}"#,
