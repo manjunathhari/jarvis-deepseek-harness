@@ -11,8 +11,35 @@ Plan (phases, mock, walkthrough): the plan doc "Dan uses your phone apps from a 
 | 1 | List Dan's apps, read the screen of a folder app, bring a folder app to the front | live |
 | 2 | Tap, type, scroll, back in folder apps; never a final button (Book, Pay, Place order, Cancel) | live |
 | 3 | Book, order, pay or cancel buttons, each on the user's yes in the phone's own box, prices re-checked (`phone_confirm_tap`) | **this change** |
-| 3b | Short plans: 2 to 5 steps in one call (`phone_run`), steps read the screen as soon as the app goes quiet | **this change** |
+| 3b | Short plans: 2 to 5 steps in one call (`phone_run`), steps read the screen as soon as the app goes quiet | live |
+| A | Knowing the screen: a fingerprint on every read, steps bound to it, stricter settle, unchanged re-looks collapsed | **this change** |
 | 4 | Per-app hints, saved places | later |
+
+## Phase A — knowing the screen (`JARVIS_PHONE_MAP`)
+
+Phase A makes screen-driving faster and surer, with no stored map yet and no new thing Dan can
+do. It is the first step of the "learn the map, then navigate" plan (plan doc: *Dan: learn the
+map once, then navigate phone apps*; DeepSeek review GO WITH CHANGES in
+`jarvis-dsh/reviews/phone-map-review/`). All of it is behind a runtime off-switch
+`JARVIS_PHONE_MAP` (default on; `=off` restores the earlier behaviour exactly).
+
+- **Screen fingerprint (`base`).** Every screen read carries a short hex `base`
+  (`DanHandsRules.baseHash`) over all its elements. It carries no screen text, so it is safe to
+  send and to log. The same screen hashes the same every time; any change to what is on screen
+  changes it.
+- **A step is bound to the screen it was planned against.** The relay sends the current `base`
+  with each step (`tap`/`type`/`scroll`/`back`/`press`/`run`). Before acting, the phone reads the
+  live screen afresh and, if its fingerprint is not that `base` any more, does nothing and answers
+  `SNAPSHOT_CHANGED` — Dan looks again. This closes the gap between what Dan planned and what is on
+  screen when the tap lands. The whole tree is always read for the walls; the fingerprint is the
+  same snapshot the walls checked.
+- **Stricter settle.** A `phone_run` step that names expected words now waits for those words
+  **and** a stable screen — two reads in a row with the same fingerprint — before it is done. A
+  screen still drawing or lazy-loading keeps changing its fingerprint, so it counts as not-settled
+  until it stops; a step never acts on a half-drawn screen, and times out to `UNEXPECTED`.
+- **Unchanged re-looks are collapsed.** When Dan looks again at the very same screen (same app,
+  same fingerprint), the relay sends one short line instead of the whole screen again; the numbers
+  from the last look still hold.
 
 ## How it works (phase 1)
 

@@ -99,6 +99,8 @@ class DanHands : AccessibilityService() {
         private var seenNodes: List<AccessibilityNodeInfo> = emptyList()
         private var seenElements: List<DanHandsRules.Element> = emptyList()
         private var seenSecret = false
+        /** The last look's whole-screen fingerprint (Phase A), so a step can be bound to it. */
+        private var seenBase = ""
         // Where the last tap landed, or the money button it stopped at, for the edge (screen coordinates).
         private var tappedAt: Rect? = null
         private var stoppedAt: Rect? = null
@@ -109,6 +111,18 @@ class DanHands : AccessibilityService() {
             seenNodes = emptyList()
             seenElements = emptyList()
             seenSecret = false
+            seenBase = ""
+        }
+
+        /**
+         * The whole-screen fingerprint of the app in front now, read afresh without disturbing the
+         * numbers from the last look (Phase A snapshot binding). Empty when the screen can't be read.
+         */
+        private fun currentBase(hands: DanHands): String {
+            val root = hands.rootInActiveWindow ?: return ""
+            val els = mutableListOf<DanHandsRules.Element>()
+            hands.walkScreen(root, els)
+            return if (els.isEmpty()) "" else DanHandsRules.baseHash(els)
         }
 
         @Volatile var live: DanHands? = null
@@ -308,6 +322,10 @@ class DanHands : AccessibilityService() {
                 answer(fail("NOT_IN_FOLDER")); return
             }
             if (front != pkg) { answer(fail("LOOK_FIRST")); return }
+            // Phase A: the step was planned against a screen with this fingerprint; if the screen is
+            // not that any more, do nothing and let Dan look again (closes the plan-vs-tap gap).
+            val wantBase = req.optString("base", "")
+            if (wantBase.isNotEmpty() && currentBase(hands) != wantBase) { answer(fail("SNAPSHOT_CHANGED")); return }
             if (!budget(1)) { answer(fail("TOO_FAST")); return }
             val started = System.currentTimeMillis()
             val refused: String? = when (tool) {
@@ -358,6 +376,9 @@ class DanHands : AccessibilityService() {
                 )
             }
             DanHandsRules.planRefusal(steps)?.let { answer(fail(it)); return }
+            // Phase A: bind the plan to the screen it was planned against (see act()).
+            val wantBase = req.optString("base", "")
+            if (wantBase.isNotEmpty() && currentBase(hands) != wantBase) { answer(fail("SNAPSHOT_CHANGED")); return }
             if (!budget(steps.size)) { answer(fail("TOO_FAST")); return }
             val name = label(ctx, pkg) ?: pkg
             val began = System.currentTimeMillis()
@@ -418,14 +439,23 @@ class DanHands : AccessibilityService() {
             forget()
             waitSettled(started)
             if (step.expect.isEmpty()) return null
-            // The screen this step should lead to: its words must show, read afresh, before the cap.
+            // The screen this step should lead to: its words must show AND the screen must be stable
+            // (two reads in a row with the same fingerprint), read afresh, before the cap. A screen
+            // still drawing or animating keeps changing its fingerprint, so it counts as not-settled
+            // until it stops, never a tap on a half-drawn screen (Phase A stricter settle).
+            var prevBase = ""
             while (true) {
                 val now = System.currentTimeMillis()
-                if (hands.refresh(ctx, pkg) == null && DanHandsRules.expectMet(seenElements, step.expect)) {
+                if (hands.refresh(ctx, pkg) == null) {
+                    val base = seenBase
+                    val met = DanHandsRules.expectMet(seenElements, step.expect)
                     forget()
-                    return null
+                    if (met && base.isNotEmpty() && base == prevBase) return null
+                    prevBase = base
+                } else {
+                    forget()
+                    prevBase = ""
                 }
-                forget()
                 if (now - started >= EXPECT_CAP_MS || now - began > RUN_MS) return "UNEXPECTED"
                 Thread.sleep(200)
             }
@@ -467,6 +497,9 @@ class DanHands : AccessibilityService() {
                 answer(fail("NOT_IN_FOLDER")); return
             }
             if (front != pkg) { answer(fail("LOOK_FIRST")); return }
+            // Phase A: the yes box is planned against this screen; refuse if it already moved.
+            val wantBase = req.optString("base", "")
+            if (wantBase.isNotEmpty() && currentBase(hands) != wantBase) { answer(fail("SNAPSHOT_CHANGED")); return }
             val ref = req.optInt("ref", 0)
             val (node, why) = seen(ref)
             if (node == null) { answer(fail(why ?: "GONE")); return }
@@ -733,6 +766,7 @@ class DanHands : AccessibilityService() {
         seenNodes = nodes
         seenElements = elements
         seenSecret = elements.any { "password" in it.flags }
+        seenBase = DanHandsRules.baseHash(elements)
         return null
     }
 
@@ -755,9 +789,10 @@ class DanHands : AccessibilityService() {
         seenNodes = nodes
         seenElements = elements
         seenSecret = elements.any { "password" in it.flags }
+        seenBase = DanHandsRules.baseHash(elements)
         val name = label(ctx, pkg) ?: pkg
         if (did.isEmpty()) main.post { showBar("Dan is looking at $name · Tap to stop") }
-        return done(DanHandsRules.screenJson(name, elements, pkg = pkg, did = did, ran = ran))
+        return done(DanHandsRules.screenJson(name, elements, pkg = pkg, did = did, ran = ran, base = seenBase))
     }
 
     /** The screen's elements now, without remembering them (the fare check after a yes). */

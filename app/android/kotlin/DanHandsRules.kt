@@ -308,6 +308,33 @@ object DanHandsRules {
     const val MAX_ELEMENTS = 300
 
     /**
+     * A stable fingerprint of the whole screen (Phase A, the snapshot's `base`): a hex hash over
+     * every element's role, text, label, hint, id and flags, in order. The same screen hashes the
+     * same every time; any change to what is on screen changes it. It carries no screen text itself,
+     * so it is safe to send and to log. Used to bind a step to the screen it was planned against
+     * (the phone refuses a step whose `base` is not the screen's now) and to show Dan only what
+     * changed since his last look.
+     */
+    fun baseHash(elements: List<Element>): String {
+        // FNV-1a 64-bit over a canonical join of each element's fields (no Android calls).
+        var h = -0x340d631b7bdddcdbL // 14695981039346656037 (FNV offset basis)
+        fun mix(s: String) {
+            for (ch in s) { h = h xor ch.code.toLong(); h *= 0x100000001b3L }
+            h = h xor 0x1fL; h *= 0x100000001b3L // field separator
+        }
+        for (e in elements.take(MAX_ELEMENTS)) {
+            mix(e.role); mix(e.text); mix(e.desc); mix(e.hint); mix(e.id); mix(e.flags.joinToString("|"))
+        }
+        return java.lang.Long.toHexString(h)
+    }
+
+    /**
+     * The two screens hold the same elements (same fingerprint): used to settle on a stable read,
+     * so a step acts only when two reads in a row match, never mid-animation or mid-lazy-load.
+     */
+    fun sameScreen(a: List<Element>, b: List<Element>): Boolean = baseHash(a) == baseHash(b)
+
+    /**
      * Bytes [s] takes once it is itself a JSON string inside the phone.result frame: every
      * quote and backslash is escaped again there, so a 56 KB screen can be a 70 KB frame.
      */
@@ -317,9 +344,10 @@ object DanHandsRules {
      * The screen as the look answer: {"app","pkg"?,"did"?,"elements","more"}, each element numbered
      * ("n", from 1) so Dan can name it in a tap; cut so it still fits [maxBytes] on the wire.
      */
-    fun screenJson(app: String, elements: List<Element>, maxBytes: Int = 56 * 1024, pkg: String = "", did: String = "", ran: String = ""): String {
+    fun screenJson(app: String, elements: List<Element>, maxBytes: Int = 56 * 1024, pkg: String = "", did: String = "", ran: String = "", base: String = ""): String {
         val head = "{\"app\":${quote(app.take(60))}," + (if (pkg.isEmpty()) "" else "\"pkg\":${quote(pkg.take(120))},") +
-            (if (did.isEmpty()) "" else "\"did\":${quote(did)},") + (if (ran.isEmpty()) "" else "\"ran\":$ran,") + "\"elements\":["
+            (if (did.isEmpty()) "" else "\"did\":${quote(did)},") + (if (ran.isEmpty()) "" else "\"ran\":$ran,") +
+            (if (base.isEmpty()) "" else "\"base\":${quote(base.take(32))},") + "\"elements\":["
         val out = StringBuilder(head)
         var bytes = wireBytes(head) + 40
         var kept = 0

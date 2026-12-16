@@ -1,7 +1,7 @@
 // Dan's hands on the phone, phase 1 (phone-hands.ts) against a fake phone: folder, looking only, audit.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PhoneHands, PRESS_WAIT_MS, RUN_WAIT_MS, describeScreen, isFinal, isUserOnly, pressNote, typeRefusal } from '../src/phone-hands.ts'
+import { PhoneHands, PRESS_WAIT_MS, RUN_WAIT_MS, describeScreen, isFinal, isUserOnly, mapOn, pressNote, typeRefusal } from '../src/phone-hands.ts'
 import { parseClientFrame } from '../src/protocol.ts'
 import { MANIFEST } from '../src/sightglass-capabilities.ts'
 import { PHONE_TOOL_NAMES } from '../src/phone-tools.ts'
@@ -410,4 +410,109 @@ test('phone_run: a plan the phone could not finish reading still says what ran',
   const text = JSON.stringify({ did: 'run', ran: [{ i: 1, do: 'back', ok: true }], after: 'NOT_IN_FOLDER' })
   assert.match(describeScreen(text), /^Plan steps: 1 back done\. Dan cannot read the phone's screen now: the app in front/)
   assert.equal(PHONE_TOOL_NAMES.includes('phone_run'), true)
+})
+
+// Phase A (docs/phone-hands.md "Knowing the screen"): the screen fingerprint (`base`), binding a
+// step to the screen it was planned against, collapsing an unchanged re-look, and the off-switch.
+
+const based = (base, overrides = {}) => JSON.stringify({
+  app: 'Rapido', pkg: 'bike.rapido', base,
+  elements: [{ r: 'Button', t: 'Bike ₹62', f: ['tap'] }, { r: 'EditText', h: 'Where to?', id: 'drop', f: ['edit'] }],
+  more: 0, ...overrides,
+})
+
+test('the off-switch: map on by default, off with JARVIS_PHONE_MAP=off', () => {
+  const prev = process.env.JARVIS_PHONE_MAP
+  try {
+    delete process.env.JARVIS_PHONE_MAP
+    assert.equal(mapOn(), true)
+    process.env.JARVIS_PHONE_MAP = 'off'
+    assert.equal(mapOn(), false)
+    process.env.JARVIS_PHONE_MAP = 'ON'
+    assert.equal(mapOn(), true)
+  } finally {
+    if (prev === undefined) delete process.env.JARVIS_PHONE_MAP; else process.env.JARVIS_PHONE_MAP = prev
+  }
+})
+
+test('a step carries the fingerprint of the look it was planned against', async () => {
+  const prev = process.env.JARVIS_PHONE_MAP
+  delete process.env.JARVIS_PHONE_MAP
+  try {
+    const r = rig({ look: () => ({ ok: true, text: based('abc123') }), tap: () => ({ ok: true, text: based('def456') }) })
+    r.hands.attach(r.link, ['Rapido'])
+    await r.hands.look()
+    const a = await r.hands.act('tap', { item: 1 })
+    assert.equal(a.ok, true)
+    const tap = r.calls.find(c => c.tool === 'tap')
+    assert.equal(tap.args.ref, 1)
+    assert.equal(tap.args.base, 'abc123')
+  } finally {
+    if (prev === undefined) delete process.env.JARVIS_PHONE_MAP; else process.env.JARVIS_PHONE_MAP = prev
+  }
+})
+
+test('with the map off, no fingerprint is sent and nothing is collapsed', async () => {
+  const prev = process.env.JARVIS_PHONE_MAP
+  process.env.JARVIS_PHONE_MAP = 'off'
+  try {
+    const r = rig({ look: () => ({ ok: true, text: based('abc123') }), tap: () => ({ ok: true, text: based('abc123') }) })
+    r.hands.attach(r.link, ['Rapido'])
+    const first = await r.hands.look()
+    assert.match(first.message, /is in front/)
+    const a = await r.hands.act('tap', { item: 1 })
+    const tap = r.calls.find(c => c.tool === 'tap')
+    assert.equal(tap.args.base, undefined)
+    // Same fingerprint, but the map is off, so the whole screen is shown again, not collapsed.
+    assert.match(a.message, /is in front/)
+  } finally {
+    if (prev === undefined) delete process.env.JARVIS_PHONE_MAP; else process.env.JARVIS_PHONE_MAP = prev
+  }
+})
+
+test('an unchanged re-look is collapsed to a short line when the map is on', async () => {
+  const prev = process.env.JARVIS_PHONE_MAP
+  delete process.env.JARVIS_PHONE_MAP
+  try {
+    const r = rig({ look: () => ({ ok: true, text: based('samebase') }) })
+    r.hands.attach(r.link, ['Rapido'])
+    const first = await r.hands.look()
+    assert.match(first.message, /is in front/)
+    const second = await r.hands.look()
+    assert.match(second.message, /No change on Rapido's screen since Dan's last look/)
+    assert.doesNotMatch(second.message, /Bike ₹62/)
+  } finally {
+    if (prev === undefined) delete process.env.JARVIS_PHONE_MAP; else process.env.JARVIS_PHONE_MAP = prev
+  }
+})
+
+test('a changed screen is shown in full, not collapsed', async () => {
+  const prev = process.env.JARVIS_PHONE_MAP
+  delete process.env.JARVIS_PHONE_MAP
+  try {
+    let n = 0
+    const r = rig({ look: () => ({ ok: true, text: based(n++ === 0 ? 'first' : 'second') }) })
+    r.hands.attach(r.link, ['Rapido'])
+    await r.hands.look()
+    const second = await r.hands.look()
+    assert.match(second.message, /is in front/)
+    assert.match(second.message, /Bike ₹62/)
+  } finally {
+    if (prev === undefined) delete process.env.JARVIS_PHONE_MAP; else process.env.JARVIS_PHONE_MAP = prev
+  }
+})
+
+test('SNAPSHOT_CHANGED from the phone is passed on to Dan in words', async () => {
+  const prev = process.env.JARVIS_PHONE_MAP
+  delete process.env.JARVIS_PHONE_MAP
+  try {
+    const r = rig({ look: () => ({ ok: true, text: based('abc123') }), tap: () => ({ ok: false, error: 'SNAPSHOT_CHANGED' }) })
+    r.hands.attach(r.link, ['Rapido'])
+    await r.hands.look()
+    const a = await r.hands.act('tap', { item: 1 })
+    assert.equal(a.ok, false)
+    assert.match(a.message, /changed since Dan's last look/)
+  } finally {
+    if (prev === undefined) delete process.env.JARVIS_PHONE_MAP; else process.env.JARVIS_PHONE_MAP = prev
+  }
 })
