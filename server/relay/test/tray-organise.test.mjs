@@ -68,7 +68,10 @@ test('the tray frame: the newest rows, a count per month for the rest, and one m
   // The oldest month's rows come on request, newest first, and include the older ones.
   const oldest = monthKey(base + 60_000)
   const rows = s.conv.month(oldest, id => s.arts.summary(id))
-  assert.ok(rows.length >= 40)
+  // Every conversation updated in that month (the 8 days of test data can straddle a month end).
+  const inOldest = Array.from({ length: total }, (_, i) => base + i * 2 * H + 60_000).filter(u => monthKey(u) === oldest).length
+  assert.equal(rows.length, inOldest)
+  assert.ok(rows.length > 0)
   assert.ok(rows.every(r => monthKey(r.updated) === oldest))
   assert.ok(rows[0].updated >= rows[rows.length - 1].updated)
   assert.deepEqual(s.conv.month('1999-01', id => s.arts.summary(id)), [])
