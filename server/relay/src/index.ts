@@ -2002,7 +2002,8 @@ export function apply(ctx: Context): void {
     ctx.tools.register(defineTool({
       name: 'admin_status',
       description: 'What the DSH admin is doing with the requests you filed in Admin Queue: woken (when), working (how long, how many tool calls, the last one), answered (the answer file in Admin writes) or failed (why), and how many approved requests wait. '
-        + 'Use it when the user asks whether the admin is on it or done, or before you tell the user an admin request is finished. Read-only; it never wakes or interrupts the admin.',
+        + 'Use it when the user asks whether the admin is on it or done, or before you tell the user an admin request is finished. Read-only; it never wakes or interrupts the admin. '
+        + 'To file or approve a request, use documents_save with folder "Admin Queue" (see the Documents rules).',
       parameters: {},
       output: {
         schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true }, message: { type: 'string', required: true } } },
