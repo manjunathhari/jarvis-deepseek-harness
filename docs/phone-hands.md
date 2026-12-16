@@ -61,7 +61,14 @@ when all of these hold, at that moment:
 The relay checks the same before sending (item number known from the last look, final words on
 its text/label/id, typing rules), and the gate allows each tool only its own args (`ref` 1 to 300,
 `text` one line of 200, `dir` up/down). The audit keeps the item number and, for typing, the
-length only. While Dan acts the bar reads "Dan is using X · Tap to stop".
+length only.
+
+**Amber edge** (`DanEdge.kt`, mock `rides/edge-glow` in project files): an overlay round the
+screen edge that never takes touches. Looking: a thin soft amber line for 6 s. Acting: a thick
+amber glass band with a gold sheen that slowly breathes, a ring flashing where Dan tapped, on
+for 10 s after the last step. At a money button: the band stays, the button gets a dashed amber
+outline and the pill says "Your turn: tap “Book Bike”" for 20 s. The pill at the top (dark glass,
+amber rim) is the stop button in every state.
 
 ## Walls
 

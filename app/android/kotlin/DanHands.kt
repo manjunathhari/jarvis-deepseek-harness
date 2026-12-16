@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -49,6 +50,9 @@ class DanHands : AccessibilityService() {
         private const val KEY_STOPPED = "stopped"
         private const val MAX_DEPTH = 30
         private const val BAR_MS = 6000L
+        /** The band stays this long after Dan's last step, and longer at a money button. */
+        private const val ACT_MS = 10_000L
+        private const val MONEY_MS = 20_000L
         private const val OPEN_POLL_MS = 250L
         private const val OPEN_WAIT_MS = 3000L
         /** How long the numbers from one look may be used. */
@@ -63,6 +67,10 @@ class DanHands : AccessibilityService() {
         private var seenNodes: List<AccessibilityNodeInfo> = emptyList()
         private var seenElements: List<DanHandsRules.Element> = emptyList()
         private var seenSecret = false
+        // Where the last tap landed, or the money button it stopped at, for the edge (screen coordinates).
+        private var tappedAt: Rect? = null
+        private var stoppedAt: Rect? = null
+        private var stoppedLabel = ""
 
         private fun forget() {
             seenPkg = null
@@ -271,11 +279,17 @@ class DanHands : AccessibilityService() {
                 "type" -> type(req)
                 else -> "BAD_CALL"
             }
+            if (refused == "FINAL_BUTTON") {
+                val at = stoppedAt
+                val what = stoppedLabel.ifEmpty { "that button" }
+                main.post { hands.showBar("Your turn: tap \u201c$what\u201d · Tap here to stop Dan", DanEdge.Mode.ACT, money = at) }
+            }
             if (refused != null) { answer(fail(refused)); return }
             // The numbers from that look are used up: the screen has moved.
             forget()
             val name = label(ctx, pkg) ?: pkg
-            main.post { hands.showBar("Dan is using $name · Tap to stop") }
+            val ringAt = if (tool == "tap") tappedAt else null
+            main.post { hands.showBar("Dan is using $name · Tap to stop", DanEdge.Mode.ACT, ring = ringAt) }
             work.schedule(Runnable { guarded(answer) { answer(after(ctx, tool)) } }, SETTLE_MS, TimeUnit.MILLISECONDS)
         }
 
@@ -328,8 +342,14 @@ class DanHands : AccessibilityService() {
             if (node == null) return why
             val target = up(node) { it.isClickable } ?: return "NOT_TAPPABLE"
             if (target.packageName?.toString() != seenPkg) return "NOT_IN_FOLDER"
-            if (DanHandsRules.isFinal(wordsIn(node) + wordsIn(target))) return "FINAL_BUTTON"
+            val bounds = Rect().also { target.getBoundsInScreen(it) }
+            if (DanHandsRules.isFinal(wordsIn(node) + wordsIn(target))) {
+                stoppedAt = bounds
+                stoppedLabel = (wordsIn(target).firstOrNull { !it.isNullOrBlank() && !it.contains(":id/") } ?: "").replace(Regex("\\s+"), " ").trim().take(40)
+                return "FINAL_BUTTON"
+            }
             if (!target.isEnabled) return "TURNED_OFF"
+            tappedAt = bounds
             return if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) null else "NOT_DONE"
         }
 
@@ -376,6 +396,7 @@ class DanHands : AccessibilityService() {
     }
 
     private var bar: TextView? = null
+    private var edge: DanEdge? = null
     private val hideBar = Runnable { removeBar() }
 
     override fun onServiceConnected() {
@@ -448,45 +469,68 @@ class DanHands : AccessibilityService() {
         for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1, out, nodes)
     }
 
-    /** "Dan is looking at X · Tap to stop" (or "using"), over everything, for a few seconds. */
-    private fun showBar(words: String) {
+    /**
+     * The amber edge (DanEdge) round the screen and the stop pill on top: thin while Dan looks,
+     * a thick breathing glass band while he acts, with a ring where he tapped or a dashed outline
+     * round a money button he stopped at. Gone a few seconds after the last look or step.
+     */
+    private fun showBar(words: String, mode: DanEdge.Mode = DanEdge.Mode.LOOK, ring: Rect? = null, money: Rect? = null) {
         try {
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val dp = resources.displayMetrics.density
+            val glow = edge ?: DanEdge(this).also { v ->
+                // Never takes a touch: the app underneath works as usual.
+                val lp = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT,
+                )
+                // The pill must sit above the edge, so it is added again after it.
+                bar?.let { old -> bar = null; try { wm.removeView(old) } catch (e: Exception) { Log.w(TAG, "bar: $e") } }
+                wm.addView(v, lp)
+                edge = v
+            }
+            glow.show(mode)
+            glow.markMoney(money)
+            ring?.let { glow.ring(it) }
             val view = bar ?: TextView(this).also { v ->
-                v.setBackgroundColor(Color.argb(230, 20, 24, 40))
-                v.setTextColor(Color.WHITE)
-                v.textSize = 14f
+                v.textSize = 13f
                 v.gravity = Gravity.CENTER
-                v.setPadding(24, 18, 24, 18)
+                v.setPadding((16 * dp).toInt(), (9 * dp).toInt(), (16 * dp).toInt(), (9 * dp).toInt())
                 v.setOnClickListener {
                     setStopped(this, true)
                     removeBar()
                 }
                 val lp = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT,
                 )
-                lp.gravity = Gravity.TOP
+                lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                lp.y = (34 * dp).toInt()
                 wm.addView(v, lp)
                 bar = v
             }
+            val strong = mode == DanEdge.Mode.ACT
+            view.background = DanEdge.pillBackground(this, strong)
+            view.setTextColor(if (strong) Color.rgb(0xFF, 0xD2, 0x8A) else Color.rgb(0xFF, 0xE2, 0xB3))
             view.text = words
             main.removeCallbacks(hideBar)
-            main.postDelayed(hideBar, BAR_MS)
+            main.postDelayed(hideBar, if (money != null) MONEY_MS else if (strong) ACT_MS else BAR_MS)
         } catch (e: Exception) {
             Log.w(TAG, "bar: $e")
         }
     }
 
     private fun removeBar() {
-        val v = bar ?: return
-        bar = null
-        try {
-            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v)
-        } catch (e: Exception) {
-            Log.w(TAG, "remove bar: $e")
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        for (v in listOfNotNull(bar, edge)) {
+            try { wm.removeView(v) } catch (e: Exception) { Log.w(TAG, "remove bar: $e") }
         }
+        bar = null
+        edge = null
     }
 }

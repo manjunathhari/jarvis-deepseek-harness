@@ -72,7 +72,7 @@ activity = activities[0]
 src = activity.read_text()
 package = re.search(r"^package\s+([\w.]+)", src, re.M).group(1)
 for name in ("DanAwake.kt", "DanService.kt", "DanReminders.kt", "DanNotifications.kt", "DanWake.kt",
-             "DanHandsRules.kt", "DanHands.kt"):
+             "DanHandsRules.kt", "DanHands.kt", "DanEdge.kt"):
     code = (here / "kotlin" / name).read_text()
     code = re.sub(r"^package\s+[\w.]+", f"package {package}", code, count=1, flags=re.M)
     (activity.parent / name).write_text(code)
