@@ -50,7 +50,7 @@ export interface DreamRunOptions {
 export interface DreamRunResult { report: DreamReport; json: string; markdown: string }
 
 export interface ListedDrawer { id: string; filedAt?: string }
-interface Drawer extends ListedDrawer { room: string; content: string }
+export interface Drawer extends ListedDrawer { room: string; content: string }
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const DEFAULT_WINDOW_DAYS = 7
@@ -83,7 +83,7 @@ async function callJson(host: DreamHost, name: string, args: Record<string, unkn
   return parsed
 }
 
-async function listRooms(host: DreamHost): Promise<Array<[string, number]>> {
+export async function listRooms(host: DreamHost): Promise<Array<[string, number]>> {
   const data = await callJson(host, 'mempalace_list_rooms', { wing: host.wing })
   const rooms = isRecord(data.rooms) ? data.rooms : {}
   return Object.entries(rooms)
@@ -127,7 +127,7 @@ export function nextCursor(input: {
  * ever cuts inside the asked-for window. `total` is the room's count after that
  * filter; `more` means the cap cut it short.
  */
-async function listDrawers(
+export async function listDrawers(
   host: DreamHost, room: string, cap: number, filter: { since?: string; before?: string } = {},
 ): Promise<{ entries: ListedDrawer[]; more: boolean; total: number }> {
   const entries: ListedDrawer[] = []
@@ -155,7 +155,7 @@ async function listDrawers(
 }
 
 /** Full content for the listed drawers, in batches of 200. Missing or unreadable ids are skipped. */
-async function readDrawers(host: DreamHost, listed: ListedDrawer[], room: string): Promise<{ drawers: Drawer[]; failed: number; failedIds: string[] }> {
+export async function readDrawers(host: DreamHost, listed: ListedDrawer[], room: string): Promise<{ drawers: Drawer[]; failed: number; failedIds: string[] }> {
   const drawers: Drawer[] = []
   const failedIds: string[] = []
   let failed = 0
@@ -216,7 +216,7 @@ function byOldest(a: Drawer, b: Drawer): number {
   return a.id.localeCompare(b.id)
 }
 
-function byFiling(a: ListedDrawer, b: ListedDrawer): number {
+export function byFiling(a: ListedDrawer, b: ListedDrawer): number {
   const left = at(a.filedAt)
   const right = at(b.filedAt)
   if (Number.isFinite(left) && Number.isFinite(right) && left !== right) return left - right

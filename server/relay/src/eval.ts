@@ -373,7 +373,7 @@ const NUMBERS: Record<string, string[]> = {
 const CASE_ID = /^[a-z0-9][a-z0-9-]{0,59}$/
 
 /** Tools a case may never answer: each starts an agent or a job of its own, outside the test wall. */
-const NOT_ANSWERABLE = /^(spawn_helper|helper_.*|cancel_helper|alfred|alfred_.*|ask_jeeves|jeeves_.*|run_eval|dream_now|evidence_ask)$/
+const NOT_ANSWERABLE = /^(spawn_helper|helper_.*|cancel_helper|alfred|alfred_.*|ask_jeeves|jeeves_.*|run_eval|dream_now|dream_backfill_preview|evidence_ask)$/
 
 /** A case's toolReplies: absent, or an object of tool names ("name" or "name:action") to text. */
 function replies(v: unknown): boolean {

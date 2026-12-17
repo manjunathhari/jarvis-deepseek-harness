@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { Scheduler, parseTime, validTimeZone } from './scheduler.js'
 import { latestReport, reportMarkdown } from './dream-report.js'
 import { runDreamReport, type DreamHost } from './dream-run.js'
+import { BACKFILL_DEFAULT_SAMPLE, BACKFILL_MAX_SAMPLE, backfillSummary, runBackfillDryRun } from './dream-backfill.js'
 
 const DEFAULT_TIME_ZONE = 'Asia/Kolkata'
 const DEFAULT_TIME = '03:00'
@@ -78,6 +79,40 @@ export function registerDream(ctx: Context, host: DreamHost): DreamHandle {
       const latest = latestReport(host.dir)
       if (latest === null) return { ok: false, message: 'The dream report ran but left no report behind.' }
       return { ok: true, message: `${latest.report.note}\n\nReport file: ${latest.path}` }
+    },
+  }))
+
+  let backfillRunning = false
+  ctx.tools.register(defineTool({
+    name: 'dream_backfill_preview',
+    description: 'Dry run over the older conversations the nightly dream never reads: one-line digests, promotion suggestions and a loss report '
+      + '(what the digests would not keep). Reads only; changes no memory and does not move the nightly window. '
+      + 'Only when the user asks for the back-fill dry run or loss report.',
+    parameters: {
+      count: { type: 'integer', description: `How many of the oldest unread conversations to read, 1 to ${BACKFILL_MAX_SAMPLE} (default ${BACKFILL_DEFAULT_SAMPLE}).` },
+      from: { type: 'string', description: 'Optional date (YYYY-MM-DD) to start from instead of the very first conversation.' },
+    },
+    output: outputSchema,
+    async execute(args) {
+      if (backfillRunning) return { ok: false, message: 'A back-fill dry run is already running; give it a moment.' }
+      let from: number | undefined
+      if (typeof args.from === 'string' && args.from.trim() !== '') {
+        from = Date.parse(args.from.trim())
+        if (!Number.isFinite(from)) return { ok: false, message: `"${args.from}" is not a date; use YYYY-MM-DD.` }
+      }
+      backfillRunning = true
+      try {
+        const result = await runBackfillDryRun(host, {
+          timeZone,
+          ...(typeof args.count === 'number' ? { sample: args.count } : {}),
+          ...(from === undefined ? {} : { from }),
+        })
+        return { ok: true, message: `${backfillSummary(result.report)}\n\nLoss report: ${result.markdown}` }
+      } catch (error) {
+        return { ok: false, message: `The back-fill dry run could not run (${String(error).slice(0, 160)}).` }
+      } finally {
+        backfillRunning = false
+      }
     },
   }))
 
