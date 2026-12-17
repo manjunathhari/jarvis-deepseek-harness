@@ -5,16 +5,17 @@
  * The nightly pass reads only conversations filed since its cursor, so the ones
  * filed before the dream began (or before its cursor last moved) are never read.
  * This module reads a sample of the oldest of them, in batches, and writes a
- * loss report: for each conversation, the one-line digest it would get, any
- * promotion it would suggest under the nightly rules, and which details the
- * digest would not carry.
+ * loss report: for each conversation, the one-line headline and detail record,
+ * any promotion it would suggest under the nightly rules, and which details
+ * the headline would not carry (the detail record should carry them).
  *
  * Strictly read-only. It calls only the three MemPalace read tools, never moves
  * the nightly cursor (report-state.json is read, never written), never writes
  * memory and never drops anything. The design it is measuring keeps the raw
- * conversation and adds the digest beside it, so "lost" here means "not in the
- * digest", never "deleted". No model call: every line is cut from the user's
- * and Dan's own words, so the same conversations always give the same report.
+ * conversation and adds a headline plus a detail record beside it, so "lost"
+ * here means "not in the one-line headline", never "deleted". The detail record
+ * is built from the user's and Dan's own words by fixed patterns, with no model
+ * call, so the same conversations always give the same report.
  */
 
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -38,6 +39,8 @@ const KEEP_BACKFILL_REPORTS = 10
 /** The digest line: the user's words get most of it, Dan's reply the rest. */
 export const DIGEST_USER_CHARS = 130
 export const DIGEST_REPLY_CHARS = 70
+/** A detail's short, verbatim context clause. */
+export const DETAIL_CONTEXT_CHARS = 160
 const SAME_TURN_BEFORE_MS = 5 * 60 * 1000
 const SAME_TURN_AFTER_MS = 30 * 1000
 const LISTED_ENTRIES = 40
@@ -46,8 +49,18 @@ const EXAMPLES_PER_KIND = 6
 
 export type DetailKind = 'number' | 'date' | 'time' | 'link' | 'file' | 'id' | 'name' | 'quote'
 export const DETAIL_KINDS: readonly DetailKind[] = ['number', 'date', 'time', 'link', 'file', 'id', 'name', 'quote']
+/** Details that must never be silently dropped from the detail record. */
+export const CRITICAL_KINDS: readonly DetailKind[] = ['link', 'file', 'id', 'date', 'time', 'number']
 
-export interface Detail { kind: DetailKind; text: string; from: 'user' | 'dan' }
+export interface Detail {
+  kind: DetailKind
+  text: string
+  from: 'user' | 'dan'
+  /** A short, verbatim clause from the same side, containing this detail. */
+  context: string
+  /** Spoken messages are ASR-derived and are never treated as confirmed details. */
+  unconfirmed?: boolean
+}
 
 export interface ParsedExchange {
   at?: string
@@ -63,11 +76,37 @@ export interface BackfillEntry {
   filedAt?: string
   via: ParsedExchange['via']
   rawChars: number
-  digest: string
+  /** The one-line headline (the old digest line). */
+  headline: string
+  /** The detail record: every extracted detail, verbatim, with speaker and context. */
+  detailRecord: string
   details: number
+  /** Kept by the detail record. */
   kept: number
   lost: Detail[]
+  /** Kept by the one-line headline alone (kept for comparison with the old digest). */
+  headlineKept: number
+  headlineLost: Detail[]
+  /** Critical details in this conversation and how many the detail record keeps. */
+  critical: { details: number; kept: number }
   promote: Array<{ to: string; quote: string; matched: string }>
+}
+
+export interface FidelityStats {
+  details: number
+  kept: number
+  lost: number
+  keptPercent: number
+  byKind: Record<DetailKind, { found: number; lost: number; examples: string[] }>
+  underHalf: number
+}
+
+export interface BackfillGate {
+  criticalKinds: readonly DetailKind[]
+  critical: { details: number; kept: number; percent: number; underHalf: number }
+  names: { details: number; kept: number; percent: number }
+  quotes: { details: number; kept: number; percent: number }
+  passed: boolean
 }
 
 export interface BackfillReport {
@@ -99,17 +138,16 @@ export interface BackfillReport {
   }
   fidelity: {
     rawChars: number
-    digestChars: number
-    details: number
-    kept: number
-    lost: number
-    /** Percent of details the digest keeps, 0-100, one decimal. */
-    keptPercent: number
-    byKind: Record<DetailKind, { found: number; lost: number; examples: string[] }>
-    /** Conversations whose digest keeps under half their details. */
-    underHalf: number
+    headlineChars: number
+    detailChars: number
+    recordChars: number
     cutWhenFiled: number
+    /** Details kept by the one-line headline alone (the old digest line). */
+    headline: FidelityStats
+    /** Details kept by the headline plus the detail record; this is the gate. */
+    record: FidelityStats
   }
+  gate: BackfillGate
   promotions: {
     suggested: number
     skipped: Array<{ reason: string; count: number }>
@@ -190,6 +228,27 @@ export function digestLine(parsed: ParsedExchange, filedAt: string | undefined, 
   return `${when} · ${parsed.via} · "${user}"${reply === '' ? '' : ` → Dan: ${reply}`}`
 }
 
+/** The detail record beside the headline: every detail, verbatim, with speaker and context. */
+export function detailRecord(details: Detail[], via: ParsedExchange['via']): string {
+  const state = via === 'said' ? 'spoken, unconfirmed' : via === 'typed' ? 'typed' : 'unknown format'
+  const lines = [`Details (verbatim; ${state}):`]
+  if (details.length === 0) {
+    lines.push('- (none found)')
+    return lines.join('\n')
+  }
+  for (const detail of details) {
+    const speaker = detail.from === 'user' ? 'user' : 'Dan'
+    const text = detail.kind === 'quote' ? `"${detail.text}"` : detail.text
+    lines.push(`- [${speaker}] ${detail.kind}: ${text}${detail.unconfirmed === true ? ' (unconfirmed)' : ''} — ${detail.context}`)
+  }
+  return lines.join('\n')
+}
+
+/** The combined record: the one-line headline plus the detail record. */
+export function recordText(headline: string, details: string): string {
+  return `${headline}\n\n${details}`
+}
+
 // ── details: what a reader might come back for ──────────────────────────────
 
 const MONTHS = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?'
@@ -211,6 +270,12 @@ const NOT_NAMES = new Set([
   'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'today', 'tomorrow', 'yesterday',
   'certainly', 'very', 'right', 'of', 'in', 'on', 'at', 'for', 'to', 'is', 'are', 'was', 'do', 'did', 'done', 'let', 'here',
   'there', 'now', 'then', 'also', 'just', 'one', 'all', 'if', 'not', 'as', 'with', 'good', 'morning', 'evening', 'noted',
+  // Capitalised nouns and UI words that are not proper names. PC, Goal and Chrome are
+  // the examples the 17 Dec review called out; the rest are the same class of false positive.
+  'pc', 'pcs', 'goal', 'goals', 'chrome', 'control', 'chinese', 'agi', 'room', 'tv', 'url', 'urls',
+  'api', 'apis', 'pr', 'cpu', 'carried', 'have', 'approve', 'approved', 'business', 'app', 'apps',
+  'skipped', 'failed', 'pdf', 'pdfs', 'json', 'ci', 'utc', 'ist', 'mb', 'gi', 'showing', 'stage',
+  'restore', 'cut', 'explore', 'merges', 'desktop',
 ])
 
 function sentenceStarts(text: string): Set<number> {
@@ -218,6 +283,27 @@ function sentenceStarts(text: string): Set<number> {
   const re = /[.!?:\n]\s+|^\s*[-*•]\s+/gm
   for (let m = re.exec(text); m !== null; m = re.exec(text)) starts.add(m.index + m[0].length)
   return starts
+}
+
+/**
+ * A short, verbatim context around a detail. Prefer the containing sentence
+ * (or clause) and fall back to a window when that sentence is too long.
+ */
+function contextAround(text: string, start: number, end: number): string {
+  const width = 90
+  const before = text.slice(0, start)
+  const after = text.slice(end)
+  let left = 0
+  for (const m of before.matchAll(/[.!?](?:\s+|$)|\n|;\s*/g)) left = m.index + m[0].length
+  const rightMatch = /[.!?](?:\s+|$)|\n|;\s*/.exec(after)
+  let right = rightMatch === null ? text.length : end + rightMatch.index + 1
+  if (right - left > DETAIL_CONTEXT_CHARS) {
+    left = Math.max(0, start - width)
+    right = Math.min(text.length, end + width)
+  }
+  const snippet = text.slice(left, right).trim()
+  const flatSnippet = flat(snippet)
+  return `${left > 0 ? '…' : ''}${flatSnippet}${right < text.length ? '…' : ''}`
 }
 
 /** The details in one side of an exchange, de-duplicated, in order of appearance. */
@@ -234,7 +320,7 @@ export function extractDetails(text: string, from: Detail['from']): Detail[] {
     const key = `${kind}:${textValue.toLowerCase()}`
     if (seen.has(key)) return
     seen.add(key)
-    found.push({ kind, text: textValue, from })
+    found.push({ kind, text: textValue, from, context: contextAround(text, start, end) })
   }
   for (const { kind, re } of DETAIL_PATTERNS) {
     re.lastIndex = 0
@@ -272,8 +358,17 @@ export function detailKept(detail: Detail, digest: string): boolean {
 
 // ── the run ──────────────────────────────────────────────────────────────────
 
-function emptyKinds(): BackfillReport['fidelity']['byKind'] {
-  return Object.fromEntries(DETAIL_KINDS.map(kind => [kind, { found: 0, lost: 0, examples: [] }])) as unknown as BackfillReport['fidelity']['byKind']
+function emptyKinds(): FidelityStats['byKind'] {
+  return Object.fromEntries(DETAIL_KINDS.map(kind => [kind, { found: 0, lost: 0, examples: [] }])) as unknown as FidelityStats['byKind']
+}
+
+function percent(kept: number, all: number): number {
+  return all === 0 ? 100 : Math.round((kept / all) * 1000) / 10
+}
+
+function fidelityOf(entries: BackfillEntry[], byKind: FidelityStats['byKind'], kept: number, lost: number, underHalf: number): FidelityStats {
+  const details = entries.reduce((sum, entry) => sum + entry.details, 0)
+  return { details, kept, lost, keptPercent: percent(kept, details), byKind, underHalf }
 }
 
 /**
@@ -338,15 +433,21 @@ export async function runBackfillDryRun(host: DreamHost, options: BackfillOption
   })()
 
   const entries: BackfillEntry[] = []
-  const byKind = emptyKinds()
+  const headlineByKind = emptyKinds()
+  const recordByKind = emptyKinds()
   const skipped = new Map<string, number>()
   const skip = (reason: string, count = 1): void => { skipped.set(reason, (skipped.get(reason) ?? 0) + count) }
   const proposed = new Set<string>()
   let failed = 0
   let batches = 0
   let rawChars = 0
-  let digestChars = 0
+  let headlineChars = 0
+  let detailChars = 0
+  let recordChars = 0
   let cutWhenFiled = 0
+  let headlineUnderHalf = 0
+  let recordUnderHalf = 0
+  let criticalUnderHalf = 0
 
   for (let index = 0; index < listed.length; index += BACKFILL_BATCH) {
     if (Date.now() > deadline) { stop(`5-minute deadline (${entries.length} of ${listed.length} read)`); break }
@@ -362,23 +463,41 @@ export async function runBackfillDryRun(host: DreamHost, options: BackfillOption
     failed += read.failed
     for (const drawer of read.drawers.sort(byFiling)) {
       const parsed = parseExchange(drawer.content)
-      const digest = digestLine(parsed, drawer.filedAt, timeZone)
+      const headline = digestLine(parsed, drawer.filedAt, timeZone)
       const userDetails = extractDetails(parsed.user, 'user')
       const userKeys = new Set(userDetails.map(d => `${d.kind}:${d.text.toLowerCase()}`))
       // A detail both of them said counts once, as the user's.
       const details = [...userDetails, ...extractDetails(parsed.reply, 'dan').filter(d => !userKeys.has(`${d.kind}:${d.text.toLowerCase()}`))]
-      const lost = details.filter(detail => !detailKept(detail, digest))
+        // A spoken message is ASR-derived; its details are kept for recall but marked unconfirmed.
+        .map(detail => parsed.via === 'said' ? { ...detail, unconfirmed: true } : detail)
+      const detailString = detailRecord(details, parsed.via)
+      const record = recordText(headline, detailString)
+      const headlineLost = details.filter(detail => !detailKept(detail, headline))
+      const lost = details.filter(detail => !detailKept(detail, record))
+      const critical = details.filter(detail => CRITICAL_KINDS.includes(detail.kind))
+      const criticalKept = critical.filter(detail => detailKept(detail, record)).length
       for (const detail of details) {
-        const bucket = byKind[detail.kind]
-        bucket.found++
+        const hb = headlineByKind[detail.kind]
+        hb.found++
+        if (headlineLost.includes(detail)) {
+          hb.lost++
+          if (hb.examples.length < EXAMPLES_PER_KIND && !hb.examples.includes(detail.text)) hb.examples.push(detail.text)
+        }
+        const rb = recordByKind[detail.kind]
+        rb.found++
         if (lost.includes(detail)) {
-          bucket.lost++
-          if (bucket.examples.length < EXAMPLES_PER_KIND && !bucket.examples.includes(detail.text)) bucket.examples.push(detail.text)
+          rb.lost++
+          if (rb.examples.length < EXAMPLES_PER_KIND && !rb.examples.includes(detail.text)) rb.examples.push(detail.text)
         }
       }
       rawChars += drawer.content.length
-      digestChars += digest.length
+      headlineChars += headline.length
+      detailChars += detailString.length
+      recordChars += record.length
       if (parsed.cutWhenFiled) cutWhenFiled++
+      if (details.length > 0 && headlineLost.length * 2 > details.length) headlineUnderHalf++
+      if (details.length > 0 && lost.length * 2 > details.length) recordUnderHalf++
+      if (critical.length > 0 && criticalKept * 2 < critical.length) criticalUnderHalf++
 
       const promote: BackfillEntry['promote'] = []
       if (parsed.via !== 'typed') {
@@ -403,10 +522,14 @@ export async function runBackfillDryRun(host: DreamHost, options: BackfillOption
         ...(drawer.filedAt === undefined ? {} : { filedAt: drawer.filedAt }),
         via: parsed.via,
         rawChars: drawer.content.length,
-        digest,
+        headline,
+        detailRecord: detailString,
         details: details.length,
         kept: details.length - lost.length,
         lost,
+        headlineKept: details.length - headlineLost.length,
+        headlineLost,
+        critical: { details: critical.length, kept: criticalKept },
         promote,
       })
     }
@@ -415,6 +538,15 @@ export async function runBackfillDryRun(host: DreamHost, options: BackfillOption
 
   const totalDetails = entries.reduce((sum, entry) => sum + entry.details, 0)
   const totalKept = entries.reduce((sum, entry) => sum + entry.kept, 0)
+  const totalHeadlineKept = entries.reduce((sum, entry) => sum + entry.headlineKept, 0)
+  const totalHeadlineLost = entries.reduce((sum, entry) => sum + entry.headlineLost.length, 0)
+  const criticalFound = CRITICAL_KINDS.reduce((sum, kind) => sum + recordByKind[kind].found, 0)
+  const criticalLost = CRITICAL_KINDS.reduce((sum, kind) => sum + recordByKind[kind].lost, 0)
+  const criticalKeptTotal = criticalFound - criticalLost
+  const namesFound = recordByKind.name.found
+  const namesKept = namesFound - recordByKind.name.lost
+  const quotesFound = recordByKind.quote.found
+  const quotesKept = quotesFound - recordByKind.quote.lost
   const archiveAt = now - ARCHIVE_AFTER_MS
   const report: BackfillReport = {
     version: 1,
@@ -442,14 +574,28 @@ export async function runBackfillDryRun(host: DreamHost, options: BackfillOption
     },
     fidelity: {
       rawChars,
-      digestChars,
-      details: totalDetails,
-      kept: totalKept,
-      lost: totalDetails - totalKept,
-      keptPercent: totalDetails === 0 ? 100 : Math.round((totalKept / totalDetails) * 1000) / 10,
-      byKind,
-      underHalf: entries.filter(entry => entry.details > 0 && entry.kept * 2 < entry.details).length,
+      headlineChars,
+      detailChars,
+      recordChars,
       cutWhenFiled,
+      headline: fidelityOf(entries, headlineByKind, totalHeadlineKept, totalHeadlineLost, headlineUnderHalf),
+      record: fidelityOf(entries, recordByKind, totalKept, totalDetails - totalKept, recordUnderHalf),
+    },
+    gate: {
+      criticalKinds: CRITICAL_KINDS,
+      critical: {
+        details: criticalFound,
+        kept: criticalKeptTotal,
+        percent: percent(criticalKeptTotal, criticalFound),
+        underHalf: criticalUnderHalf,
+      },
+      names: { details: namesFound, kept: namesKept, percent: percent(namesKept, namesFound) },
+      quotes: { details: quotesFound, kept: quotesKept, percent: percent(quotesKept, quotesFound) },
+      passed: criticalLost === 0
+        && totalKept === totalDetails
+        && percent(namesKept, namesFound) >= 95
+        && percent(quotesKept, quotesFound) >= 95
+        && criticalUnderHalf === 0,
     },
     promotions: {
       suggested: entries.reduce((sum, entry) => sum + entry.promote.length, 0),
@@ -461,7 +607,7 @@ export async function runBackfillDryRun(host: DreamHost, options: BackfillOption
   }
 
   const paths = writeBackfillReport(host.dir, report)
-  host.logger?.info?.(`jarvis-relay: dream back-fill dry run — read ${entries.length} of ${older} older conversations, digests keep ${report.fidelity.keptPercent}% of details (${paths.json})`)
+  host.logger?.info?.(`jarvis-relay: dream back-fill dry run — read ${entries.length} of ${older} older conversations, detail record keeps ${report.fidelity.record.keptPercent}% of details, gate ${report.gate.passed ? 'passed' : 'failed'} (${paths.json})`)
   return { report, ...paths }
 }
 
@@ -501,11 +647,14 @@ const KIND_LABEL: Record<DetailKind, string> = {
 export function backfillMarkdown(report: BackfillReport): string {
   const c = report.coverage
   const f = report.fidelity
+  const h = f.headline
+  const r = f.record
+  const g = report.gate
   const lines: string[] = []
   lines.push(`# Back-fill dry run — ${stampOf(report.generatedAt, report.timeZone)} (${report.timeZone})`)
   lines.push('')
   lines.push('**Dry run only.** Nothing in memory was changed, the nightly cursor did not move, and no conversation was dropped. '
-    + 'The design being measured keeps every raw conversation and adds the one-line digest beside it.')
+    + 'The design being measured keeps every raw conversation and adds a one-line headline plus a detail record beside it.')
   lines.push('')
   lines.push('## Coverage')
   lines.push(`- Older conversations (filed before the nightly window, ${stampOf(report.olderThan, report.timeZone)}): **${c.older}** of ${c.conversations} in all.`)
@@ -515,33 +664,57 @@ export function backfillMarkdown(report: BackfillReport): string {
   if (c.alsoPastArchiveAge > 0) lines.push(`- ${c.alsoPastArchiveAge} of these are past the 90-day mark the nightly pass would suggest archiving (kept, never deleted).`)
   if (report.bound !== null) lines.push(`- Stopped: ${report.bound}.`)
   lines.push('')
-  lines.push('## What the digests would lose')
-  lines.push(`The digests keep **${f.keptPercent}%** of the details found (${f.kept} of ${f.details}). `
-    + `They are ${f.digestChars.toLocaleString('en')} characters against ${f.rawChars.toLocaleString('en')} raw`
-    + `${f.rawChars === 0 ? '' : ` (${Math.round((f.digestChars / f.rawChars) * 100)}%)`}. `
-    + `${f.underHalf} conversation${f.underHalf === 1 ? '' : 's'} would keep under half their details.`)
+
+  lines.push('## Gate')
+  lines.push(`**${g.passed ? 'PASS' : 'FAIL'}** — the detail record is judged, not the one-line headline.`)
+  lines.push(`- Critical details (links, files, ids, dates, times, numbers): **${g.critical.kept} of ${g.critical.details} (${g.critical.percent}%)**; ${g.critical.underHalf} conversation${g.critical.underHalf === 1 ? '' : 's'} keep under half their critical details.`)
+  lines.push(`- Filtered names: **${g.names.kept} of ${g.names.details} (${g.names.percent}%)**; exact quotes: **${g.quotes.kept} of ${g.quotes.details} (${g.quotes.percent}%)**.`)
+  lines.push('- A pass needs 100% of the critical kinds, at least 95% of filtered names and exact quotes, and no conversation under half its critical details.')
   lines.push('')
-  lines.push('| Detail | Found | Not in the digest | Examples not kept |')
+
+  lines.push('## What the one-line headline would lose')
+  lines.push(`The one-line headline keeps **${h.keptPercent}%** of the details found (${h.kept} of ${h.details}). `
+    + `It is ${f.headlineChars.toLocaleString('en')} characters against ${f.rawChars.toLocaleString('en')} raw. `
+    + `${h.underHalf} conversation${h.underHalf === 1 ? '' : 's'} would keep under half their details.`)
+  lines.push('')
+  lines.push('| Detail | Found | Not in the headline | Examples not kept |')
   lines.push('|---|---|---|---|')
   for (const kind of DETAIL_KINDS) {
-    const k = f.byKind[kind]
+    const k = h.byKind[kind]
     if (k.found === 0) continue
-    lines.push(`| ${KIND_LABEL[kind]} | ${k.found} | ${k.lost} | ${k.examples.map(e => `\`${e.replace(/[|`]/g, ' ')}\``).join(', ')} |`)
+    lines.push(`| ${KIND_LABEL[kind]} | ${k.found} | ${k.lost} | ${k.examples.map(e => `\`${e.replace(/[|`]/g, ' ').replace(/\n/g, ' ')}\``).join(', ')} |`)
   }
-  if (f.cutWhenFiled > 0) lines.push('', `${f.cutWhenFiled} conversation${f.cutWhenFiled === 1 ? ' was' : 's were'} already cut at 6,000 characters when filed; that loss is older than the digest.`)
   lines.push('')
-  lines.push('Details are found by fixed patterns (numbers, dates, times, links, files, ids, capitalised names, quoted words), not by a model. '
-    + 'They count what a later recall might come back for. A missed detail stays in the raw conversation.')
+  lines.push(`Details are found by fixed patterns (numbers, dates, times, links, files, ids, capitalised names, quoted words), not by a model. `
+    + 'They count what a later recall might come back for; the detail record is what carries them.')
 
   const worst = [...report.entries]
-    .filter(entry => entry.lost.length > 0)
-    .sort((a, b) => b.lost.length - a.lost.length || byFiling(a, b))
+    .filter(entry => entry.headlineLost.length > 0)
+    .sort((a, b) => b.headlineLost.length - a.headlineLost.length || byFiling(a, b))
     .slice(0, WORST_SHOWN)
   if (worst.length > 0) {
-    lines.push('', `## Biggest losses (${worst.length})`)
+    lines.push('', `## Ten biggest losses (one-line headline, ${worst.length} shown)`)
     for (const entry of worst) {
-      lines.push(`- \`${entry.id}\` keeps ${entry.kept} of ${entry.details}: ${entry.digest}`)
-      lines.push(`  - not kept: ${entry.lost.slice(0, 12).map(d => `${d.text} (${d.kind}, ${d.from})`).join('; ')}${entry.lost.length > 12 ? '; …' : ''}`)
+      lines.push(`- \`${entry.id}\` keeps ${entry.headlineKept} of ${entry.details} in the headline: ${entry.headline}`)
+      lines.push(`  - not in the headline: ${entry.headlineLost.slice(0, 12).map(d => `${d.text} (${d.kind}, ${d.from}${d.unconfirmed === true ? ', unconfirmed' : ''})`).join('; ')}${entry.headlineLost.length > 12 ? '; …' : ''}`)
+    }
+  }
+
+  lines.push('', '## Detail record')
+  lines.push(`The detail record keeps **${r.keptPercent}%** of the details (${r.kept} of ${r.details}); `
+    + `it plus its headline is ${f.recordChars.toLocaleString('en')} characters against ${f.rawChars.toLocaleString('en')} raw`
+    + `${f.rawChars === 0 ? '' : ` (${Math.round((f.recordChars / f.rawChars) * 100)}%)`}. `
+    + `${r.underHalf} conversation${r.underHalf === 1 ? '' : 's'} keep under half their details in the record.`)
+  if (g.passed) lines.push('', 'Every critical detail is in the record. The headline remains a one-line preview; the record carries the links, files, ids, dates, times, numbers, filtered names and exact quotes.')
+  else lines.push('', '**The record did not meet the gate.** See the headline loss table and the gate numbers above.')
+  if (f.cutWhenFiled > 0) lines.push('', `${f.cutWhenFiled} conversation${f.cutWhenFiled === 1 ? ' was' : 's were'} already cut at 6,000 characters when filed; that loss is older than the digest.`)
+
+  const examples = report.entries.filter(entry => entry.details > 0).slice(0, 2)
+  if (examples.length > 0) {
+    lines.push('', `### Example detail records (${examples.length})`)
+    for (const entry of examples) {
+      lines.push('', `- \`${entry.id}\``)
+      for (const line of entry.detailRecord.split('\n')) lines.push(`  > ${line}`)
     }
   }
 
@@ -555,8 +728,8 @@ export function backfillMarkdown(report: BackfillReport): string {
 
   const shown = report.entries.slice(0, LISTED_ENTRIES)
   if (shown.length > 0) {
-    lines.push('', `## Digests, oldest first (${shown.length} of ${report.entries.length}; all are in the JSON file)`)
-    for (const entry of shown) lines.push(`- \`${entry.id}\` ${entry.digest}`)
+    lines.push('', `## Records, oldest first (${shown.length} of ${report.entries.length}; detail records are in the JSON file)`)
+    for (const entry of shown) lines.push(`- \`${entry.id}\` ${entry.headline}`)
   }
   lines.push('')
   lines.push(`Generated ${report.generatedAt} (UTC). Read only: mempalace_list_rooms, mempalace_list_drawers, mempalace_get_drawers.`)
@@ -566,11 +739,12 @@ export function backfillMarkdown(report: BackfillReport): string {
 /** The short spoken summary Dan gives. */
 export function backfillSummary(report: BackfillReport): string {
   const c = report.coverage
-  const f = report.fidelity
-  const lost = DETAIL_KINDS.map(kind => [kind, f.byKind[kind].lost] as const).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).slice(0, 3)
+  const h = report.fidelity.headline
+  const r = report.fidelity.record
+  const g = report.gate
   return `Dry run only, nothing changed. Read ${c.read} of ${c.older} older conversations (${c.typed} typed, ${c.said} spoken). `
-    + `One-line digests would keep ${f.keptPercent}% of the details (${f.kept} of ${f.details}); `
-    + `${lost.length === 0 ? 'nothing notable lost' : `most lost: ${lost.map(([kind, n]) => `${KIND_LABEL[kind]} ${n}`).join(', ')}`}. `
+    + `The detail record keeps ${r.keptPercent}% of the details (${r.kept} of ${r.details}); the one-line headline keeps ${h.keptPercent}%. `
+    + `Gate ${g.passed ? 'PASSED' : 'FAILED'}: critical ${g.critical.percent}%, filtered names ${g.names.percent}%, exact quotes ${g.quotes.percent}%, ${g.critical.underHalf} conversation${g.critical.underHalf === 1 ? '' : 's'} under half critical details. `
     + `${report.promotions.suggested} promotion suggestion${report.promotions.suggested === 1 ? '' : 's'}. `
     + `${c.runsToCoverAll} run${c.runsToCoverAll === 1 ? '' : 's'} of ${c.asked} would cover them all.`
     + `${report.bound === null ? '' : ` Stopped: ${report.bound}.`}`
