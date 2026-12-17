@@ -223,6 +223,20 @@ test('a step needs a look in the last minute, and the numbers from it', async ()
   assert.equal(r.calls.filter(c => c.tool === 'tap').length, 1)
 })
 
+test('an item that is not marked tappable is refused up front, before the phone', async () => {
+  const r = timed({ look: { ok: true, text: booking() }, tap: { ok: true, text: booking({ did: 'tap' }) } })
+  r.hands.attach(r.link, ['Rapido'])
+  await r.hands.look()
+  // Item 6 is a plain TextView with no [tap] flag.
+  const a = await r.hands.act('tap', { item: 6 })
+  assert.equal(a.ok, false)
+  assert.match(a.message, /marked \[tap\]/)
+  assert.equal(r.calls.filter(c => c.tool === 'tap').length, 0)
+  assert.deepEqual(r.audit.at(-1), { tool: 'tap', ref: 6, ok: false, error: 'NOT_TAPPABLE', refusedBy: 'relay' })
+  // Item 2 is marked [tap] and goes through.
+  assert.equal((await r.hands.act('tap', { item: 2 })).ok, true)
+})
+
 test('a final button is never sent to the phone', async () => {
   const r = timed({ look: { ok: true, text: booking() } })
   r.hands.attach(r.link, ['Rapido'])
