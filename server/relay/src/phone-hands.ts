@@ -27,7 +27,16 @@
  */
 
 /** The phone's side of the link: one helper call, answered by the phone (or a fake in tests). */
-export interface PhoneArgs { app?: string; ref?: number; text?: string; dir?: 'up' | 'down'; note?: string; steps?: PlanStep[] }
+export interface PhoneArgs { app?: string; ref?: number; text?: string; dir?: 'up' | 'down'; note?: string; steps?: PlanStep[]; base?: string }
+
+/**
+ * Phase A off-switch (docs/phone-hands.md): with JARVIS_PHONE_MAP=off the phone's hands behave
+ * exactly as before — no screen fingerprint is sent with a step and an unchanged re-look is shown
+ * in full. Read per call so it can be flipped at runtime. Default on.
+ */
+export function mapOn(): boolean {
+  return (process.env.JARVIS_PHONE_MAP ?? '').trim().toLowerCase() !== 'off'
+}
 
 /** One step of a short plan (phone_run): by number on the first step only, else by exact words. */
 export interface PlanStep { do: PhoneAction; ref?: number; find?: string; text?: string; dir?: 'up' | 'down'; expect?: string }
@@ -145,6 +154,7 @@ const PHONE_ERRORS: Record<string, string> = {
   AMBIGUOUS: 'more than one item on the screen says those words, so the phone did not guess',
   UNEXPECTED: 'the screen the step should lead to did not show up (its expected words are not on the screen)',
   RUN_TIMEOUT: 'the plan ran out of time (20 seconds)',
+  SNAPSHOT_CHANGED: 'the screen changed since Dan\'s last look, so the step was not taken; look again and use the new numbers',
 }
 
 /** A plan step's outcome as the phone logs it. */
@@ -227,6 +237,10 @@ export class PhoneHands {
   private folder: string[] = []
   /** The last screen Dan saw, by item number, so a step can be checked before it is sent. */
   private seen: { at: number; items: Map<number, PhoneElement>; secret: boolean } | undefined
+  /** The fingerprint of the screen the current numbers belong to (Phase A), sent with each step. */
+  private base = ''
+  /** What Dan was last shown in full (pkg + fingerprint), so an unchanged re-look is collapsed. */
+  private shown: { pkg: string; base: string } | undefined
   private readonly now: () => number
 
   private readonly deps: PhoneDeps
@@ -235,8 +249,9 @@ export class PhoneHands {
   /** Keep the screen a look or step answered with (or forget it when there was none). */
   private remember(text: string | undefined): void {
     this.seen = undefined
+    this.base = ''
     if (text === undefined) return
-    let screen: { elements?: unknown; after?: unknown }
+    let screen: { elements?: unknown; after?: unknown; base?: unknown }
     try { screen = JSON.parse(text) as typeof screen } catch { return }
     if (!Array.isArray(screen.elements) || screen.after !== undefined) return
     const items = new Map<number, PhoneElement>()
@@ -248,6 +263,29 @@ export class PhoneHands {
       if (Array.isArray(e.f) && e.f.includes('password')) secret = true
     }
     this.seen = { at: this.now(), items, secret }
+    if (typeof screen.base === 'string' && /^[0-9a-f]{1,32}$/.test(screen.base)) this.base = screen.base
+  }
+
+  /**
+   * What to show Dan for a screen the phone answered with: when the map is on and the screen is
+   * the very same one he last saw (same app, same fingerprint), a short "no change" line instead
+   * of the whole screen again; otherwise the full screen. The numbers always still hold.
+   */
+  private render(text: string): string {
+    if (mapOn()) {
+      let s: { pkg?: unknown; base?: unknown; after?: unknown; did?: unknown; app?: unknown }
+      try { s = JSON.parse(text) as typeof s } catch { s = {} }
+      const base = typeof s.base === 'string' ? s.base : ''
+      const pkg = typeof s.pkg === 'string' ? s.pkg : ''
+      // Only a plain look is collapsed: a step's answer (did set) keeps its "Done"/plan-log line.
+      const fresh = s.after === undefined && base !== '' && (s.did === undefined || s.did === '')
+      if (fresh && this.shown !== undefined && this.shown.pkg === pkg && this.shown.base === base) {
+        const name = oneLine(s.app, 60) || 'the app'
+        return `No change on ${name}'s screen since Dan's last look. The numbers from that look still hold; Dan can tap, type in or scroll by number with phone_do, or wait and look again.`
+      }
+      if (fresh) this.shown = { pkg, base }
+    }
+    return describeScreen(text)
   }
 
   /** The phone switched its helper on with these folder apps (again on every change). */
@@ -262,6 +300,8 @@ export class PhoneHands {
     this.link = undefined
     this.folder = []
     this.seen = undefined
+    this.base = ''
+    this.shown = undefined
     this.deps.audit({ event: 'off', reason: reason.slice(0, 200) })
   }
 
@@ -281,6 +321,10 @@ export class PhoneHands {
   private async run(tool: PhoneTool, app: string | undefined, signal?: AbortSignal, args: PhoneArgs = {}): Promise<{ ok: true; text: string } | { ok: false; message: string }> {
     const link = this.link
     if (link === undefined) return { ok: false, message: this.offMessage().message }
+    // Phase A: bind a step to the screen it was planned against, so the phone refuses it if the
+    // screen moved. Only step tools, only when the map is on and a fingerprint is known.
+    const stepTool = tool === 'tap' || tool === 'type' || tool === 'scroll' || tool === 'back' || tool === 'press' || tool === 'run'
+    if (stepTool && mapOn() && this.base !== '' && args.base === undefined) args = { ...args, base: this.base }
     let answer: { ok: boolean; text?: string; error?: string }
     try {
       answer = await link.call(tool, app === undefined ? args : { ...args, app }, signal, tool === 'press' ? PRESS_WAIT_MS : tool === 'run' ? RUN_WAIT_MS : undefined)
@@ -291,6 +335,7 @@ export class PhoneHands {
     this.deps.audit({
       tool, ...(app === undefined ? {} : { app }),
       ...(args.ref === undefined ? {} : { ref: args.ref }), ...(args.dir === undefined ? {} : { dir: args.dir }),
+      ...(args.base === undefined ? {} : { base: args.base }),
       ...(args.text === undefined ? {} : { typed: args.text.length }),
       ...(args.steps === undefined ? {} : { steps: args.steps.map(s => ({ do: s.do, ...(s.ref === undefined ? {} : { ref: s.ref }), ...(s.text === undefined ? {} : { typed: s.text.length }) })) }),
       ok: answer.ok, ...(answer.ok ? {} : { error: code.slice(0, 120) }),
@@ -332,7 +377,7 @@ export class PhoneHands {
       if (name === undefined) return { ok: false, message: `Not done: ${app.slice(0, 60)} is not in Dan's apps (${this.folder.join(', ') || 'empty'}).` }
     }
     const r = await this.run('look', name, signal)
-    return r.ok ? { ok: true, message: describeScreen(r.text) } : { ok: false, message: r.message }
+    return r.ok ? { ok: true, message: this.render(r.text) } : { ok: false, message: r.message }
   }
 
   /** Bring a folder app to the front, then read its screen. */
@@ -341,7 +386,7 @@ export class PhoneHands {
     const name = this.inFolder(app)
     if (name === undefined) return { ok: false, message: `Not done: ${app.slice(0, 60)} is not in Dan's apps (${this.folder.join(', ') || 'empty'}).` }
     const r = await this.run('open', name, signal)
-    return r.ok ? { ok: true, message: describeScreen(r.text) } : { ok: false, message: r.message }
+    return r.ok ? { ok: true, message: this.render(r.text) } : { ok: false, message: r.message }
   }
 
   /** A refusal made here, before anything is sent: audited like the phone's own. */
@@ -388,7 +433,7 @@ export class PhoneHands {
       }
     }
     const r = await this.run(action, undefined, signal, args)
-    return r.ok ? { ok: true, message: describeScreen(r.text) } : { ok: false, message: r.message }
+    return r.ok ? { ok: true, message: this.render(r.text) } : { ok: false, message: r.message }
   }
 
   /**
@@ -410,7 +455,7 @@ export class PhoneHands {
     if (!isFinal(texts)) return this.refuse('press', 'NOT_FINAL', args)
     if (isUserOnly(texts)) return this.refuse('press', 'USER_ONLY', args)
     const r = await this.run('press', undefined, signal, args)
-    return r.ok ? { ok: true, message: describeScreen(r.text) } : { ok: false, message: r.message }
+    return r.ok ? { ok: true, message: this.render(r.text) } : { ok: false, message: r.message }
   }
 
   /**
@@ -472,6 +517,6 @@ export class PhoneHands {
       clean.push(step)
     }
     const r = await this.run('run', undefined, signal, { steps: clean })
-    return r.ok ? { ok: true, message: describeScreen(r.text) } : { ok: false, message: r.message }
+    return r.ok ? { ok: true, message: this.render(r.text) } : { ok: false, message: r.message }
   }
 }

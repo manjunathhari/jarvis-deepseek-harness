@@ -1793,13 +1793,16 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             // Each tool takes only its own args: an app name (look, open), an item number from
             // the last look (tap, type, scroll, press), one short line to type, a scroll direction,
             // and for press one short line of Dan's for the phone's own yes box.
+            // `base` is the screen fingerprint a step was planned against (Phase A, docs/phone-hands.md):
+            // the phone refuses the step if the screen is not that any more. It carries no screen text.
             let allowed: &[&str] = match tool {
                 "look" | "open" => &["app"],
-                "tap" => &["ref"],
-                "type" => &["ref", "text"],
-                "scroll" => &["ref", "dir"],
-                "press" => &["ref", "note"],
-                "run" => &["steps"],
+                "tap" => &["ref", "base"],
+                "type" => &["ref", "text", "base"],
+                "scroll" => &["ref", "dir", "base"],
+                "back" => &["base"],
+                "press" => &["ref", "note", "base"],
+                "run" => &["steps", "base"],
                 _ => &[],
             };
             only_keys(args, allowed)?;
@@ -1834,6 +1837,11 @@ pub fn check_server(raw: &str) -> Result<ServerFrame, String> {
             if let Some(d) = args.get("dir") {
                 if !d.as_str().is_some_and(|d| d == "up" || d == "down") {
                     return Err("phone.call dir must be up or down".into());
+                }
+            }
+            if let Some(b) = args.get("base") {
+                if !b.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 32 && s.bytes().all(|c| c.is_ascii_hexdigit())) {
+                    return Err("phone.call base must be a short hex fingerprint".into());
                 }
             }
             Ok(ServerFrame::PhoneCall)
@@ -2450,6 +2458,22 @@ mod tests {
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"back","args":{}}"#), Ok(ServerFrame::PhoneCall));
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{"ref":7}}"#), Ok(ServerFrame::PhoneCall));
         assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{"ref":7,"note":"Bike to MG Road, ₹62"}}"#), Ok(ServerFrame::PhoneCall));
+        // Phase A: a step may carry `base`, the screen fingerprint it was planned against (short hex).
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":3,"base":"9f3a1c"}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"back","args":{"base":"9f3a1c"}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"scroll","args":{"dir":"down","base":"deadbeef"}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{"ref":7,"base":"abc123"}}"#), Ok(ServerFrame::PhoneCall));
+        assert_eq!(check_server(r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"run","args":{"steps":[{"do":"back"}],"base":"abc123"}}"#), Ok(ServerFrame::PhoneCall));
+        for bad in [
+            // base is hex only, non-empty, at most 32 chars, and never on look or open.
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":3,"base":"nothex!"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":3,"base":""}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":3,"base":"000000000000000000000000000000000"}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"tap","args":{"ref":3,"base":123}}"#,
+            r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"look","args":{"base":"abc123"}}"#,
+        ] {
+            assert!(check_server(bad).is_err(), "{bad}");
+        }
         for bad in [
             r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{}}"#,
             r#"{"v":1,"type":"phone.call","requestId":"p1","tool":"press","args":{"note":"x"}}"#,

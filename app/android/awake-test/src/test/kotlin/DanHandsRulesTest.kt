@@ -252,4 +252,27 @@ class DanHandsRulesTest {
         val json = DanHandsRules.screenJson("Rapido", listOf(el(text = "Bike")), pkg = "com.rapido.passenger", did = "run", ran = log)
         assertTrue(json.startsWith("{\"app\":\"Rapido\",\"pkg\":\"com.rapido.passenger\",\"did\":\"run\",\"ran\":[{"))
     }
+
+    @Test fun baseHashIsStableAndChangesWithTheScreen() {
+        val a = listOf(el(text = "Bike ₹62"), el(hint = "Where to?", id = "drop", flags = listOf("edit")))
+        // The same screen hashes the same every time, and is short hex (Phase A snapshot base).
+        val h = DanHandsRules.baseHash(a)
+        assertEquals(h, DanHandsRules.baseHash(a))
+        assertTrue(h.isNotEmpty() && h.all { it in "0123456789abcdef" } && h.length <= 16, h)
+        assertTrue(DanHandsRules.sameScreen(a, listOf(el(text = "Bike ₹62"), el(hint = "Where to?", id = "drop", flags = listOf("edit")))))
+        // Any change to what is on screen changes the fingerprint: a price, an id, the flags, the order.
+        assertNotEquals(h, DanHandsRules.baseHash(listOf(el(text = "Bike ₹70"), el(hint = "Where to?", id = "drop", flags = listOf("edit")))))
+        assertNotEquals(h, DanHandsRules.baseHash(listOf(el(hint = "Where to?", id = "drop", flags = listOf("edit")), el(text = "Bike ₹62"))))
+        assertNotEquals(h, DanHandsRules.baseHash(a.drop(1)))
+        assertFalse(DanHandsRules.sameScreen(a, a.drop(1)))
+        // The fingerprint carries no screen text, so it is safe to send and log.
+        assertFalse(h.contains("Bike"))
+    }
+
+    @Test fun screenJsonCarriesTheBase() {
+        val json = DanHandsRules.screenJson("Rapido", listOf(el(text = "Bike")), pkg = "com.rapido.passenger", base = "9f3a1c")
+        assertTrue(json.contains("\"base\":\"9f3a1c\""), json)
+        // No base given, no base field (old behaviour, e.g. the map off).
+        assertFalse(DanHandsRules.screenJson("Rapido", listOf(el(text = "Bike"))).contains("\"base\""))
+    }
 }
