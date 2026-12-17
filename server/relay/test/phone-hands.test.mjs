@@ -66,6 +66,11 @@ test('a password field\'s text never reaches Dan, even if the phone sent it', ()
   assert.match(text, /edittext \[edit, password\]/)
 })
 
+test('the screen guidance tells Dan to use a search box instead of scrolling', () => {
+  const text = describeScreen(rapido)
+  assert.match(text, /search or filter box on the screen instead of scrolling/)
+})
+
 test('a password box\'s label and hint, and a code box\'s text, never reach Dan; the package is shown', () => {
   const text = describeScreen(JSON.stringify({
     app: 'Rapido', pkg: 'com.rapido.passenger',
