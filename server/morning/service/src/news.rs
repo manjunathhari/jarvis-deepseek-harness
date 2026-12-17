@@ -259,6 +259,48 @@ pub struct BriefStory {
     pub section: String,
     /// The tile whose feed brought it, when its section moved it to another; else empty.
     pub arrived_in: String,
+    /// The same story from other outlets (their own headline, address and summary), for when
+    /// this outlet's page cannot be read: the relay then tells it from one of these instead.
+    pub also: Vec<AltStory>,
+}
+
+/// Another outlet's copy of a brief story.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AltStory {
+    pub title: String,
+    pub source: String,
+    pub url: String,
+    pub summary: String,
+}
+
+/// Other outlets in a brief story's place.
+pub const BRIEF_ALSO: usize = 2;
+
+/// Other outlets' copies of the same story in our own feeds (not Google News redirects), best summary first.
+fn alternates(states: &HashMap<String, FeedState>, title: &str, source: &str, extra: &[(String, String)]) -> Vec<AltStory> {
+    let w = words(title);
+    let mut out: Vec<AltStory> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::from([source.to_lowercase()]);
+    let mut items: Vec<&Item> = states.values().flat_map(|s| s.items.iter()).filter(|i| !i.headline.via_google && !i.headline.url.is_empty() && similarity(&words(&i.headline.title), &w) >= SAME_STORY).collect();
+    items.sort_by(|a, b| b.summary.len().cmp(&a.summary.len()).then(a.headline.url.cmp(&b.headline.url)));
+    for i in items {
+        if out.len() == BRIEF_ALSO {
+            break;
+        }
+        if seen.insert(i.headline.source.to_lowercase()) {
+            out.push(AltStory { title: clean_text(&i.headline.title, 200), source: clean_text(&i.headline.source, 60), url: i.headline.url.clone(), summary: clean_text(&i.summary, 600) });
+        }
+    }
+    for (name, url) in extra {
+        if out.len() == BRIEF_ALSO {
+            break;
+        }
+        if !url.is_empty() && !url.contains("news.google.") && seen.insert(name.to_lowercase()) {
+            out.push(AltStory { title: clean_text(title, 200), source: clean_text(name, 60), url: url.clone(), summary: String::new() });
+        }
+    }
+    out
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -367,7 +409,10 @@ pub fn brief_source(sources: &Sources, states: &HashMap<String, FeedState>, top:
         used.push(words(&t.title));
         let first = t.outlets.first();
         let url = first.map(|o| o.url.clone()).unwrap_or_default();
+        let source = first.map(|o| o.name.clone()).unwrap_or_default();
+        let others: Vec<(String, String)> = t.outlets.iter().skip(1).map(|o| (o.name.clone(), o.url.clone())).collect();
         BriefStory {
+            also: alternates(states, &t.title, &source, &others),
             title: clean_text(&t.title, 200),
             source: first.map(|o| clean_text(&o.name, 60)).unwrap_or_default(),
             section: url_section(&url).unwrap_or("").into(),
@@ -413,6 +458,7 @@ pub fn brief_source(sources: &Sources, states: &HashMap<String, FeedState>, top:
             used.push(w);
             let summary = summary_of(&h);
             stories.push(BriefStory {
+                also: alternates(states, &h.title, &h.source, &[]),
                 title: clean_text(&h.title, 200),
                 source: clean_text(&h.source, 60),
                 url: h.url.clone(),
@@ -495,6 +541,10 @@ mod tests {
         assert!(!titles.iter().any(|t| t.contains("Gaza")), "the most-covered story is not repeated");
         assert!(!titles.iter().any(|t| t.contains("museum")), "too old");
         assert_eq!(w[0].summary, format!("{} summary", w[0].source), "own outlet's summary");
+        // The storm also came from the other world feed and an India feed: other outlets, never the story's own.
+        assert!(!w[0].also.is_empty(), "other outlets for the storm: {:?}", w[0].also);
+        assert!(w[0].also.iter().all(|a| a.source != w[0].source && a.title.contains("Portugal")), "{:?}", w[0].also);
+        assert!(w[0].also.len() <= BRIEF_ALSO);
         let i = &b.tiles.iter().find(|t| t.scope == "india").unwrap().stories;
         assert_eq!(i.len(), 1, "the Portugal storm was already used in World: {i:?}");
         assert_eq!(i[0].title, "Parliament passes the new data bill");
