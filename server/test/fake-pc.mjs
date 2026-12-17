@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import WebSocket from 'ws'
 
 const url = process.env.JARVIS_URL ?? 'ws://127.0.0.1:8790/v1'
@@ -183,10 +184,10 @@ function makeClient(ws) {
   }
 }
 
-async function turn(c, text, { cancelAfterMs, via, screen, clock, where, waitMs } = {}) {
+async function turn(c, text, { cancelAfterMs, via, screen, clock, where, waitMs, files } = {}) {
   const requestId = randomUUID()
   const sentAt = Date.now()
-  c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}), ...(screen ? { screen } : {}), ...(clock ? { clock } : {}), ...(where ? { where } : {}) })
+  c.send({ type: 'say', requestId, text, sentAt, ...(via ? { via } : {}), ...(screen ? { screen } : {}), ...(clock ? { clock } : {}), ...(where ? { where } : {}), ...(files ? { files } : {}) })
   if (cancelAfterMs !== undefined) setTimeout(() => c.send({ type: 'cancel', requestId }), cancelAfterMs)
   let reply = ''
   let firstWordAt = null
@@ -200,6 +201,28 @@ async function turn(c, text, { cancelAfterMs, via, screen, clock, where, waitMs 
     if (f.type === 'turn.end') return { ...f, reply, actions, holds, firstWordMs: firstWordAt && firstWordAt - sentAt }
     if (f.type === 'busy' || f.type === 'error') throw new Error(`${f.type}: ${f.message ?? ''}`)
   }
+}
+
+/** A real w x h RGB PNG (a gradient), for the upload check. */
+function testPng(w, h) {
+  const table = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })
+  const crc = (buf) => { let c = 0xffffffff; for (const b of buf) c = table[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]) }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2
+  const rows = []
+  for (let y = 0; y < h; y++) { const row = Buffer.alloc(1 + w * 3); for (let x = 0; x < w; x++) { row[1 + x * 3] = (x * 4) & 255; row[2 + x * 3] = (y * 5) & 255; row[3 + x * 3] = 180 } rows.push(row) }
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))])
+}
+
+/** Send one file as the apps do (docs/uploads.md): start, base64 chunks, the last marked; wait for upload.done. */
+async function upload(c, name, buf, { chunk = 45_000 } = {}) {
+  const uploadId = `up-${randomUUID().replace(/-/g, '')}`
+  c.send({ type: 'upload.start', uploadId, name, mime: 'application/octet-stream', size: buf.length })
+  for (let seq = 0, at = 0; at < buf.length; seq += 1, at += chunk) {
+    c.send({ type: 'upload.chunk', uploadId, seq, data: buf.subarray(at, at + chunk).toString('base64'), ...(at + chunk >= buf.length ? { last: true } : {}) })
+  }
+  const done = await c.next(f => f.type === 'upload.done' && f.uploadId === uploadId, 15_000)
+  return { uploadId, ...done }
 }
 
 /** Today's activity-log lines, once `until` holds for them (the log flushes off the live path). */
@@ -815,6 +838,41 @@ await check('documents: indexes the library, finds a bill, and never indexes the
   const found = await turn(c, 'find my electricity bill')
   assert.match(found.reply, /Found 1:.*electricity-march\.txt/s)
   assert.match((await turn(c, 'index the server root')).reply, /outside the folders the library may read/)
+})
+
+await check('uploads: a picture and a document from the message box reach Dan with the message, through the gate', async () => {
+  // A 1x1 PNG and a text file big enough to need several chunks.
+  const png = testPng(64, 48)
+  const pic = await upload(c, 'receipt.png', png)
+  assert.equal(pic.ok, true, pic.error)
+  assert.equal(pic.kind, 'image')
+  assert.match(pic.docId, /^[0-9a-f]{16}$/)
+  const notes = await upload(c, 'notes.txt', Buffer.from(`Bring the March electricity bill. ${'x'.repeat(100_000)}`))
+  assert.equal(notes.ok, true, notes.error)
+  assert.equal(notes.kind, 'text')
+  // A chunk out of order is refused; a frame the gate does not allow never reaches the relay.
+  c.send({ type: 'upload.start', uploadId: `up-${'f'.repeat(32)}`, name: 'bad.txt', mime: 'text/plain', size: 10 })
+  c.send({ type: 'upload.chunk', uploadId: `up-${'f'.repeat(32)}`, seq: 3, data: 'aGk=' })
+  const bad = await c.next(f => f.type === 'upload.done' && f.uploadId === `up-${'f'.repeat(32)}`, 5_000)
+  assert.equal(bad.ok, false)
+  c.send({ type: 'upload.chunk', uploadId: `up-${'e'.repeat(32)}`, seq: 0, data: '<not base64>' })
+  assert.match((await c.next(f => f.type === 'error', 5_000)).message, /base64/)
+  const t = await turn(c, 'What is in these files?', { files: [pic.uploadId, notes.uploadId] })
+  assert.equal(t.status, 'completed')
+  assert.match(t.reply, /Note: \[The user attached 2 files/)
+  assert.match(t.reply, /picture is attached/)
+  assert.match(t.reply, /Text: Bring the March electricity bill/)
+  // The chat keeps the file chips on the user's line; a wordless message with a file also goes.
+  const quiet = await turn(c, '', { files: [pic.uploadId] })
+  assert.equal(quiet.status, 'completed')
+  c.send({ type: 'history.get', limit: 5 })
+  const h = await c.next(f => f.type === 'history', 5_000)
+  const mine = h.lines.filter(l => l.who === 'me' && l.files)
+  assert.ok(mine.length >= 2, 'file chips kept on the lines')
+  assert.deepEqual(mine.at(-1).files, [{ id: pic.uploadId, name: 'receipt.png', kind: 'image' }])
+  // Later, the library finds it like any other document.
+  assert.match((await turn(c, 'find my receipt picture')).reply, /receipt\.png/)
+  return t.reply.split('\n')[0]
 })
 
 await check('verify: checks a claim in the library, refuses the server outside it and local addresses, logs the verdict', async () => {

@@ -101,16 +101,16 @@ window.addEventListener('beforeunload', () => { clearTimeout(chatSaveTimer); Dan
 /** Keep a message in this PC's copy of the chat (only messages with an id; never notices). */
 function remember(m) {
   if (!m.keep || !m.id || (m.who === 'jarvis' && !m.text && !m.status)) return;
-  const kept = { id: m.id, who: m.who === 'me' ? 'me' : 'dan', text: m.text, at: m.at, ...(m.status ? { status: m.status } : {}), ...(m.origin ? { origin: m.origin } : {}), ...(m.actions ? { actions: m.actions } : {}) };
+  const kept = { id: m.id, who: m.who === 'me' ? 'me' : 'dan', text: m.text, at: m.at, ...(m.status ? { status: m.status } : {}), ...(m.origin ? { origin: m.origin } : {}), ...(m.actions ? { actions: m.actions } : {}), ...(m.files ? { files: m.files } : {}) };
   const had = saved.messages.find((x) => x.id === m.id);
   if (had) Object.assign(had, kept);
   else saved.messages = DanChat.merge(saved.messages, [kept]);
   saveSoon();
 }
 
-function addMessage(who, text, { requestId = null, pending = false, id = null, at = Date.now(), keep = true, status, origin } = {}) {
+function addMessage(who, text, { requestId = null, pending = false, id = null, at = Date.now(), keep = true, status, origin, files } = {}) {
   const wasNear = nearBottom();
-  const m = { id, who, text, at, requestId, keep: keep && !!id, ...(status ? { status } : {}), ...(origin ? { origin } : {}) };
+  const m = { id, who, text, at, requestId, keep: keep && !!id, ...(status ? { status } : {}), ...(origin ? { origin } : {}), ...(files?.length ? { files } : {}) };
   const li = document.createElement('li');
   li.className = `msg ${who}` + (pending ? ' pending' : '');
   const meta = document.createElement('div');
@@ -124,6 +124,8 @@ function addMessage(who, text, { requestId = null, pending = false, id = null, a
   bubble.className = 'bubble';
   bubble.textContent = text;
   li.append(meta, bubble);
+  // The files the user attached (attach.js): chips under the words.
+  if (m.files && window.DanAttach) li.append(window.DanAttach.chips(m.files));
   log.append(li);
   m.el = li;
   messages.push(m);
@@ -170,7 +172,7 @@ function renderChat() {
     const requestId = s.who === 'dan' && s.id.endsWith(':dan') ? s.id.slice(0, -4) : null;
     const streaming = requestId !== null && requestId === live;
     const m = addMessage(s.who === 'me' ? 'me' : 'jarvis', s.text, {
-      id: s.id, at: s.at, status: s.status, origin: s.origin, pending: streaming && !s.text,
+      id: s.id, at: s.at, status: s.status, origin: s.origin, files: s.files, pending: streaming && !s.text,
       requestId: streaming ? requestId : null,
     });
     if (s.status) finishMessage(m, STATUS_NOTE[s.status], s.status === 'failed');
@@ -386,7 +388,13 @@ $('jump').addEventListener('click', scrollToLatest);
 
 // ── talking to the brain ─────────────────────────────────────────────────
 async function send(text, { via = 'text' } = {}) {
-  if (!text.trim()) return null;
+  // Files in the box go with whatever is sent next, typed or spoken (attach.js, docs/uploads.md).
+  const box = activeAttach();
+  if (!text.trim() && !(box && box.count() > 0)) return null;
+  const att = box && box.count() > 0 ? await box.take() : { ids: [], files: [], failed: [] };
+  if (att.failed.length > 0) reply.textContent = `Not sent: ${att.failed.join('; ')}`;
+  if (!text.trim() && att.ids.length === 0) return null;
+  if (att.ids.length > 0) return sendWithFiles(text, via, att);
   // Cards waiting: a yes or a no answers them here ("the second one, no", "yes to both"; a file
   // change needs this device's own yes), and nothing said stops the reply a card came up in
   // (docs/approval-cards.md). A yes that does not say which of several cards goes to the
@@ -425,6 +433,50 @@ async function send(text, { via = 'text' } = {}) {
     return null;
   }
 }
+
+/** A message with files: no card answers or quick replies, just the request and its files. */
+async function sendWithFiles(text, via, att) {
+  if (currentRequest && !turnHasCard) await invoke('cancel', { requestId: currentRequest });
+  reply.textContent = ''; reply.dataset.kind = 'reply';
+  const mine = addMessage('me', text.trim(), { files: att.files });
+  try {
+    turnHasCard = false;
+    currentRequest = await invoke('say', { text: text.trim(), via, files: att.ids, ...(await contextNow()) });
+    mine.id = `${currentRequest}:me`; mine.keep = true; remember(mine);
+    textStreaming = false;
+    addMessage('jarvis', '', { requestId: currentRequest, id: `${currentRequest}:dan`, pending: true });
+    refreshActivity();
+    return currentRequest;
+  } catch (error) {
+    finishMessage(addMessage('jarvis', String(error)), null, true);
+    reply.textContent = String(error); reply.dataset.kind = 'notice';
+    return null;
+  }
+}
+
+// Files in the message box: one set of chips for the orb's box, one for the full view's chat.
+const attachBox = window.DanAttach?.create({ form: $('box'), input: $('input'), invoke });
+const attachChat = window.DanAttach?.create({ form: $('chat-box'), input: $('chat-input'), invoke });
+/** The box the user is looking at: the chat's in the full view with the chat open, else the orb's. */
+function activeAttach() {
+  if (!attachBox) return null;
+  const chatShown = app.classList.contains('mode-max') && app.classList.contains('chat-open');
+  // A file waiting in the other box still goes (the view changed after it was added).
+  const first = chatShown ? attachChat : attachBox;
+  const other = chatShown ? attachBox : attachChat;
+  return first.count() > 0 || other.count() === 0 ? first : other;
+}
+// Drop a file anywhere on the orb's window.
+document.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types ?? [])].includes('Files')) { e.preventDefault(); app.classList.add('att-drop'); } });
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) app.classList.remove('att-drop'); });
+document.addEventListener('drop', (e) => {
+  app.classList.remove('att-drop');
+  const files = [...(e.dataTransfer?.files ?? [])];
+  if (files.length === 0 || !attachBox) return;
+  e.preventDefault();
+  const chatShown = app.classList.contains('mode-max') && app.classList.contains('chat-open');
+  (chatShown ? attachChat : attachBox).add(files);
+});
 
 $('box').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -488,6 +540,9 @@ listen('jarvis-frame', ({ payload: f }) => {
       break;
     case 'history':
       onHistory(f);
+      break;
+    case 'upload.done':
+      attachBox?.onFrame(f); attachChat?.onFrame(f);
       break;
     case 'tray':
       tray.onFrame(f);

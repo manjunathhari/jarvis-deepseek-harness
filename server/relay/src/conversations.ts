@@ -294,7 +294,7 @@ export class ConversationStore {
     }
     const m = this.meta(c)!
     m.updated = Math.max(m.updated, line.at)
-    if (line.who === 'me' && !m.named && m.title === NEW_TITLE) m.title = titleFrom(line.text)
+    if (line.who === 'me' && !m.named && m.title === NEW_TITLE) m.title = titleFrom(line.text.trim() === '' && line.files !== undefined && line.files.length > 0 ? line.files.map(f => f.name).join(', ') : line.text)
     // The user spoke in it: an ordinary conversation from now on, not one of Dan's announcements.
     if (line.who === 'me' && m.source !== undefined) delete m.source
     try {

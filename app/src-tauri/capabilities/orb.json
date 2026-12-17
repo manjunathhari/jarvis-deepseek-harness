@@ -21,6 +21,8 @@
     "allow-review-spoken",
     "allow-chat-history",
     "allow-tray-action",
+    "allow-upload-file",
+    "allow-upload-cancel",
     "allow-rail-open",
     "allow-report-error",
     "allow-open-admin",

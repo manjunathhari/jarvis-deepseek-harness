@@ -189,6 +189,9 @@ struct PendingApprovals {
 
 /// At most this many cards are answerable at once on one link (the relay keeps fewer).
 const MAX_PENDING_CARDS: usize = 8;
+/// File bytes one link may send in UPLOAD_WINDOW (docs/uploads.md): eight 25 MB files.
+const UPLOAD_BYTES_PER_WINDOW: usize = 200 * 1024 * 1024;
+const UPLOAD_WINDOW: Duration = Duration::from_secs(600);
 
 impl PendingApprovals {
     fn shown(&mut self, id: String, expires_at_ms: u64) {
@@ -236,6 +239,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
     let to_brain = async move {
         let mut recent_says: std::collections::VecDeque<Instant> = Default::default();
         let mut recent_reports: std::collections::VecDeque<Instant> = Default::default();
+        let mut recent_upload: std::collections::VecDeque<(Instant, usize)> = Default::default();
         while let Some(message) = pc_rx.next().await {
             let message = match message {
                 Ok(message) => message,
@@ -280,7 +284,7 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                         continue;
                     }
                 }
-                ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::RemindersSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet | ClientFrame::TrayDo | ClientFrame::RailOpen | ClientFrame::AdminJobs | ClientFrame::NotifyAck | ClientFrame::ClientHello | ClientFrame::VoiceState => {}
+                ClientFrame::SettingsSet | ClientFrame::Cancel | ClientFrame::WindowAck | ClientFrame::WindowClosed | ClientFrame::DeskResult | ClientFrame::FsResult | ClientFrame::Ping | ClientFrame::HelperCancel | ClientFrame::JeevesSet | ClientFrame::MorningSet | ClientFrame::RemindersSet | ClientFrame::Spoken | ClientFrame::RoomEvent | ClientFrame::HistoryGet | ClientFrame::TrayDo | ClientFrame::RailOpen | ClientFrame::AdminJobs | ClientFrame::NotifyAck | ClientFrame::ClientHello | ClientFrame::VoiceState | ClientFrame::UploadStart | ClientFrame::UploadCancel => {}
                 ClientFrame::PcControl | ClientFrame::PcResult => {
                     // Desktop control is the PC's own switch; a phone never sends it.
                     if device_name.starts_with("phone") {
@@ -294,6 +298,19 @@ async fn pipe(pc: WebSocket, config: Arc<Config>, device: &str) -> anyhow::Resul
                         let _ = refuse_tx.send(refusal("only the phone turns its app helper on or off")).await;
                         continue;
                     }
+                }
+                ClientFrame::UploadChunk { bytes } => {
+                    // Files from the message box: at most UPLOAD_BYTES_PER_WINDOW in ten minutes a link.
+                    let now = Instant::now();
+                    while recent_upload.front().is_some_and(|(t, _)| now.duration_since(*t) > UPLOAD_WINDOW) {
+                        recent_upload.pop_front();
+                    }
+                    let used: usize = recent_upload.iter().map(|(_, b)| *b).sum();
+                    if used + bytes > UPLOAD_BYTES_PER_WINDOW {
+                        let _ = refuse_tx.send(refusal("too many files sent in the last ten minutes; wait a moment")).await;
+                        continue;
+                    }
+                    recent_upload.push_back((now, *bytes));
                 }
                 ClientFrame::ErrorsReport => {
                     let now = Instant::now();

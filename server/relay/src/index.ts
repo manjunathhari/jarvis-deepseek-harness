@@ -36,10 +36,11 @@ import { PC_ONLY_KINDS, WINDOW_KINDS, parseClientFrame, type ClientFrame, type C
 import { deviceLine, placesStatus, type Where } from './place.js'
 
 /** chatText: what the chat shows as the user's words, when the request itself is a note for Dan. */
-interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string; rerunOf?: string; chatAdded?: boolean }
+interface TurnContext { screen?: Screen; clock?: Clock; where?: Where; chatText?: string; rerunOf?: string; chatAdded?: boolean; files?: string[] }
 import { registerWindowTools, type DeskAnswer, type DeviceTarget, type WindowBridge } from './tools.js'
 import { readBrowseSettings, registerBrowseTools } from './browse.js'
 import { DOCUMENT_RULES, Library, libraryRoots, registerDocumentTools } from './documents.js'
+import { Uploads, seesImages, uploadsDir } from './uploads.js'
 import { dreamDir } from './memory-state.js'
 import { AdminQueueWake, wakeResultOf } from './admin-wake.js'
 import { AdminMonitor, adminStatusText, isAnswerFile, type AdminJob } from './admin-monitor.js'
@@ -1901,8 +1902,9 @@ export function apply(ctx: Context): void {
   process.stdout.write(`jarvis-relay: performance ${performanceOn ? 'on' : 'off'}\n`)
   // Document library (docs/documents.md): Dan's index of files in his library and workspace. Off with JARVIS_DOCUMENTS=0.
   const documentsOn = process.env.JARVIS_DOCUMENTS !== '0'
+  let library: Library | undefined
   if (documentsOn) {
-    const library = new Library(
+    library = new Library(
       process.env.JARVIS_DOCUMENTS_DIR ?? join(settings.dshHome, 'jarvis-documents', 'library'),
       libraryRoots(settings.workspace, dreamDir()),
     )
@@ -1918,6 +1920,24 @@ export function apply(ctx: Context): void {
   } else {
     process.stdout.write('jarvis-relay: documents off\n')
   }
+  // Files from the message box (docs/uploads.md): kept in the library's Uploads folder and handed to Dan with the message.
+  const uploads = new Uploads(uploadsDir(library, join(settings.dshHome, 'jarvis-uploads')), library)
+  const admitImages = async (images: Array<{ data: Uint8Array; mediaType: string }>): Promise<unknown[] | undefined> => {
+    const store = (ctx as unknown as { get(name: string): unknown }).get('attachments') as
+      { saveImages(images: Array<{ data: Uint8Array; mediaType: string }>): Promise<readonly unknown[]> } | undefined
+    return store === undefined ? undefined : [...await store.saveImages(images)]
+  }
+  /** Whether the brain answering takes pictures: DSH's catalog says (inputModalities), else the known list. */
+  const brainSeesImages = async (provider: string, modelId: string): Promise<boolean> => {
+    if ((process.env.JARVIS_VISION_MODELS ?? '').split(',').map(x => x.trim()).includes(`${provider}/${modelId}`)) return true
+    try {
+      const llm = ctx.get('llm') as { resolveModelInfo?: (p: string, m: string) => Promise<{ inputModalities?: readonly string[] }> } | undefined
+      const info = await llm?.resolveModelInfo?.(provider, modelId)
+      if (info?.inputModalities !== undefined) return info.inputModalities.includes('image')
+    } catch { /* not in the catalog: the known list decides */ }
+    return seesImages(`${provider}/${modelId}`)
+  }
+  process.stdout.write(`jarvis-relay: uploads on (${uploads.dir})\n`)
 
   // Admin Queue wake (docs/admin-wake.md): a newly approved request in the library's Admin Queue
   // wakes the DSH admin session at once, through DSH's schedule "Run now" on the task named by
@@ -3726,18 +3746,26 @@ export function apply(ctx: Context): void {
       active.reply += line
       sendTo(client, { v: 1, type: 'text', requestId, delta: line })
     }
-    if (origin === 'user' && context.chatAdded !== true) chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? text, device: client.device })
+    // Files the user attached: the note and pictures for Dan, and the chips for the chat line.
+    const attached = context.files === undefined || context.files.length === 0 ? undefined : await uploads.attach(context.files, model, admitImages, await brainSeesImages(route.provider, route.model)).catch((error) => {
+      ctx.logger.warn(`jarvis-relay: attachments for ${requestId}: ${errorText(error)}`)
+      return { note: '[The user attached files to this message, but they could not be opened on the server. Say so.]', images: [] as unknown[], chips: [] }
+    })
+    if (attached !== undefined) ctx.logger.info(`jarvis-relay: turn ${requestId} carries ${context.files!.length} file(s), ${attached.images.length} picture(s)`)
+    if (origin === 'user' && context.chatAdded !== true) chat.add({ id: `${requestId}:me`, who: 'me', text: context.chatText ?? text, device: client.device, ...(attached === undefined ? {} : { files: attached.chips }) })
     try {
       // Dan sees which device each request comes from, so he can fit replies and windows to it,
       // and hears about helpers that finished since his last turn.
       const update = origin === 'user' ? takeNotices(true) : ''
       const cardsNote = waiting.length > 0 ? `${parkedNote(waiting)}\n` : ''
       const head = deviceLine(client.phone, context.screen, context.clock, context.where)
-      const rest = `${update ? `${update}\n` : ''}${cardsNote}${text}`
+      const words = attached !== undefined && text.trim() === '' ? '(The user sent the files below with no words: look at them and say briefly what they are, then ask what they would like done.)' : text
+      const rest = `${update ? `${update}\n` : ''}${cardsNote}${words}${attached === undefined ? '' : `\n\n${attached.note}`}`
       // A fresh conversation's note goes after the device line, which always opens a request.
       const ask = async (note: string) => {
         const said = `${head}\n${note === '' ? '' : `${note}\n\n`}${rest}`
-        agent.followup(createUserMessage({ content: [{ type: 'text', text: said }], source: { kind: 'user' } }))
+        const pictures = (attached?.images ?? []).map(attachment => ({ type: 'image', attachment }) as never)
+        agent.followup(createUserMessage({ content: [{ type: 'text', text: said }, ...pictures], source: { kind: 'user' } }))
         await agent.whenIdle()
         await ctx.sessions.flush(agent.session)
       }
@@ -3953,9 +3981,11 @@ export function apply(ctx: Context): void {
           return
         case 'say': {
           const requestId = frame.requestId
+          /** Files attached in the message box (docs/uploads.md): such a message is always its own turn. */
+          const files = frame.files
           // A short command while the morning review runs ("skip", "go back", "more on that"):
           // handled here at once, with no model turn.
-          const reviewCmd = review.active ? matchCommand(frame.text, review.phase) : undefined
+          const reviewCmd = review.active && files === undefined ? matchCommand(frame.text, review.phase) : undefined
           if (reviewCmd !== undefined) {
             send({ v: 1, type: 'turn.start', requestId })
             send({ v: 1, type: 'text', requestId, delta: '✓' })
@@ -3969,7 +3999,7 @@ export function apply(ctx: Context): void {
           // The device's link when the turn starts: a held message may wait across a reconnect.
           const start = () => {
             const now = clientOf(client.device) ?? client
-            return runTurn(now, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where, ...(chatText === undefined ? {} : { chatText }) }).catch((error) => {
+            return runTurn(now, requestId, asked, frame.via ?? 'text', { screen: frame.screen, clock: frame.clock, where: frame.where, ...(chatText === undefined ? {} : { chatText }), ...(files === undefined ? {} : { files }) }).catch((error) => {
               sendTo(now, { v: 1, type: 'error', code: 'TURN_FAILED', message: errorText(error), requestId })
             })
           }
@@ -3983,7 +4013,7 @@ export function apply(ctx: Context): void {
           // Listing mode (docs/turn-taking.md): "I'm going to list some problems" ... "that's all".
           // Each item is noted here with no model call and nothing spoken; the finished list
           // goes to Dan in one turn, to be read back. Not while a reply is running.
-          if (turn === undefined && !userWaiting) {
+          if (turn === undefined && !userWaiting && files === undefined) {
             const step = listing.active(client.device) && isStopRequest(frame.text)
               ? finishNow(listing, client.device)
               : listing.step(client.device, frame.text)
@@ -4014,7 +4044,7 @@ export function apply(ctx: Context): void {
             ...parked.map(p => ({ id: p.approvalId, reason: p.reason, fileCard: p.fileAction !== undefined, pc: pcApprovalIds.has(p.approvalId), device: p.device, kept: p as ParkedCard | undefined })),
             ...(live === undefined ? [] : [{ id: live.approvalId, reason: live.reason, fileCard: live.fileCard, pc: pcApprovalIds.has(live.approvalId), device: live.client.device, kept: undefined }]),
           ]
-          if (cards.length > 0) {
+          if (cards.length > 0 && files === undefined) {
             const heard = readNamedReply(frame.text, cards.length)
             if (heard.answer !== undefined) {
               const which = cardsFor(heard, cards.length)
@@ -4063,6 +4093,12 @@ export function apply(ctx: Context): void {
             userWaiting = true
             handle?.agent.cancel({ kind: 'user' })
             void (turnDone ?? Promise.resolve()).then(() => { userWaiting = false; return start() })
+            return
+          }
+          if (files !== undefined && (turn !== undefined || userWaiting)) {
+            // Files cannot be steered into a running reply: they are asked on their own the moment it ends.
+            held.push({ device: client.device, requestId, run: start })
+            void drainHeld()
             return
           }
           if (turn !== undefined || userWaiting) {
@@ -4117,6 +4153,27 @@ export function apply(ctx: Context): void {
           void start()
           return
         }
+        case 'upload.start': {
+          const uploadId = frame.uploadId
+          void uploads.start(client.device, frame).then((error) => {
+            if (error !== undefined) sendTo(client, { v: 1, type: 'upload.done', uploadId, ok: false, error })
+          }).catch((error) => sendTo(client, { v: 1, type: 'upload.done', uploadId, ok: false, error: `The file could not be started: ${errorText(error).slice(0, 200)}` }))
+          return
+        }
+        case 'upload.chunk': {
+          const uploadId = frame.uploadId
+          void uploads.chunk(client.device, frame).then((done) => {
+            if (done === undefined) return
+            const now = clientOf(client.device) ?? client
+            if (!done.ok) { sendTo(now, { v: 1, type: 'upload.done', uploadId, ok: false, error: done.error }); return }
+            ctx.logger.info(`jarvis-relay: ${client.device} sent ${done.kept.kind} ${done.kept.name.slice(0, 60)} (${done.kept.size} bytes)`)
+            sendTo(now, { v: 1, type: 'upload.done', uploadId, ok: true, kind: done.kept.kind, ...(done.kept.docId === undefined ? {} : { docId: done.kept.docId }) })
+          }).catch((error) => sendTo(client, { v: 1, type: 'upload.done', uploadId, ok: false, error: `The file could not be kept: ${errorText(error).slice(0, 200)}` }))
+          return
+        }
+        case 'upload.cancel':
+          uploads.cancel(client.device, frame.uploadId)
+          return
         case 'helper.cancel':
           try {
             const stopped = helpers.manager.cancel(frame.helperId, 'the user stopped it from the orb')

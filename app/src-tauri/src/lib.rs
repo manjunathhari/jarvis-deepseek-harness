@@ -23,6 +23,7 @@ mod phone;
 mod place;
 mod room;
 mod settings;
+mod uploads;
 mod voice;
 mod work;
 #[cfg(desktop)]
@@ -226,9 +227,14 @@ fn screen_json(screen: Option<Screen>) -> Option<serde_json::Value> {
 }
 
 #[tauri::command]
-fn say(app: AppHandle, text: String, via: Option<String>, screen: Option<Screen>, clock: Option<place::Clock>, place: Option<place::Place>) -> Result<String, String> {
+fn say(app: AppHandle, text: String, via: Option<String>, screen: Option<Screen>, clock: Option<place::Clock>, place: Option<place::Place>, files: Option<Vec<String>>) -> Result<String, String> {
     let text = text.trim().to_string();
-    if text.is_empty() || text.chars().count() > 8_000 {
+    // Files already sent with upload_file (docs/uploads.md); with files the words may be empty.
+    let files = files.unwrap_or_default();
+    if files.len() > uploads::MAX_FILES || files.iter().any(|f| !uploads::id_ok(f)) {
+        return Err(format!("A message can carry at most {} files.", uploads::MAX_FILES));
+    }
+    if (text.is_empty() && files.is_empty()) || text.chars().count() > 8_000 {
         return Err("Say something between 1 and 8,000 characters.".into());
     }
     let request_id = uuid::Uuid::new_v4().to_string();
@@ -239,11 +245,37 @@ fn say(app: AppHandle, text: String, via: Option<String>, screen: Option<Screen>
     if let Some(screen) = screen_json(screen) { frame["screen"] = screen; }
     if let Some(clock) = place::clock_json(clock) { frame["clock"] = clock; }
     if let Some(place) = place::place_json(place) { frame["where"] = place; }
+    if !files.is_empty() { frame["files"] = json!(files); }
     if !send_frame(&app, frame) {
         return Err("I can't reach the server right now.".into());
     }
     shared(&app).timings.lock().unwrap().insert(request_id.clone(), Timing { sent_at, first_word_at: None });
     Ok(request_id)
+}
+
+/// Send one file from the message box to the server (docs/uploads.md): its name and size, then
+/// its bytes in chunks over the link. Returns the upload id the message names; the server
+/// answers with `upload.done` once it has kept the file.
+#[tauri::command]
+async fn upload_file(app: AppHandle, name: String, mime: String, data: String) -> Result<String, String> {
+    let frames = uploads::frames(&name, &mime, &data)?;
+    let id = frames[0]["uploadId"].as_str().unwrap_or_default().to_string();
+    for frame in frames {
+        if !send_frame(&app, frame) {
+            return Err("I can't reach the server right now.".into());
+        }
+    }
+    Ok(id)
+}
+
+/// The user removed a file before it finished sending.
+#[tauri::command]
+fn upload_cancel(app: AppHandle, upload_id: String) -> Result<(), String> {
+    if !uploads::id_ok(&upload_id) {
+        return Err("That is not an upload.".into());
+    }
+    send_frame(&app, json!({ "v": 1, "type": "upload.cancel", "uploadId": upload_id }));
+    Ok(())
 }
 
 /// Change the brain settings on the server: the model for spoken and for typed
@@ -959,7 +991,7 @@ async fn desk_command(_app: &AppHandle, _op: &str, _args: &Value) -> Result<Valu
 
 // ── the link to the server ───────────────────────────────────────────────
 
-const ORB_FRAMES: &[&str] = &["phone.call", "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "admin.jobs", "actions", "voice.listen", "hold"];
+const ORB_FRAMES: &[&str] = &["phone.call", "ready", "turn.start", "text", "turn.end", "approval.request", "approval.closed", "busy", "error", "settings", "helpers", "jeeves", "morning", "history", "reminders", "reminder", "notify", "tray", "tray.found", "tray.month", "tray.archived", "rail", "rail.opened", "admin.jobs", "actions", "voice.listen", "hold", "upload.done"];
 
 fn handle_frame(app: &AppHandle, raw: &str) {
     let Ok(mut frame) = serde_json::from_str::<Value>(raw) else { return };
@@ -1266,6 +1298,8 @@ fn run_phone() {
             reminder_settings,
             review_spoken,
             chat_history,
+            upload_file,
+            upload_cancel,
             tray_action,
             rail_open,
             open_admin,
@@ -1417,6 +1451,8 @@ fn run_desktop() {
             reminder_settings,
             review_spoken,
             chat_history,
+            upload_file,
+            upload_cancel,
             tray_action,
             rail_open,
             open_admin,
