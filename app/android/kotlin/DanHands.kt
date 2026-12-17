@@ -619,7 +619,7 @@ class DanHands : AccessibilityService() {
             val node = seenNodes[i]
             if (!node.refresh() || !node.isVisibleToUser) return null to "GONE"
             val was = seenElements[i]
-            val now = elementOf(node)
+            val now = elementOf(node, false)
             if (now == null || now.role != was.role || now.text != was.text || now.desc != was.desc) return null to "CHANGED"
             return node to null
         }
@@ -694,13 +694,37 @@ class DanHands : AccessibilityService() {
             return if (target.performAction(action)) null else "AT_END"
         }
 
-        /** How the phone describes [node] to Dan (DanHandsRules.element). */
-        private fun elementOf(node: AccessibilityNodeInfo): DanHandsRules.Element? = DanHandsRules.element(
-            node.className?.toString(), node.text, node.contentDescription,
-            if (android.os.Build.VERSION.SDK_INT >= 26) node.hintText else null,
-            node.viewIdResourceName, node.isClickable, node.isEditable, node.isCheckable, node.isChecked,
-            node.isScrollable, node.isSelected, node.isEnabled, node.isPassword,
-        )
+        /**
+         * How the phone describes [node] to Dan (DanHandsRules.element). [ancestorClickable] is
+         * true when a parent of the node is clickable, so a tap on the node lands on that parent:
+         * the node is then marked tappable, matching what a tap actually does (up to a clickable
+         * parent). A tappable node with no words of its own borrows a short label from inside it.
+         */
+        private fun elementOf(node: AccessibilityNodeInfo, ancestorClickable: Boolean): DanHandsRules.Element? {
+            val tappable = node.isClickable || ancestorClickable
+            val hint = if (android.os.Build.VERSION.SDK_INT >= 26) node.hintText else null
+            val bare = tappable && node.text.isNullOrBlank() && node.contentDescription.isNullOrBlank() && hint.isNullOrBlank()
+            return DanHandsRules.element(
+                node.className?.toString(), node.text, node.contentDescription, hint,
+                node.viewIdResourceName, tappable, node.isEditable, node.isCheckable, node.isChecked,
+                node.isScrollable, node.isSelected, node.isEnabled, node.isPassword,
+                if (bare) innerLabel(node) else "",
+            )
+        }
+
+        /** A short label for a word-less tap target, from the first words inside it (never a secret). */
+        private fun innerLabel(node: AccessibilityNodeInfo, depth: Int = 0): String {
+            if (depth > 3) return ""
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                if (child.isPassword || child.isEditable) continue
+                val words = child.text?.toString()?.trim().orEmpty().ifEmpty { child.contentDescription?.toString()?.trim().orEmpty() }
+                if (words.isNotEmpty()) return words.take(60)
+                val deeper = innerLabel(child, depth + 1)
+                if (deeper.isNotEmpty()) return deeper
+            }
+            return ""
+        }
     }
 
     private var bar: TextView? = null
@@ -759,7 +783,7 @@ class DanHands : AccessibilityService() {
         if (root.packageName?.toString() != pkg) return "NOT_IN_FRONT"
         val elements = mutableListOf<DanHandsRules.Element>()
         val nodes = mutableListOf<AccessibilityNodeInfo>()
-        walk(root, 0, elements, nodes)
+        walk(root, 0, elements, nodes, false)
         if (elements.isEmpty()) return "NOTHING_ON_SCREEN"
         seenPkg = pkg
         seenAt = System.currentTimeMillis()
@@ -782,7 +806,7 @@ class DanHands : AccessibilityService() {
         if (DanHandsRules.blockReason(pkg, label(ctx, pkg) ?: "", ctx.packageName) != null) return fail("NOT_IN_FOLDER")
         val elements = mutableListOf<DanHandsRules.Element>()
         val nodes = mutableListOf<AccessibilityNodeInfo>()
-        walk(root, 0, elements, nodes)
+        walk(root, 0, elements, nodes, false)
         if (elements.isEmpty()) return fail("NOTHING_ON_SCREEN")
         seenPkg = pkg
         seenAt = System.currentTimeMillis()
@@ -796,14 +820,18 @@ class DanHands : AccessibilityService() {
     }
 
     /** The screen's elements now, without remembering them (the fare check after a yes). */
-    private fun walkScreen(root: AccessibilityNodeInfo, out: MutableList<DanHandsRules.Element>) = walk(root, 0, out, mutableListOf())
+    private fun walkScreen(root: AccessibilityNodeInfo, out: MutableList<DanHandsRules.Element>) = walk(root, 0, out, mutableListOf(), false)
 
-    private fun walk(node: AccessibilityNodeInfo?, depth: Int, out: MutableList<DanHandsRules.Element>, nodes: MutableList<AccessibilityNodeInfo>) {
+    private fun walk(
+        node: AccessibilityNodeInfo?, depth: Int, out: MutableList<DanHandsRules.Element>,
+        nodes: MutableList<AccessibilityNodeInfo>, ancestorClickable: Boolean,
+    ) {
         if (node == null || depth > MAX_DEPTH || out.size >= DanHandsRules.MAX_ELEMENTS) return
         if (node.isVisibleToUser) {
-            elementOf(node)?.let { out.add(it); nodes.add(node) }
+            elementOf(node, ancestorClickable)?.let { out.add(it); nodes.add(node) }
         }
-        for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1, out, nodes)
+        val under = ancestorClickable || node.isClickable
+        for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1, out, nodes, under)
     }
 
     /**

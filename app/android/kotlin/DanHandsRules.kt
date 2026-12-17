@@ -94,11 +94,13 @@ object DanHandsRules {
     /** The element, or null when it has nothing to say and nothing to do. */
     fun element(
         className: String?, text: CharSequence?, desc: CharSequence?, hint: CharSequence?, viewId: String?,
-        clickable: Boolean, editable: Boolean, checkable: Boolean, checked: Boolean, scrollable: Boolean,
-        selected: Boolean, enabled: Boolean, password: Boolean,
+        tappable: Boolean, editable: Boolean, checkable: Boolean, checked: Boolean, scrollable: Boolean,
+        selected: Boolean, enabled: Boolean, password: Boolean, fallbackLabel: String = "",
     ): Element? {
         val flags = mutableListOf<String>()
-        if (clickable) flags.add("tap")
+        // "tap" means a tap here lands (the node, or a parent of it, is clickable): it matches
+        // what phone_do actually does, so Dan is marked only what he can really tap.
+        if (tappable) flags.add("tap")
         if (editable) flags.add("edit")
         if (checkable) flags.add(if (checked) "checked" else "check")
         if (scrollable) flags.add("scroll")
@@ -111,8 +113,11 @@ object DanHandsRules {
         val hiddenText = password || (editable && looksLikeCode(text, desc, hint, viewId))
         if (hiddenText && !password) flags.add("code")
         val t = if (hiddenText) "" else clean(text, 200)
-        val d = if (password) "" else clean(desc, 120)
         val h = if (password) "" else clean(hint, 80)
+        val own = if (password) "" else clean(desc, 120)
+        // An item with no words of its own (an icon button, a wrapper) borrows a short label from
+        // the controls it holds, so Dan is never handed a bare, unlabelled "button" to tap blind.
+        val d = if (own.isEmpty() && t.isEmpty() && h.isEmpty() && !hiddenText) clean(fallbackLabel, 120) else own
         val id = viewId?.substringAfter(":id/", viewId)?.take(60) ?: ""
         if (t.isEmpty() && d.isEmpty() && h.isEmpty() && (flags.isEmpty() || flags == listOf("off"))) return null
         return Element(role(className), t, d, h, id, flags)

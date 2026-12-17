@@ -64,8 +64,10 @@ export function registerPhoneTools(ctx: Context, phone: PhoneHands): void {
     name: 'phone_do',
     description: 'One step in the app Dan last looked at on the user\'s phone (phone_look or phone_open, in the last minute): '
       + 'tap an item, type into a box, scroll, or go back. Name the item by its number (#n) from that look; '
+      + 'only an item marked [tap] can be tapped (the node or a parent is clickable); its words say what it does. '
       + 'every step answers with the new screen and new numbers. Only for what the user asked for in that app. '
       + 'Type only words the user gave or that plainly follow from the ask (a place, a search). '
+      + 'To find an item in a long list, type what is wanted into a search or filter box on the screen rather than scrolling to hunt for it. '
       + 'Never a button that books, pays, orders, cancels, sends, signs in or verifies: the phone refuses those '
       + '(for book, order, pay or cancel see phone_confirm_tap). Never type passwords, PINs, codes or card numbers. Free, no card.',
     parameters: {

@@ -66,6 +66,11 @@ test('a password field\'s text never reaches Dan, even if the phone sent it', ()
   assert.match(text, /edittext \[edit, password\]/)
 })
 
+test('the screen guidance tells Dan to use a search box instead of scrolling', () => {
+  const text = describeScreen(rapido)
+  assert.match(text, /search or filter box on the screen instead of scrolling/)
+})
+
 test('a password box\'s label and hint, and a code box\'s text, never reach Dan; the package is shown', () => {
   const text = describeScreen(JSON.stringify({
     app: 'Rapido', pkg: 'com.rapido.passenger',
@@ -216,6 +221,20 @@ test('a step needs a look in the last minute, and the numbers from it', async ()
   r.tick(61_000)
   assert.match((await r.hands.act('tap', { item: 2 })).message, /last minute/)
   assert.equal(r.calls.filter(c => c.tool === 'tap').length, 1)
+})
+
+test('an item that is not marked tappable is refused up front, before the phone', async () => {
+  const r = timed({ look: { ok: true, text: booking() }, tap: { ok: true, text: booking({ did: 'tap' }) } })
+  r.hands.attach(r.link, ['Rapido'])
+  await r.hands.look()
+  // Item 6 is a plain TextView with no [tap] flag.
+  const a = await r.hands.act('tap', { item: 6 })
+  assert.equal(a.ok, false)
+  assert.match(a.message, /marked \[tap\]/)
+  assert.equal(r.calls.filter(c => c.tool === 'tap').length, 0)
+  assert.deepEqual(r.audit.at(-1), { tool: 'tap', ref: 6, ok: false, error: 'NOT_TAPPABLE', refusedBy: 'relay' })
+  // Item 2 is marked [tap] and goes through.
+  assert.equal((await r.hands.act('tap', { item: 2 })).ok, true)
 })
 
 test('a final button is never sent to the phone', async () => {

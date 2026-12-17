@@ -36,7 +36,7 @@ class DanHandsRulesTest {
 
     @Test fun passwordTextNeverLeaves() {
         val e = DanHandsRules.element("android.widget.EditText", "hunter2", null, "Password", "com.x:id/pw",
-            clickable = true, editable = true, checkable = false, checked = false, scrollable = false,
+            tappable = true, editable = true, checkable = false, checked = false, scrollable = false,
             selected = false, enabled = true, password = true)!!
         assertEquals("", e.text)
         assertTrue("password" in e.flags)
@@ -79,6 +79,26 @@ class DanHandsRulesTest {
         val json = DanHandsRules.screenJson("Swiggy", many)
         assertTrue(DanHandsRules.wireBytes(json) <= 56 * 1024)
         assertEquals(DanHandsRules.wireBytes("a\"b\\"), 6)
+    }
+
+    @Test fun tappableMarksTheTapFlagAndAWordlessTapTargetBorrowsALabel() {
+        // Not tappable and no words: nothing to say, nothing to do -> dropped.
+        assertNull(DanHandsRules.element("android.view.View", null, null, null, null,
+            false, false, false, false, false, false, true, false))
+        // A word-less tappable wrapper (an icon button) borrows a short label from inside it.
+        val icon = DanHandsRules.element("android.widget.FrameLayout", null, null, null, "com.x:id/fab",
+            true, false, false, false, false, false, true, false, fallbackLabel = "Confirm ride")!!
+        assertTrue("tap" in icon.flags)
+        assertEquals("Confirm ride", icon.desc)
+        // A node with its own words keeps them; the borrowed label is not used.
+        val named = DanHandsRules.element("android.widget.Button", "Book", null, null, null,
+            true, false, false, false, false, false, true, false, fallbackLabel = "ignored")!!
+        assertEquals("Book", named.text)
+        assertEquals("", named.desc)
+        // A password box never borrows a label from inside it.
+        val pw = DanHandsRules.element("android.widget.EditText", null, null, null, "com.x:id/pw",
+            true, true, false, false, false, false, true, true, fallbackLabel = "secret")!!
+        assertEquals("", pw.desc)
     }
 
     @Test fun emptyElementsAreDroppedAndRolesAreShort() {
