@@ -619,7 +619,7 @@ class DanHands : AccessibilityService() {
             val node = seenNodes[i]
             if (!node.refresh() || !node.isVisibleToUser) return null to "GONE"
             val was = seenElements[i]
-            val now = elementOf(node)
+            val now = elementOf(node, false)
             if (now == null || now.role != was.role || now.text != was.text || now.desc != was.desc) return null to "CHANGED"
             return node to null
         }
@@ -783,7 +783,7 @@ class DanHands : AccessibilityService() {
         if (root.packageName?.toString() != pkg) return "NOT_IN_FRONT"
         val elements = mutableListOf<DanHandsRules.Element>()
         val nodes = mutableListOf<AccessibilityNodeInfo>()
-        walk(root, 0, elements, nodes)
+        walk(root, 0, elements, nodes, false)
         if (elements.isEmpty()) return "NOTHING_ON_SCREEN"
         seenPkg = pkg
         seenAt = System.currentTimeMillis()
@@ -806,7 +806,7 @@ class DanHands : AccessibilityService() {
         if (DanHandsRules.blockReason(pkg, label(ctx, pkg) ?: "", ctx.packageName) != null) return fail("NOT_IN_FOLDER")
         val elements = mutableListOf<DanHandsRules.Element>()
         val nodes = mutableListOf<AccessibilityNodeInfo>()
-        walk(root, 0, elements, nodes)
+        walk(root, 0, elements, nodes, false)
         if (elements.isEmpty()) return fail("NOTHING_ON_SCREEN")
         seenPkg = pkg
         seenAt = System.currentTimeMillis()
