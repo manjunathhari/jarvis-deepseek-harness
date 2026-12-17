@@ -1408,6 +1408,7 @@ export function apply(ctx: Context): void {
     phoneHands = new PhoneHands({
       audit: auditFile(process.env.JARVIS_PHONE_AUDIT ?? join(settings.dshHome, 'jarvis-phone', 'audit.jsonl')),
       report: e => { try { errorBook?.add([{ source: 'relay', device: phoneDevice ?? 'phone', ...e }]) } catch (error) { ctx.logger.warn(`jarvis-relay: error book: ${errorText(error)}`) } },
+      turn: () => turn?.requestId,
     })
     registerPhoneTools(ctx, phoneHands)
     process.stdout.write('jarvis-relay: phone app helper ready (look, tap, type, scroll; final buttons only after a yes on the phone); waiting for the phone to turn it on\n')

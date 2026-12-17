@@ -211,3 +211,21 @@ On the server:
    before Book and tells you the fare; you tap Book.
 5. Phase 3: "book it". Dan says the fare, then your phone shows "Dan wants to tap a final
    button" with the button and the prices; tap **Yes, tap it**. Try **No** too: nothing is tapped.
+
+## Helper off or app missing: one line, then stop (Jeeves J-43, 17 Dec 2026)
+
+Dan used to call `phone_open` again and again when the helper was off, and repeated the same
+Settings steps to the user across several turns. Now (`PhoneHands.stopped`, `offMessage`, `missingApp`):
+
+- The first phone call in a turn that finds the helper off (the relay has no link, or the phone
+  answers `OFF`) answers with one ready line for the user ("The phone helper is off. In the Dan
+  app, open Settings, Dan's apps and switch it on, then tell me when it's on.") and tells Dan to make
+  no more phone calls this turn. Every later phone call in that turn answers "Stopped: ..." at once,
+  without asking the phone, and is audited as `event: stopped`.
+- The same for an app that is not in Dan's apps (`open`/`look` naming it, or the phone's
+  `UNKNOWN_APP`): only calls for an app still missing are stopped; folder apps still work.
+- The stop is checked live: it lifts as soon as the phone turns the helper on or the app joins the
+  folder ("tell me when it's on"), and it never outlives the turn (keyed on the turn's request id).
+- If the user was given the switch-it-on line in the last 15 minutes (`OFF_TOLD_FOR_MS`) and the
+  helper has not been on since, Dan is asked to say only that it is still off, not the steps again.
+- Measure: `phone_open` failures in Dan's activity log, before and after.

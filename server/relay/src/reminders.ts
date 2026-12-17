@@ -447,8 +447,28 @@ function cleanText(value: unknown, what: string, max: number): string | Reminder
   if (typeof value !== 'string') return fail(`Give the ${what}.`)
   const text = cleanLine(value)
   if (text === '') return fail(`The ${what} is empty.`)
-  if (text.length > max) return fail(`The ${what} is too long (${text.length} characters; at most ${max}). Shorten it.`)
+  if (text.length > max) return fail(tooLong(text, what, max))
   return text
+}
+
+/**
+ * Jeeves J-45: an over-long text is refused, never cut silently (the cut-off tail can be the
+ * vital detail), but the refusal gives the limit, how much to cut and a suggested cut that fits,
+ * ending on a whole word, so Dan can send it again at once (or write a tighter one).
+ */
+export function suggestCut(text: string, max: number): string {
+  if (text.length <= max) return text
+  const room = text.slice(0, max)
+  const space = room.lastIndexOf(' ')
+  const cut = (space >= Math.floor(max / 2) ? room.slice(0, space) : room).replace(/[\s,;:.\-–—]+$/u, '')
+  return cut
+}
+
+export function tooLong(text: string, what: string, max: number): string {
+  const over = text.length - max
+  return `Not saved: the ${what} is too long (${text.length} characters; the limit is ${max}, so cut at least ${over}). `
+    + `Keep the time, place, names and any booking number; drop the rest. A cut that fits: "${suggestCut(text, max)}". `
+    + 'Send it again with a shorter text; nothing was saved.'
 }
 
 /** "Tue 8 Dec 19:00" in the zone. */

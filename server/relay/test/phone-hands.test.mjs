@@ -516,3 +516,92 @@ test('SNAPSHOT_CHANGED from the phone is passed on to Dan in words', async () =>
     if (prev === undefined) delete process.env.JARVIS_PHONE_MAP; else process.env.JARVIS_PHONE_MAP = prev
   }
 })
+
+function turnRig(answers = {}) {
+  const r = rig(answers)
+  let turn = 'req-1'
+  let now = 1_000_000
+  const hands = new PhoneHands({ audit: l => r.audit.push(l), report: e => r.reports.push(e), turn: () => turn }, () => now)
+  return { ...r, hands, setTurn: t => { turn = t }, advance: ms => { now += ms } }
+}
+
+test('J-43: helper off stops phone calls for the rest of the turn, with one ready line', async () => {
+  const r = turnRig()
+  const first = await r.hands.open('Rapido')
+  assert.equal(first.ok, false)
+  assert.match(first.message, /helper on the phone is off/)
+  assert.match(first.message, /No more phone calls this turn/)
+  assert.match(first.message, /switch it on, then tell me when it's on/)
+  for (const again of [await r.hands.look(), await r.hands.open('Rapido'), await r.hands.listApps(), await r.hands.act('tap', { item: 1 }), await r.hands.runPlan([{ do: 'back' }]), await r.hands.press(1)]) {
+    assert.equal(again.ok, false)
+    assert.match(again.message, /^Stopped: the app helper on the phone is still off/)
+    assert.match(again.message, /do not call phone tools again until they say it is done/)
+  }
+  assert.equal(r.calls.length, 0)
+  assert.equal(r.audit.filter(l => l.event === 'stop').length, 1)
+  assert.equal(r.audit.filter(l => l.event === 'stopped').length, 6)
+})
+
+test('J-43: the stop lifts when the helper comes on mid-turn, and never outlives the turn', async () => {
+  const r = turnRig()
+  await r.hands.open('Rapido')
+  r.hands.attach(r.link, ['Rapido'])
+  const on = await r.hands.open('Rapido')
+  assert.equal(on.ok, true)
+  // Off again in a new turn soon after: told already, so Dan is asked not to repeat the steps.
+  r.hands.detach('turned off on the phone')
+  r.setTurn('req-2')
+  r.advance(60_000)
+  const next = await r.hands.look()
+  assert.match(next.message, /helper on the phone is off/)
+  // It was switched on in between, so the user gets the line again.
+  assert.match(next.message, /switch it on, then tell me when it's on/)
+  // A third turn two minutes later, still off: no repeat of the steps.
+  r.setTurn('req-3')
+  r.advance(120_000)
+  const third = await r.hands.look()
+  assert.match(third.message, /told how to switch it on 2 min ago, so do not repeat the steps/)
+  assert.doesNotMatch(third.message, /^Stopped/)
+  // After a quiet while the line is given again.
+  r.setTurn('req-4')
+  r.advance(20 * 60_000)
+  assert.match((await r.hands.look()).message, /tell me when it's on/)
+})
+
+test('J-43: an app not in Dan\'s apps is not tried again this turn; other folder apps still work', async () => {
+  const r = turnRig()
+  r.hands.attach(r.link, ['Rapido'])
+  const no = await r.hands.open('Namma Yatri')
+  assert.equal(no.ok, false)
+  assert.match(no.message, /Namma Yatri is not in Dan's apps \(Rapido\)/)
+  assert.match(no.message, /Namma Yatri isn't in Dan's apps yet\. Add it in the Dan app under Settings, Dan's apps, then tell me when it's done\./)
+  const again = await r.hands.open('Namma Yatri')
+  assert.match(again.message, /^Stopped: Namma Yatri is still not in Dan's apps/)
+  assert.equal((await r.hands.open('Rapido')).ok, true)
+  // The user adds it mid-turn: the stop lifts.
+  r.hands.attach(r.link, ['Rapido', 'Namma Yatri'])
+  assert.equal((await r.hands.open('Namma Yatri')).ok, true)
+  // In the next turn a missing app gets the normal answer again, not "Stopped".
+  r.hands.attach(r.link, ['Rapido'])
+  await r.hands.open('Uber')
+  r.setTurn('req-2')
+  assert.doesNotMatch((await r.hands.open('Uber')).message, /^Stopped/)
+})
+
+test('J-43: the phone\'s own OFF and UNKNOWN_APP answers stop the turn too', async () => {
+  const r = turnRig({ open: { ok: false, error: 'UNKNOWN_APP' }, look: { ok: false, error: 'OFF' } })
+  r.hands.attach(r.link, ['Rapido'])
+  assert.match((await r.hands.open('Rapido')).message, /Rapido isn't in Dan's apps yet/)
+  const off = await r.hands.look()
+  assert.match(off.message, /helper on the phone is off/)
+  // The phone said off although the link is up; the next look still asks it (live check).
+  const calls = r.calls.length
+  await r.hands.look()
+  assert.equal(r.calls.length, calls + 1)
+})
+
+test('J-43: without a turn id nothing is stopped (old behaviour)', async () => {
+  const r = rig()
+  await r.hands.open('Rapido')
+  assert.doesNotMatch((await r.hands.open('Rapido')).message, /^Stopped/)
+})

@@ -9,7 +9,7 @@ import { diskCost } from './disk-cost.mjs'
 import {
 
   REMINDER_RULES, ReminderClock, ReminderSettingsStore, ReminderStore, claimDue, dueLine, inQuiet, lateness, markDelivered,
-  nextOccurrence, parseDays, parseWhen, quietEnd, registerReminderTool, runReminder,
+  nextOccurrence, parseDays, parseWhen, quietEnd, registerReminderTool, runReminder, suggestCut,
 } from '../src/reminders.ts'
 // The formats before the date relation tags (13 Dec 2026); the tags are tested in date-relation.test.mjs.
 process.env.JARVIS_DATE_TAGS = '0'
@@ -396,4 +396,24 @@ test('the clock waits 30 s after a device did not show the note, unless a device
   await clock.check(true)
   assert.equal(tries, 3)
   assert.ok(onDisk(s).items[0].fired)
+})
+
+test('J-45: an over-long reminder is refused with the limit, how much to cut and a cut that fits', async () => {
+  const s = fresh()
+  const long = 'Metro to MG Road with Asha, booking ref KX-4471, platform 2, leave by 18:20, take the blue line two stops, '
+    + 'change at Majestic for the green line, carry the card and some change for the parking at the other end please'
+  assert.ok(long.length > 200)
+  const msg = await bad(s, { action: 'add', text: long, when: '19:00' }, /too long/)
+  assert.match(msg, new RegExp(`${long.length} characters; the limit is 200, so cut at least ${long.length - 200}`))
+  assert.match(msg, /nothing was saved/)
+  const cut = suggestCut(long, 200)
+  assert.ok(cut.length <= 200 && cut.length > 150)
+  assert.ok(long.startsWith(cut))
+  assert.ok(!/[\s,]$/.test(cut))
+  assert.ok(msg.includes(`"${cut}"`))
+  // The suggested cut goes through as is, and nothing was saved before.
+  assert.match(await ok(s, { action: 'add', text: cut, when: '19:00' }), /^Reminder 1 set/)
+  // No word break in reach: a plain cut at the limit.
+  assert.equal(suggestCut('x'.repeat(250), 200), 'x'.repeat(200))
+  assert.equal(suggestCut('short', 200), 'short')
 })
