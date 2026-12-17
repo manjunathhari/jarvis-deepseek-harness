@@ -137,6 +137,16 @@ test('takes the oldest older conversations only, in batches, and states the cove
   assert.equal(all.report.coverage.runsToCoverAll, 1)
 })
 
+test('the oldest are read even when the server lists them out of date order', async (t) => {
+  const dir = scratch(t)
+  nightlyState(dir)
+  const { report } = await runBackfillDryRun(fakeHost(dir, seed().reverse()), { now: NOW, sample: 5 })
+  assert.deepEqual(report.entries.map(entry => entry.id), [
+    'drawer_dan_conversations_a', 'drawer_dan_conversations_b', 'drawer_dan_conversations_c',
+    'drawer_dan_conversations_d', 'drawer_dan_conversations_e',
+  ])
+})
+
 test('a from date starts the sample later but still counts every older conversation', async (t) => {
   const dir = scratch(t)
   nightlyState(dir)

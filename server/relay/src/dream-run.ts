@@ -58,6 +58,8 @@ const PAGE = 100
 const READ_BATCH = 200
 const MAX_PER_KNOWLEDGE_ROOM = 300
 const MAX_PROMOTION_DRAWERS = 300
+/** Ids listed (no content) to find the oldest chats in the window. */
+export const MAX_WINDOW_LISTED = 5_000
 /** A conversation that cannot be read this many nights running is passed over. */
 const READ_FAILURE_NIGHTS = 3
 const QUOTES_PER_DIGEST = 5
@@ -292,7 +294,18 @@ export async function runDreamReport(host: DreamHost, options: DreamRunOptions =
   const archiveAt = Date.parse(archiveBefore)
   const inWindow = (entry: ListedDrawer): boolean => Number.isFinite(at(entry.filedAt)) && (at(entry.filedAt) as number) >= sinceMs
   const archiveAge = (entry: ListedDrawer): boolean => Number.isFinite(at(entry.filedAt)) && (at(entry.filedAt) as number) < archiveAt
-  const recent = await listDrawers(host, ROOM_TRANSCRIPT, MAX_PROMOTION_DRAWERS, { since: promotionSince })
+  // MemPalace pages by drawer id, not by filing time, so a capped page is a
+  // scattering across the window, not its oldest part. List the whole window's
+  // ids (metadata only, bounded), sort by filing, then keep the oldest 300: the
+  // cursor can then only ever stop at a chat with nothing unread before it.
+  const windowListing = await listDrawers(host, ROOM_TRANSCRIPT, MAX_WINDOW_LISTED, { since: promotionSince })
+  if (windowListing.more) stop(`window listing cap (${MAX_WINDOW_LISTED} of ${windowListing.total})`)
+  const windowSorted = [...windowListing.entries].sort(byFiling)
+  const recent = {
+    entries: windowSorted.slice(0, MAX_PROMOTION_DRAWERS),
+    more: windowListing.more || windowSorted.length > MAX_PROMOTION_DRAWERS,
+    total: windowListing.total,
+  }
   // Checked again here: a MemPalace that ignores the filter returns the whole
   // room, oldest first. Then the window is unknown, so the report says so and
   // the cursor stays where it is (fail closed, never skip to now).

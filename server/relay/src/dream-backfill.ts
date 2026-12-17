@@ -26,7 +26,7 @@ import {
 import { MAX_EXCHANGE, ROOM_TRANSCRIPT } from './memory-policy.ts'
 import { loadReportState } from './dream-report.ts'
 import {
-  byFiling, listDrawers, listRooms, readDrawers, type DreamHost, type Drawer, type ListedDrawer,
+  MAX_WINDOW_LISTED, byFiling, listDrawers, listRooms, readDrawers, type DreamHost, type Drawer, type ListedDrawer,
 } from './dream-run.ts'
 import { localDate, localParts } from './scheduler.ts'
 
@@ -321,7 +321,11 @@ export async function runBackfillDryRun(host: DreamHost, options: BackfillOption
 
   // The older conversations: oldest first, at most `sample`.
   const filter = { before: new Date(olderThan).toISOString(), ...(fromMs === undefined ? {} : { since: new Date(fromMs).toISOString() }) }
-  const listing = await listDrawers(host, ROOM_TRANSCRIPT, sample, filter)
+  // MemPalace pages by drawer id, not filing time: list every older id (bounded),
+  // sort by filing, then take the oldest `sample`.
+  const fullListing = await listDrawers(host, ROOM_TRANSCRIPT, MAX_WINDOW_LISTED, filter)
+  if (fullListing.more) stop(`listing cap (${MAX_WINDOW_LISTED} of ${fullListing.total}); the oldest among those listed were read`)
+  const listing = { entries: [...fullListing.entries].sort(byFiling).slice(0, sample), total: fullListing.total }
   const inRange = (entry: ListedDrawer): boolean => {
     const t = at(entry.filedAt)
     return Number.isFinite(t) && t < olderThan && (fromMs === undefined || t >= fromMs)
