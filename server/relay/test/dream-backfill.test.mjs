@@ -178,6 +178,7 @@ test('the headline can lose details while the detail record keeps them', async (
   assert.match(text, /## What the one-line headline would lose/)
   assert.match(text, /## Ten biggest losses/)
   assert.match(text, /## Gate/)
+  assert.match(text, /The gate is structural/)
   assert.match(text, /## Detail record/)
   assert.match(text, /Every critical detail is in the record\./)
   assert.match(backfillSummary(report), /^Dry run only, nothing changed\. Read 10 of 115 older conversations/)

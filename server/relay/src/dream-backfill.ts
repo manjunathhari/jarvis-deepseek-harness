@@ -670,6 +670,8 @@ export function backfillMarkdown(report: BackfillReport): string {
   lines.push(`- Critical details (links, files, ids, dates, times, numbers): **${g.critical.kept} of ${g.critical.details} (${g.critical.percent}%)**; ${g.critical.underHalf} conversation${g.critical.underHalf === 1 ? '' : 's'} keep under half their critical details.`)
   lines.push(`- Filtered names: **${g.names.kept} of ${g.names.details} (${g.names.percent}%)**; exact quotes: **${g.quotes.kept} of ${g.quotes.details} (${g.quotes.percent}%)**.`)
   lines.push('- A pass needs 100% of the critical kinds, at least 95% of filtered names and exact quotes, and no conversation under half its critical details.')
+  lines.push('- The gate is structural: it checks that every detail the fixed patterns found is copied into the record. '
+    + 'It cannot see details the patterns miss (a name at the start of a sentence, a number written in words); the raw conversation still holds those.')
   lines.push('')
 
   lines.push('## What the one-line headline would lose')
