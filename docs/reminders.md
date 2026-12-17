@@ -54,3 +54,10 @@ A turn in which Dan used `reminder` is not filed in MemPalace.
 - Unit: `server/relay/test/reminders.test.mjs` (time zones and DST, repeat rules, catch-up, quiet hours, bad input, the file, firing order, to-do alerts, the clock).
 - Gate: `frames::tests::reminder_frames`.
 - End to end (`server/test/fake-pc.mjs`, mock model): two reminders for the same minute (one with a task) and one for tomorrow; list; cancel by number; at the minute the phone gets the note and the notification frame and Dan runs the health check.
+
+## Text over the limit (Jeeves J-45, 17 Dec 2026)
+
+A reminder text (or task) over 200 characters is still refused, never cut silently, but the
+refusal now says how long it is, the limit, how much to cut, and gives a suggested cut that fits
+(ending on a whole word, `suggestCut`), so Dan can send it again at once. Measure: `reminder`
+failures in Dan's activity log, before and after.

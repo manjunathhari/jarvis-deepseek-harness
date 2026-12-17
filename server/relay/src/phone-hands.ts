@@ -24,6 +24,11 @@
  * - What the screen says is the app's text, not the user's words: Dan is told so with every look.
  * - The audit keeps the tool, the app, the item number and the outcome (for typing only its
  *   length), never what was on the screen or what was typed.
+ * - Jeeves J-43: once a phone call in a turn finds the helper off (or the app Dan wants is not in
+ *   Dan's apps), every further phone call in that turn is stopped here with one ready line for the
+ *   user, instead of Dan calling again and again. The stop is live: it lifts the moment the phone
+ *   turns the helper on or the app joins the folder ("tell me when it's on"), and it never
+ *   outlives the turn. Told again within OFF_TOLD_FOR_MS, Dan is asked not to repeat the steps.
  */
 
 /** The phone's side of the link: one helper call, answered by the phone (or a fake in tests). */
@@ -56,6 +61,19 @@ export type PhoneAction = 'tap' | 'type' | 'scroll' | 'back'
 export interface PhoneDeps {
   audit(line: Record<string, unknown>): void
   report(e: { severity: 'info' | 'warn' | 'error'; kind: string; message: string; detail?: string }): void
+  /** The id of Dan's turn now (its request id), so a stop lasts one turn only (J-43). */
+  turn?: () => string | undefined
+}
+
+/** How long after Dan told the user how to switch the helper on he should not tell them again (J-43). */
+export const OFF_TOLD_FOR_MS = 15 * 60_000
+
+/** The one line Dan gives the user when the helper is off (J-43). */
+export const OFF_LINE = 'The phone helper is off. In the Dan app, open Settings, Dan\'s apps and switch it on, then tell me when it\'s on.'
+
+/** The one line Dan gives the user when the app he needs is not in Dan's apps (J-43). */
+export function missingAppLine(app: string): string {
+  return `${app} isn't in Dan's apps yet. Add it in the Dan app under Settings, Dan's apps, then tell me when it's done.`
 }
 
 export interface Answer { ok: boolean; message: string }
@@ -242,6 +260,10 @@ export class PhoneHands {
   /** What Dan was last shown in full (pkg + fingerprint), so an unchanged re-look is collapsed. */
   private shown: { pkg: string; base: string } | undefined
   private readonly now: () => number
+  /** J-43: phone calls stopped for the rest of this turn, and why. */
+  private stop: { turn: string; why: 'off' } | { turn: string; why: 'app'; app: string } | undefined
+  /** When Dan last gave the user the switch-it-on line. */
+  private toldOffAt: number | undefined
 
   private readonly deps: PhoneDeps
   constructor(deps: PhoneDeps, now: () => number = Date.now) { this.deps = deps; this.now = now }
@@ -292,6 +314,7 @@ export class PhoneHands {
   attach(link: PhoneLink, apps: readonly string[]): void {
     this.link = link
     this.folder = apps.map(a => a.trim()).filter(a => a !== '').slice(0, 40)
+    this.toldOffAt = undefined   // switched on: if it goes off again, the user gets the line again
     this.deps.audit({ event: 'on', apps: this.folder })
   }
 
@@ -314,8 +337,76 @@ export class PhoneHands {
     return this.folder.find(a => a.toLowerCase().replace(/\s+/g, ' ') === want)
   }
 
+  /** The helper is off: stop phone calls for the rest of this turn and hand Dan one line (J-43). */
   private offMessage(): Answer {
-    return { ok: false, message: 'The app helper on the phone is off. The user switches it on in the Dan app (Settings, Dan\'s apps) and puts apps in the folder.' }
+    const turn = this.deps.turn?.()
+    const already = this.stop !== undefined && this.stop.turn === turn && this.stop.why === 'off'
+    if (already) return this.stoppedAnswer()
+    if (turn !== undefined) this.stop = { turn, why: 'off' }
+    const now = this.now()
+    const toldAgo = this.toldOffAt === undefined ? undefined : now - this.toldOffAt
+    this.deps.audit({ event: 'stop', why: 'off', ...(turn === undefined ? {} : { turn }) })
+    if (toldAgo !== undefined && toldAgo >= 0 && toldAgo < OFF_TOLD_FOR_MS) {
+      const mins = Math.max(1, Math.round(toldAgo / 60_000))
+      return {
+        ok: false,
+        message: `The app helper on the phone is off (checked live just now). The user was told how to switch it on ${mins} min ago, so do not repeat the steps: `
+          + 'say in one short line that it is still off and that you will carry on when they say it is on. No more phone calls this turn.',
+      }
+    }
+    this.toldOffAt = now
+    return {
+      ok: false,
+      message: 'The app helper on the phone is off (checked live just now). No more phone calls this turn. '
+        + `Tell the user this once, in one line, and wait for them: "${OFF_LINE}"`,
+    }
+  }
+
+  /** The app Dan wants is not in Dan's apps: stop asking for it this turn (J-43). */
+  private missingApp(app: string): Answer {
+    const name = oneLine(app, 60)
+    const turn = this.deps.turn?.()
+    if (turn !== undefined) this.stop = { turn, why: 'app', app: name }
+    this.deps.audit({ event: 'stop', why: 'app', app: name, ...(turn === undefined ? {} : { turn }) })
+    return {
+      ok: false,
+      message: `Not done: ${name} is not in Dan's apps (${this.folder.join(', ') || 'empty'}). No more tries for it this turn. `
+        + `Tell the user this once, in one line, and wait for them: "${missingAppLine(name)}"`,
+    }
+  }
+
+  /** The answer to a phone call made after the stop, in the same turn. */
+  private stoppedAnswer(): Answer {
+    const s = this.stop
+    const line = s === undefined || s.why === 'off' ? OFF_LINE : missingAppLine(s.app)
+    const what = s === undefined || s.why === 'off' ? 'the app helper on the phone is still off (checked live just now)' : `${s.app} is still not in Dan's apps (checked live just now)`
+    this.deps.audit({ event: 'stopped', why: s?.why ?? 'off', ...(s?.why === 'app' ? { app: s.app } : {}) })
+    return {
+      ok: false,
+      message: `Stopped: ${what}. Phone calls stay stopped for the rest of this turn. `
+        + `If you have not yet, tell the user once, in one line: "${line}" Then stop and wait; do not call phone tools again until they say it is done.`,
+    }
+  }
+
+  /**
+   * J-43: is this phone call stopped for the rest of the turn? Checked live: the stop lifts once
+   * the helper is on again or the app is in the folder, and never holds in another turn.
+   * `app` is the app the call names, if any.
+   */
+  private stopped(app?: string): Answer | undefined {
+    const s = this.stop
+    if (s === undefined) return undefined
+    const turn = this.deps.turn?.()
+    if (turn === undefined || s.turn !== turn) { this.stop = undefined; return undefined }
+    if (s.why === 'off') {
+      if (this.link !== undefined) { this.stop = undefined; return undefined }
+      return this.stoppedAnswer()
+    }
+    // A missing app stops only calls for an app that is still not in the folder.
+    if (this.link === undefined) return undefined
+    if (this.inFolder(s.app) !== undefined) { this.stop = undefined; return undefined }
+    if (app === undefined || this.inFolder(app) !== undefined) return undefined
+    return this.stoppedAnswer()
   }
 
   private async run(tool: PhoneTool, app: string | undefined, signal?: AbortSignal, args: PhoneArgs = {}): Promise<{ ok: true; text: string } | { ok: false; message: string }> {
@@ -345,6 +436,8 @@ export class PhoneHands {
     const step = tool === 'tap' || tool === 'type' || tool === 'scroll' || tool === 'back' || tool === 'press' || tool === 'run'
     if (tool !== 'apps' && (answer.ok || !step)) this.remember(answer.ok ? answer.text : undefined)
     if (answer.ok) return { ok: true, text: answer.text ?? '' }
+    if (code === 'OFF') return { ok: false, message: this.offMessage().message }
+    if (code === 'UNKNOWN_APP' && app !== undefined) return { ok: false, message: this.missingApp(app).message }
     const known = PHONE_ERRORS[code]
     if (known === undefined && /did not answer|offline/.test(code)) this.deps.report({ severity: 'warn', kind: 'phone-unreachable', message: `${tool}: ${code.slice(0, 200)}` })
     return { ok: false, message: `Not done: ${known ?? code.slice(0, 300)}.` }
@@ -352,6 +445,8 @@ export class PhoneHands {
 
   /** The apps in Dan's folder, as the phone has them now. */
   async listApps(signal?: AbortSignal): Promise<Answer> {
+    const stop = this.stopped()
+    if (stop !== undefined) return stop
     const r = await this.run('apps', undefined, signal)
     if (!r.ok) return { ok: false, message: r.message }
     let apps: unknown
@@ -370,11 +465,14 @@ export class PhoneHands {
 
   /** Read the screen of the app in front, if it is in the folder (and is `app`, when named). */
   async look(app: string | undefined, signal?: AbortSignal): Promise<Answer> {
+    const named = app !== undefined && app.trim() !== '' ? app : undefined
+    const stop = this.stopped(named)
+    if (stop !== undefined) return stop
     if (this.link === undefined) return this.offMessage()
     let name: string | undefined
-    if (app !== undefined && app.trim() !== '') {
-      name = this.inFolder(app)
-      if (name === undefined) return { ok: false, message: `Not done: ${app.slice(0, 60)} is not in Dan's apps (${this.folder.join(', ') || 'empty'}).` }
+    if (named !== undefined) {
+      name = this.inFolder(named)
+      if (name === undefined) return this.missingApp(named)
     }
     const r = await this.run('look', name, signal)
     return r.ok ? { ok: true, message: this.render(r.text) } : { ok: false, message: r.message }
@@ -382,9 +480,11 @@ export class PhoneHands {
 
   /** Bring a folder app to the front, then read its screen. */
   async open(app: string, signal?: AbortSignal): Promise<Answer> {
+    const stop = this.stopped(app)
+    if (stop !== undefined) return stop
     if (this.link === undefined) return this.offMessage()
     const name = this.inFolder(app)
-    if (name === undefined) return { ok: false, message: `Not done: ${app.slice(0, 60)} is not in Dan's apps (${this.folder.join(', ') || 'empty'}).` }
+    if (name === undefined) return this.missingApp(app)
     const r = await this.run('open', name, signal)
     return r.ok ? { ok: true, message: this.render(r.text) } : { ok: false, message: r.message }
   }
@@ -400,6 +500,8 @@ export class PhoneHands {
    * first list), or go back. Answers with the screen after it.
    */
   async act(action: PhoneAction, opts: { item?: number; text?: string; dir?: string }, signal?: AbortSignal): Promise<Answer> {
+    const stop = this.stopped()
+    if (stop !== undefined) return stop
     if (this.link === undefined) return this.offMessage()
     const args: PhoneArgs = {}
     if (action === 'scroll') {
@@ -443,6 +545,8 @@ export class PhoneHands {
    * their yes, with the button and the prices unchanged. Answers with the screen after it.
    */
   async press(item: number | undefined, note: string | undefined, signal?: AbortSignal): Promise<Answer> {
+    const stop = this.stopped()
+    if (stop !== undefined) return stop
     if (this.link === undefined) return this.offMessage()
     if (item === undefined || !Number.isInteger(item) || item < 1 || item > 300) return { ok: false, message: 'Not done: phone_confirm_tap needs the button\'s number (#n) from the last look.' }
     const args: PhoneArgs = { ref: item }
@@ -468,6 +572,8 @@ export class PhoneHands {
    * the whole screen. Answers with the step log and the screen where the plan ended.
    */
   async runPlan(steps: readonly PlanStep[] | undefined, signal?: AbortSignal): Promise<Answer> {
+    const stop = this.stopped()
+    if (stop !== undefined) return stop
     if (this.link === undefined) return this.offMessage()
     if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_PLAN_STEPS) return this.refuse('run', 'BAD_PLAN', {})
     const clean: PlanStep[] = []
