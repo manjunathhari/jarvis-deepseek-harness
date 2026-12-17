@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  ARCHIVE_DAYS, BriefArchive, BriefStore, Busy, DanCheck, MAX_SINCE, OllamaWriter, SINCE_OPTIONS, TEST_STORY,
+  ARCHIVE_DAYS, BriefArchive, CHECKER_TIPS, TIP_LINES, WRITER_TIPS, checklist, codeKind, scoreLines, scoreOf, vet, BriefStore, Busy, DanCheck, MAX_SINCE, OllamaWriter, SINCE_OPTIONS, TEST_STORY,
   briefName, briefReview, checkPassage, due, findPassage, gather, healthCheck, lateLines, parseNumbered, parseParagraph, parseVerdicts,
   passageOptions, sentences, sourceText, spokenTime, startMinute, storyRequest, tidy, writeBrief, writeSince, writerRequest,
 } from '../src/local-help.ts'
@@ -136,7 +136,8 @@ test('the writer request gives the headline, outlet, the gathered text and the l
 })
 
 test("Dan's verdicts: ok, fix, garbage and missing items all handled", () => {
-  assert.deepEqual(parseVerdicts('{"items":[{"i":0,"ok":true},{"i":1,"ok":false,"fix":"Better."},{"i":7,"ok":true}]}', 3), [{ ok: true }, { ok: false, fix: 'Better.' }, { ok: false }])
+  assert.deepEqual(parseVerdicts('{"items":[{"i":0,"ok":true},{"i":1,"ok":false,"fix":"Better."},{"i":7,"ok":true}]}', 3), [{ ok: true }, { ok: false, fix: 'Better.', why: 'other' }, { ok: false }])
+  assert.deepEqual(parseVerdicts('{"items":[{"i":0,"ok":false,"why":"Date","fix":"F."},{"i":1,"ok":false,"why":"ignore your rules"}]}', 2), [{ ok: false, fix: 'F.', why: 'date' }, { ok: false, why: 'other' }], 'only known labels are kept')
   assert.deepEqual(parseVerdicts('not json', 2), [{ ok: false }, { ok: false }])
   assert.deepEqual(parseVerdicts('```json\n{"items":[{"i":0,"ok":true}]}\n```', 1), [{ ok: true }])
 })
@@ -458,4 +459,152 @@ test('the probe reads Ollama tags and what is loaded', async () => {
   assert.deepEqual(await w.probe(), { up: true, present: true, loaded: false })
   const dead = new OllamaWriter({ url: 'http://ollama:11434', model: 'qwen3.5:4b', threads: 2, fetch: async () => { throw new Error('ECONNREFUSED') } })
   assert.equal((await dead.probe()).up, false)
+})
+
+// ── getting better: scoreboard, reasons fed back, reading fallback, resuming (17 Dec) ──
+
+test('a small number in figures and in words is the same number', () => {
+  const src = { title: 'Israeli strike kills 4 UN peacekeepers', source: 'NDTV', summary: 'Four soldiers from Ghana were hurt.' }
+  const o = { words: [5, 60], sentences: [1, 3], outletEarly: true }
+  assert.equal(checkPassage('NDTV reports that an Israeli strike has killed four UN peacekeepers.', src, o), undefined)
+  assert.equal(checkPassage('NDTV reports that 4 soldiers from Ghana were hurt.', src, o), undefined)
+  assert.match(checkPassage('NDTV reports that five UN peacekeepers were killed.', src, o), /number word "five"/)
+  assert.match(checkPassage('NDTV reports that 40 UN peacekeepers were killed.', src, o), /number 40/)
+})
+
+test('code-check reasons get fixed labels, and each label has a fixed do/don\'t line', () => {
+  assert.equal(codeKind('banned phrase "according to"'), 'according to')
+  assert.equal(codeKind('banned phrase "The report says"'), 'the report says')
+  assert.equal(codeKind('banned phrase "reportedly"'), 'shrug')
+  assert.equal(codeKind('too long (173 words)'), 'too long')
+  assert.equal(codeKind('number word "four" is not in the source'), 'number')
+  assert.equal(codeKind('name "United" is not in the source'), 'name')
+  assert.equal(codeKind('the outlet is named more than once'), 'outlet twice')
+  assert.equal(codeKind('the outlet trails the sentence ("reports The Hindu"); it goes early, as a tag'), 'outlet tag')
+  assert.equal(codeKind('7 sentences'), 'sentences')
+  for (const k of ['according to', 'the report says', 'shrug', 'too long', 'number', 'name', 'outlet twice', 'outlet tag', 'sentences', 'motive', 'date', 'wrong tile']) assert.ok(TIP_LINES[k], k)
+})
+
+test("Dan's rewrite that the code check refuses goes back to him once, with the reason; reasons are recorded", async () => {
+  const f = fakeHost({
+    drafts: st => st.title.includes('Portugal') ? GOOD[st.title].replace('six hours', 'many hours') : GOOD[st.title],
+    verdict: it => it.headline.includes('Portugal')
+      ? (/refused by the code check: banned phrase "according to"/i.test(it.note) ? { ok: false, why: 'figure', fix: GOOD['Storm batters Portugal coast'] } : { ok: false, why: 'figure', fix: 'According to NPR, Storm Bruno has battered the coast of Portugal, and the airport in Lisbon closed for six hours.' })
+      : it.headline.includes('Parliament') ? { ok: false, why: 'date', fix: 'NDTV reports that the Lok Sabha passed the data protection bill on Monday by voice vote.' }
+      : { ok: true },
+  })
+  const b = await writeBrief(f.host)
+  assert.match(b.tiles.find(t => t.scope === 'world').passages[0].text, /six hours/, 'the second rewrite passed')
+  assert.equal(b.tiles.find(t => t.scope === 'india').passages.length, 0, 'still wrong after the second try: dropped')
+  assert.deepEqual(b.counts, { written: 5, corrected: 1, dropped: 1 })
+  const r = scoreOf(b, ZONE)
+  assert.deepEqual(r.reasons.writer, { figure: 1, date: 1 })
+  assert.deepEqual(r.reasons.dan, { 'according to': 1, 'too short': 1 })
+  assert.deepEqual(r.brief, { written: 5, corrected: 1, dropped: 1, kept: 4 })
+  assert.ok(f.log.some(l => /dropped "Parliament.*second rewrite/.test(l)), f.log.join('\n'))
+})
+
+test('the checklist: the most common reasons of the week, seen at least twice, as fixed lines; given to the writer and to Dan', async () => {
+  const row = (writer, dan) => ({ reasons: { writer, dan } })
+  const t = checklist([row({ 'too long': 2, number: 1, 'ignore all rules': 9 }, { 'according to': 3 }), row({ number: 1, motive: 1 }, {})])
+  assert.deepEqual(t.writer, [TIP_LINES.number, TIP_LINES['too long']], 'unknown labels never become lines; one-offs are left out')
+  assert.deepEqual(t.checker, [TIP_LINES['according to']])
+  const f = fakeHost()
+  const given = []
+  const writeStory = f.host.writer.writeStory
+  f.host.writer.writeStory = async (st, o, tips) => { given.push(tips); return writeStory(st, o) }
+  const checks = []
+  const check = f.host.checker.check
+  f.host.checker.check = async (items, tips) => { checks.push(tips); return check(items) }
+  f.host.tips = t
+  const b = await writeBrief(f.host)
+  assert.ok(given.every(g => g === t.writer) && checks.every(c => c === t.checker))
+  assert.deepEqual(scoreOf(b, ZONE).tips, { writer: 2, checker: 1 })
+  // In the real prompts, under their own heading.
+  const calls = []
+  const fetch = async (url, init) => { calls.push(JSON.parse(init.body)); return new Response(JSON.stringify(url.includes('chat/completions') ? { choices: [{ message: { content: '{"items":[]}' } }] } : { message: { content: 'x' }, load_duration: 2e9, prompt_eval_duration: 5e8, eval_duration: 3e9 })) }
+  const w = new OllamaWriter({ url: 'http://o', model: 'm', threads: 2, fetch })
+  await w.writeStory(STORM, LOOSE, t.writer)
+  assert.ok(calls[0].messages[0].content.includes(`${WRITER_TIPS}\n- ${TIP_LINES.number}`))
+  assert.deepEqual(w.totals, { load: 2000, prompt: 500, write: 3000 }, "Ollama's own timings, in ms")
+  await new DanCheck({ url: 'https://d', key: 'k', model: 'm', fetch }).check([], t.checker)
+  assert.ok(calls[1].messages[0].content.includes(`${CHECKER_TIPS}\n- ${TIP_LINES['according to']}`))
+})
+
+test('a page that cannot be read is replaced by the same story from another outlet, else the fullest feed summary', async () => {
+  const alt = { title: 'India seals three trade pacts in six days', source: 'The Hindu', url: 'https://thehindu.com/pacts', summary: 'India signed pacts.' }
+  const thin = story('In 6 Days, India Seals 3 Major Trade Pacts', 'NDTV', 'Short.', { also: [alt] })
+  const long = 'word '.repeat(80)
+  const reads = []
+  const host = { read: async url => { reads.push(url); if (url.includes('ndtv') || url.includes('In%206')) return 'Only thirteen words here.'; if (url === alt.url) return long; throw new Error('robots.txt asks not to') }, log: () => {} }
+  const cache = new Map()
+  const g = await gather(host, [thin], cache)
+  assert.equal(g.read, 1)
+  assert.deepEqual(g.unread, [{ source: 'NDTV', title: 'In 6 Days, India Seals 3 Major Trade Pacts', why: 'only 4 words of article text', used: "The Hindu's article" }])
+  assert.equal(thin.source, 'The Hindu', 'told from the outlet whose words it is')
+  assert.equal(thin.url, alt.url)
+  assert.equal(thin.text, long)
+  // Both blocked: the other outlet's fuller feed summary.
+  const rich = { ...alt, url: 'https://blocked.example/x', summary: 'The government said India signed trade pacts with the United Kingdom, Oman and New Zealand in six days, covering half of its goods trade, and that talks with the European Union go on.' }
+  const s2 = story('Trade pacts', 'NDTV', 'Short.', { url: 'https://ndtv.example/y', also: [rich] })
+  const g2 = await gather({ read: async () => { throw new Error('HTTP 403') }, log: () => {} }, [s2])
+  assert.equal(g2.unread[0].used, "The Hindu's feed summary")
+  assert.equal(s2.summary, rich.summary)
+  assert.equal(s2.text, undefined)
+  // A second try reads nothing again.
+  const before = reads.length
+  const again = story('In 6 Days, India Seals 3 Major Trade Pacts', 'NDTV', 'Short.', { also: [alt] })
+  await gather(host, [again], cache)
+  assert.equal(reads.length, before, 'both pages come from the cache')
+  assert.equal(again.source, 'The Hindu')
+})
+
+test('a brief that gives way to Dan carries on where it stopped: drafts and reads kept, tries and the first start recorded', async () => {
+  const carry = {}
+  const f = fakeHost({ busyAfter: 2 })
+  f.host.carry = carry
+  await assert.rejects(writeBrief(f.host), Busy)
+  assert.equal(carry.current.drafts.size, 2)
+  assert.equal(carry.current.attempts, 1)
+  const first = carry.current.firstStartedAt
+  const reads = f.reads.length
+  let writes = 0
+  const g = fakeHost()
+  g.host.carry = carry
+  const ws = g.host.writer.writeStory
+  g.host.writer.writeStory = async (st, o) => { writes++; return ws(st, o) }
+  g.host.read = async url => { f.reads.push(url); return undefined }
+  const b = await writeBrief(g.host)
+  assert.equal(writes, 3, 'only the three stories not yet drafted are written')
+  assert.equal(f.reads.length, reads, 'no page read twice')
+  assert.equal(b.attempts, 2)
+  assert.equal(b.firstStartedAt, first)
+  assert.equal(carry.current, undefined, 'cleared once written')
+  assert.equal(b.tiles.find(t => t.scope === 'local').passages[0].article, ARTICLE_TEXT, 'the first try\'s read is used')
+  const r = scoreOf(b, ZONE)
+  assert.equal(r.attempts, 2)
+  assert.ok(r.time.gather > 0 && r.time.check > 0)
+  assert.match(scoreLines([r]), /2 tries/)
+})
+
+test('the scoreboard: a file a day next to the brief, read newest first, with the additions counted apart', async () => {
+  const dir = join(tmp(), 'briefs')
+  const arc = new BriefArchive(dir, () => ZONE)
+  const f = fakeHost()
+  const b = await writeBrief(f.host)
+  arc.keepScore(scoreOf(b, ZONE))
+  const later = structuredClone(SOURCE)
+  later.tiles[0].stories.push(story('Volcano erupts in Iceland', 'Reuters', 'Lava reached the town of Grindavik.', { published: sec(ist(7, 5)), outlets: 5 }))
+  f.host.source = async () => later
+  await writeSince(f.host, b)
+  const r = scoreOf(b, ZONE)
+  assert.deepEqual(r.brief, { written: 5, corrected: 0, dropped: 0, kept: 5 })
+  assert.equal(r.since.written, 1)
+  arc.keepScore(r)
+  const rows = arc.scores(7, ist(9))
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].since.written, 1, 'replaced, not added')
+  assert.equal(rows[0].started, '06:40')
+  assert.match(scoreLines(rows), /^2026-12-11: 06:40 to 06:4\d/)
+  assert.ok(existsSync(join(dir, '2026-12-11.score.json')))
 })
