@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  BACKFILL_BATCH, backfillDir, backfillSummary, detailKept, digestLine, extractDetails, parseExchange, runBackfillDryRun,
+  BACKFILL_BATCH, backfillDir, backfillSummary, detailKept, detailRecord, digestLine, extractDetails, parseExchange, runBackfillDryRun,
 } from '../src/dream-backfill.ts'
 import { latestReport } from '../src/dream-report.ts'
 
@@ -137,6 +137,16 @@ test('takes the oldest older conversations only, in batches, and states the cove
   assert.equal(all.report.coverage.runsToCoverAll, 1)
 })
 
+test('the oldest are read even when the server lists them out of date order', async (t) => {
+  const dir = scratch(t)
+  nightlyState(dir)
+  const { report } = await runBackfillDryRun(fakeHost(dir, seed().reverse()), { now: NOW, sample: 5 })
+  assert.deepEqual(report.entries.map(entry => entry.id), [
+    'drawer_dan_conversations_a', 'drawer_dan_conversations_b', 'drawer_dan_conversations_c',
+    'drawer_dan_conversations_d', 'drawer_dan_conversations_e',
+  ])
+})
+
 test('a from date starts the sample later but still counts every older conversation', async (t) => {
   const dir = scratch(t)
   nightlyState(dir)
@@ -145,23 +155,34 @@ test('a from date starts the sample later but still counts every older conversat
   assert.equal(report.coverage.read, 110)
 })
 
-test('the loss report names what the digest drops, and the raw stays the source', async (t) => {
+test('the headline can lose details while the detail record keeps them', async (t) => {
   const dir = scratch(t)
   nightlyState(dir)
   const { report, markdown } = await runBackfillDryRun(fakeHost(dir, seed()), { now: NOW, sample: 10 })
   const first = report.entries[0]
   assert.ok(first.details >= 6)
-  assert.ok(first.kept < first.details)
-  const lost = first.lost.map(d => d.text)
-  assert.ok(lost.includes('https://example.com/x') && lost.includes('₹450'), lost.join(', '))
-  assert.equal(first.lost.some(d => d.text === 'PR 93'), false)
-  assert.ok(report.fidelity.keptPercent > 0 && report.fidelity.keptPercent < 100)
-  assert.equal(report.fidelity.details, report.fidelity.kept + report.fidelity.lost)
+  assert.equal(first.kept, first.details)
+  assert.deepEqual(first.lost, [])
+  assert.ok(first.headlineKept < first.details)
+  const headlineLost = first.headlineLost.map(d => d.text)
+  assert.ok(headlineLost.includes('https://example.com/x') && headlineLost.includes('₹450'), headlineLost.join(', '))
+  assert.equal(first.headlineLost.some(d => d.text === 'PR 93'), false)
+  assert.equal(first.detailRecord.includes('https://example.com/x'), true)
+  assert.equal(first.detailRecord.includes('₹450'), true)
+  assert.equal(report.fidelity.record.keptPercent, 100)
+  assert.ok(report.fidelity.headline.keptPercent > 0 && report.fidelity.headline.keptPercent < 100)
+  assert.equal(report.fidelity.record.details, report.fidelity.record.kept + report.fidelity.record.lost)
+  assert.equal(report.gate.passed, true)
+  assert.equal(report.gate.critical.percent, 100)
   const text = readFileSync(markdown, 'utf8')
-  assert.match(text, /## What the digests would lose/)
-  assert.match(text, /## Biggest losses/)
-  assert.match(text, /A missed detail stays in the raw conversation/)
+  assert.match(text, /## What the one-line headline would lose/)
+  assert.match(text, /## Ten biggest losses/)
+  assert.match(text, /## Gate/)
+  assert.match(text, /The gate is structural/)
+  assert.match(text, /## Detail record/)
+  assert.match(text, /Every critical detail is in the record\./)
   assert.match(backfillSummary(report), /^Dry run only, nothing changed\. Read 10 of 115 older conversations/)
+  assert.match(backfillSummary(report), /Gate PASSED/)
 })
 
 test('promotions follow the nightly rules: typed only, not saved, not reported before', async (t) => {
@@ -210,4 +231,42 @@ test('parts of an exchange, the digest line and detail matching', () => {
   assert.equal(kinds['45%'], 'number')
   assert.equal(extractDetails('Remember the walk.', 'user').some(d => d.kind === 'name'), false)
   assert.equal(detailKept({ kind: 'id', text: 'PR 93', from: 'user' }, 'merge pr 93 now'), true)
+})
+
+test('generic capitalised words are not names, and names keep their context', () => {
+  const details = extractDetails('Open Chrome on the PC and check the Goal for Chinese text; SKIPPED, FAILED and PDFs are not names; Admin Queue and GitHub are.', 'user')
+  const names = details.filter(d => d.kind === 'name').map(d => d.text)
+  for (const generic of ['PC', 'Goal', 'Chrome', 'Chinese', 'SKIPPED', 'FAILED', 'PDFs']) assert.equal(names.includes(generic), false, names.join(', '))
+  assert.equal(names.includes('Admin Queue'), true)
+  assert.equal(names.includes('GitHub'), true)
+  for (const name of details.filter(d => d.kind === 'name')) {
+    assert.ok(name.context.includes(name.text))
+  }
+})
+
+test('every detail has a verbatim context, and the detail record is separate from the headline', () => {
+  const parsed = parseExchange(exchange(Date.parse('2026-12-05T04:30:00Z'), 'typed',
+    'Open docs/plan.md and keep PR 93 from https://example.com/x; pay ₹450 at 6:30 pm.', 'Opened it.'))
+  assert.equal(parsed.via, 'typed')
+  const details = extractDetails(parsed.user, 'user')
+  for (const detail of details) assert.ok(detail.context.includes(detail.text), `${detail.text} not in ${detail.context}`)
+  const record = detailRecord(details, parsed.via)
+  assert.match(record, /\[user\] link: https:\/\/example\.com\/x/)
+  assert.match(record, /\[user\] file: docs\/plan\.md/)
+  assert.match(record, /\[user\] number: ₹450/)
+  assert.match(record, /\[user\] id: PR 93/)
+  assert.match(record, /— /)
+  assert.equal(record.includes('Details (verbatim; typed):'), true)
+})
+
+test('spoken details are marked unconfirmed, never promoted', async (t) => {
+  const dir = scratch(t)
+  nightlyState(dir)
+  const { report } = await runBackfillDryRun(fakeHost(dir, seed()), { now: NOW, sample: 10 })
+  const spoken = report.entries.filter(entry => entry.via === 'said' && entry.details > 0)
+  assert.ok(spoken.length > 0)
+  for (const entry of spoken) {
+    assert.equal(entry.promote.length, 0)
+    assert.equal(entry.detailRecord.includes('(unconfirmed)'), true)
+  }
 })

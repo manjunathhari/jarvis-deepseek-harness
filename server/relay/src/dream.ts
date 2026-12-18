@@ -85,8 +85,9 @@ export function registerDream(ctx: Context, host: DreamHost): DreamHandle {
   let backfillRunning = false
   ctx.tools.register(defineTool({
     name: 'dream_backfill_preview',
-    description: 'Dry run over the older conversations the nightly dream never reads: one-line digests, promotion suggestions and a loss report '
-      + '(what the digests would not keep). Reads only; changes no memory and does not move the nightly window. '
+    description: 'Dry run over the older conversations the nightly dream never reads: one-line headlines, detail records, promotion suggestions '
+      + 'and a gate/loss report (what the one-line headline would not keep, and whether the detail record meets the gate). '
+      + 'Reads only; changes no memory and does not move the nightly window. '
       + 'Only when the user asks for the back-fill dry run or loss report.',
     parameters: {
       count: { type: 'integer', description: `How many of the oldest unread conversations to read, 1 to ${BACKFILL_MAX_SAMPLE} (default ${BACKFILL_DEFAULT_SAMPLE}).` },

@@ -267,7 +267,7 @@ export function reportMarkdown(report: DreamReport): string {
     + `${report.totals.knowledgeRead} of ${report.totals.knowledge} in folders (all folders), `
     + `${report.totals.conversationsRead} of ${report.totals.conversationsInWindow} conversations in the window `
     + `(filed since ${localStamp(report.window.conversationsSince, report.timeZone)}). `
-    + `${older} older conversation${older === 1 ? ' was' : 's were'} not read.`,
+    + `${older} older conversation${older === 1 ? ' is' : 's are'} outside the window; recall still searches ${older === 1 ? 'it' : 'them'} in full, and nothing in them is lost.`,
   )
   if (report.bound !== null) {
     lines.push('')

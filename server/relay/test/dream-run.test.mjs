@@ -283,6 +283,21 @@ test('a window over the listing cap moves the cursor only to the last chat read'
   assert.equal(next.totals.conversationsRead, 10)
 })
 
+test('a capped window reads its oldest chats even when the server lists them out of date order', async (t) => {
+  // MemPalace pages by drawer id, which is not filing order. Listed newest
+  // first here: a capped page would hold the newest 300 and skip the oldest 10.
+  const dir = scratch(t)
+  const first = NOW - 20 * 3_600_000
+  const host = fakeHost(dir, chats(310, first, 60_000, 'said', index => `Spoken line ${index}.`).reverse())
+  const report = (await runDreamReport(host, { now: NOW, timeZone: 'Asia/Kolkata' })).report
+  assert.equal(report.totals.conversationsRead, 300)
+  const state = loadReportState(join(dir, 'report-state.json'))
+  assert.equal(state.promotionSince, new Date(first + 299 * 60_000).toISOString())
+  const next = (await runDreamReport(host, { now: NOW + DAY, timeZone: 'Asia/Kolkata' })).report
+  assert.equal(next.totals.conversationsRead, 10)
+  assert.equal(next.window.conversationsSince, new Date(first + 299 * 60_000).toISOString())
+})
+
 test('the 50-promotion cap leaves the unread chats for the next night', async (t) => {
   const dir = scratch(t)
   const first = NOW - 20 * 3_600_000
