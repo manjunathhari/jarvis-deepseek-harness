@@ -111,6 +111,7 @@ services:
       JARVIS_QUALITY_LOOP: ${JARVIS_QUALITY_LOOP:-1}
       # Dan's and the helpers' working rules (docs/how-to-work.md): ids that are on, 0 none, 1 all.
       JARVIS_HOWTOWORK: ${JARVIS_HOWTOWORK:-R1,R3,R13}
+      JARVIS_ROOM_QUIET: ${JARVIS_ROOM_QUIET:-1}
       # Pre-speech cap (docs/tool-rounds.md): Dan speaks after this many silent tool rounds; 0 = off.
       JARVIS_SPEAK_AFTER_ROUNDS: ${JARVIS_SPEAK_AFTER_ROUNDS:-0}
       # Holding line in long silent tool chains (docs/hold-line.md); 0 turns it off.
