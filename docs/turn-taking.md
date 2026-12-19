@@ -107,3 +107,29 @@ they need Manj's yes and a voice restart.
   than its own turn is the old stale count and is left out). The
   day's counts are kept in memory only; after a relay restart the line says since when.
 - Sightglass capability `voice.turns` ("turn detection"), evidenced by the `voice_turns` tool.
+
+## Room quiet: Dan stops answering room noise (19 Dec 2026)
+
+Jeeves's brief of 19 Dec (R-12, with J-49 folded in): on 18 Dec about 45 of 60 voice turns were
+stray room talk, each answered with "I can't make that out". At one of them Dan said he would
+stay quiet, then answered 35 more. A prompt rule only adds another promise, so the relay keeps
+the state, like listing mode (`server/relay/src/room-quiet.ts`).
+
+- Dan still judges every spoken turn. When one was plainly not for him (a fragment he can't make
+  sense of, room talk, the television) he opens his reply with `[room]`. The relay takes the tag
+  off before anything is shown or spoken. When unsure, he answers without the tag.
+- Two tagged spoken replies in a row (per device) turn room quiet on. The relay adds one line to
+  that reply: "That all sounds like the room rather than me, so I'll keep quiet until you say my
+  name. Say "go to sleep" if you'd like the microphone off."
+- While quiet, a spoken turn gets no model call and nothing is spoken: the chat shows 🤫 on the
+  device. The words are not kept on the server (no chat line, no turn log); the activity log
+  counts `room-quiet` events with no text.
+- Quiet ends, and the turn is answered as usual, on: anything typed, "Dan" in what was said,
+  sleep/wake/stop-listening words, a card waiting for an answer, listing mode, the device going
+  to sleep, or 10 minutes with nothing heard. Any untagged spoken reply or typed turn resets the
+  count.
+- Settings (relay environment): `JARVIS_ROOM_QUIET=0` turns it off (Dan's tag rule goes too);
+  `JARVIS_ROOM_QUIET_AFTER` (2-10, default 2); `JARVIS_ROOM_QUIET_IDLE_MS` (1 min to 6 h, default
+  10 min).
+- Trade-off: while quiet, a real request without Dan's name is not answered (the device shows 🤫).
+  Measure: `room-quiet` events and corrections in Dan's activity log, before and after.

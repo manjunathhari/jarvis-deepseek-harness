@@ -131,6 +131,7 @@ import { registerTraySearchTool } from './tray-search-tool.js'
 import { namerFromEnv } from './tray-namer.js'
 import { contextBudget, handoverNote, isContextOverflow, overBudget, HANDOVER_LINES } from './context-budget.js'
 import { LIST_OPEN_LINE, Listing, NOTED_MARK, VOICE_TURN_RULES, finishNow, readBackRequest } from './listing.js'
+import { MarkStripper, QUIET_MARK, QUIET_OFFER_LINE, ROOM_RULE, RoomQuiet, roomQuietSettings } from './room-quiet.js'
 import { railFrame, railOpen, type RailOpenPanel } from './rail.js'
 import { PcHands, auditFile, type PcLink } from './pc-control.js'
 import { PhoneHands, type PhoneLink } from './phone-hands.js'
@@ -218,6 +219,8 @@ interface ActiveTurn {
   firstText: number | null
   /** Dan has said words in this request (not just blanks): a tool round after this is not silent. */
   heard?: boolean
+  /** Takes Dan's [room] tag off the start of a user turn's reply (room-quiet.ts). */
+  room?: MarkStripper
   /** When the model was first asked, its first token, and the step that began the first word (server clock). */
   legs: { firstStart?: number; firstChunk?: number; stepStart?: number; textStart?: number; steps: number; frames: FrameGate; hold?: HoldState }
   /** Dan's reply as streamed, for filing in long-term memory after the turn. */
@@ -352,6 +355,10 @@ export function apply(ctx: Context): void {
   /** A stop pressed (or sent by an older app just before a new message) while a card waits. */
   const cancelGrace = new Map<string, NodeJS.Timeout>()
   const listing = new Listing()   // listing mode (listing.ts), per device
+  // Room quiet (room-quiet.ts, docs/turn-taking.md): after Dan has judged spoken turns not for
+  // him, the next ones get no model call until he is called by name, typed to, or the device sleeps.
+  const roomQuietCfg = roomQuietSettings(process.env)
+  const roomQuiet = new RoomQuiet(roomQuietCfg.after, roomQuietCfg.idleMs)
   async function drainHeld(): Promise<void> {
     if (draining) return
     draining = true
@@ -2766,7 +2773,7 @@ export function apply(ctx: Context): void {
     agentCtx.systemPrompt.section({
       name: 'deployment:voice-turns',
       order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 1,
-      text: VOICE_TURN_RULES,
+      text: roomQuietCfg.on ? `${VOICE_TURN_RULES} ${ROOM_RULE}` : VOICE_TURN_RULES,
       interpolate: false,
     })
     // How to work (how-to-work.ts, docs/how-to-work.md): the working rules, before the role
@@ -3098,9 +3105,12 @@ export function apply(ctx: Context): void {
     if (frame.type === 'chunk' && isToolCallStart(frame.chunk)) frames.toolCall(frame.attemptId, turn.heard === true)
     if (frame.type === 'chunk' && frame.chunk.type === 'text-delta' && frame.chunk.text.trim() !== '') turn.heard = true
     if (frame.type !== 'chunk' || frame.chunk.type !== 'text-delta' || frame.chunk.text === '') return
+    // Dan's [room] tag (room-quiet.ts) is never shown or spoken: held until the reply's start is known.
+    const delta = turn.room === undefined ? frame.chunk.text : turn.room.push(frame.chunk.text)
+    if (delta === '') return
     if (turn.firstText === null) { turn.firstText = at; turn.legs.textStart = turn.legs.stepStart }
-    if (turn.reply.length < 20_000) turn.reply += frame.chunk.text
-    sendTo(turn.client, { v: 1, type: 'text', requestId: turn.requestId, delta: frame.chunk.text })
+    if (turn.reply.length < 20_000) turn.reply += delta
+    sendTo(turn.client, { v: 1, type: 'text', requestId: turn.requestId, delta })
   }, { global: true })
 
   // Dan's holding line (hold-line.ts): a spoken request that has run a chain of tools in silence
@@ -3731,7 +3741,7 @@ export function apply(ctx: Context): void {
     if (skipCancelled(client, requestId, text, context, origin)) return
     starting.delete(requestId)
     if (box.settled !== undefined) turnDone = box.settled
-    turn = { requestId, origin, client, via, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }), ...(size === undefined ? {} : { ctxTokens: size }) }
+    turn = { requestId, origin, client, via, received: Date.now(), firstText: null, legs: { steps: 0, frames: new FrameGate() }, reply: '', endReason: undefined, endError: undefined, lastActivity: Date.now(), ...(origin === 'user' ? { words: text, room: new MarkStripper() } : {}), ...(context.rerunOf === undefined ? {} : { rerunOf: context.rerunOf }), ...(size === undefined ? {} : { ctxTokens: size }) }
     const active = turn
     box.turn = active
     box.free?.()
@@ -3795,6 +3805,22 @@ export function apply(ctx: Context): void {
     // A reply whose card was kept for later was stopped on purpose: it ended normally.
     const status = active.parked === true && ended === 'cancelled' ? 'completed' : ended
     settlePending(active, status)
+    // Room quiet (room-quiet.ts): text still held for the tag goes out; a second tagged spoken
+    // reply in a row turns quiet on, and Dan offers sleep once, in this reply.
+    if (active.room !== undefined) {
+      const rest = active.room.flush()
+      if (rest !== '') {
+        if (active.reply.length < 20_000) active.reply += rest
+        sendTo(active.client, { v: 1, type: 'text', requestId: active.requestId, delta: rest })
+      }
+      if (roomQuietCfg.on && status === 'completed' && roomQuiet.afterReply(active.client.device, (active.via ?? via) === 'voice' ? 'voice' : 'text', active.room.marked, Date.now()) === 'entered') {
+        const line = `${active.reply.trim() === '' ? '' : ' '}${QUIET_OFFER_LINE}`
+        active.reply += line
+        sendTo(active.client, { v: 1, type: 'text', requestId: active.requestId, delta: line })
+        ctx.logger.info(`jarvis-relay: room quiet on for ${active.client.device} (${roomQuietCfg.after} spoken turns in a row were not for Dan)`)
+        activity.record({ kind: 'room-quiet', device: active.client.device, event: 'on' })
+      }
+    }
     const now = Date.now()
     // active.client, not client: the device may have come back on a new link mid-reply.
     sendTo(active.client, {
@@ -4031,6 +4057,25 @@ export function apply(ctx: Context): void {
               chatText = frame.text
               void start()
               return
+            }
+          }
+          // Room quiet (room-quiet.ts): Dan has judged the last spoken turns not for him. Room talk
+          // gets no model call and nothing spoken, and its words are not kept; his name, typing,
+          // sleep or wake words, a card waiting or a list being taken bring him back.
+          if (roomQuietCfg.on && files === undefined && turn === undefined && !userWaiting) {
+            const heard = roomQuiet.check(client.device, frame.text, frame.via === 'voice' ? 'voice' : 'text', Date.now(),
+              { cardWaiting: approval !== undefined || parked.length > 0, listing: listing.active(client.device) })
+            if (heard.kind === 'drop') {
+              send({ v: 1, type: 'turn.start', requestId })
+              send({ v: 1, type: 'text', requestId, delta: QUIET_MARK })
+              send({ v: 1, type: 'turn.end', requestId, status: 'completed', timings: { received: Date.now(), firstText: 0, total: 0 } })
+              if (heard.dropped === 1 || heard.dropped % 10 === 0) ctx.logger.info(`jarvis-relay: room quiet on ${client.device}: ${heard.dropped} spoken turn(s) left unanswered`)
+              activity.record({ kind: 'room-quiet', device: client.device, event: 'dropped', dropped: heard.dropped })
+              return
+            }
+            if (heard.kind === 'woken') {
+              ctx.logger.info(`jarvis-relay: room quiet off for ${client.device} (${heard.why})`)
+              activity.record({ kind: 'room-quiet', device: client.device, event: 'off', why: heard.why })
             }
           }
           // Cards waiting (docs/approval-cards.md): what is said never cancels one. A yes or a no
@@ -4378,6 +4423,14 @@ export function apply(ctx: Context): void {
           // An answer to voice_listen goes to its waiter (only from the device asked); every report is kept for health.
           const { v: _v, type: _t, ...report } = frame
           const waiter = report.requestId === undefined ? undefined : listenWaiters.get(report.requestId)
+          // Gone to sleep: room quiet has done its job; awake again, Dan starts fresh.
+          if (report.asleep === true) {
+            const was = roomQuiet.end(client.device)
+            if (was.wasQuiet) {
+              ctx.logger.info(`jarvis-relay: room quiet off for ${client.device} (asleep)`)
+              activity.record({ kind: 'room-quiet', device: client.device, event: 'off', why: 'asleep' })
+            }
+          }
           if (waiter !== undefined && waiter.ws === ws) { waiter.resolve(report); return }
           listenBook.take(client.device, client.phone, report, Date.now())
           ctx.logger.info(`jarvis-relay: ${listenBook.describe(listenBook.get(client.device)!)}`)
