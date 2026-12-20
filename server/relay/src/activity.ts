@@ -35,6 +35,8 @@ export type ActivityEvent =
   | { t: number; kind: 'approval'; tool: string; outcome: ApprovalOutcome; call?: string; on?: string; by?: string; req?: string }
   | { t: number; kind: 'turn'; device: string; via: string; firstTextMs: number | null; legs?: TurnLegs; totalMs: number; status: string; origin?: string; code?: string; error?: string; model?: string; tools?: number; req?: string; rerunOf?: string; ctxTokens?: number; compactMs?: number; rules?: string[] }
   | { t: number; kind: 'correction'; text: string; device: string; req?: string }
+  /** Room quiet (room-quiet.ts): turned on, ended (why), or a spoken turn dropped. Never the words. */
+  | { t: number; kind: 'room-quiet'; device: string; event: 'on' | 'off' | 'dropped'; why?: string; dropped?: number }
 
 /**
  * How a card for one of Dan's tool calls ended. Shown to a person: allowed / denied (answered on
